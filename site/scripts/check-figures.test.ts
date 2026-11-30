@@ -61,10 +61,13 @@ let fixture: Built;
 let lacking: Built;
 let failing: Built;
 let nulls: Built;
+let requestsOnly: Built;
 let hashOnM5 = HASH_ON_M5;
 
 /** The headline Series of hash (SHA-256, 64 bytes) and of sort on a machine type. */
 const hashOn = (tree: Tree, type: string) => tree.seriesList.series.find((r) => r.benchmark === "hash" && instanceTypeOf(r) === type && r.params.algorithm === "sha256" && r.params.size_bytes === 64 && r.build === "static")!;
+/** The headline Series of http_get (GET 4 KiB from S3) on a machine type. */
+const s3On = (tree: Tree, type: string) => tree.seriesList.series.find((r) => r.benchmark === "http_get" && instanceTypeOf(r) === type && r.params.object_bytes === 4096 && r.params.connection === "reused" && r.build === "static")!;
 const sortOn = (tree: Tree, type: string) => tree.seriesList.series.find((r) => r.benchmark === "sort" && instanceTypeOf(r) === type && r.build === "static")!;
 
 beforeAll(() => {
@@ -99,6 +102,14 @@ beforeAll(() => {
 			}
 		}),
 		"lacking",
+	);
+	// The S3 headline Series on m5.large derived by requests v1 alone, as layout 3 allows.
+	const s3 = s3On(tree, "m5.large");
+	requestsOnly = build(
+		treeCopy("requests-only", (path, json) => {
+			if (path === "v1/series.json") delete json.series.find((r: { id: string }) => r.id === s3.id).derivations.runs_v1;
+		}),
+		"requests-only",
 	);
 	failing = build(
 		treeCopy("failing", (path, json) => {
@@ -149,6 +160,15 @@ describe("the build", () => {
 		// Solid's renderer writes the apostrophe as a character reference.
 		expect(nulls.html.match(/<span title="No figure: the data give this Series(&#39;|') median as null: infinite or undefined\.">&#8212;<\/span>/g)).toHaveLength(2);
 		expect(nulls.html).toMatch(new RegExp(`href="${p95Gone.url.replaceAll(".", "\\.")}" title="Median [^"]+\\. 5th percentile [\\d.]+, 95th infinite or undefined\\. \\d+ Runs\\."`));
+	});
+
+	test("from a tree with a headline Series derived by requests v1 alone: builds, with a dash in its cell alone, and says so", () => {
+		expect(requestsOnly.status).toBe(0);
+		const s3 = s3On(requestsOnly.tree, "m5.large");
+		expect(Object.keys(s3.derivations)).toEqual(["requests_v1"]);
+		expect(requestsOnly.stdout).toContain(`note: Series ${s3.id} (http_get on m5.large) has no time median (Method runs v1 does not derive this Series, so the data give it no runs v1 figures): its cell shows none`);
+		expect(requestsOnly.html).not.toContain(s3.url);
+		expect(checkFigures(requestsOnly.html, requestsOnly.tree)).toEqual({ problems: [], figures: 84, prices: 20, rounds: 3, dashes: 1 });
 	});
 
 	test("a round with failed Runs says how many; the others say 0 because the tree does", () => {
@@ -282,6 +302,19 @@ describe("checkFigures refuses", () => {
 		expect(problems(more)).toEqual([
 			`index.html: the page's graphs are ["Read memory sequentially","Hash 64 bytes with SHA-256","Hash 64 bytes with SHA-256","Make a system call"]; it is meant to have ${meant}, in that order`,
 		]);
+	});
+
+	test("a figure of a Series of another Service than its row's choice names, or of none", () => {
+		const s3 = s3On(fixture.tree, "m5.large");
+		expect(s3.service).toBe("s3_fixtures");
+		for (const service of ["other_service", null]) {
+			const tree = structuredClone(fixture.tree);
+			s3On(tree, "m5.large").service = service;
+			expect(problems(fixture.html, tree)).toEqual([
+				expect.stringMatching(new RegExp(`is of Series ${s3.id}, whose build, params or Service \\(${JSON.stringify(service)}\\) the row's headline choice does not select$`)),
+				expect.stringMatching(new RegExp(`is of Series ${s3.id}, not none, the one the headline selection names$`)),
+			]);
+		}
 	});
 
 	test("a dash whose title does not give the tree's reason", () => {

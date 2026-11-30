@@ -58,6 +58,16 @@
  * joins group A, and changes only December's pair entry: December's group,
  * through and group_through_as_of_run stay as they were.
  *
+ * With `laterDecemberRequestsRun`, after those, a Run more of http_get that
+ * started on 2026-12-02 on December's processor: a Run that arrives in
+ * order, after every other Run of its Series, in the month December's Run
+ * already opened.
+ *
+ * With `lateRequestsRunInDecembersGroup`, after those, a Run more of
+ * http_get that started on 2026-11-20 on December's processor: it arrives
+ * after December's Run and joins its group, so December's letter stays and
+ * its through and group_through_as_of_run each pool it.
+ *
  * With `small`, no syscall Series, and the other Runs with three counted
  * samples each where they had ten, and four requests and three where they had
  * forty and thirty-nine: the tree tests/api-golden.test.ts keeps a copy of,
@@ -154,6 +164,8 @@ export async function makeApiFixture(
 		methodLaterRun?: boolean;
 		failedSecondGroup?: boolean;
 		lateFailedRequestsRun?: boolean;
+		laterDecemberRequestsRun?: boolean;
+		lateRequestsRunInDecembersGroup?: boolean;
 	} = {},
 ): Promise<ApiFixture> {
 	const samples = (ns: number): number[] => Array.from({ length: options.small ? 3 : 10 }, (_, i) => ns + i * 1000);
@@ -227,6 +239,12 @@ export async function makeApiFixture(
 			exit: { code: 1 },
 			stream: { connection: "new", requests: [...rampRequests(requestsOf(39), 18_000_000, 70_000), { fail: { phase: "first_byte", error: "timeout" } }] },
 		});
+	}
+	if (options.laterDecemberRequestsRun) {
+		requestRun(made, { startedAt: "2026-12-02T22:20:00Z", processor: "Intel(R) Xeon(R) Platinum 8259CL", stream: { connection: "new", requests: rampRequests(requestsOf(40), 19_500_000, 55_000) } });
+	}
+	if (options.lateRequestsRunInDecembersGroup) {
+		requestRun(made, { startedAt: "2026-11-20T22:20:00Z", processor: "Intel(R) Xeon(R) Platinum 8259CL", stream: { connection: "new", requests: rampRequests(requestsOf(40), 18_500_000, 65_000) } });
 	}
 
 	const unreadablePath = "runs/2026/11/14/not-a-run.json";

@@ -72,7 +72,12 @@ export type SeriesRow = {
 	/** The Service its Runs measured, by name, or null. */
 	service: string | null;
 	runs: number;
-	derivations: { runs_v1: SeriesDerivation; [more: string]: unknown };
+	/**
+	 * The Methods that derive it, at least one. Method runs v1 (`runs_v1`) derives every Series
+	 * today, but the API's layout 3 lets a Series be derived by requests v1 alone; such a row has
+	 * no runs v1 figures, and the site shows none for it.
+	 */
+	derivations: { runs_v1?: SeriesDerivation; [more: string]: unknown };
 	[more: string]: unknown;
 };
 
@@ -93,6 +98,12 @@ export type SeriesList = {
 	/** When the newest Run of any Series started; null when there is no Series. */
 	newest_run_started_at: string | null;
 	series: SeriesRow[];
+	/**
+	 * True when the list was written before layout 3 and read as layout 3 writes it (fromLayout2):
+	 * its rows do not say which Service their Runs measured. PRE-MIGRATION FALLBACK: goes with
+	 * fromLayout2.
+	 */
+	fromLayout2?: true;
 	[more: string]: unknown;
 };
 
@@ -338,7 +349,7 @@ function fromLayout2(row: Record<string, unknown>, r: Where): Record<string, unk
 		...rest,
 		target: { provider: "aws", instance_type: instanceType, availability_zone_id: zone ?? null },
 		service: null,
-		derivations: { runs_v1: series, ...others },
+		derivations: series === undefined ? others : { runs_v1: series, ...others },
 	};
 }
 
@@ -357,11 +368,14 @@ export function parseSeriesList(json: unknown, file: string): SeriesList {
 	string(list.url, at(where, "url"));
 	count(list.count, at(where, "count"));
 	momentOrNull(list.newest_run_started_at, at(where, "newest_run_started_at"));
+	let readAsLayout2 = false;
 	const rows = array(list.series, at(where, "series")).map((value, i) => {
 		const r = at(at(where, "series"), i);
 		const given = object(value, r);
 		// A row with no target is of a list written before layout 3: read as layout 3 writes it.
-		const row = given.target === undefined && "instance_type" in given ? fromLayout2(given, r) : given;
+		const old = given.target === undefined && "instance_type" in given;
+		if (old) readAsLayout2 = true;
+		const row = old ? fromLayout2(given, r) : given;
 		for (const key of ["id", "url", "benchmark", "build"]) string(row[key], at(r, key));
 		const target = object(row.target, at(r, "target"));
 		string(target.provider, at(at(r, "target"), "provider"));
@@ -372,8 +386,12 @@ export function parseSeriesList(json: unknown, file: string): SeriesList {
 			if (!["string", "number", "boolean"].includes(typeof param)) fail(at(at(r, "params"), key), "is not a string, a number or a boolean");
 		}
 		count(row.runs, at(r, "runs"));
+		const derivations = object(row.derivations, at(r, "derivations"));
+		if (Object.keys(derivations).length === 0) fail(at(r, "derivations"), "names no Method: a Series is derived by at least one");
+		// Runs v1's figures, when it derives the Series: a Series of requests v1 alone has none, and shows none.
+		if (derivations.runs_v1 === undefined) return row;
 		const d = at(at(r, "derivations"), "runs_v1");
-		const derivation = object(object(row.derivations, at(r, "derivations")).runs_v1, d);
+		const derivation = object(derivations.runs_v1, d);
 		count(derivation.counted_runs, at(d, "counted_runs"));
 		count(derivation.failed_runs, at(d, "failed_runs"));
 		const p = object(derivation.percentiles, at(d, "percentiles"));
@@ -382,7 +400,7 @@ export function parseSeriesList(json: unknown, file: string): SeriesList {
 		return row;
 	});
 	if (list.count !== rows.length) fail(at(where, "count"), `is ${list.count}, but the file lists ${rows.length} Series`);
-	return { ...list, series: rows } as SeriesList;
+	return { ...list, series: rows, ...(readAsLayout2 ? { fromLayout2: true } : {}) } as SeriesList;
 }
 
 /** Checks a price file, as far as the site reads it; FILE names it in errors. */

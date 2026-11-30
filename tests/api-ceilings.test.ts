@@ -145,7 +145,11 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
 		newest_run_started_at: TIME,
 		derivations: { series_v1: { method: { name: "series", version: 1 }, counted_runs: 0, failed_runs: 1, groups: 1, percentiles: { time_per_repetition_ns: null, bytes_per_second: null } } },
 	};
-	/** The same row as layout 3 writes it: a target of aws (whose fields it names, null or not) and no Service, the most a target and a service add but for the Runs' own strings. */
+	/**
+	 * The same row as layout 3 writes it: a target of aws (whose fields it names, null or not) and no Service. With s3_fixtures, the one
+	 * Service today, in place of null, it takes 9 bytes more. The bound is of these: a longer provider's or Service's name adds its extra
+	 * length to its every row, the Runs' own strings, which #81 is to bound.
+	 */
 	const { instance_type: _instance, availability_zone_id: _zone, derivations: _derivations, ...shared } = least2;
 	const least3 = {
 		...shared,
@@ -163,18 +167,22 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
 		expect([ceiling("the table of contents") >= bound, ceiling("the table of contents") - bound < 2_000]).toEqual([true, true]);
 	});
 
-	test("the list of Series: a row gains a target and a service against the least a layout-2 row takes, and the list what a Series is, once", () => {
+	test("the list of Series: a row gains a target of aws and a service, of none or s3_fixtures, against the least a layout-2 row takes, and the list what a Series is, once", () => {
 		const line = bytes(least2) + 6;
 		expect(line).toBe(494);
-		const growth = bytes(least3) - bytes(least2);
-		expect(growth).toBe(39);
+		// A row of no Service gains 39 bytes; one of s3_fixtures, 48. The least row is the worst case: a real row of s3_fixtures (http_get's, with its params) takes far more than 494 bytes.
+		expect(bytes(least3) - bytes(least2)).toBe(39);
+		const growth = bytes({ ...least3, service: "s3_fixtures" }) - bytes(least2);
+		expect(growth).toBe(48);
 		// Another provider's target is the provider alone, shorter than aws's: `"target":{"provider":"unknown"}` against two nulls.
 		expect(bytes({ ...least3, target: { provider: "unknown" } })).toBeLessThan(bytes(least3));
+		// A provider's or a Service's name longer than these adds its extra length to each row: the bound is of aws and s3_fixtures (#81 is to bound the Runs' strings).
+		expect(bytes({ ...least3, service: "s3_fixtures_longer" }) - bytes({ ...least3, service: "s3_fixtures" })).toBe("_longer".length);
 		const definition = written({ definition: SERIES_DEFINITION }, shapes["series-list"]) - written({}, shapes["series-list"]);
 		expect(definition).toBe(1_849);
 		// The Run files no Method could read are listed once now, and how many were read once: the list loses one copy of each, which only shrinks it.
 		const bound = Math.ceil(LAYOUT_2.list * (1 + growth / line) + definition);
-		expect(bound).toBe(1_134_744);
+		expect(bound).toBe(1_153_874);
 		expect([ceiling("the list of Series") >= bound, ceiling("the list of Series") - bound < 2_000]).toEqual([true, true]);
 	});
 

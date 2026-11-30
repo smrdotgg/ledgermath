@@ -475,3 +475,67 @@ describe("3. the previous tree is whole, and its history is honoured across a ch
 		});
 	});
 });
+
+describe("4. a Series derived by requests v1 alone is compared by its Runs as one of both Methods is", () => {
+	/** The fixture's sources with runs v1 not deriving its http_get Series: a Series of requests v1 only, which layout 3 allows. */
+	const requestsOnly = (of: ApiFixture): ApiSources => {
+		const sources = sourcesOf(of);
+		sources.runsV1.derivations = sources.runsV1.derivations.filter((d) => d.series.id !== of.http);
+		return sources;
+	};
+	const passes = (of: ApiFixture, sources: ApiSources): string => {
+		const built = writeTree(buildApi(sources));
+		expect(checkApi({ tree: built, runs: of.runs, base: DEFAULT_BASE, runsV1: sources.runsV1, requests: sources.requests }).problems).toEqual([]);
+		return built;
+	};
+	let before: string;
+	beforeAll(() => {
+		before = passes(fixture, requestsOnly(fixture));
+		const dec = readJson(before, monthPath(fixture.http, "2026-12"));
+		expect(Object.keys(dec.derivations)).toEqual(["requests_v1"]);
+	});
+
+	test("a Run more in December, in order: December's month file gained a Run, for (a)", async () => {
+		const later = await makeApiFixture({ nextMonth: true, laterDecemberRequestsRun: true });
+		const after = passes(later, requestsOnly(later));
+		const dec = monthPath(fixture.http, "2026-12");
+		expect(readJson(after, dec).derivations.requests_v1.points).toHaveLength(2);
+		const result = checkStability(before, after);
+		expect(result.problems).toEqual([]);
+		expect(result.explained.find((file) => file.path === dec)?.causes).toEqual([{ cause: "a", detail: expect.stringMatching(/^Run \S+$/) }]);
+	});
+
+	/** Compares the requests-only tree after a counted late Run in November with the one before; checks the members of December's point that moved. */
+	const lateIn = (late: ApiFixture, moved: string[]): { was: Json; is: Json } => {
+		const after = passes(late, requestsOnly(late));
+		const nov = monthPath(fixture.http, "2026-11");
+		const dec = monthPath(fixture.http, "2026-12");
+		const was = readJson(before, dec).derivations.requests_v1.points[0];
+		const is = readJson(after, dec).derivations.requests_v1.points[0];
+		expect(["group", "through", "group_through_as_of_run"].filter((member) => JSON.stringify(was[member]) !== JSON.stringify(is[member]))).toEqual(moved);
+		expect(is.through.runs).toBe(was.through.runs + 1);
+		const result = checkStability(before, after);
+		expect(result.problems).toEqual([]);
+		expect(result.explained.find((file) => file.path === nov)?.causes).toEqual([{ cause: "c", detail: expect.stringMatching(/^Run \S+, added late$/) }]);
+		const ofDec = result.explained.find((file) => file.path === dec)?.causes ?? [];
+		expect(ofDec.map((cause) => cause.cause)).toEqual(["c"]);
+		expect(ofDec[0]?.detail).toBe(moved.map((member) => `requests_v1 Run ${is.run}'s ${member}, after a Run added late`).join("; "));
+		return { was, is };
+	};
+
+	test("a counted Run added late in November, of a group not seen before: November gained it, and December's group and through moved, for (c)", () => {
+		const { was } = lateIn(lateCounted, ["group", "through"]);
+		// Its through risen by other than the late Run's counts still fails, as for a Series of both Methods.
+		const dec = monthPath(fixture.http, "2026-12");
+		const requests = structuredClone(lateCounted.requests);
+		const point = (requests.derivations.find((d) => d.series.id === lateCounted.http) as RequestsFile["derivations"][number]).points.at(-1) as Json;
+		point.through.runs = 999;
+		const tampered = writeTree(buildApi({ ...requestsOnly(lateCounted), requests }));
+		expect(checkStability(before, tampered).problems).toEqual([expect.stringContaining(`${dec} changed since the previous tree in a way none of the four causes explains: /derivations/requests_v1: the point of Run ${point.run}, after a Run added late: through.runs is 999, not ${was.through.runs + 1}`)]);
+	});
+
+	test("a counted Run added late in November, of December's group: November gained it, and December's through and group_through_as_of_run moved, for (c)", async () => {
+		const { was, is } = lateIn(await makeApiFixture({ nextMonth: true, lateRequestsRunInDecembersGroup: true }), ["through", "group_through_as_of_run"]);
+		expect(is.group_through_as_of_run.runs).toBe(was.group_through_as_of_run.runs + 1);
+	});
+});

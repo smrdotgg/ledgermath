@@ -291,13 +291,15 @@ const POINTS_SHOWN = 10;
  * Layout 3 (2026-11-30, ADR-0038) did the same: the table of contents gains
  * what a Series is (definition) and longer words, at most 2,028 bytes
  * (120,000 to 123,000); a row of the list a target and a service for its
- * instance type and zone ID, at most 39 bytes against the 494 a layout-2 row
- * takes at least, and the list what a Series is, once, 1,849 bytes, so the
- * list at most 7.9% and that (1,050,000 to 1,135,000); a Series file 64 bytes
- * for its target and service, which its ceiling already held. The Run files no
- * Method could read are listed once, not once per Method, which only shrinks
- * the list. What a target's provider and a Service's name can add is the
- * Runs' strings again, #81's.
+ * instance type and zone ID: with a target of aws, 39 bytes for a row of no
+ * Service and 48 for one of s3_fixtures, the one Service today, against the
+ * 494 a layout-2 row takes at least; and the list what a Series is, once,
+ * 1,849 bytes, so the list at most 9.8% and that (1,050,000 to 1,155,000); a
+ * Series file 64 bytes for its target and service, which its ceiling already
+ * held. The Run files no Method could read are listed once, not once per
+ * Method, which only shrinks the list. Those bounds are of aws and of
+ * s3_fixtures: a longer provider's name, or a longer Service's, adds its
+ * extra length to each of its rows, the Runs' strings again, #81's.
  */
 export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number; whenHit: string }> = [
 	{
@@ -310,9 +312,9 @@ export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number
 	{
 		kind: "the list of Series",
 		path: /^v1\/series\.json$/,
-		bytes: 1_135_000,
+		bytes: 1_155_000,
 		whenHit:
-			"a row is about 1 KB, so this is about 1,000 Series (1,000,000 at layout 1, raised by the 4.9% at most a row's boots add, and by the 7.9% a row's target and service add and what a Series is, once, at layout 3); one Run's long params can bring it here sooner, which #81 is to bound; splitting the list (by benchmark, say) changes what v1/series.json holds, a v2 change, so decide it with the maintainer; each benchmark's list already holds its rows, so a reader seldom needs this one",
+			"a row is about 1 KB, so this is about 1,000 Series (1,000,000 at layout 1, raised by the 4.9% at most a row's boots add, and by the 9.8% a row's target and service add, for aws and s3_fixtures, and what a Series is, once, at layout 3; a longer provider's or Service's name adds its extra length to each of its rows); one Run's long params can bring it here sooner, which #81 is to bound; splitting the list (by benchmark, say) changes what v1/series.json holds, a v2 change, so decide it with the maintainer; each benchmark's list already holds its rows, so a reader seldom needs this one",
 	},
 	{
 		kind: "a benchmark's list of Series",
@@ -2177,6 +2179,15 @@ export function checkStability(previous: string, tree: string, options: { newBas
 	};
 	const blocksOf = (value: unknown): Json => (isObject(value) && isObject(value.derivations) ? value.derivations : {});
 	const pointsOf = (block: unknown): Json[] => (isObject(block) && Array.isArray(block.points) ? block.points.filter(isObject) : []);
+	/**
+	 * A month file's points by Run, across every Method that derives its Series: a Series may be derived by runs v1, by requests v1 or by
+	 * both (layout 3), and each Method's points are of the same Runs, so the first Method's point of a Run stands for it (runs v1's, when present).
+	 */
+	const runPointsOf = (blocks: Json): Map<string, Json> => {
+		const runs = new Map<string, Json>();
+		for (const block of Object.values(blocks)) for (const point of pointsOf(block)) if (!runs.has(String(point.run))) runs.set(String(point.run), point);
+		return runs;
+	};
 	/** The same value, members in the same order: both files are what the build writes for their values, so this is the order the build writes. */
 	const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 	const order = (a: Json, b: Json): boolean => same(Object.keys(a), Object.keys(b));
@@ -2195,10 +2206,10 @@ export function checkStability(previous: string, tree: string, options: { newBas
 	for (const [id, paths] of [...bySeries].sort(([a], [b]) => byText(a, b))) {
 		const was = new Map(paths.was.map((path) => [path, open(previous, "previous", path)] as const));
 		const is = new Map(paths.is.map((path) => [path, open(tree, "this", path)] as const));
-		// The Series as each tree holds it: its Runs (runs v1 derives every Series) and the Methods that derive it.
+		// The Series as each tree holds it: its Runs, from whichever Methods derive it (runs v1, requests v1 or both), and the Methods that derive it.
 		const runsOf = (files: Map<string, { value: unknown } | undefined>): Map<string, Json> => {
 			const runs = new Map<string, Json>();
-			for (const file of files.values()) for (const point of pointsOf(blocksOf(file?.value).runs_v1)) runs.set(String(point.run), point);
+			for (const file of files.values()) for (const [run, point] of runPointsOf(blocksOf(file?.value))) if (!runs.has(run)) runs.set(run, point);
 			return runs;
 		};
 		const wasRuns = runsOf(was);
@@ -2311,7 +2322,8 @@ export function checkStability(previous: string, tree: string, options: { newBas
 			const wasBlocks = blocksOf(old.value);
 			const isBlocks = blocksOf(current.value);
 			// The Runs this month gained: each a Run its Series did not have, filed under the month it started in.
-			const gained = pointsOf(isBlocks.runs_v1).filter((point) => !pointsOf(wasBlocks.runs_v1).some((other) => other.run === point.run));
+			const wasHeld = runPointsOf(wasBlocks);
+			const gained = [...runPointsOf(isBlocks)].filter(([run]) => !wasHeld.has(run)).map(([, point]) => point);
 			if (!order(old.value, current.value)) unexplained(`its members are ${show(Object.keys(current.value))}, where they were ${show(Object.keys(old.value))}`);
 			for (const key of Object.keys(old.value)) {
 				if (key === "derivations" || same(old.value[key], current.value[key])) continue;

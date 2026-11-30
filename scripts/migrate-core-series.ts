@@ -342,13 +342,24 @@ export async function main(argv: readonly string[], dependencies: { store?: (buc
 	};
 	try {
 		const result = await migrate(store, { apply: values.apply === true, log });
+		let code = 0;
 		if (result.applied && distribution !== undefined) {
-			const id = await (dependencies.invalidate ?? invalidateWithCloudFront)(distribution, INVALIDATED_PATHS);
-			log(`asked CloudFront distribution ${distribution} to drop its copies of ${INVALIDATED_PATHS.join(", ")} (invalidation ${id})`);
+			// The bucket is already empty: a failed invalidation, which is optional, must not hide the step that publishes the tree again.
+			try {
+				const id = await (dependencies.invalidate ?? invalidateWithCloudFront)(distribution, INVALIDATED_PATHS);
+				log(`asked CloudFront distribution ${distribution} to drop its copies of ${INVALIDATED_PATHS.join(", ")} (invalidation ${id})`);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				console.error(
+					`the invalidation of CloudFront distribution ${distribution} failed: ${message}. v1/ of ${values.bucket} is already empty, so publish layout ${CORE_SERIES_SINCE_LAYOUT} now (step 2 below); step 3 invalidates the edge's copies by hand`,
+				);
+				lines.push(`**The invalidation failed:** ${message}. v1/ of ${values.bucket} is already empty: publish layout ${CORE_SERIES_SINCE_LAYOUT} now (step 2 below).`);
+				code = 1;
+			}
 		}
 		if (result.applied) for (const line of nextSteps(values.bucket, distribution)) log(line);
 		toSummary(lines.join("\n"));
-		return 0;
+		return code;
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		console.error(error instanceof Refused ? `refused: ${message}` : message);

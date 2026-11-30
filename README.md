@@ -2114,7 +2114,9 @@ None of them reads the account:
   `ec2_instance`, `ec2_route_tables` and `ec2_vpc_endpoints` (whose command lines name
   them); the stage in the box's `Name` tag (`ec2_instance`); and an `http_get` Run's Service
   inputs, which name the stage's own fixtures bucket. Version 1 splits on none of these
-  sections, and `service` is neither in the Series nor split on.
+  sections. The Service's name, `s3_fixtures`, is in the Series' key and the same in both
+  accounts; its inputs, such as the bucket's endpoint, are not in the key, and version 1
+  does not split on them.
 - `network`, which version 1 does not split on either, stays the same: both default VPCs
   are 172.31.0.0/16 with DNS support and host names on and the DHCP options
   `us-east-2.compute.internal` and `AmazonProvidedDNS`; both default subnets in `use2-az3`

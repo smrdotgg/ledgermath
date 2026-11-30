@@ -219,4 +219,32 @@ describe("the command line", () => {
 		expect(calls.length).toBe(1);
 		expect(nextSteps(BUCKET, "E1EXAMPLE")).toContain("       aws cloudfront create-invalidation --distribution-id E1EXAMPLE --paths '/v1/*'");
 	});
+
+	test("an invalidation that fails after v1/ is emptied exits 1, and still says the bucket is empty and how to publish layout 3", async () => {
+		const out: string[] = [];
+		const err: string[] = [];
+		const [log, error] = [console.log, console.error];
+		console.log = (line: unknown) => void out.push(String(line));
+		console.error = (line: unknown) => void err.push(String(line));
+		layout2Tree(BUCKET, standin);
+		let code: number;
+		try {
+			code = await main(["--bucket", BUCKET, "--cloudfront-distribution", "E1EXAMPLE", "--apply"], {
+				store: () => store(),
+				invalidate: async () => {
+					throw new Error("AccessDenied: not authorized to perform cloudfront:CreateInvalidation");
+				},
+			});
+		} finally {
+			console.log = log;
+			console.error = error;
+		}
+		expect([code, bucket.objects.size]).toEqual([1, 0]);
+		expect(err.join("\n")).toContain(
+			`the invalidation of CloudFront distribution E1EXAMPLE failed: AccessDenied: not authorized to perform cloudfront:CreateInvalidation. v1/ of ${BUCKET} is already empty, so publish layout 3 now (step 2 below)`,
+		);
+		expect(out).toContain("       gh workflow run runs.yml --ref main -f new_baseline=true");
+		expect(out).toContain(`  2. v1/ of ${BUCKET} is empty; publish layout 3 as a new baseline, which redeploys ledgermath.com when it succeeds:`);
+		expect(out).toContain("       aws cloudfront create-invalidation --distribution-id E1EXAMPLE --paths '/v1/*'");
+	});
 });
