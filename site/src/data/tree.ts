@@ -129,6 +129,11 @@ export type ApiIndex = {
 	prices: { newest: { date: string; url: string; [more: string]: unknown }; [more: string]: unknown };
 	/** The latest rounds of boots, newest first. A tree from before the API gave them has none. */
 	recent_rounds?: { rounds: RecentRound[]; [more: string]: unknown };
+	/**
+	 * How the API's files are written, a whole number from 1; it increases when LedgerMath changes
+	 * that. A table of contents written before the API gave its layout has none.
+	 */
+	layout?: number;
 	[more: string]: unknown;
 };
 
@@ -288,6 +293,7 @@ export function parseIndex(json: unknown, file = INDEX_PATH): ApiIndex {
 	const url = string(index.url, at(where, "url"));
 	baseOf(url, file);
 	momentOrNull(index.newest_run_started_at, at(where, "newest_run_started_at"));
+	if (index.layout !== undefined && count(index.layout, at(where, "layout")) < 1) fail(at(where, "layout"), "is 0, not a whole number from 1");
 	const series = object(index.series, at(where, "series"));
 	string(series.url, at(at(where, "series"), "url"));
 	count(series.count, at(at(where, "series"), "count"));
@@ -452,7 +458,13 @@ export function treeFiles(index: ApiIndex, file = INDEX_PATH): { kind: "seriesLi
  *  - both say when the newest Run of any Series started (`newest_run_started_at`);
  *  - the newest price file was fetched on the date the table of contents gives it
  *    (`prices.newest.date` is "the UTC date the prices were fetched", and the Runs repository's
- *    own price check holds every price file to it).
+ *    own price check holds every price file to it);
+ *  - the Series list's rows are written in the table of contents' layout: layout 3's rows give
+ *    a target, earlier layouts' do not (fromLayout2). The layout changed without a new Run, so
+ *    at the cutover a layout-3 table of contents and a cached layout-2 list (or the other way
+ *    round) agree on everything above, and the page would cite Series IDs the API has retired.
+ *    A table of contents with no layout was written before the API gave one, so before layout
+ *    3. A list of no rows shows no layout, and is not held to one.
  */
 export function publicationMismatches(index: ApiIndex, seriesList: SeriesList, prices: PriceFile): string[] {
 	const found: string[] = [];
@@ -464,6 +476,14 @@ export function publicationMismatches(index: ApiIndex, seriesList: SeriesList, p
 	differ("the count of Series, in the table of contents and in the Series list", index.series.count, seriesList.count);
 	differ("the newest Run's start, in the table of contents and in the Series list", index.newest_run_started_at, seriesList.newest_run_started_at);
 	differ("the newest price file's date, in the table of contents and as the file's fetch time gives it", index.prices.newest.date, prices.fetched_at.slice(0, 10));
+	// PRE-MIGRATION FALLBACK: goes with fromLayout2, once no list before layout 3 can be read.
+	if (seriesList.series.length > 0) {
+		const indexLayout = index.layout === undefined ? "none (before layout 3)" : String(index.layout);
+		const listLayout = seriesList.fromLayout2 ? "before layout 3" : "layout 3";
+		if ((index.layout ?? 0) >= 3 === Boolean(seriesList.fromLayout2)) {
+			found.push(`the layout, in the table of contents and as the Series list's rows are written: ${indexLayout} and ${listLayout}`);
+		}
+	}
 	return found;
 }
 

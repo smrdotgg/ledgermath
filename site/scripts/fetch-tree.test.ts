@@ -101,6 +101,49 @@ describe("files of two publications", () => {
 		expect(existsSync(dir)).toBe(false);
 	});
 
+	/** The cutover's case: a table of contents and a Series list of one publication, written in two layouts. */
+	const LAYOUT_2 = join(import.meta.dir, "..", "fixtures", "tree-layout-2");
+	const layout2List = () => new Uint8Array(readFileSync(join(LAYOUT_2, "v1", "series.json")));
+	const layout2Index = () => index((json) => (json.layout = 2));
+
+	for (const [what, mixed, mismatch] of [
+		["a layout-3 table of contents beside a cached layout-2 Series list", (files: Files) => files.set(`${BASE}v1/series.json`, layout2List()), "3 and before layout 3"],
+		["a layout-2 table of contents beside a layout-3 Series list", (files: Files) => files.set(INDEX_URL, layout2Index()), "2 and layout 3"],
+	] as const) {
+		test(`fetches the whole set again on ${what}, and writes the set once both agree`, async () => {
+			let round = 0;
+			const mismatches: string[][] = [];
+			const get = async (url: string, init: RequestInit) => {
+				if (url === INDEX_URL) round += 1;
+				const files = served();
+				if (round === 1) mixed(files);
+				return api(files)(url, init);
+			};
+			const dir = fresh();
+			await fetchTree(dir, { get, retryWaitMs: 0, onMismatch: (_, m) => mismatches.push(m) });
+			expect(round).toBe(2);
+			expect(mismatches).toEqual([[`the layout, in the table of contents and as the Series list's rows are written: ${mismatch}`]]);
+			expect(readTree(dir).seriesList.fromLayout2).toBeUndefined();
+		});
+
+		test(`fails, writing nothing, on ${what} that stays`, async () => {
+			const files = served();
+			mixed(files);
+			const dir = fresh();
+			await expect(fetchTree(dir, { get: api(files), attempts: 2, retryWaitMs: 0 })).rejects.toThrow(`each of the 2 times they were fetched: the layout`);
+			expect(existsSync(dir)).toBe(false);
+		});
+	}
+
+	test("takes a layout-2 table of contents and Series list together", async () => {
+		const files = served();
+		files.set(INDEX_URL, layout2Index());
+		files.set(`${BASE}v1/series.json`, layout2List());
+		const dir = fresh();
+		await fetchTree(dir, { get: api(files) });
+		expect(readTree(dir).seriesList.fromLayout2).toBe(true);
+	});
+
 	test("waits between attempts", async () => {
 		const files = served();
 		files.set(INDEX_URL, newerIndex());

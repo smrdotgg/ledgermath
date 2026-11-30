@@ -485,6 +485,37 @@ describe("readTree", () => {
 		).toThrow('the count of Series, in the table of contents and in the Series list: 187 and 186');
 	});
 
+	test("refuses a table of contents and a Series list of two layouts, which agree on everything else, at the cutover", () => {
+		// The two fixtures are one publication written in two layouts: the same count, newest Run and price date.
+		const layout2List = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "fixtures", "tree-layout-2", "v1", "series.json"), "utf8"));
+		const layout3List = JSON.parse(readFileSync(join(FIXTURE, "v1", "series.json"), "utf8"));
+		const withList = (list: unknown, layout: number | undefined) =>
+			onDisk((path, json) => (path === "v1/series.json" ? list : path === "v1/index.json" ? { ...json, layout } : json));
+		expect(() => readTree(withList(layout2List, 3))).toThrow(
+			/two publications of the API.*: the layout, in the table of contents and as the Series list's rows are written: 3 and before layout 3$/,
+		);
+		expect(() => readTree(withList(layout3List, 2))).toThrow("the layout, in the table of contents and as the Series list's rows are written: 2 and layout 3");
+		// A table of contents with no layout was written before the API gave one: before layout 3.
+		expect(() => readTree(withList(layout3List, undefined))).toThrow("the layout, in the table of contents and as the Series list's rows are written: none (before layout 3) and layout 3");
+		// Of one layout, they are read.
+		expect(readTree(withList(layout3List, 3)).seriesList.fromLayout2).toBeUndefined();
+		expect(readTree(withList(layout3List, 4)).index.layout).toBe(4);
+		expect(readTree(withList(layout2List, 2)).seriesList.fromLayout2).toBe(true);
+		expect(readTree(withList(layout2List, undefined)).seriesList.fromLayout2).toBe(true);
+		// A list of no rows shows no layout, and is held to none.
+		const empty = (list: Record<string, unknown>) => ({ ...list, count: 0, newest_run_started_at: null, series: [] });
+		const none = (layout: number) =>
+			onDisk((path, json) => (path === "v1/series.json" ? empty(json) : path === "v1/index.json" ? { ...json, layout, newest_run_started_at: null, series: { ...(json.series as object), count: 0 } } : json));
+		expect(readTree(none(2)).seriesList.series).toEqual([]);
+		expect(readTree(none(3)).seriesList.series).toEqual([]);
+	});
+
+	test("refuses a layout that is not a whole number from 1", () => {
+		for (const layout of [0, -1, 2.5, "3", null]) {
+			expect(() => readTree(onDisk((path, json) => (path === "v1/index.json" ? { ...json, layout } : json)))).toThrow("v1/index.json: layout is");
+		}
+	});
+
 	test("refuses a table of contents that names no price file, saying why", () => {
 		expect(() => readTree(onDisk((path, json) => (path === "v1/index.json" ? { ...json, prices: { ...(json.prices as object), newest: null } } : json)))).toThrow(
 			"v1/index.json: prices.newest is null: the API holds no price file, and the page's machine types and prices come from the newest one",
