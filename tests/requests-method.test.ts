@@ -24,11 +24,11 @@ import type { DerivationsFile, SeriesDerivation } from "../methods/requests/v1/o
 import { REQUESTS_RECORD, REQUESTS_RECORD_KEY, type RequestsRecord, type RunPhase, reduceRequests } from "../methods/requests/v1/record";
 import { addressBlock, readRequests } from "../methods/requests/v1/requests";
 import { readStream, type RunEvent, type RunFile, schemaValidators } from "../methods/run";
-import * as series from "../methods/v1";
-import { failureText, outcome, REASON_CHARACTERS, SHOWN_REASONS } from "../methods/v1/facts";
-import { percentile } from "../methods/v1/numbers";
-import { SERIES_RECORD, SERIES_RECORD_KEY } from "../methods/v1/record";
-import { DEFAULT_PHASES, HandMade, rampRequests, requestRun, requestStream } from "./hand-made-requests";
+import * as runsMethod from "../methods/runs/v1";
+import { failureText, outcome, REASON_CHARACTERS, SHOWN_REASONS } from "../methods/runs/v1/facts";
+import { percentile } from "../methods/runs/v1/numbers";
+import { RUNS_RECORD, RUNS_RECORD_KEY } from "../methods/runs/v1/record";
+import { DEFAULT_PHASES, HandMade, rampRequests, requestRun, requestStream, S3_FIXTURES } from "./hand-made-requests";
 
 // Each test derives a few hundred hand-made requests; a loaded machine can take longer than bun's five-second default.
 setDefaultTimeout(120_000);
@@ -177,7 +177,7 @@ describe("percentiles, and the rule for which a count supports", () => {
 		expect(atOrAbove(100, 990)).toBe(1);
 		expect(atOrAbove(1000, 999)).toBe(1);
 		expect(atOrAbove(101, 990)).toBe(2);
-		// The same rule as Method series v1's percentile for whole percents.
+		// The same rule as Method runs v1's percentile for whole percents.
 		expect(percentileOfSorted(ramp(11), 950)).toBe(percentile(ramp(11), 95));
 	});
 });
@@ -298,8 +298,8 @@ describe("Method requests v1 over Runs", () => {
 		expect(point?.phases.total?.max).toBe(10_000_000 + 16 * 1_000_000);
 		expect(s.pool.failed).toBe(3);
 		expect(s.pool.failures.map((f) => f.count)).toEqual([1, 1, 1]);
-		// Method series v1 keeps the same Run out: it counts only exit 0.
-		const v1 = series.derive(made.files, await series.gather(made.files, made.fetch));
+		// Method runs v1 keeps the same Run out: it counts only exit 0.
+		const v1 = runsMethod.derive(made.files, await runsMethod.gather(made.files, made.fetch));
 		expect(v1.derivations[0]?.points[0]?.failure).toBe("exit code 4");
 	});
 
@@ -364,13 +364,13 @@ describe("Method requests v1 over Runs", () => {
 		expect(s.pool.by.some((b) => b.fact === "tls_version")).toBe(false);
 	});
 
-	test("groups are series v1's, with the same letters, and each has its pool and its own figures through each Run", async () => {
+	test("groups are runs v1's, with the same letters, and each has its pool and its own figures through each Run", async () => {
 		const made = new HandMade();
 		["Xeon 8259CL", "Xeon 8375C", "Xeon 8259CL"].forEach((processor, i) =>
 			requestRun(made, { startedAt: `2026-11-1${i + 1}T21:35:00Z`, processor, stream: { connection: "new", requests: rampRequests(20, 10_000_000 + i * 1_000_000) } }),
 		);
 		const s = only(await derived(made));
-		const v1 = series.derive(made.files, await series.gather(made.files, made.fetch));
+		const v1 = runsMethod.derive(made.files, await runsMethod.gather(made.files, made.fetch));
 		expect(s.points.map((point) => point.group)).toEqual(v1.derivations[0]?.points.map((point) => point.group) as string[]);
 		expect(s.groups.map((group) => [group.id, group.runs.length, group.pool.runs])).toEqual([
 			["A", 2, 2],
@@ -465,7 +465,8 @@ describe("Method requests v1 over Runs", () => {
 		// Derived beside a Run that counts: shown failed, with the reason, and in no figure; the other Run's figures are as alone.
 		const made = new HandMade();
 		requestRun(made, { startedAt: "2026-11-11T21:30:00Z", stream: { connection: "new", requests: [{}, {}] } });
-		made.run({ startedAt: "2026-11-11T21:35:00Z", benchmark: "http_get", binary: "http_get", params: requestRunParams(), samples: 2, exit: { code: 0 }, stdout: text });
+		// The Service its Runs measured, as requestRun gives it: a Run of no Service, or of another, is another Series.
+		made.run({ startedAt: "2026-11-11T21:35:00Z", benchmark: "http_get", binary: "http_get", params: requestRunParams(), samples: 2, exit: { code: 0 }, stdout: text, service: S3_FIXTURES });
 		const derivation = only(await derived(made));
 		const [counted, mixed] = derivation.points;
 		expect([counted?.counted, mixed?.counted, mixed?.failure]).toEqual([true, false, reason]);
@@ -508,8 +509,8 @@ describe("Method requests v1 over Runs", () => {
 	test("a Series is the Method's from its streams alone: a broken stream beside request Runs is shown failed; alone it is not a Series of requests", async () => {
 		const made = new HandMade();
 		requestRun(made, { startedAt: "2026-11-11T21:35:00Z", stream: { connection: "new", requests: rampRequests(5) } });
-		made.run({ startedAt: "2026-11-12T21:35:00Z", benchmark: "http_get", binary: "http_get", params: requestRunParams(), samples: 5, stdout: "not json\n" });
-		made.run({ startedAt: "2026-11-12T21:36:00Z", benchmark: "http_get", binary: "http_get", params: { ...requestRunParams(), object_bytes: 7 }, samples: 5, stdout: "not json\n" });
+		made.run({ startedAt: "2026-11-12T21:35:00Z", benchmark: "http_get", binary: "http_get", params: requestRunParams(), samples: 5, stdout: "not json\n", service: S3_FIXTURES });
+		made.run({ startedAt: "2026-11-12T21:36:00Z", benchmark: "http_get", binary: "http_get", params: { ...requestRunParams(), object_bytes: 7 }, samples: 5, stdout: "not json\n", service: S3_FIXTURES });
 		// A benchmark of another name whose samples are requests is one too: no list of names.
 		requestRun(made, { startedAt: "2026-11-11T21:37:00Z", benchmark: "https_get_elsewhere", stream: { connection: "new", requests: rampRequests(5) } });
 		const file = await derived(made);
@@ -619,8 +620,8 @@ describe("the reduced record of a Run, kept between runs", () => {
 			tally.tried++;
 			if (list.every((event) => validate(event))) tally.accepted++;
 			const text = bytes(`${list.map((event) => JSON.stringify(event)).join("\n")}\n`);
-			const seriesRecord = SERIES_RECORD.reduce(text);
-			expect([how, SERIES_RECORD.fromJson(JSON.parse(JSON.stringify(SERIES_RECORD.toJson(seriesRecord)))) === null]).toEqual([how, false]);
+			const seriesRecord = RUNS_RECORD.reduce(text);
+			expect([how, RUNS_RECORD.fromJson(JSON.parse(JSON.stringify(RUNS_RECORD.toJson(seriesRecord)))) === null]).toEqual([how, false]);
 			outcome({ exit: { code: 0 }, samples: Math.max(seriesRecord.counted ?? 1, 1) } as never, seriesRecord);
 			const record = reduceRequests(text);
 			expect([how, REQUESTS_RECORD.fromJson(JSON.parse(JSON.stringify(REQUESTS_RECORD.toJson(record)))) === null]).toEqual([how, false]);
@@ -657,16 +658,16 @@ describe("the reduced record of a Run, kept between runs", () => {
 		const lines = 1_000_000;
 		const stdout = `${head.map((event) => JSON.stringify(event)).join("\n")}\n${'{"event":"finished","t":4}\n'.repeat(lines)}`;
 		expect(events(stdout).every((event) => schemaValidators().event(event))).toBe(true);
-		const seriesRecord = SERIES_RECORD.reduce(bytes(stdout));
+		const seriesRecord = RUNS_RECORD.reduce(bytes(stdout));
 		expect(seriesRecord.problems.length).toBe(lines - 1);
-		expect(SERIES_RECORD.fromJson(JSON.parse(JSON.stringify(SERIES_RECORD.toJson(seriesRecord))))).not.toBeNull();
+		expect(RUNS_RECORD.fromJson(JSON.parse(JSON.stringify(RUNS_RECORD.toJson(seriesRecord))))).not.toBeNull();
 		const record = reduceRequests(bytes(stdout));
 		expect(REQUESTS_RECORD.fromJson(JSON.parse(JSON.stringify(REQUESTS_RECORD.toJson(record))))).not.toBeNull();
 		expect(requests.failures({ samples: 1, exit: { code: 0 } } as never, record).length).toBe(lines - 1);
 		// Derived, the Run is failed, and its point shows the first reasons and how many more.
 		const made = new HandMade();
 		made.run({ startedAt: "2026-11-11T21:35:00Z", samples: 1, stdout });
-		const [point] = series.derive(made.files, await series.gather(made.files, made.fetch)).derivations[0]?.points ?? [];
+		const [point] = runsMethod.derive(made.files, await runsMethod.gather(made.files, made.fetch)).derivations[0]?.points ?? [];
 		expect(point?.counted).toBe(false);
 		expect(point?.failure).toStartWith(`line ${head.length + 2}: "finished" appears more than once`);
 		expect(point?.failure).toEndWith(`; and ${lines - 1 - SHOWN_REASONS} more reasons, not shown`);
@@ -683,12 +684,12 @@ describe("the reduced record of a Run, kept between runs", () => {
 		const stdouts = new Set(m.files.map((file) => (file.record as { stdout: string }).stdout));
 		const without = {
 			requests: requests.serialize(requests.derive(m.files, await requests.gather(m.files, m.fetch))),
-			series: series.serialize(series.derive(m.files, await series.gather(m.files, m.fetch))),
+			series: runsMethod.serialize(runsMethod.derive(m.files, await runsMethod.gather(m.files, m.fetch))),
 		};
 		const store = memoryRecords();
 		const making = {
 			requests: requests.serialize(requests.derive(m.files, await requests.gather(m.files, m.fetch, { records: store }))),
-			series: series.serialize(series.derive(m.files, await series.gather(m.files, m.fetch, { records: store }))),
+			series: runsMethod.serialize(runsMethod.derive(m.files, await runsMethod.gather(m.files, m.fetch, { records: store }))),
 		};
 		expect(store.texts.size).toBe(2 * stdouts.size);
 		const noStream = async (hash: string): Promise<Uint8Array | null> => {
@@ -696,10 +697,10 @@ describe("the reduced record of a Run, kept between runs", () => {
 			return m.fetch(hash);
 		};
 		const requestsGathered = await requests.gather(m.files, noStream, { records: store });
-		const seriesGathered = await series.gather(m.files, noStream, { records: store });
+		const seriesGathered = await runsMethod.gather(m.files, noStream, { records: store });
 		expect(requestsGathered.counts).toEqual({ fetched: 0, kept: stdouts.size });
 		expect(seriesGathered.counts).toEqual({ fetched: 0, kept: stdouts.size });
-		const kept = { requests: requests.serialize(requests.derive(m.files, requestsGathered)), series: series.serialize(series.derive(m.files, seriesGathered)) };
+		const kept = { requests: requests.serialize(requests.derive(m.files, requestsGathered)), series: runsMethod.serialize(runsMethod.derive(m.files, seriesGathered)) };
 		expect(making).toEqual(without);
 		expect(kept).toEqual(without);
 	});
@@ -708,11 +709,11 @@ describe("the reduced record of a Run, kept between runs", () => {
 		const m = await made();
 		const store = memoryRecords();
 		await requests.gather(m.files, m.fetch, { records: store });
-		await series.gather(m.files, m.fetch, { records: store });
+		await runsMethod.gather(m.files, m.fetch, { records: store });
 		expect(REQUESTS_RECORD_KEY).toMatch(/^requests-v1-[0-9a-f]{16}$/);
-		expect(SERIES_RECORD_KEY).toMatch(/^series-v1-[0-9a-f]{16}$/);
+		expect(RUNS_RECORD_KEY).toMatch(/^runs-v1-[0-9a-f]{16}$/);
 		expect(REQUESTS_RECORD_KEY.slice(-16)).toBe(codeDigest([join(ROOT, "methods/requests/v1/record.ts")], SCHEMA_FILES).digest.slice(0, 16));
-		for (const key of store.texts.keys()) expect(key.startsWith(`${REQUESTS_RECORD_KEY}/sha256:`) || key.startsWith(`${SERIES_RECORD_KEY}/sha256:`)).toBe(true);
+		for (const key of store.texts.keys()) expect(key.startsWith(`${REQUESTS_RECORD_KEY}/sha256:`) || key.startsWith(`${RUNS_RECORD_KEY}/sha256:`)).toBe(true);
 	});
 
 	test("the code digest covers every file the reduction runs, and changes with any one of them", () => {
@@ -722,19 +723,19 @@ describe("the reduced record of a Run, kept between runs", () => {
 			"methods/requests/v1/record.ts",
 			"methods/requests/v1/requests.ts",
 			"methods/run.ts",
-			"methods/v1/facts.ts",
-			"methods/v1/numbers.ts",
-			"methods/v1/stream.ts",
+			"methods/runs/v1/facts.ts",
+			"methods/runs/v1/numbers.ts",
+			"methods/runs/v1/stream.ts",
 			"schemas/events.schema.json",
 			"schemas/run.schema.json",
 		]);
-		expect(codeDigest([join(ROOT, "methods/v1/record.ts")], SCHEMA_FILES).files).toEqual([
+		expect(codeDigest([join(ROOT, "methods/runs/v1/record.ts")], SCHEMA_FILES).files).toEqual([
 			"methods/records.ts",
 			"methods/run.ts",
-			"methods/v1/facts.ts",
-			"methods/v1/numbers.ts",
-			"methods/v1/record.ts",
-			"methods/v1/stream.ts",
+			"methods/runs/v1/facts.ts",
+			"methods/runs/v1/numbers.ts",
+			"methods/runs/v1/record.ts",
+			"methods/runs/v1/stream.ts",
 			"schemas/events.schema.json",
 			"schemas/run.schema.json",
 		]);
@@ -748,7 +749,7 @@ describe("the reduced record of a Run, kept between runs", () => {
 			expect(before).toBe(codeDigest([join(ROOT, "methods/requests/v1/record.ts")], SCHEMA_FILES).digest);
 			const touch = (path: string): void => appendFileSync(join(copy, path), "\n");
 			let last = before;
-			for (const path of ["methods/run.ts", "methods/v1/stream.ts", "methods/requests/v1/requests.ts", "methods/records.ts"]) {
+			for (const path of ["methods/run.ts", "methods/runs/v1/stream.ts", "methods/requests/v1/requests.ts", "methods/records.ts"]) {
 				touch(path);
 				const now = digest();
 				expect(now).not.toBe(last);
@@ -761,7 +762,8 @@ describe("the reduced record of a Run, kept between runs", () => {
 			expect(digest()).not.toBe(last);
 			last = digest();
 			// What the reduction does not run leaves it as it was: the Derivations' shape, the derive step, and a schema reflowed.
-			for (const path of ["methods/requests/v1/output.ts", "methods/requests/v1/index.ts", "methods/v1/index.ts", "schemas/run.schema.json"]) {
+			// LedgerMath's Series (methods/series.ts) is read by the derive step, never by a reduction: changing it reads no stream again.
+			for (const path of ["methods/requests/v1/output.ts", "methods/requests/v1/index.ts", "methods/runs/v1/index.ts", "methods/series.ts", "schemas/run.schema.json"]) {
 				touch(path);
 				expect(digest()).toBe(last);
 			}
@@ -775,7 +777,7 @@ describe("the reduced record of a Run, kept between runs", () => {
 		try {
 			cpSync(join(ROOT, "methods"), join(copy, "methods"), { recursive: true });
 			cpSync(join(ROOT, "schemas"), join(copy, "schemas"), { recursive: true });
-			const digest = (): string => codeDigest([join(copy, "methods/v1/record.ts")], SCHEMA_FILES, copy).digest;
+			const digest = (): string => codeDigest([join(copy, "methods/runs/v1/record.ts")], SCHEMA_FILES, copy).digest;
 			type Json = Record<string, unknown>;
 			const edit = (path: string, change: (schema: Json) => Json): void => {
 				const file = join(copy, path);
@@ -826,7 +828,7 @@ describe("the reduced record of a Run, kept between runs", () => {
 		try {
 			cpSync(join(ROOT, "methods"), join(copy, "methods"), { recursive: true });
 			cpSync(join(ROOT, "schemas"), join(copy, "schemas"), { recursive: true });
-			const digest = (): string => codeDigest([join(copy, "methods/v1/record.ts")], SCHEMA_FILES, copy).digest;
+			const digest = (): string => codeDigest([join(copy, "methods/runs/v1/record.ts")], SCHEMA_FILES, copy).digest;
 			const file = join(copy, "schemas/run.schema.json");
 			const original = readFileSync(file, "utf8");
 			const withEnum = (literal: string): string => original.replace(/^\{/, `{\n  "$comment": "x",\n  "properties_test": { "enum": [${literal}] },`);
@@ -967,21 +969,21 @@ describe("the reduced record of a Run, kept between runs", () => {
 		expect((await requests.gather(m.files, m.fetch, { records: store })).counts).toEqual({ fetched: 0, kept: 1 });
 	});
 
-	test("a kept series v1 record that does not hold together is never used", async () => {
+	test("a kept runs v1 record that does not hold together is never used", async () => {
 		const m = new HandMade();
 		m.run({ startedAt: "2026-11-11T21:30:00Z", samplesNs: [5, 6, 7, 8] });
-		const expected = series.serialize(series.derive(m.files, await series.gather(m.files, m.fetch)));
+		const expected = runsMethod.serialize(runsMethod.derive(m.files, await runsMethod.gather(m.files, m.fetch)));
 		for (const edit of [(r: { samples: number[][] }) => r.samples.pop(), (r: { samples: number[][] }) => ((r.samples[0] as number[])[1] = -5)]) {
 			const store = memoryRecords();
-			await series.gather(m.files, m.fetch, { records: store });
+			await runsMethod.gather(m.files, m.fetch, { records: store });
 			const key = [...store.texts.keys()][0] as string;
 			const envelope = JSON.parse(store.texts.get(key) as string) as { digest: string; record: { samples: number[][] } };
 			edit(envelope.record);
 			envelope.digest = recordDigest(envelope.record);
 			store.texts.set(key, JSON.stringify(envelope));
-			const gathered = await series.gather(m.files, m.fetch, { records: store });
+			const gathered = await runsMethod.gather(m.files, m.fetch, { records: store });
 			expect(gathered.counts.fetched).toBe(1);
-			expect(series.serialize(series.derive(m.files, gathered))).toBe(expected);
+			expect(runsMethod.serialize(runsMethod.derive(m.files, gathered))).toBe(expected);
 		}
 	});
 

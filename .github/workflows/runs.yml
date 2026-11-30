@@ -2,7 +2,7 @@
 #
 # The first, runs, copies new Run files and boot summaries from the scheduled
 # -runs stage's bucket into smrdotgg/ledgermath-runs and pushes them, derives
-# every Series with Method series v1 and every Series of requests with Method
+# every Series with Method runs v1 and every Series of requests with Method
 # requests v1, builds the page, keeps the page and both files of Derivations
 # as an artifact, builds the data API's static files, checks them against the
 # Derivations and against the files the last run that checked its tree kept
@@ -222,7 +222,7 @@ jobs:
       # the job itself is out of time) and for the page and the alarm. A cold
       # rebuild of 11,758 streams took under two minutes from inside AWS on
       # 2026-11-27, and the retries of one read pause 31.5 seconds at most.
-      - name: Derive every Series (Method series v1) and every Series of requests (Method requests v1)
+      - name: Derive every Series (Method runs v1) and every Series of requests (Method requests v1)
         id: derive
         timeout-minutes: 40
         run: >-

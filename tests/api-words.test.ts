@@ -70,10 +70,10 @@ const DATA: Readonly<Record<Kind, readonly string[]>> = {
 		"/series/*/benchmark",
 		"/series/*/params",
 		"/series/*/build",
-		"/series/*/instance_type",
-		"/series/*/availability_zone_id",
-		// Run files no Method could read: their paths, ids, sha256 and the validator's reasons.
-		"/methods/*/unreadable",
+		"/series/*/target",
+		"/series/*/service",
+		// Run files no Method could read, listed once at the top: their paths, ids, sha256 and the validator's reasons.
+		"/unreadable",
 		// The dump sections the Runs hold, by name, and how often each changed.
 		"/methods/*/sections",
 	],
@@ -84,16 +84,16 @@ const DATA: Readonly<Record<Kind, readonly string[]>> = {
 		"/series/*/benchmark",
 		"/series/*/params",
 		"/series/*/build",
-		"/series/*/instance_type",
-		"/series/*/availability_zone_id",
+		"/series/*/target",
+		"/series/*/service",
 	],
 	series: [
 		"/id",
 		"/benchmark",
 		"/params",
 		"/build",
-		"/instance_type",
-		"/availability_zone_id",
+		"/target",
+		"/service",
 		"/months",
 		// Each group's facts, read from the Runs, and its pooled figures; its letter and its percentiles are scanned.
 		"/derivations/*/groups/*/facts",
@@ -112,8 +112,8 @@ const DATA: Readonly<Record<Kind, readonly string[]>> = {
 		"/benchmark",
 		"/params",
 		"/build",
-		"/instance_type",
-		"/availability_zone_id",
+		"/target",
+		"/service",
 		"/derivations/*/points",
 		// The facts and dump sections that changed between two Runs, by name.
 		"/derivations/*/differed",
@@ -211,7 +211,7 @@ beforeAll(async () => {
 	tree = buildApi({
 		base: DEFAULT_BASE,
 		docs: DEFAULT_DOCS,
-		series: fixture.series,
+		runsV1: fixture.runsV1,
 		requests: fixture.requests,
 		prices: readPriceFiles(fixture.runs),
 		boots: readBootSummaries(fixture.runs),
@@ -258,10 +258,10 @@ describe("the words the data API publishes", () => {
 		// A round's instance types and its boots' addresses are data, not scanned.
 		expect([...at("v1/index.json")].filter((pointer) => pointer.startsWith("/recent_rounds/rounds"))).toEqual([]);
 		for (const pointer of [
-			"/methods/series_v1/definitions/counted",
-			"/methods/series_v1/split_on/1/what",
-			"/methods/series_v1/left_out/0/why",
-			"/methods/series_v1/not_split_on/0/what",
+			"/methods/runs_v1/definitions/counted",
+			"/methods/runs_v1/split_on/1/what",
+			"/methods/runs_v1/left_out/0/why",
+			"/methods/runs_v1/not_split_on/0/what",
 			"/methods/requests_v1/definitions/counted",
 			"/methods/requests_v1/phases/0/interval",
 			"/methods/requests_v1/request_facts/0/what",
@@ -271,14 +271,14 @@ describe("the words the data API publishes", () => {
 		}
 		const seriesFiles = [...scanned.keys()].filter((path) => writtenSchemaOf(path) === "series");
 		expect(seriesFiles.length).toBeGreaterThan(0);
-		for (const path of seriesFiles) expect([path, at(path).has("/derivations/series_v1/definitions/counted")]).toEqual([path, true]);
+		for (const path of seriesFiles) expect([path, at(path).has("/derivations/runs_v1/definitions/counted")]).toEqual([path, true]);
 		for (const { name } of API_SCHEMAS) expect([name, at(`v1/schemas/${name}.schema.json`).has("/description")]).toEqual([name, true]);
 		const prices = [...scanned.keys()].filter((path) => path.startsWith("v1/prices/"));
 		expect(prices.length).toBeGreaterThan(0);
 		for (const path of prices) expect([path, at(path).has("/sources/0/selections/0/selects")]).toEqual([path, true]);
 		// What is data is not scanned: a point, a Run file no Method could read, a row's identity, AWS's products and terms.
 		const month = [...scanned.keys()].find((path) => writtenSchemaOf(path) === "series-month") as string;
-		expect([...at(month)].some((pointer) => pointer.startsWith("/derivations/series_v1/points"))).toBe(false);
+		expect([...at(month)].some((pointer) => pointer.startsWith("/derivations/runs_v1/points"))).toBe(false);
 		expect([...at("v1/series.json")].some((pointer) => pointer.includes("/unreadable") || /^\/series\/\d+\/(?:id|benchmark|params|build)/.test(pointer))).toBe(false);
 		for (const path of prices) expect([...at(path)].filter((pointer) => /^\/sources\/\d+\/(?:header|products|terms)\//.test(pointer))).toEqual([]);
 	});
@@ -293,10 +293,10 @@ describe("the words the data API publishes", () => {
 		};
 		const month = [...tree.keys()].find((path) => writtenSchemaOf(path) === "series-month") as string;
 		edit("v1/series.json", (value) => {
-			value.methods.series_v1.definitions.series += " See methods/README.md.";
+			value.methods.runs_v1.definitions.series += " See methods/README.md.";
 		});
 		edit(month, (value) => {
-			value.derivations.series_v1.points[0].failure = "event 3 does not match schemas/events.schema.json";
+			value.derivations.runs_v1.points[0].failure = "event 3 does not match schemas/events.schema.json";
 		});
 		edit("v1/schemas/series.schema.json", (value) => {
 			value.properties.months.description += " (ADR-0031, item 8)";
@@ -320,9 +320,9 @@ describe("the words the data API publishes", () => {
 		const found = scanWords(planted).findings.filter((finding) => ALLOWED.every((entry) => entry.pointer !== finding.pointer));
 		expect(found.map(describeFinding).sort()).toEqual(
 			[
-				`v1/series.json /methods/series_v1/definitions/series: a path in the repository, "methods/"`,
-				`v1/series.json /methods/series_v1/definitions/series: a source or document file, "methods/README.md"`,
-				`v1/series.json /methods/series_v1/definitions/series: a README, "README"`,
+				`v1/series.json /methods/runs_v1/definitions/series: a path in the repository, "methods/"`,
+				`v1/series.json /methods/runs_v1/definitions/series: a source or document file, "methods/README.md"`,
+				`v1/series.json /methods/runs_v1/definitions/series: a README, "README"`,
 				`v1/series.json /series/0/note: a path in the repository, "scripts/"`,
 				`v1/series.json /series/0/note: a source or document file, "scripts/check-events.py"`,
 				`v1/schemas/series.schema.json /properties/months/description: an ADR, "ADR-0031"`,

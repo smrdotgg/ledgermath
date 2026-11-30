@@ -35,7 +35,7 @@
  */
 
 import { benchmarkDocsUrl, DOCS_URL, HEADLINE_CHOICES, type HeadlineChoice } from "./headline";
-import type { PriceFile, SeriesRow, Tree } from "./tree";
+import { instanceTypeOf, type PriceFile, type SeriesRow, type Tree } from "./tree";
 
 export * from "./figures";
 export { benchmarkDocsUrl, DOCS_URL, GRAPH_BENCHMARKS, HEADLINE_CHOICES } from "./headline";
@@ -152,7 +152,7 @@ export const NO_PERCENTILE = "infinite or undefined";
 
 /** The figure that leads a headline cell, as the rule in ./headline names it, or null when the Series has no median to show. */
 export function leadFigure(choice: HeadlineChoice, row: SeriesRow): LeadFigure | null {
-	const p = row.derivations.series_v1.percentiles;
+	const p = row.derivations.runs_v1.percentiles;
 	const figure = choice.lead === "rate" ? p.bytes_per_second : p.time_per_repetition_ns;
 	if (!figure || figure.p50 === null) return null;
 	return { kind: choice.lead, p5: figure.p5, p50: figure.p50, p95: figure.p95, count: figure.count };
@@ -164,7 +164,7 @@ export function leadFigure(choice: HeadlineChoice, row: SeriesRow): LeadFigure |
  * median when it is infinite or undefined. Null when it has one.
  */
 export function whyNoFigure(choice: HeadlineChoice, row: SeriesRow): string | null {
-	const p = row.derivations.series_v1.percentiles;
+	const p = row.derivations.runs_v1.percentiles;
 	const figure = choice.lead === "rate" ? p.bytes_per_second : p.time_per_repetition_ns;
 	if (!figure) return choice.lead === "rate" ? "no counted Run of this Series observed bytes per repetition" : "no Run of this Series counts yet";
 	if (figure.p50 === null) return "the data give this Series' median as null: infinite or undefined";
@@ -202,7 +202,7 @@ function machine(prices: PriceFile, instanceType: string, series: readonly Serie
 			rateCode: dimension.rateCode,
 			effectiveDate: term.effectiveDate,
 		},
-		series: series.filter((row) => row.instance_type === instanceType),
+		series: series.filter((row) => instanceTypeOf(row) === instanceType),
 	};
 }
 
@@ -221,9 +221,9 @@ export function siteData(tree: Tree): SiteData {
 		.map((type) => machine(tree.prices, type, series))
 		.sort((a, b) => Number(a.price.usdPerHour) - Number(b.price.usdPerHour) || a.instanceType.localeCompare(b.instanceType));
 	for (const m of machines) if (m.series.length === 0) notes.push(`no Series ran on ${m.instanceType}: its column shows a dash in every cell`);
-	const unpriced = [...new Set(series.flatMap((row) => (row.instance_type === null ? [] : [row.instance_type])))].filter((type) => !machines.some((m) => m.instanceType === type)).sort();
+	const unpriced = [...new Set(series.flatMap((row) => instanceTypeOf(row) ?? []))].filter((type) => !machines.some((m) => m.instanceType === type)).sort();
 	if (unpriced.length > 0) notes.push(`Series ran on ${unpriced.join(", ")}, which the newest price file does not price: the table leaves them out`);
-	const untyped = series.filter((row) => row.instance_type === null);
+	const untyped = series.filter((row) => instanceTypeOf(row) === null);
 	if (untyped.length > 0) notes.push(`${untyped.length} Series name no instance type (${untyped.map((row) => row.id).join(", ")}): they stand under no machine type, and the table leaves them out`);
 
 	const unchosen = [...new Set(series.map((row) => row.benchmark))].filter((name) => !HEADLINE_CHOICES.some((c) => c.benchmark === name)).sort();

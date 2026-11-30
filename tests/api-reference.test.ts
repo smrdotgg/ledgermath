@@ -572,7 +572,7 @@ describe("the fixed sample", () => {
 		const run = sampleFile("run");
 		const listed = series.months.find((entry: Json) => entry.url === month.url);
 		expect({ bytes: month.bytes.length, sha256: sha256(month.bytes) }).toEqual({ bytes: listed.bytes, sha256: listed.sha256 });
-		const point = series.derivations.series_v1.newest_points.find((one: Json) => one.evidence === run.url);
+		const point = series.derivations.runs_v1.newest_points.find((one: Json) => one.evidence === run.url);
 		expect(sha256(run.bytes)).toBe(point.sha256);
 		expect(`sha256:${sha256(sampleFile("events").bytes)}`).toBe(sampleJson("run").stdout);
 		const rowLine = (bytes: Uint8Array): string | undefined =>
@@ -599,8 +599,8 @@ describe("the fixed sample", () => {
 				one.benchmark === run.benchmark &&
 				JSON.stringify(Object.entries(one.params as Record<string, unknown>).sort()) === JSON.stringify(Object.entries(run.params as Record<string, unknown>).sort()) &&
 				one.build === run.binary.build &&
-				one.instance_type === run.provider.instance_type &&
-				one.availability_zone_id === run.provider.availability_zone_id,
+				JSON.stringify(one.target) === JSON.stringify({ provider: "aws", instance_type: run.provider.instance_type, availability_zone_id: run.provider.availability_zone_id }) &&
+				one.service === (run.service?.name ?? null),
 		);
 		expect(row).toBeDefined();
 		expect(row.id).not.toBe(sampleJson("series").id);

@@ -3,8 +3,8 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
 import { readStream } from "../methods/run";
-import { derive, gather } from "../methods/v1";
-import { streamProblems } from "../methods/v1/stream";
+import { derive, gather } from "../methods/runs/v1";
+import { streamProblems } from "../methods/runs/v1/stream";
 import { HandMade } from "./hand-made-runs";
 
 /** Each stream is also given to check-events.py, a process of its own: quick, but never held to bun's five seconds. */

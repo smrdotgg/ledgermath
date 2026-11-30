@@ -2,10 +2,10 @@
   "schema": "ledgermath.api.series-month/1",
   "schema_url": "https://api.ledgermath.com/v1/schemas/series-month.schema.json",
   "index": "https://api.ledgermath.com/v1/index.json",
-  "id": "124066cf09f9",
+  "id": "5e3c18abfba8",
   "month": "2026-11",
-  "url": "https://api.ledgermath.com/v1/series/124066cf09f9/2026-11.json",
-  "series_url": "https://api.ledgermath.com/v1/series/124066cf09f9.json",
+  "url": "https://api.ledgermath.com/v1/series/5e3c18abfba8/2026-11.json",
+  "series_url": "https://api.ledgermath.com/v1/series/5e3c18abfba8.json",
   "benchmark": "http_get",
   "params": {
     "auth": "sigv4",
@@ -19,15 +19,19 @@
     "timeout_ms": 10000
   },
   "build": "static",
-  "instance_type": "m5.large",
-  "availability_zone_id": "use2-az3",
+  "target": {
+    "provider": "aws",
+    "instance_type": "m5.large",
+    "availability_zone_id": "use2-az3"
+  },
+  "service": "s3_fixtures",
   "runs": 62,
   "oldest_run_started_at": "2026-11-11T21:38:34.105358497Z",
   "newest_run_started_at": "2026-11-26T16:36:34.164681903Z",
   "derivations": {
-    "series_v1": {
+    "runs_v1": {
       "method": {
-        "name": "series",
+        "name": "runs",
         "version": 1
       },
       "points": [

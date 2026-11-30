@@ -23,7 +23,7 @@ up: about 200,000 reads per Run on the instance store and 25,000 on the root vol
 
 ### The figure
 
-Each Run that Method `series` v1 counts gives one figure, the time of one repetition in
+Each Run that Method `runs` v1 counts gives one figure, the time of one repetition in
 nanoseconds (`time_per_repetition_ns`): the median, over the Run's counted samples, of a
 sample's time divided by its repetitions, so the median of the samples' mean read times. A
 Run it does not count gives none. The harness reads the clock once at each edge of a

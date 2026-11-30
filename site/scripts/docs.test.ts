@@ -96,7 +96,7 @@ describe("addresses", () => {
 
 	test("a heading's anchor, as GitHub makes it", () => {
 		expect(headingSlug("Shape stat")).toBe("shape-stat");
-		expect(headingSlug("derivations.series_v1.counted_runs")).toBe("derivationsseries_v1counted_runs");
+		expect(headingSlug("derivations.runs_v1.counted_runs")).toBe("derivationsruns_v1counted_runs");
 		expect(headingSlug("What a figure does not show")).toBe("what-a-figure-does-not-show");
 		expect(headingSlug("When `event` is \"started\"")).toBe("when-event-is-started");
 	});

@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { readTree, type Tree } from "../src/data/tree";
+import { instanceTypeOf, readTree, type Tree } from "../src/data/tree";
 import { NO_TREE } from "./build";
 import { checkFigures } from "./check-figures";
 import { checkOutput } from "./check-output";
@@ -64,8 +64,8 @@ let nulls: Built;
 let hashOnM5 = HASH_ON_M5;
 
 /** The headline Series of hash (SHA-256, 64 bytes) and of sort on a machine type. */
-const hashOn = (tree: Tree, type: string) => tree.seriesList.series.find((r) => r.benchmark === "hash" && r.instance_type === type && r.params.algorithm === "sha256" && r.params.size_bytes === 64 && r.build === "static")!;
-const sortOn = (tree: Tree, type: string) => tree.seriesList.series.find((r) => r.benchmark === "sort" && r.instance_type === type && r.build === "static")!;
+const hashOn = (tree: Tree, type: string) => tree.seriesList.series.find((r) => r.benchmark === "hash" && instanceTypeOf(r) === type && r.params.algorithm === "sha256" && r.params.size_bytes === 64 && r.build === "static")!;
+const sortOn = (tree: Tree, type: string) => tree.seriesList.series.find((r) => r.benchmark === "sort" && instanceTypeOf(r) === type && r.build === "static")!;
 
 beforeAll(() => {
 	const tree = readTree(FIXTURE);
@@ -79,10 +79,10 @@ beforeAll(() => {
 		treeCopy("nulls", (path, json) => {
 			if (path !== "v1/series.json") return;
 			const find = (id: string) => json.series.find((r: { id: string }) => r.id === id);
-			find(row.id).derivations.series_v1.percentiles.time_per_repetition_ns.p50 = null;
-			find(p95Gone.id).derivations.series_v1.percentiles.time_per_repetition_ns.p95 = null;
-			find(untyped.id).instance_type = null;
-			find(unused.id).derivations.series_v1.percentiles.bytes_per_second.p50 = null;
+			find(row.id).derivations.runs_v1.percentiles.time_per_repetition_ns.p50 = null;
+			find(p95Gone.id).derivations.runs_v1.percentiles.time_per_repetition_ns.p95 = null;
+			find(untyped.id).target.instance_type = null;
+			find(unused.id).derivations.runs_v1.percentiles.bytes_per_second.p50 = null;
 		}),
 		"nulls",
 	);
@@ -214,7 +214,7 @@ describe("checkFigures refuses", () => {
 	});
 
 	test("a figure moved under another machine type", () => {
-		const other = fixture.tree.seriesList.series.find((r) => r.benchmark === "hash" && r.instance_type === "c8i.2xlarge" && r.params.algorithm === "sha256" && r.params.size_bytes === 64 && r.build === "static")!;
+		const other = fixture.tree.seriesList.series.find((r) => r.benchmark === "hash" && instanceTypeOf(r) === "c8i.2xlarge" && r.params.algorithm === "sha256" && r.params.size_bytes === 64 && r.build === "static")!;
 		const html = fixture.html.replace(`href="${hashOnM5}"`, `href="${other.url}"`);
 		expect(problems(html).some((p) => p.includes(`is of Series ${other.id}, which ran on c8i.2xlarge`))).toBe(true);
 	});

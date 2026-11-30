@@ -2,27 +2,27 @@
 
 A Method is the versioned procedure that turns Runs into the numbers LedgerMath publishes. This page says, for each of the two Methods, what a reader needs to quote one of its numbers correctly: which Runs count, what is taken from each Run, how the figures across Runs are made, and when a figure is null.
 
-Two Methods exist: `series` version 1, which derives every Series, and `requests` version 1, which derives the Series any of whose Runs' streams holds a request (on 2026-11-26, the 25 Series of `http_get`). The terms used here are defined in the [glossary](/docs/glossary).
+A Series is not a Method's: it is LedgerMath's own, the Runs that share a benchmark, params, build, target and service (the [glossary](/docs/glossary) gives the key and its id, and the API gives it in its own words, `series.definition` in `v1/index.json`). Each Method says which Series it derives, and what it makes of them. Two Methods exist: `runs` version 1 (named `series` until 2026-11-30), which derives every Series, and `requests` version 1, which derives the Series any of whose Runs' streams holds a request (on 2026-11-26, the 25 Series of `http_get`). The terms used here are defined in the [glossary](/docs/glossary).
 
 ## Each Method's own words
 
-Each Method publishes its own definitions in the API, and those words are the authority. Both Methods' words are in the list of every Series, `https://api.ledgermath.com/v1/series.json`, under `methods.series_v1` and `methods.requests_v1`. A Series file repeats the words of each Method that derives that Series, under `derivations.series_v1` (in every Series file) and `derivations.requests_v1` (only in the file of a Series `requests` v1 derives; on 2026-11-26, 25 of the 187).
+Each Method publishes its own definitions in the API, and those words are the authority. Both Methods' words are in the list of every Series, `https://api.ledgermath.com/v1/series.json`, under `methods.runs_v1` and `methods.requests_v1`. A Series file repeats the words of each Method that derives that Series, under `derivations.runs_v1` (in every Series file) and `derivations.requests_v1` (only in the file of a Series `requests` v1 derives; on 2026-11-26, 25 of the 187).
 
 | Where | What it holds |
 |---|---|
-| `definitions` | How each number is made, in the Method's words, by name: `series`, `counted`, `time_per_repetition`, `bytes_per_second`, `percentiles`, `groups`, `differed` for `series` v1; `series`, `counted`, `request`, `succeeded`, `failed`, `per_run`, `support`, `histogram`, `pooled`, `through`, `groups`, `breakdown`, `recorded` for `requests` v1 |
+| `definitions` | Which Series the Method derives and how each number is made, in the Method's words, by name: `applies_to`, `time_per_repetition`, `bytes_per_second`, `percentiles`, `counted`, `groups`, `differed` for `runs` v1; `applies_to`, `request`, `succeeded`, `failed`, `per_run`, `support`, `histogram`, `pooled`, `through`, `breakdown`, `recorded`, `groups`, `counted` for `requests` v1 |
 | `split_on` | The facts that split a Series into groups, with what each is |
 | `left_out` | What is removed from a dump section before it is compared, and why |
-| `not_split_on` | (`series` v1) Facts the Runs record that do not split a Series, and why |
+| `not_split_on` | (`runs` v1) Facts the Runs record that do not split a Series, and why |
 | `phases`, `percentiles`, `histogram`, `request_facts` | (`requests` v1) The phases of a request, the percentiles with the fewest requests each needs, the histogram's bins and precision, the facts each request records |
 
 This page quotes those definitions, and says where it only summarises one. Where this page and a published definition seem to differ, the published definition is right.
 
-## Method `series`, version 1
+## Method `runs`, version 1
 
 ### Which Series
 
-"The Runs that share a benchmark, params, build, instance type and zone ID." (`definitions.series`.) A Series' id is the first 12 hex digits of the sha256 of that key, computed as the [glossary](/docs/glossary) gives it.
+"Every Series, as LedgerMath defines it (not this Method): every Run of it is shown, counted or not." (`definitions.applies_to`.) A Series is the Runs that share a benchmark, params, build, target and service; its id is the first 12 hex digits of the sha256 of that key, computed as the [glossary](/docs/glossary) gives it.
 
 ### Which Runs count
 
@@ -77,26 +77,26 @@ Any other Run is failed. A failed Run is shown, as a point with `counted: false`
 
 ### A Series with several groups
 
-Several groups are common: 162 of the 187 Series had more than one on 2026-11-26 (`derivations.series_v1.groups` in `https://api.ledgermath.com/v1/series.json`, read that day). Version 1 does not say which group is current, or whether a change of split fact moved the figures.
+Several groups are common: 162 of the 187 Series had more than one on 2026-11-26 (`derivations.runs_v1.groups` in `https://api.ledgermath.com/v1/series.json`, read that day). Version 1 does not say which group is current, or whether a change of split fact moved the figures.
 
 - The Series' percentiles mix every group. To quote a figure for one setup, choose the group whose `facts` match that setup, and quote its percentiles with its letter, its `count` and the facts that set it apart.
 - To see what split two groups, compare their `facts`, or read the `differed` entry where the letter changes.
 - The group of the Series' newest Run is the `group` of the last point in `newest_points`, which are in time order. A group's `newest_run_started_at` is when its newest Run started, counted or not. Groups may interleave in time, so a group with no recent Run can gain Runs again.
 
-Example, from `https://api.ledgermath.com/v1/series/7174549b8626.json`, read 2026-11-26 (the file changes as Runs arrive): the Series of `memory_read` with `path` `scalar` and `threads` `all`, build `static`, on `m5.large` in `use2-az3`, has 64 Runs, all counted, in two groups. Group A holds 2 Runs, both started on 2026-11-11; group B holds 62, the newest started on 2026-11-26. Their facts differ in the runner and the `packages` section. The Series' `bytes_per_second` `p50` is 11113430632.35203 bytes per second, and so is group B's.
+Example, from `https://api.ledgermath.com/v1/series/b569a3338a28.json`, read 2026-11-26 (the file changes as Runs arrive): the Series of `memory_read` with `path` `scalar` and `threads` `all`, build `static`, on `m5.large` in `use2-az3`, has 64 Runs, all counted, in two groups. Group A holds 2 Runs, both started on 2026-11-11; group B holds 62, the newest started on 2026-11-26. Their facts differ in the runner and the `packages` section. The Series' `bytes_per_second` `p50` is 11113430632.35203 bytes per second, and so is group B's.
 
 ## Method `requests`, version 1
 
 ### Which Series
 
-"A Series is this Method's when any of its Runs' streams holds a request (a response_ended or request_failed event carrying an integer `request`); every Run of it is then shown, counted or not." (`definitions.series`.) Its Series are `series` v1's, by the same key. On 2026-11-26 these were the 25 Series of `http_get`. Method `series` v1 derives them too.
+"The Series, as LedgerMath defines it (not this Method), any of whose Runs' streams holds a request (a response_ended or request_failed event carrying an integer `request`); every Run of such a Series is then shown, counted or not." (`definitions.applies_to`.) Its Series are LedgerMath's, the same as every Method's, by the same key. On 2026-11-26 these were the 25 Series of `http_get`. Method `runs` v1 derives them too.
 
 ### Which Runs count
 
 `definitions.counted` is the whole rule, and decides. This list names its main conditions only. A Run counts when:
 
 - its binary exited 0 or 4;
-- its stream passes every check of `series` v1: the events schema, the order rules, exactly the samples asked for;
+- its stream passes every check of `runs` v1: the events schema, the order rules, exactly the samples asked for;
 - every timestamp is a whole number of at most 2^53 − 1;
 - its stream holds a request: a `response_ended` or `request_failed` carrying an integer `request`;
 - every sample, the warmup's included, reads as one request;
@@ -129,7 +129,7 @@ A request succeeded when its status is 2xx and its body matched the Fixture and 
 
 ### A Run's own statistics, and pooled ones
 
-- **A Run's own** (`phases` on its point; `definitions.per_run`): for each phase, over the Run's succeeded counted requests that had it, the `count`, the least and greatest time (`min`, `max`), and `p50`, `p90`, `p95`, `p99` and `p99.9`, each exact, by the same interpolation as `series` v1, per mille.
+- **A Run's own** (`phases` on its point; `definitions.per_run`): for each phase, over the Run's succeeded counted requests that had it, the `count`, the least and greatest time (`min`, `max`), and `p50`, `p90`, `p95`, `p99` and `p99.9`, each exact, by the same interpolation as `runs` v1, per mille.
 - **Pooled** (`definitions.pooled`): the counted Runs' histograms summed. The count, least and greatest are exact. Each percentile is read from the summed bins, "so it is within 0.78% of the exact percentile of the same requests" (1/128; `histogram.precision` is 0.0078125).
 - Where pooled figures are: in the Series file, the Series' `pool` and each group's, each phase with its histogram as `[bin, count]` pairs; in the Series' row of `v1/series.json` and of its benchmark's list, the Series' pool only, with `runs`, `requests`, `failed` and each phase's statistics, and no histograms, failures or breakdowns.
 - A pooled percentile is the percentile of every succeeded request of the counted Runs taken together. It is not an average of the Runs' own percentiles.
@@ -160,7 +160,7 @@ Beside each percentile reported, `at_or_above` gives how many requests are ranke
 
 ### Groups, through, and breakdowns
 
-- **Groups** are `series` v1's, letter for letter (`definitions.groups`). What is said above for a Series with several groups holds here too.
+- **Groups** are `runs` v1's, letter for letter (`definitions.groups`). What is said above for a Series with several groups holds here too.
 - **Through** (`definitions.through`): each point gives `through`, the Series' pooled figures over the counted Runs up to and including it, in the Method's order (by start, then Run id), null before the Series' first counted Run. These are what a quotation of the Series as of that Run's start is checked against, as the files stand when the check is made: a counted Run that arrives late, having started before Runs already published, comes before them in the Method's order and changes the `through` of every point after it (a late Run is one of the causes the table of contents' `months` gives for a month file to change), so a quotation that matched a point's `through` can fail to match it later. If an exact check matters, keep the values you read.
 - **Group through**: each point also gives `group_through_as_of_run`, the same for its own group. It is null while the Series has had Runs of one group only, and while the Run's group has had no counted Run, even when `through` has figures. Do not fill such a null with `through`, which pools every group.
 - **Breakdowns** (`by`, `definitions.breakdown`): the pooled figures again for each value of a request fact that took more than one value among the pool's succeeded requests. `facts` lists every value each fact took, one value included. Both are built from succeeded requests only: a value seen only on failed requests is in neither.
@@ -168,16 +168,16 @@ Beside each percentile reported, `at_or_above` gives how many requests are ranke
 
 ## Versions
 
-- A Method's key is `<name>_v<version>`: `series_v1`, `requests_v1`. "A new Method, or a new version of one, is a new key beside the old ones." (`versioning` in `https://api.ledgermath.com/v1/index.json`.) The same text says that a field, once in a v1 file, keeps its name, its type and its meaning.
-- `requests` is a Method of its own, not version 2 of `series`: `series` v1 still gives the Series of requests their one number per Run.
+- A Method's key is `<name>_v<version>`: `runs_v1`, `requests_v1`. "A new Method, or a new version of one, is a new key beside the old ones." (`versioning` in `https://api.ledgermath.com/v1/index.json`.) The same text says that a field, once in a v1 file, keeps its name, its type and its meaning.
+- `requests` is a Method of its own, not version 2 of `runs`: `runs` v1 still gives the Series of requests their one number per Run.
 - A Method reads only the Run files and the blobs they name, and the same Runs give the same numbers.
 - A figure can change whenever its Series gains a Run. Its moment is the Series' `newest_run_started_at` when the figure was read: the start of the Series' newest Run then.
 
 ## What a quotation names
 
-- The Series' id, and the key of the Method: `series_v1` or `requests_v1`.
+- The Series' id, and the key of the Method: `runs_v1` or `requests_v1`.
 - The figure by its place: for example `percentiles.bytes_per_second.p50`, or `pool.phases.total.p99`.
 - The group's letter, when the figure is a group's.
-- The count behind it: for a `series` v1 percentile, its `count`; for a pooled `requests` v1 phase percentile, the phase's `count` and the pool's `runs`; for one Run's own, the phase's `count` and the Run.
+- The count behind it: for a `runs` v1 percentile, its `count`; for a pooled `requests` v1 phase percentile, the phase's `count` and the pool's `runs`; for one Run's own, the phase's `count` and the Run.
 - The unit: nanoseconds of the Run's clock for a time, bytes per second for bytes per second.
 - The moment: the Series file's `newest_run_started_at` when the figure was read.

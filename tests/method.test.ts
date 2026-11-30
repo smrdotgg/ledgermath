@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { Run, RunFile } from "../methods/run";
-import { derive, gather, groupLetter, serialize } from "../methods/v1";
-import { LEFT_OUT, withoutLeftOut } from "../methods/v1/facts";
-import { median, percentile } from "../methods/v1/numbers";
-import type { DerivationsFile, SeriesDerivation } from "../methods/v1/output";
+import { derive, gather, groupLetter, serialize } from "../methods/runs/v1";
+import { LEFT_OUT, withoutLeftOut } from "../methods/runs/v1/facts";
+import { median, percentile } from "../methods/runs/v1/numbers";
+import type { DerivationsFile, SeriesDerivation } from "../methods/runs/v1/output";
 import { blobsFromDirectories } from "../scripts/lib/blobs";
 import { readRunFiles } from "../scripts/lib/run-files";
 import { HandMade } from "./hand-made-runs";
@@ -95,7 +95,7 @@ describe("Method version 1 on the sample Runs", () => {
 		expect(failed).toContainEqual(expect.stringContaining("the runner was told to stop by signal 15"));
 
 		for (const derivation of file.derivations) {
-			expect(derivation.method).toEqual({ name: "series", version: 1 });
+			expect(derivation.method).toEqual({ name: "runs", version: 1 });
 			expect(derivation.runs.map((run) => run.id)).toEqual(derivation.points.map((point) => point.run));
 			for (const cited of derivation.runs) {
 				expect(runs.find((run) => run.path === cited.path)?.sha256).toBe(cited.sha256);

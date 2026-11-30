@@ -34,13 +34,13 @@ export const INDEX_PATH = "v1/index.json";
 // ---------------------------------------------------------------- the parts the site reads
 
 /**
- * Percentiles of one number across a Series' counted Runs (Method `series` v1). The schema lets
+ * Percentiles of one number across a Series' counted Runs (Method `runs` v1). The schema lets
  * any of the three be null: "infinite or undefined", taken from or interpolated towards a Run's
  * figure past a double's range (a counted Run that took no time has an infinite rate).
  */
 export type Percentiles = { count: number; p5: number | null; p50: number | null; p95: number | null };
 
-/** Method `series` v1's summary of one Series, as the Series list gives it. */
+/** Method `runs` v1's summary of one Series, as the Series list gives it. */
 export type SeriesDerivation = {
 	counted_runs: number;
 	failed_runs: number;
@@ -53,7 +53,14 @@ export type SeriesDerivation = {
 	[more: string]: unknown;
 };
 
-/** One row of the Series list: one Series. */
+/**
+ * What a Series' Runs ran on, in the provider's words (the row's `target`): the provider, and for
+ * aws the instance type and the Availability Zone ID, each null when the box could not read it.
+ * Another provider's target is the provider alone.
+ */
+export type SeriesTarget = { provider: string; instance_type?: string | null; availability_zone_id?: string | null; [more: string]: unknown };
+
+/** One row of the Series list: one Series, as the site reads it (the API's layout 3; parseSeriesList reads an earlier list into it). */
 export type SeriesRow = {
 	id: string;
 	/** The address of this Series' own file in the API. */
@@ -61,12 +68,21 @@ export type SeriesRow = {
 	benchmark: string;
 	params: Record<string, string | number | boolean>;
 	build: string;
-	/** The EC2 instance type; the schema lets it be null, and such a Series stands under no machine type. */
-	instance_type: string | null;
+	target: SeriesTarget;
+	/** The Service its Runs measured, by name, or null. */
+	service: string | null;
 	runs: number;
-	derivations: { series_v1: SeriesDerivation; [more: string]: unknown };
+	derivations: { runs_v1: SeriesDerivation; [more: string]: unknown };
 	[more: string]: unknown;
 };
+
+/**
+ * The EC2 instance type a Series ran on: its target's, for aws. Null for another provider, or when
+ * the box could not read it: such a Series stands under no machine type.
+ */
+export function instanceTypeOf(row: Pick<SeriesRow, "target">): string | null {
+	return row.target.provider === "aws" ? (row.target.instance_type ?? null) : null;
+}
 
 export type SeriesList = {
 	schema: string;
@@ -299,9 +315,39 @@ function percentiles(value: unknown, where: Where): Percentiles | null {
 }
 
 /**
+ * A row as the API wrote it before layout 3 (ADR-0038), read as layout 3 writes it. Until the
+ * API bucket is migrated and the `runs` workflow publishes layout 3, https://api.ledgermath.com
+ * serves layout 2, whose rows name the instance type and zone ID (`instance_type`,
+ * `availability_zone_id`) where layout 3 gives `target` and `service`, and Method `series` v1
+ * (`derivations.series_v1`) where layout 3 gives Method `runs` v1 (`derivations.runs_v1`), the
+ * same figures under the Method's new name. Every Run of layout 2 ran on aws, and the row does not
+ * say which Service its Runs measured, so service is null here. The site reads no Series' id as a
+ * key, so a layout-2 id (keyed without target and service) shows as it is.
+ *
+ * PRE-MIGRATION FALLBACK: delete this, and its call, once the live table of contents gives
+ * layout 3 (`curl -s https://api.ledgermath.com/v1/index.json | jq .layout`), so that the
+ * pull request's site check, which builds from the live tree, and the site rebuilt between the
+ * merge and the migration, keep working meanwhile.
+ */
+function fromLayout2(row: Record<string, unknown>, r: Where): Record<string, unknown> {
+	const { instance_type: instanceType, availability_zone_id: zone, derivations, ...rest } = row;
+	stringOrNull(instanceType, at(r, "instance_type"));
+	stringOrNull(zone ?? null, at(r, "availability_zone_id"));
+	const { series_v1: series, ...others } = object(derivations, at(r, "derivations"));
+	return {
+		...rest,
+		target: { provider: "aws", instance_type: instanceType, availability_zone_id: zone ?? null },
+		service: null,
+		derivations: { runs_v1: series, ...others },
+	};
+}
+
+/**
  * Checks the Series list; FILE names it in errors. It takes everything the list's schema
  * (series-list.schema.json) allows, nulls included, so that no one Series can stop the build:
- * what the page cannot show of a Series it leaves out, and says so (siteData).
+ * what the page cannot show of a Series it leaves out, and says so (siteData). A row of a list
+ * written before layout 3 is read as layout 3 writes it (fromLayout2), so the rows it returns
+ * are all of one shape.
  */
 export function parseSeriesList(json: unknown, file: string): SeriesList {
 	const where: Where = { file, path: "" };
@@ -311,27 +357,32 @@ export function parseSeriesList(json: unknown, file: string): SeriesList {
 	string(list.url, at(where, "url"));
 	count(list.count, at(where, "count"));
 	momentOrNull(list.newest_run_started_at, at(where, "newest_run_started_at"));
-	const rows = array(list.series, at(where, "series"));
-	rows.forEach((value, i) => {
+	const rows = array(list.series, at(where, "series")).map((value, i) => {
 		const r = at(at(where, "series"), i);
-		const row = object(value, r);
+		const given = object(value, r);
+		// A row with no target is of a list written before layout 3: read as layout 3 writes it.
+		const row = given.target === undefined && "instance_type" in given ? fromLayout2(given, r) : given;
 		for (const key of ["id", "url", "benchmark", "build"]) string(row[key], at(r, key));
-		stringOrNull(row.instance_type, at(r, "instance_type"));
+		const target = object(row.target, at(r, "target"));
+		string(target.provider, at(at(r, "target"), "provider"));
+		for (const key of ["instance_type", "availability_zone_id"]) if (key in target) stringOrNull(target[key], at(at(r, "target"), key));
+		stringOrNull(row.service, at(r, "service"));
 		const params = object(row.params, at(r, "params"));
 		for (const [key, param] of Object.entries(params)) {
 			if (!["string", "number", "boolean"].includes(typeof param)) fail(at(at(r, "params"), key), "is not a string, a number or a boolean");
 		}
 		count(row.runs, at(r, "runs"));
-		const d = at(at(r, "derivations"), "series_v1");
-		const derivation = object(object(row.derivations, at(r, "derivations")).series_v1, d);
+		const d = at(at(r, "derivations"), "runs_v1");
+		const derivation = object(object(row.derivations, at(r, "derivations")).runs_v1, d);
 		count(derivation.counted_runs, at(d, "counted_runs"));
 		count(derivation.failed_runs, at(d, "failed_runs"));
 		const p = object(derivation.percentiles, at(d, "percentiles"));
 		percentiles(p.time_per_repetition_ns, at(at(d, "percentiles"), "time_per_repetition_ns"));
 		percentiles(p.bytes_per_second, at(at(d, "percentiles"), "bytes_per_second"));
+		return row;
 	});
 	if (list.count !== rows.length) fail(at(where, "count"), `is ${list.count}, but the file lists ${rows.length} Series`);
-	return list as SeriesList;
+	return { ...list, series: rows } as SeriesList;
 }
 
 /** Checks a price file, as far as the site reads it; FILE names it in errors. */

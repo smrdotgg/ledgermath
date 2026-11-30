@@ -15,7 +15,7 @@ a cryptographic hash. One repetition hashes the same 64 bytes once:
 | `siphash` | SipHash-1-3 with a fixed key, the shape Rust's `DefaultHasher` uses |
 | `sha256` | SHA-256, one 64-byte block and its padding block, with the SHA extensions (`sha256rnds2` and friends) when the processor has them, otherwise in scalar code |
 
-Each Run that Method `series` v1 counts gives one figure, the time of one repetition in
+Each Run that Method `runs` v1 counts gives one figure, the time of one repetition in
 nanoseconds (`time_per_repetition_ns`): the median, over the Run's counted samples, of a
 sample's time divided by its repetitions. A Run it does not count gives none. The harness
 reads the clock once at each edge of a sample, around the whole loop of its repetitions,

@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
-import type { DerivationsFile as SeriesFile } from "../methods/v1/output";
+import type { DerivationsFile as RunsFile } from "../methods/runs/v1/output";
+import { SERIES_DEFINITION, seriesId } from "../methods/series";
 import {
 	type ApiSources,
 	apiJson,
@@ -39,7 +40,7 @@ function sourcesOf(fixture: ApiFixture, base = DEFAULT_BASE): ApiSources {
 	return {
 		base,
 		docs: "https://example.test/docs",
-		series: structuredClone(fixture.series),
+		runsV1: structuredClone(fixture.runsV1),
 		requests: structuredClone(fixture.requests),
 		prices: readPriceFiles(fixture.runs),
 		boots: readBootSummaries(fixture.runs),
@@ -120,12 +121,12 @@ describe("the tree", () => {
 	});
 
 	test("matches its schemas, closed, and the check finds no problem", () => {
-		const result = checkApi({ tree: directory, runs: fixture.runs, base: DEFAULT_BASE, series: fixture.series, requests: fixture.requests });
+		const result = checkApi({ tree: directory, runs: fixture.runs, base: DEFAULT_BASE, runsV1: fixture.runsV1, requests: fixture.requests });
 		expect(result.problems).toEqual([]);
 		expect(result.series).toBe(3);
 		expect(result.months).toBe(3);
 		// Every Run file the Derivations cite, the unreadable one included.
-		expect(result.runFiles).toBe(fixture.series.runs_read);
+		expect(result.runFiles).toBe(fixture.runsV1.runs_read);
 	});
 
 	test("the table of contents links the list, every price file with the newest marked, the schemas and the docs", () => {
@@ -140,7 +141,10 @@ describe("the tree", () => {
 			month_file_schema_url: `${DEFAULT_BASE}/v1/schemas/series-month.schema.json`,
 			series_file_url_template: `${DEFAULT_BASE}/v1/series/{id}.json`,
 			about: SERIES_FILES,
+			// What a Series is: LedgerMath's own, the same for every Method, never a Method's.
+			definition: SERIES_DEFINITION,
 		});
+		expect(index.series.definition.key.map((field: Json) => field.field)).toEqual(["benchmark", "params", "build", "target", "service"]);
 		// The template gives each Series file's address from its id, which is the address its row gives.
 		for (const row of json(tree, "v1/series.json").series) expect(index.series.series_file_url_template.replace("{id}", row.id)).toBe(row.url);
 		expect(index.prices.files.map((file: Json) => file.date)).toEqual(["2026-11-11", "2026-11-12"]);
@@ -158,7 +162,8 @@ describe("the tree", () => {
 
 	test("writes each row of the list on a line of its own, and each object of the Series' arrays", () => {
 		const lines = text(tree, "v1/series.json").split("\n");
-		const rows = lines.filter((line) => line.startsWith('    {"id":'));
+		// A row begins with its id and then its url; an unreadable Run file, listed at the same depth, with its id and then its path.
+		const rows = lines.filter((line) => line.startsWith('    {"id":') && line.includes('","url":'));
 		expect(rows.length).toBe(3);
 		for (const row of rows) expect(JSON.parse(row.replace(/,$/, "")).url).toMatch(/^https:\/\/api\.ledgermath\.com\/v1\/series\/[0-9a-f]{12}\.json$/);
 		for (const path of [seriesPath(fixture.memory), november(fixture.memory)]) {
@@ -183,10 +188,10 @@ describe("the same inputs give the same bytes", () => {
 	test("whatever order the Series, the price files and the boot summaries come in", () => {
 		for (const seed of [1, 2, 3]) {
 			const sources = sourcesOf(fixture);
-			sources.series.derivations = shuffled(sources.series.derivations, seed);
+			sources.runsV1.derivations = shuffled(sources.runsV1.derivations, seed);
 			sources.requests.derivations = shuffled(sources.requests.derivations, seed + 10);
-			sources.series.sections = shuffled(sources.series.sections, seed + 20);
-			sources.series.unreadable = shuffled(sources.series.unreadable, seed + 30);
+			sources.runsV1.sections = shuffled(sources.runsV1.sections, seed + 20);
+			sources.runsV1.unreadable = shuffled(sources.runsV1.unreadable, seed + 30);
 			sources.prices = shuffled(sources.prices, seed + 40);
 			sources.boots = new Map(shuffled([...sources.boots], seed + 50));
 			const again = buildApi(sources);
@@ -197,24 +202,24 @@ describe("the same inputs give the same bytes", () => {
 
 	test("whatever order the members of any object of the Derivations come in, the free-form ones (params, facts, definitions, a Service's inputs) written by UTF-16 code unit", () => {
 		const sources = sourcesOf(fixture);
-		sources.series = reversedKeys(sources.series);
+		sources.runsV1 = reversedKeys(sources.runsV1);
 		sources.requests = reversedKeys(sources.requests);
 		const again = buildApi(sources);
 		expect([...again.keys()]).toEqual([...tree.keys()]);
 		for (const [path, bytes] of tree) expect(text(again, path)).toBe(new TextDecoder().decode(bytes));
 		// Only the params, reversed (the case first seen), changes nothing either.
 		const params = sourcesOf(fixture);
-		for (const derivation of [...params.series.derivations, ...params.requests.derivations]) derivation.series.params = reversedKeys(derivation.series.params);
+		for (const derivation of [...params.runsV1.derivations, ...params.requests.derivations]) derivation.series.params = reversedKeys(derivation.series.params);
 		for (const [path, bytes] of buildApi(params)) expect(new TextDecoder().decode(bytes)).toBe(text(tree, path));
 		// Free-form objects by UTF-16 code unit (JavaScript's default string order); known fields in the order of their schema.
 		const memory = text(tree, seriesPath(fixture.memory));
 		expect(memory).toContain('"params": {\n    "path": "scalar",\n    "size_bytes": 1073741824,\n    "threads": 1\n  },');
-		const facts = Object.keys(json(tree, seriesPath(fixture.memory)).derivations.series_v1.groups[0].facts);
+		const facts = Object.keys(json(tree, seriesPath(fixture.memory)).derivations.runs_v1.groups[0].facts);
 		expect(facts).toEqual([...facts].sort());
 		const services = json(tree, seriesPath(fixture.http)).derivations.requests_v1.recorded.services;
 		for (const service of services) expect(Object.keys(service.inputs)).toEqual(Object.keys(service.inputs).sort());
-		expect(Object.keys(json(tree, november(fixture.memory)).derivations.series_v1.points[0]).slice(0, 6)).toEqual(["run", "path", "sha256", "evidence", "boot_summary", "started_at"]);
-		expect(Object.keys(json(tree, seriesPath(fixture.memory)).derivations.series_v1.newest_points[0]).slice(0, 6)).toEqual(["run", "path", "sha256", "evidence", "boot_summary", "started_at"]);
+		expect(Object.keys(json(tree, november(fixture.memory)).derivations.runs_v1.points[0]).slice(0, 6)).toEqual(["run", "path", "sha256", "evidence", "boot_summary", "started_at"]);
+		expect(Object.keys(json(tree, seriesPath(fixture.memory)).derivations.runs_v1.newest_points[0]).slice(0, 6)).toEqual(["run", "path", "sha256", "evidence", "boot_summary", "started_at"]);
 	});
 
 	test("and a Series that gained no Run keeps its file byte for byte, while the list and the table of contents move on", async () => {
@@ -244,38 +249,38 @@ describe("a Series", () => {
 	test("of both Methods carries each one's summary in its Series file and each one's points in its month file, labelled with its name and version, and its row each one's summary", () => {
 		const file = json(tree, seriesPath(fixture.http));
 		const month = json(tree, november(fixture.http));
-		const seriesV1 = fixture.series.derivations.find((d) => d.series.id === fixture.http) as SeriesFile["derivations"][number];
+		const seriesV1 = fixture.runsV1.derivations.find((d) => d.series.id === fixture.http) as RunsFile["derivations"][number];
 		const requestsV1 = fixture.requests.derivations.find((d) => d.series.id === fixture.http) as RequestsFile["derivations"][number];
 		for (const of of [file, month]) {
-			expect(Object.keys(of.derivations)).toEqual(["series_v1", "requests_v1"]);
-			expect(of.derivations.series_v1.method).toEqual({ name: "series", version: 1 });
+			expect(Object.keys(of.derivations)).toEqual(["runs_v1", "requests_v1"]);
+			expect(of.derivations.runs_v1.method).toEqual({ name: "runs", version: 1 });
 			expect(of.derivations.requests_v1.method).toEqual({ name: "requests", version: 1 });
 		}
-		expect(month.derivations.series_v1.points.map(asDerived)).toEqual(seriesV1.points);
+		expect(month.derivations.runs_v1.points.map(asDerived)).toEqual(seriesV1.points);
 		expect(month.derivations.requests_v1.points.map(asDerived)).toEqual(requestsV1.points);
-		expect(month.derivations.series_v1.differed).toEqual(seriesV1.differed);
+		expect(month.derivations.runs_v1.differed).toEqual(seriesV1.differed);
 		// Fewer than 12 Runs: every point is among the newest, in the Series file too.
-		expect(file.derivations.series_v1.newest_points).toEqual(month.derivations.series_v1.points);
+		expect(file.derivations.runs_v1.newest_points).toEqual(month.derivations.runs_v1.points);
 		expect(file.derivations.requests_v1.newest_points).toEqual(month.derivations.requests_v1.points);
-		expect(file.derivations.series_v1.percentiles).toEqual({ time_per_repetition_ns: summary(seriesV1.percentiles.time_per_repetition_ns), bytes_per_second: summary(seriesV1.percentiles.bytes_per_second) });
-		expect(file.derivations.series_v1.sections).toEqual(seriesV1.sections);
-		expect(file.derivations.series_v1.groups.map((group: Json) => [group.id, group.facts])).toEqual(seriesV1.groups.map((group) => [group.id, group.facts]));
+		expect(file.derivations.runs_v1.percentiles).toEqual({ time_per_repetition_ns: summary(seriesV1.percentiles.time_per_repetition_ns), bytes_per_second: summary(seriesV1.percentiles.bytes_per_second) });
+		expect(file.derivations.runs_v1.sections).toEqual(seriesV1.sections);
+		expect(file.derivations.runs_v1.groups.map((group: Json) => [group.id, group.facts])).toEqual(seriesV1.groups.map((group) => [group.id, group.facts]));
 		for (const key of ["recorded", "pool"] as const) expect(file.derivations.requests_v1[key]).toEqual(requestsV1[key]);
-		// What each group's figures rest on, counted as its Method counts: the Run that exited 4 is counted by requests v1, not by series v1.
+		// What each group's figures rest on, counted as its Method counts: the Run that exited 4 is counted by requests v1, not by runs v1.
 		const restsOn = { oldest_run_started_at: "2026-11-12T22:20:00.000000000Z", newest_run_started_at: "2026-11-13T04:20:00.000000000Z" };
 		expect(file.derivations.requests_v1.groups).toEqual(requestsV1.groups.map((group) => ({ id: group.id, facts: group.facts, counted_runs: 2, failed_runs: 0, ...restsOn, pool: group.pool })));
-		expect(file.derivations.series_v1.groups.map((group: Json) => [group.counted_runs, group.failed_runs, group.oldest_run_started_at, group.newest_run_started_at])).toEqual([[1, 1, restsOn.oldest_run_started_at, restsOn.newest_run_started_at]]);
+		expect(file.derivations.runs_v1.groups.map((group: Json) => [group.counted_runs, group.failed_runs, group.oldest_run_started_at, group.newest_run_started_at])).toEqual([[1, 1, restsOn.oldest_run_started_at, restsOn.newest_run_started_at]]);
 		expect(file.derivations.requests_v1.definitions).toEqual(fixture.requests.definitions);
-		expect(file.derivations.series_v1.definitions).toEqual(fixture.series.definitions);
-		// The second Run exited 4 with one timed-out request: series v1 does not count it, requests v1 does.
-		expect(month.derivations.series_v1.points.map((point: Json) => point.counted)).toEqual([true, false]);
+		expect(file.derivations.runs_v1.definitions).toEqual(fixture.runsV1.definitions);
+		// The second Run exited 4 with one timed-out request: runs v1 does not count it, requests v1 does.
+		expect(month.derivations.runs_v1.points.map((point: Json) => point.counted)).toEqual([true, false]);
 		expect(month.derivations.requests_v1.points.map((point: Json) => point.counted)).toEqual([true, true]);
-		expect([file.derivations.series_v1.counted_runs, file.derivations.series_v1.failed_runs]).toEqual([1, 1]);
+		expect([file.derivations.runs_v1.counted_runs, file.derivations.runs_v1.failed_runs]).toEqual([1, 1]);
 		expect([file.derivations.requests_v1.counted_runs, file.derivations.requests_v1.failed_runs]).toEqual([2, 0]);
 
 		const row = json(tree, "v1/series.json").series.find((r: Json) => r.id === fixture.http);
-		expect(row.derivations.series_v1).toEqual({
-			method: { name: "series", version: 1 },
+		expect(row.derivations.runs_v1).toEqual({
+			method: { name: "runs", version: 1 },
 			counted_runs: 1,
 			failed_runs: 1,
 			groups: 1,
@@ -289,22 +294,22 @@ describe("a Series", () => {
 		expect(row.derivations.requests_v1.counted_runs).toBe(2);
 		expect(row.derivations.requests_v1.pool).toMatchObject({ runs: 2, requests: requestsV1.pool.requests, failed: 1 });
 		expect(row.derivations.requests_v1.pool.phases.total).toEqual(total);
-		// A Series of series v1 alone has no requests_v1, in its row or its file.
-		expect(Object.keys(json(tree, seriesPath(fixture.memory)).derivations)).toEqual(["series_v1"]);
-		expect(Object.keys(json(tree, "v1/series.json").series.find((r: Json) => r.id === fixture.memory).derivations)).toEqual(["series_v1"]);
+		// A Series of runs v1 alone has no requests_v1, in its row or its file.
+		expect(Object.keys(json(tree, seriesPath(fixture.memory)).derivations)).toEqual(["runs_v1"]);
+		expect(Object.keys(json(tree, "v1/series.json").series.find((r: Json) => r.id === fixture.memory).derivations)).toEqual(["runs_v1"]);
 	});
 
 	test("split into groups shows its groups, their facts and figures, and what differed, as the Derivation has them; a group's Runs are its points", () => {
 		const file = json(tree, seriesPath(fixture.memory));
 		const month = json(tree, november(fixture.memory));
-		const derivation = fixture.series.derivations.find((d) => d.series.id === fixture.memory) as SeriesFile["derivations"][number];
-		expect(file.derivations.series_v1.groups.map((group: Json) => group.id)).toEqual(["A", "B"]);
+		const derivation = fixture.runsV1.derivations.find((d) => d.series.id === fixture.memory) as RunsFile["derivations"][number];
+		expect(file.derivations.runs_v1.groups.map((group: Json) => group.id)).toEqual(["A", "B"]);
 		// Each group with what its percentiles rest on: its Runs, counted and not, and the starts of its oldest and newest, from its points.
 		const restsOn: Record<string, Json> = {
 			A: { counted_runs: 2, failed_runs: 1, oldest_run_started_at: "2026-11-12T04:12:00.000000000Z", newest_run_started_at: "2026-11-15T04:12:00.000000000Z" },
 			B: { counted_runs: 1, failed_runs: 0, oldest_run_started_at: "2026-11-14T04:12:00.000000000Z", newest_run_started_at: "2026-11-14T04:12:00.000000000Z" },
 		};
-		expect(file.derivations.series_v1.groups).toEqual(
+		expect(file.derivations.runs_v1.groups).toEqual(
 			derivation.groups.map((group) => ({
 				id: group.id,
 				facts: group.facts,
@@ -315,7 +320,7 @@ describe("a Series", () => {
 		// And they are what the Derivation's own lists hold: a group's count of Runs is its list's length; its oldest and newest, its first and last Run's start.
 		const startOf = new Map(derivation.points.map((point) => [point.run, point.started_at] as const));
 		for (const group of derivation.groups) {
-			const shown = file.derivations.series_v1.groups.find((one: Json) => one.id === group.id);
+			const shown = file.derivations.runs_v1.groups.find((one: Json) => one.id === group.id);
 			expect([group.id, shown.counted_runs + shown.failed_runs, shown.oldest_run_started_at, shown.newest_run_started_at]).toEqual([group.id, group.runs.length, startOf.get(group.runs[0] as string), startOf.get(group.runs.at(-1) as string)]);
 		}
 		// The Series' boots: the distinct boots its points name, in its file and its row.
@@ -324,14 +329,14 @@ describe("a Series", () => {
 		expect(file.boots).toBe(boots);
 		expect(json(tree, "v1/series.json").series.find((r: Json) => r.id === fixture.memory).boots).toBe(boots);
 		// What the file leaves out, each group's Runs, is the month file's points of its letter.
-		for (const group of derivation.groups) expect(month.derivations.series_v1.points.filter((point: Json) => point.group === group.id).map((point: Json) => point.run)).toEqual(group.runs);
-		const split = month.derivations.series_v1.differed.find((entry: Json) => entry.facts.includes("cpuid"));
+		for (const group of derivation.groups) expect(month.derivations.runs_v1.points.filter((point: Json) => point.group === group.id).map((point: Json) => point.run)).toEqual(group.runs);
+		const split = month.derivations.runs_v1.differed.find((entry: Json) => entry.facts.includes("cpuid"));
 		expect(split).toBeDefined();
 		expect(split.sections.find((section: Json) => section.section === "cpuid").effect).toBe("splits");
-		expect(month.derivations.series_v1.differed).toEqual(derivation.differed);
-		expect(file.derivations.series_v1.differed).toBeUndefined();
+		expect(month.derivations.runs_v1.differed).toEqual(derivation.differed);
+		expect(file.derivations.runs_v1.differed).toBeUndefined();
 		const row = json(tree, "v1/series.json").series.find((r: Json) => r.id === fixture.memory);
-		expect(row.derivations.series_v1.groups).toBe(2);
+		expect(row.derivations.runs_v1.groups).toBe(2);
 		expect(row.runs).toBe(4);
 		expect(row.oldest_run_started_at).toBe("2026-11-12T04:12:00.000000000Z");
 		expect(row.newest_run_started_at).toBe("2026-11-15T04:12:00.000000000Z");
@@ -339,33 +344,33 @@ describe("a Series", () => {
 
 	test("shows a failed Run's point with why and its evidence, counts it as failed, and leaves it out of every percentile", () => {
 		const month = json(tree, november(fixture.memory));
-		const derivation = fixture.series.derivations.find((d) => d.series.id === fixture.memory) as SeriesFile["derivations"][number];
-		const failed = month.derivations.series_v1.points.filter((point: Json) => !point.counted);
+		const derivation = fixture.runsV1.derivations.find((d) => d.series.id === fixture.memory) as RunsFile["derivations"][number];
+		const failed = month.derivations.runs_v1.points.filter((point: Json) => !point.counted);
 		expect(failed.length).toBe(1);
 		expect(failed[0].failure).toEqual(expect.any(String));
 		expect(failed[0].samples).toEqual([]);
 		expect(failed[0].evidence).toBe(`${DEFAULT_BASE}/${failed[0].path}`);
 		// The Runs behind the percentiles, which the tree leaves out, are the counted points.
 		expect(derivation.percentiles.time_per_repetition_ns?.runs).not.toContain(failed[0].run);
-		expect(derivation.percentiles.time_per_repetition_ns?.runs).toEqual(month.derivations.series_v1.points.filter((point: Json) => point.counted).map((point: Json) => point.run));
-		expect(json(tree, seriesPath(fixture.memory)).derivations.series_v1.percentiles.time_per_repetition_ns.runs).toBeUndefined();
+		expect(derivation.percentiles.time_per_repetition_ns?.runs).toEqual(month.derivations.runs_v1.points.filter((point: Json) => point.counted).map((point: Json) => point.run));
+		expect(json(tree, seriesPath(fixture.memory)).derivations.runs_v1.percentiles.time_per_repetition_ns.runs).toBeUndefined();
 		const row = json(tree, "v1/series.json").series.find((r: Json) => r.id === fixture.memory);
-		expect([row.derivations.series_v1.counted_runs, row.derivations.series_v1.failed_runs]).toEqual([3, 1]);
-		expect(row.derivations.series_v1.percentiles.time_per_repetition_ns.count).toBe(3);
+		expect([row.derivations.runs_v1.counted_runs, row.derivations.runs_v1.failed_runs]).toEqual([3, 1]);
+		expect(row.derivations.runs_v1.percentiles.time_per_repetition_ns.count).toBe(3);
 	});
 
 	test("links each point's Run file with its sha256, and its boot's summary when the Runs repository holds one", () => {
 		const file = json(tree, november(fixture.memory));
-		const derivation = fixture.series.derivations.find((d) => d.series.id === fixture.memory) as SeriesFile["derivations"][number];
-		file.derivations.series_v1.points.forEach((point: Json, i: number) => {
+		const derivation = fixture.runsV1.derivations.find((d) => d.series.id === fixture.memory) as RunsFile["derivations"][number];
+		file.derivations.runs_v1.points.forEach((point: Json, i: number) => {
 			expect(point.sha256).toBe(derivation.runs[i]?.sha256);
 			expect(point.evidence).toBe(`${DEFAULT_BASE}/${derivation.runs[i]?.path}`);
 		});
-		expect(file.derivations.series_v1.points.map((point: Json) => point.boot_summary)).toEqual([`${DEFAULT_BASE}/boots/2026/11/12/${FIRST_BOOT}.json`, null, null, null]);
+		expect(file.derivations.runs_v1.points.map((point: Json) => point.boot_summary)).toEqual([`${DEFAULT_BASE}/boots/2026/11/12/${FIRST_BOOT}.json`, null, null, null]);
 	});
 
 	test("writes every number exactly as the Derivation holds it", () => {
-		const derivation = fixture.series.derivations.find((d) => d.series.id === fixture.memory) as SeriesFile["derivations"][number];
+		const derivation = fixture.runsV1.derivations.find((d) => d.series.id === fixture.memory) as RunsFile["derivations"][number];
 		const fileText = text(tree, november(fixture.memory));
 		for (const point of derivation.points) {
 			if (point.time_per_repetition_ns !== null) expect(fileText).toContain(`"time_per_repetition_ns":${JSON.stringify(point.time_per_repetition_ns)}`);
@@ -381,7 +386,7 @@ describe("a benchmark's list of Series", () => {
 	const rowLines = (path: string): string[] =>
 		text(tree, path)
 			.split("\n")
-			.filter((line) => line.startsWith('    {"id":'))
+			.filter((line) => line.startsWith('    {"id":') && line.includes('","url":'))
 			.map((line) => line.trim().replace(/,$/, ""));
 
 	test("tells a reader, word for word in the table of contents, the schema benchmark, ADR-0030 and the README, that files of different updates can differ, and what to do", () => {
@@ -459,13 +464,13 @@ describe("a benchmark's list of Series", () => {
 			const first = pathOf(entry.url);
 			expect((tree.get(first) as Uint8Array).length).toBeLessThanOrEqual(ceiling(first));
 			const listed = json(tree, first).series.find((one: Json) => one.id === row.id);
-			expect(listed.derivations.series_v1.percentiles).toEqual(row.derivations.series_v1.percentiles);
+			expect(listed.derivations.runs_v1.percentiles).toEqual(row.derivations.runs_v1.percentiles);
 			// Second request: the Series' file, at the row's url, with every figure.
 			const second = pathOf(listed.url);
 			expect((tree.get(second) as Uint8Array).length).toBeLessThanOrEqual(ceiling(second));
 			const file = json(tree, second);
 			expect([file.id, Object.keys(file.derivations)]).toEqual([row.id, Object.keys(row.derivations)]);
-			expect(file.derivations.series_v1.groups.length).toBe(row.derivations.series_v1.groups);
+			expect(file.derivations.runs_v1.groups.length).toBe(row.derivations.runs_v1.groups);
 			// With its id alone: the template, one request.
 			expect(pathOf(index.series.series_file_url_template.replace("{id}", row.id))).toBe(second);
 			reached++;
@@ -478,15 +483,22 @@ describe("a benchmark's list of Series", () => {
 		const encoder = new TextEncoder();
 		const memoryLine = rowLines("v1/series.json").find((line) => JSON.parse(line).id === fixture.memory) as string;
 		const base = encoder.encode(memoryLine).length;
-		/** The fixture's sources with series v1's Derivations changed, the tree built from them, and what the check says of it. */
-		const built = (change: (series: SeriesFile) => void) => {
+		/** The fixture's sources with runs v1's Derivations changed, the tree built from them, and what the check says of it. */
+		const built = (change: (series: RunsFile) => void) => {
 			const sources = sourcesOf(fixture);
-			change(sources.series);
+			change(sources.runsV1);
 			const changed = buildApi(sources);
-			const problems = checkApi({ tree: writeTree(changed), runs: fixture.runs, base: DEFAULT_BASE, series: sources.series, requests: sources.requests }).problems;
+			const problems = checkApi({ tree: writeTree(changed), runs: fixture.runs, base: DEFAULT_BASE, runsV1: sources.runsV1, requests: sources.requests }).problems;
 			return { changed, problems, index: json(changed, "v1/index.json") };
 		};
-		const of = (series: SeriesFile, id: string) => (series.derivations.find((d) => d.series.id === id) as SeriesFile["derivations"][number]).series;
+		const of = (series: RunsFile, id: string) => (series.derivations.find((d) => d.series.id === id) as RunsFile["derivations"][number]).series;
+		/** Changes a Series' key, and its id with it, as LedgerMath makes an id from a key (the build refuses any other id): the new id. */
+		const rekey = (series: RunsFile, id: string, change: (key: RunsFile["derivations"][number]["series"]) => void): string => {
+			const found = of(series, id);
+			change(found);
+			found.id = seriesId(found);
+			return found.id;
+		};
 		const longest = `s${"y".repeat(63)}`;
 		// A name of 64 characters is taken; one of 65, or one in upper case (which the Run schema would refuse), is not.
 		for (const [name, listed] of [
@@ -495,12 +507,13 @@ describe("a benchmark's list of Series", () => {
 			["Syscall", false],
 			["sys-call", false],
 		] as const) {
-			const { changed, problems, index } = built((series) => (of(series, fixture.syscall).benchmark = name));
+			let id = "";
+			const { changed, problems, index } = built((series) => (id = rekey(series, fixture.syscall, (key) => (key.benchmark = name))));
 			expect([name, problems]).toEqual([name, []]);
 			expect([name, index.benchmarks.left_out, changed.has(benchmarkPath(name))]).toEqual([name, listed ? 0 : 1, listed]);
 			expect(index.benchmarks.list.map((entry: Json) => entry.name)).toEqual(listed ? ["http_get", "memory_read", name].sort() : ["http_get", "memory_read"]);
-			expect(json(changed, "v1/series.json").series.some((row: Json) => row.id === fixture.syscall && row.benchmark === name)).toBe(true);
-			expect(changed.has(seriesPath(fixture.syscall))).toBe(true);
+			expect(json(changed, "v1/series.json").series.some((row: Json) => row.id === id && row.benchmark === name)).toBe(true);
+			expect(changed.has(seriesPath(id))).toBe(true);
 			// Every link the table of contents gives is to a shape the edge serves.
 			for (const entry of index.benchmarks.list) expect([entry.url, isServedKey(entry.url.slice(`${DEFAULT_BASE}/`.length))]).toEqual([entry.url, true]);
 		}
@@ -510,9 +523,10 @@ describe("a benchmark's list of Series", () => {
 			[0, true],
 			[1, false],
 		] as const) {
-			const { changed, problems, index } = built((series) => (of(series, fixture.memory).params.pad = "x".repeat(padding + extra)));
+			let id = "";
+			const { changed, problems, index } = built((series) => (id = rekey(series, fixture.memory, (key) => (key.params.pad = "x".repeat(padding + extra)))));
 			expect([extra, problems]).toEqual([extra, []]);
-			const row = json(changed, "v1/series.json").series.find((one: Json) => one.id === fixture.memory);
+			const row = json(changed, "v1/series.json").series.find((one: Json) => one.id === id);
 			expect(encoder.encode(JSON.stringify(row)).length).toBe(ROW_BYTES + extra);
 			const file = json(changed, benchmarkPath("memory_read"));
 			expect([file.count, file.left_out, file.newest_run_started_at === null]).toEqual(listed ? [1, 0, false] : [0, 1, true]);
@@ -524,35 +538,78 @@ describe("a benchmark's list of Series", () => {
 				runs: listed ? 4 : 0,
 				newest_run_started_at: listed ? "2026-11-15T04:12:00.000000000Z" : null,
 			});
-			expect(changed.has(seriesPath(fixture.memory))).toBe(true);
+			expect(changed.has(seriesPath(id))).toBe(true);
 		}
 	});
 });
 
 describe("Run files that could not be read", () => {
-	test("are listed in the list, under each Method, with why and their evidence", () => {
+	test("are listed once, at the top of the list, with why and their evidence, beside how many were read: decided before any Method runs, under no Method", () => {
 		const list = json(tree, "v1/series.json");
-		for (const key of ["series_v1", "requests_v1"]) {
-			const unreadable = list.methods[key].unreadable;
-			expect(unreadable.map((run: Json) => run.path)).toEqual([fixture.unreadable]);
-			expect(unreadable[0].reason).toEqual(expect.any(String));
-			expect(unreadable[0].evidence).toBe(`${DEFAULT_BASE}/${fixture.unreadable}`);
+		expect(list.unreadable.map((run: Json) => run.path)).toEqual([fixture.unreadable]);
+		expect(list.unreadable[0].reason).toEqual(expect.any(String));
+		expect(list.unreadable[0].evidence).toBe(`${DEFAULT_BASE}/${fixture.unreadable}`);
+		expect(list.runs_read).toBe(fixture.runsV1.runs_read);
+		expect(list.runs_read).toBe(fixture.requests.runs_read);
+		for (const key of ["runs_v1", "requests_v1"]) expect([key, Object.keys(list.methods[key]).filter((name) => name === "unreadable" || name === "runs_read")]).toEqual([key, []]);
+		// And what a Series is, beside them: LedgerMath's words, the same as the table of contents gives.
+		expect(list.definition).toEqual(SERIES_DEFINITION);
+		expect(Object.keys(list).slice(0, 10)).toEqual(["schema", "schema_url", "index", "url", "count", "newest_run_started_at", "definition", "runs_read", "unreadable", "methods"]);
+	});
+});
+
+describe("a Series is LedgerMath's own, whatever Methods derive it", () => {
+	test("one requests v1 alone derives is in the tree, with that Method alone, and passes the check", () => {
+		const alone = sourcesOf(fixture);
+		alone.runsV1.derivations = alone.runsV1.derivations.filter((d) => d.series.id !== fixture.http);
+		const built = buildApi(alone);
+		for (const path of [seriesPath(fixture.http), monthPath(fixture.http, NOVEMBER)]) expect([path, Object.keys(json(built, path).derivations)]).toEqual([path, ["requests_v1"]]);
+		const row = json(built, "v1/series.json").series.find((one: Json) => one.id === fixture.http);
+		expect(Object.keys(row.derivations)).toEqual(["requests_v1"]);
+		expect(row.target).toEqual({ provider: "aws", instance_type: "c6i.8xlarge", availability_zone_id: "use2-az3" });
+		expect(row.service).toBe("s3_fixtures");
+		expect(checkApi({ tree: writeTree(built), runs: fixture.runs, base: DEFAULT_BASE, runsV1: alone.runsV1, requests: alone.requests }).problems).toEqual([]);
+	});
+
+	test("every row, Series file and month file gives the Series' key, target and service in place of instance type and zone ID, and its id is its key's", () => {
+		const list = json(tree, "v1/series.json");
+		for (const row of list.series) {
+			const file = json(tree, seriesPath(row.id));
+			const month = json(tree, file.months[0].url.slice(`${DEFAULT_BASE}/`.length));
+			for (const one of [row, file, month]) {
+				expect(Object.keys(one)).toEqual(expect.arrayContaining(["benchmark", "params", "build", "target", "service"]));
+				expect(Object.keys(one)).not.toContain("instance_type");
+				expect(Object.keys(one)).not.toContain("availability_zone_id");
+				expect(seriesId({ benchmark: one.benchmark, params: one.params, build: one.build, target: one.target, service: one.service })).toBe(row.id);
+			}
 		}
-		expect(list.methods.series_v1.runs_read).toBe(fixture.series.runs_read);
 	});
 });
 
 describe("the build refuses Derivations that do not hold together", () => {
-	test("two Methods citing different Runs for one Series, a Series of requests series v1 lacks, an id that is not one, docs that are no https address", () => {
+	test("two Methods citing different Runs for one Series, or giving its points other starts, an id that is not one or not its key's, a key of no target, Methods that read different Run files, docs that are no https address", () => {
 		const differ = sourcesOf(fixture);
 		(differ.requests.derivations[0] as Json).runs = (differ.requests.derivations[0] as Json).runs.slice(1);
 		expect(() => buildApi(differ)).toThrow("cite different Runs");
-		const lacking = sourcesOf(fixture);
-		lacking.series.derivations = lacking.series.derivations.filter((d) => d.series.id !== fixture.http);
-		expect(() => buildApi(lacking)).toThrow("which series v1 does not");
+		const later = sourcesOf(fixture);
+		((later.requests.derivations[0] as Json).points[0] as Json).started_at = "2026-11-12T22:20:00.000000001Z";
+		expect(() => buildApi(later)).toThrow(`runs v1 and requests v1 give Series ${fixture.http} points of other starts or boots`);
 		const unsafe = sourcesOf(fixture);
-		(unsafe.series.derivations[0] as Json).series.id = "../../etc";
+		(unsafe.runsV1.derivations[0] as Json).series.id = "../../etc";
 		expect(() => buildApi(unsafe)).toThrow("not 12 hex digits");
+		// A key changed, its id not: the id is not the key's, so no Method may name the Series so.
+		const misnamed = sourcesOf(fixture);
+		const memory = misnamed.runsV1.derivations.find((d) => d.series.id === fixture.memory) as RunsFile["derivations"][number];
+		memory.series.service = "s3_fixtures";
+		expect(() => buildApi(misnamed)).toThrow(`runs v1 has Series ${fixture.memory}, whose key makes the id ${seriesId(memory.series)}`);
+		// Derivations written before the Series was LedgerMath's own: instance_type and availability_zone_id, no target or service.
+		const older = sourcesOf(fixture);
+		const { target: _target, service: _service, ...rest } = (older.runsV1.derivations[0] as RunsFile["derivations"][number]).series;
+		(older.runsV1.derivations[0] as Json).series = { ...rest, instance_type: "c6i.8xlarge", availability_zone_id: "use2-az3" };
+		expect(() => buildApi(older)).toThrow("has no target and service");
+		const reading = sourcesOf(fixture);
+		reading.requests.runs_read += 1;
+		expect(() => buildApi(reading)).toThrow("the Methods are given the same Runs, and which can be read is decided before either runs");
 		for (const docs of ["https://", "http://example.test/docs", "https://example.test/a b"]) expect(() => buildApi({ ...sourcesOf(fixture), docs })).toThrow("is not an address for the docs");
 	});
 });
@@ -561,13 +618,13 @@ describe("the check fails loudly", () => {
 	/** The checkout a broken copy is checked against: a copy of the fixture's, made anew for each check. */
 	let runs = "";
 	/** A copy of the good tree and of the checkout, changed by `change`, checked. */
-	function check(change: (tree: string, runs: string) => void, options: { series?: SeriesFile; base?: string } = {}): string[] {
+	function check(change: (tree: string, runs: string) => void, options: { series?: RunsFile; base?: string } = {}): string[] {
 		const copy = mkdtempSync(join(tmpdir(), "api-broken-"));
 		cpSync(directory, copy, { recursive: true });
 		runs = mkdtempSync(join(tmpdir(), "api-broken-runs-"));
 		cpSync(fixture.runs, runs, { recursive: true });
 		change(copy, runs);
-		return checkApi({ tree: copy, runs, base: options.base ?? DEFAULT_BASE, series: options.series ?? fixture.series, requests: fixture.requests }).problems;
+		return checkApi({ tree: copy, runs, base: options.base ?? DEFAULT_BASE, runsV1: options.series ?? fixture.runsV1, requests: fixture.requests }).problems;
 	}
 	/** A file of a copy changed by `change`, written as the build writes it (writerForm()), so a test of a rule sees only that rule's problems. */
 	const edit = (path: string, change: (value: Json) => void) => (copy: string) => {
@@ -594,15 +651,15 @@ describe("the check fails loudly", () => {
 	};
 
 	test("when a file does not match its schema: a field the schema does not describe, or one of the wrong type", () => {
-		const extra = check(edit(november(fixture.memory), (file) => (file.derivations.series_v1.points[0].colour = "red")));
-		const run = json(tree, november(fixture.memory)).derivations.series_v1.points[0].run;
+		const extra = check(edit(november(fixture.memory), (file) => (file.derivations.runs_v1.points[0].colour = "red")));
+		const run = json(tree, november(fixture.memory)).derivations.runs_v1.points[0].run;
 		expect(extra).toEqual([
-			expect.stringContaining(`${november(fixture.memory)} does not match v1/schemas/series-month.schema.json: /derivations/series_v1/points/0 must NOT have additional properties: colour`),
-			`${november(fixture.memory)}: series_v1: point 0: /colour is "red", where nothing is expected, as series v1's Derivation of Series ${fixture.memory} holds it for ${NOVEMBER}`,
-			`${seriesPath(fixture.memory)}: series_v1: newest_points/0, Run ${run}, is not its point in the month file of ${NOVEMBER}: /colour is absent, not "red"`,
+			expect.stringContaining(`${november(fixture.memory)} does not match v1/schemas/series-month.schema.json: /derivations/runs_v1/points/0 must NOT have additional properties: colour`),
+			`${november(fixture.memory)}: runs_v1: point 0: /colour is "red", where nothing is expected, as runs v1's Derivation of Series ${fixture.memory} holds it for ${NOVEMBER}`,
+			`${seriesPath(fixture.memory)}: runs_v1: newest_points/0, Run ${run}, is not its point in the month file of ${NOVEMBER}: /colour is absent, not "red"`,
 		]);
-		const newest = check(edit(seriesPath(fixture.memory), (file) => (file.derivations.series_v1.newest_points[0].colour = "red")));
-		expect(newest[0]).toContain(`${seriesPath(fixture.memory)} does not match v1/schemas/series.schema.json: /derivations/series_v1/newest_points/0 must NOT have additional properties: colour`);
+		const newest = check(edit(seriesPath(fixture.memory), (file) => (file.derivations.runs_v1.newest_points[0].colour = "red")));
+		expect(newest[0]).toContain(`${seriesPath(fixture.memory)} does not match v1/schemas/series.schema.json: /derivations/runs_v1/newest_points/0 must NOT have additional properties: colour`);
 		const wrong = check(edit("v1/series.json", (list) => (list.series[0].runs = "four")));
 		expect(wrong[0]).toContain("v1/series.json does not match v1/schemas/series-list.schema.json: /series/0/runs must be integer");
 		expect(wrong[1]).toMatch(/^v1\/series\.json: the row of Series [0-9a-f]{12} differs from its file v1\/series\/[0-9a-f]{12}\.json: \/runs is "four", not [0-9]+$/);
@@ -626,7 +683,7 @@ describe("the check fails loudly", () => {
 			writeFileSync(path, readFileSync(path, "utf8").replace('{"run":', '{"run":"x","\\u0072un":'));
 			keepEntry(copy, november(fixture.memory));
 		});
-		expect(nested).toEqual([`${november(fixture.memory)} is not strict JSON: the object at /derivations/series_v1/points/0 holds the member "run" twice`]);
+		expect(nested).toEqual([`${november(fixture.memory)} is not strict JSON: the object at /derivations/runs_v1/points/0 holds the member "run" twice`]);
 		// A number a double does not hold exactly: a reader's parse would change it.
 		const digits = check((copy) => {
 			const path = join(copy, november(fixture.memory));
@@ -634,7 +691,7 @@ describe("the check fails loudly", () => {
 			keepEntry(copy, november(fixture.memory));
 		});
 		expect(digits).toEqual([
-			`${november(fixture.memory)} is not strict JSON: the number at /derivations/series_v1/points/0/samples/0/sample is 9007199254740993, which a double does not hold exactly: it would be written 9007199254740992, another value`,
+			`${november(fixture.memory)} is not strict JSON: the number at /derivations/runs_v1/points/0/samples/0/sample is 9007199254740993, which a double does not hold exactly: it would be written 9007199254740992, another value`,
 		]);
 		const byte = check((copy) => {
 			const path = join(copy, "v1/index.json");
@@ -661,7 +718,7 @@ describe("the check fails loudly", () => {
 
 	test("when a link in the list or the table of contents names a file the tree lacks", () => {
 		const series = check((copy) => rmSync(join(copy, seriesPath(fixture.syscall))));
-		expect(series).toContain(`${seriesPath(fixture.syscall)} is missing: Series ${fixture.syscall} of series v1 has no file in the tree`);
+		expect(series).toContain(`${seriesPath(fixture.syscall)} is missing: Series ${fixture.syscall} of runs v1 has no file in the tree`);
 		// Its month file, read first, links it back; and nothing leads to the month file now.
 		expect(series).toContain(`${november(fixture.syscall)} links ${DEFAULT_BASE}/${seriesPath(fixture.syscall)}, which is not a file of the tree`);
 		expect(series).toContain(`${november(fixture.syscall)} is in the tree, but no link leads to it from v1/index.json`);
@@ -677,10 +734,10 @@ describe("the check fails loudly", () => {
 
 	test("when a Series of the Derivations is missing from the tree, or the tree holds one the Derivations lack", () => {
 		const noRow = check(edit("v1/series.json", (list) => (list.series = list.series.filter((row: Json) => row.id !== fixture.memory))));
-		expect(noRow).toContain(`v1/series.json has no row for Series ${fixture.memory} of series v1`);
+		expect(noRow).toContain(`v1/series.json has no row for Series ${fixture.memory} of runs v1`);
 		const stray = check((copy) => writeFileSync(join(copy, seriesPath("ffffffffffff")), readFileSync(join(copy, seriesPath(fixture.memory)))));
 		expect(stray).toContain(`${seriesPath("ffffffffffff")} is in the tree, but Series ffffffffffff is in neither file of Derivations`);
-		const fewer = structuredClone(fixture.series);
+		const fewer = structuredClone(fixture.runsV1);
 		fewer.derivations = fewer.derivations.filter((d) => d.series.id !== fixture.syscall);
 		const gone = check(() => {}, { series: fewer });
 		expect(gone).toContain(`${seriesPath(fixture.syscall)} is in the tree, but Series ${fixture.syscall} is in neither file of Derivations`);
@@ -694,18 +751,18 @@ describe("the check fails loudly", () => {
 	});
 
 	test("when an evidence link names a Run file that is not in the Runs repository checkout, or one with other bytes", () => {
-		const derivation = fixture.series.derivations.find((d) => d.series.id === fixture.memory) as SeriesFile["derivations"][number];
-		const first = derivation.runs[0] as SeriesFile["derivations"][number]["runs"][number];
+		const derivation = fixture.runsV1.derivations.find((d) => d.series.id === fixture.memory) as RunsFile["derivations"][number];
+		const first = derivation.runs[0] as RunsFile["derivations"][number]["runs"][number];
 		const missing = check((_copy, checkout) => rmSync(join(checkout, first.path)));
-		expect(missing).toContain(`${november(fixture.memory)}: series_v1's point ${first.id}: evidence ${DEFAULT_BASE}/${first.path} names a Run file that is not in the Runs repository checkout ${runs}`);
-		expect(missing).toContain(`${seriesPath(fixture.memory)}: series_v1: newest_points's point ${first.id}: evidence ${DEFAULT_BASE}/${first.path} names a Run file that is not in the Runs repository checkout ${runs}`);
+		expect(missing).toContain(`${november(fixture.memory)}: runs_v1's point ${first.id}: evidence ${DEFAULT_BASE}/${first.path} names a Run file that is not in the Runs repository checkout ${runs}`);
+		expect(missing).toContain(`${seriesPath(fixture.memory)}: runs_v1: newest_points's point ${first.id}: evidence ${DEFAULT_BASE}/${first.path} names a Run file that is not in the Runs repository checkout ${runs}`);
 		const changed = check((_copy, checkout) => writeFileSync(join(checkout, first.path), `${readFileSync(join(checkout, first.path), "utf8")} `));
 		expect(changed).toEqual([
-			expect.stringContaining(`${november(fixture.memory)}: series_v1's point ${first.id}: the Run file ${first.path} in the checkout has sha256`),
-			expect.stringContaining(`${seriesPath(fixture.memory)}: series_v1: newest_points's point ${first.id}: the Run file ${first.path} in the checkout has sha256`),
+			expect.stringContaining(`${november(fixture.memory)}: runs_v1's point ${first.id}: the Run file ${first.path} in the checkout has sha256`),
+			expect.stringContaining(`${seriesPath(fixture.memory)}: runs_v1: newest_points's point ${first.id}: the Run file ${first.path} in the checkout has sha256`),
 		]);
 		const unreadable = check((_copy, checkout) => rmSync(join(checkout, fixture.unreadable)));
-		expect(unreadable).toContain(`v1/series.json: series_v1's unreadable Run not-a-run: evidence ${DEFAULT_BASE}/${fixture.unreadable} names a Run file that is not in the Runs repository checkout ${runs}`);
+		expect(unreadable).toContain(`v1/series.json: the unreadable Run not-a-run: evidence ${DEFAULT_BASE}/${fixture.unreadable} names a Run file that is not in the Runs repository checkout ${runs}`);
 		// Every point of the first day's boot links its summary, and the table of contents' two rounds of boots that one and the summary of a boot
 		// that left no Run; once all are gone, each point says so, the rounds and the summary left out are what the checkout no longer makes, and
 		// each link is reported once, from the table of contents, read first.
@@ -727,9 +784,9 @@ describe("the check fails loudly", () => {
 			[
 				"v1/index.json: /recent_rounds/rounds has 2 items, not 0, as the boot summaries of the checkout and the Derivations make it",
 				"v1/index.json: /recent_rounds/left_out/count is 1, not 0, as the boot summaries of the checkout and the Derivations make it",
-				...firstDay(fixture.memory, "series_v1"),
-				...firstDay(fixture.syscall, "series_v1"),
-				...firstDay(fixture.http, "series_v1"),
+				...firstDay(fixture.memory, "runs_v1"),
+				...firstDay(fixture.syscall, "runs_v1"),
+				...firstDay(fixture.http, "runs_v1"),
 				...firstDay(fixture.http, "requests_v1"),
 			].sort(),
 		);
@@ -745,78 +802,81 @@ describe("the check fails loudly", () => {
 
 	test("when a point cites another Run's evidence: the Run file at its path is another Run's, of another boot", () => {
 		const file = json(tree, november(fixture.memory));
-		const [a, b] = file.derivations.series_v1.points as Json[];
+		const [a, b] = file.derivations.runs_v1.points as Json[];
 		if (a === undefined || b === undefined) throw new Error("the memory_read Series has fewer than two points");
 		// Point A keeps its Run id and its figures; B's path, sha256, evidence and boot summary are copied onto it.
 		const copied = check(
 			edit(november(fixture.memory), (value) => {
-				for (const key of ["path", "sha256", "evidence", "boot_summary"]) value.derivations.series_v1.points[0][key] = b[key];
+				for (const key of ["path", "sha256", "evidence", "boot_summary"]) value.derivations.runs_v1.points[0][key] = b[key];
 			}),
 		);
-		const where = `${november(fixture.memory)}: series_v1's point ${a.run}`;
+		const where = `${november(fixture.memory)}: runs_v1's point ${a.run}`;
 		expect(copied).toContain(`${where}: the Run file ${b.path} in the checkout is Run ${b.run}, not ${a.run}`);
 		expect(copied).toContain(`${where}: the Run file ${b.path} in the checkout is of boot ${b.boot}, not ${a.boot}`);
-		expect(copied).toContain(`${november(fixture.memory)}: series_v1: point 0: /path is ${JSON.stringify(b.path)}, not ${JSON.stringify(a.path)}, as series v1's Derivation of Series ${fixture.memory} holds it for ${NOVEMBER}`);
+		expect(copied).toContain(`${november(fixture.memory)}: runs_v1: point 0: /path is ${JSON.stringify(b.path)}, not ${JSON.stringify(a.path)}, as runs v1's Derivation of Series ${fixture.memory} holds it for ${NOVEMBER}`);
 		// And the other way: B with A's evidence, whose boot has a summary, now B's too.
 		const back = check(
 			edit(november(fixture.memory), (value) => {
-				for (const key of ["path", "sha256", "evidence", "boot_summary"]) value.derivations.series_v1.points[1][key] = a[key];
+				for (const key of ["path", "sha256", "evidence", "boot_summary"]) value.derivations.runs_v1.points[1][key] = a[key];
 			}),
 		);
-		expect(back).toContain(`${november(fixture.memory)}: series_v1's point ${b.run}: the Run file ${a.path} in the checkout is Run ${a.run}, not ${b.run}`);
+		expect(back).toContain(`${november(fixture.memory)}: runs_v1's point ${b.run}: the Run file ${a.path} in the checkout is Run ${a.run}, not ${b.run}`);
 	});
 
 	test("when a point's boot_summary is not the summary of its Run's boot, as the summaries in the checkout name their boots", () => {
 		const file = json(tree, november(fixture.memory));
-		const [a, b] = file.derivations.series_v1.points as Json[];
+		const [a, b] = file.derivations.runs_v1.points as Json[];
 		if (a === undefined || b === undefined) throw new Error("the memory_read Series has fewer than two points");
-		const other = check(edit(november(fixture.memory), (value) => (value.derivations.series_v1.points[1].boot_summary = a.boot_summary)));
+		const other = check(edit(november(fixture.memory), (value) => (value.derivations.runs_v1.points[1].boot_summary = a.boot_summary)));
 		expect(other).toEqual([
-			`${november(fixture.memory)}: series_v1's point ${b.run}: boot_summary is ${a.boot_summary}, but the checkout ${runs} holds no summary of boot ${b.boot}`,
-			`${seriesPath(fixture.memory)}: series_v1: newest_points/1, Run ${b.run}, is not its point in the month file of ${NOVEMBER}: /boot_summary is null, not ${JSON.stringify(a.boot_summary)}`,
+			`${november(fixture.memory)}: runs_v1's point ${b.run}: boot_summary is ${a.boot_summary}, but the checkout ${runs} holds no summary of boot ${b.boot}`,
+			`${seriesPath(fixture.memory)}: runs_v1: newest_points/1, Run ${b.run}, is not its point in the month file of ${NOVEMBER}: /boot_summary is null, not ${JSON.stringify(a.boot_summary)}`,
 		]);
 		// A summary is its boot's by what it says, not by its file's name.
 		const renamed = check((_copy, checkout) => {
 			const path = join(checkout, `boots/2026/11/12/${FIRST_BOOT}.json`);
 			writeFileSync(path, readFileSync(path, "utf8").replace(`"boot": "${FIRST_BOOT}"`, '"boot": "another-boot"'));
 		});
-		expect(renamed).toContain(`${november(fixture.memory)}: series_v1's point ${a.run}: boot_summary is ${a.boot_summary}, but the checkout ${runs} holds no summary of boot ${a.boot}`);
+		expect(renamed).toContain(`${november(fixture.memory)}: runs_v1's point ${a.run}: boot_summary is ${a.boot_summary}, but the checkout ${runs} holds no summary of boot ${a.boot}`);
 	});
 
 	test("when an unreadable Run's entry is not its Run file's: another id, or another Run file's sha256", () => {
-		const id = check(edit("v1/series.json", (list) => (list.methods.series_v1.unreadable[0].id = "another")));
-		expect(id).toContain(`v1/series.json: series_v1's unreadable Run another: its id is another, but its Run file is named not-a-run.json`);
-		expect(id).toContain(`v1/series.json: methods.series_v1: /unreadable/0/id is "another", not "not-a-run", as series v1's file of Derivations holds it`);
-		const memory = fixture.series.derivations.find((d) => d.series.id === fixture.memory) as SeriesFile["derivations"][number];
-		const sha = check(edit("v1/series.json", (list) => (list.methods.requests_v1.unreadable[0].sha256 = memory.runs[0]?.sha256)));
-		expect(sha).toContain(`v1/series.json: requests_v1's unreadable Run not-a-run: the Run file ${fixture.unreadable} in the checkout has sha256 ${fixture.series.unreadable[0]?.sha256}, not ${memory.runs[0]?.sha256}`);
+		const id = check(edit("v1/series.json", (list) => (list.unreadable[0].id = "another")));
+		expect(id).toContain(`v1/series.json: the unreadable Run another: its id is another, but its Run file is named not-a-run.json`);
+		expect(id).toContain(`v1/series.json: /unreadable/0/id is "another", not "not-a-run", as the tree and the Derivations make it`);
+		const memory = fixture.runsV1.derivations.find((d) => d.series.id === fixture.memory) as RunsFile["derivations"][number];
+		const sha = check(edit("v1/series.json", (list) => (list.unreadable[0].sha256 = memory.runs[0]?.sha256)));
+		expect(sha).toContain(`v1/series.json: the unreadable Run not-a-run: the Run file ${fixture.unreadable} in the checkout has sha256 ${fixture.runsV1.unreadable[0]?.sha256}, not ${memory.runs[0]?.sha256}`);
+		// And under a Method, where it was before layout 3: no such field there now.
+		const underMethod = check(edit("v1/series.json", (list) => (list.methods.requests_v1.unreadable = list.unreadable)));
+		expect(underMethod).toContain("v1/series.json: methods.requests_v1 holds unreadable, which it should not");
 	});
 
 	test("when a Series file's figures are not its Derivations': a point's measurement, a percentile, a pooled figure", () => {
-		const memory = fixture.series.derivations.find((d) => d.series.id === fixture.memory) as SeriesFile["derivations"][number];
+		const memory = fixture.runsV1.derivations.find((d) => d.series.id === fixture.memory) as RunsFile["derivations"][number];
 		const time = memory.points[0]?.time_per_repetition_ns as number;
-		const point = check(edit(november(fixture.memory), (file) => (file.derivations.series_v1.points[0].time_per_repetition_ns = time + 1)));
+		const point = check(edit(november(fixture.memory), (file) => (file.derivations.runs_v1.points[0].time_per_repetition_ns = time + 1)));
 		expect(point).toEqual([
-			`${november(fixture.memory)}: series_v1: point 0: /time_per_repetition_ns is ${time + 1}, not ${time}, as series v1's Derivation of Series ${fixture.memory} holds it for ${NOVEMBER}`,
-			`${seriesPath(fixture.memory)}: series_v1: newest_points/0, Run ${memory.points[0]?.run}, is not its point in the month file of ${NOVEMBER}: /time_per_repetition_ns is ${time}, not ${time + 1}`,
+			`${november(fixture.memory)}: runs_v1: point 0: /time_per_repetition_ns is ${time + 1}, not ${time}, as runs v1's Derivation of Series ${fixture.memory} holds it for ${NOVEMBER}`,
+			`${seriesPath(fixture.memory)}: runs_v1: newest_points/0, Run ${memory.points[0]?.run}, is not its point in the month file of ${NOVEMBER}: /time_per_repetition_ns is ${time}, not ${time + 1}`,
 		]);
-		const newest = check(edit(seriesPath(fixture.memory), (file) => (file.derivations.series_v1.newest_points[0].time_per_repetition_ns = time + 1)));
+		const newest = check(edit(seriesPath(fixture.memory), (file) => (file.derivations.runs_v1.newest_points[0].time_per_repetition_ns = time + 1)));
 		expect(newest).toEqual([
-			`${seriesPath(fixture.memory)}: series_v1: newest_points: point 0: /time_per_repetition_ns is ${time + 1}, not ${time}, as series v1's Derivation of Series ${fixture.memory} holds its newest 12`,
-			`${seriesPath(fixture.memory)}: series_v1: newest_points/0, Run ${memory.points[0]?.run}, is not its point in the month file of ${NOVEMBER}: /time_per_repetition_ns is ${time + 1}, not ${time}`,
+			`${seriesPath(fixture.memory)}: runs_v1: newest_points: point 0: /time_per_repetition_ns is ${time + 1}, not ${time}, as runs v1's Derivation of Series ${fixture.memory} holds its newest 12`,
+			`${seriesPath(fixture.memory)}: runs_v1: newest_points/0, Run ${memory.points[0]?.run}, is not its point in the month file of ${NOVEMBER}: /time_per_repetition_ns is ${time + 1}, not ${time}`,
 		]);
 		const p50 = memory.percentiles.time_per_repetition_ns?.p50 as number;
-		const percentile = check(edit(seriesPath(fixture.memory), (file) => (file.derivations.series_v1.percentiles.time_per_repetition_ns.p50 = p50 * 2)));
+		const percentile = check(edit(seriesPath(fixture.memory), (file) => (file.derivations.runs_v1.percentiles.time_per_repetition_ns.p50 = p50 * 2)));
 		expect(percentile).toEqual([
-			`${seriesPath(fixture.memory)}: series_v1: /percentiles/time_per_repetition_ns/p50 is ${p50 * 2}, not ${p50}, as series v1's Derivation of Series ${fixture.memory} holds it`,
-			`v1/series.json: the row of Series ${fixture.memory} differs from its file ${seriesPath(fixture.memory)}: /derivations/series_v1/percentiles/time_per_repetition_ns/p50 is ${p50}, not ${p50 * 2}`,
-			`v1/benchmarks/memory_read.json: the row of Series ${fixture.memory} is not the one its file ${seriesPath(fixture.memory)} makes, as v1/series.json holds it: /derivations/series_v1/percentiles/time_per_repetition_ns/p50 is ${p50}, not ${p50 * 2}`,
+			`${seriesPath(fixture.memory)}: runs_v1: /percentiles/time_per_repetition_ns/p50 is ${p50 * 2}, not ${p50}, as runs v1's Derivation of Series ${fixture.memory} holds it`,
+			`v1/series.json: the row of Series ${fixture.memory} differs from its file ${seriesPath(fixture.memory)}: /derivations/runs_v1/percentiles/time_per_repetition_ns/p50 is ${p50}, not ${p50 * 2}`,
+			`v1/benchmarks/memory_read.json: the row of Series ${fixture.memory} is not the one its file ${seriesPath(fixture.memory)} makes, as v1/series.json holds it: /derivations/runs_v1/percentiles/time_per_repetition_ns/p50 is ${p50}, not ${p50 * 2}`,
 		]);
 		const http = fixture.requests.derivations.find((d) => d.series.id === fixture.http) as RequestsFile["derivations"][number];
 		const pooled = check(edit(seriesPath(fixture.http), (file) => (file.derivations.requests_v1.pool.requests += 1)));
 		expect(pooled).toContain(`${seriesPath(fixture.http)}: requests_v1: /pool/requests is ${http.pool.requests + 1}, not ${http.pool.requests}, as requests v1's Derivation of Series ${fixture.http} holds it`);
-		const words = check(edit(seriesPath(fixture.http), (file) => (file.derivations.series_v1.definitions.series = "something else")));
-		expect(words).toEqual([expect.stringMatching(/^v1\/series\/[0-9a-f]{12}\.json: series_v1: \/definitions\/series is "something else", not "The Runs that share/)]);
+		const words = check(edit(seriesPath(fixture.http), (file) => (file.derivations.runs_v1.definitions.applies_to = "something else")));
+		expect(words).toEqual([expect.stringMatching(/^v1\/series\/[0-9a-f]{12}\.json: runs_v1: \/definitions\/applies_to is "something else", not "Every Series, as LedgerMath defines it/)]);
 		const head = check(edit(seriesPath(fixture.http), (file) => (file.params.auth = "none")));
 		expect(head).toContain(`${seriesPath(fixture.http)}: /params/auth is "none", not "sigv4", as its Derivations and the base make it`);
 	});
@@ -846,10 +906,14 @@ describe("the check fails loudly", () => {
 		]);
 		const total = check(edit("v1/series.json", (list) => (list.count = 4)));
 		expect(total).toEqual(["v1/series.json: /count is 4, not 3, as the tree and the Derivations make it"]);
-		const words = check(edit("v1/series.json", (list) => (list.methods.series_v1.runs_read += 1)));
-		expect(words).toEqual([`v1/series.json: methods.series_v1: /runs_read is ${fixture.series.runs_read + 1}, not ${fixture.series.runs_read}, as series v1's file of Derivations holds it`]);
+		const read = check(edit("v1/series.json", (list) => (list.runs_read += 1)));
+		expect(read).toEqual([`v1/series.json: /runs_read is ${fixture.runsV1.runs_read + 1}, not ${fixture.runsV1.runs_read}, as the tree and the Derivations make it`]);
+		const definition = check(edit("v1/series.json", (list) => (list.definition.key = list.definition.key.slice(0, 4))));
+		expect(definition).toEqual([expect.stringMatching(/^v1\/series\.json: \/definition\/key has 4 items, not 5, as the tree and the Derivations make it/)]);
+		const words = check(edit("v1/series.json", (list) => (list.methods.runs_v1.definitions.counted += " Or not.")));
+		expect(words).toEqual([expect.stringMatching(/^v1\/series\.json: methods\.runs_v1: \/definitions\/counted is .*, as runs v1's file of Derivations holds it$/)]);
 		const order = check(edit("v1/series.json", (list) => list.series.reverse()));
-		expect(order).toEqual(["v1/series.json: the rows are not in the order of benchmark, instance type, zone ID, params, build"]);
+		expect(order).toEqual(["v1/series.json: the rows are not in the order of benchmark, target, service, params, build"]);
 	});
 
 	test("when a template's address is not the base's, or the table of contents' totals of a benchmark are not its list's", () => {
@@ -868,15 +932,17 @@ describe("the check fails loudly", () => {
 
 	test("when a benchmark's list lacks a row it should hold, or holds its rows out of order", () => {
 		// Two Series of one benchmark: the syscall Series named memory_read.
-		const series = structuredClone(fixture.series);
-		(series.derivations.find((d) => d.series.id === fixture.syscall) as SeriesFile["derivations"][number]).series.benchmark = "memory_read";
-		const merged = writeTree(buildApi({ ...sourcesOf(fixture), series }));
+		const series = structuredClone(fixture.runsV1);
+		const renamed = (series.derivations.find((d) => d.series.id === fixture.syscall) as RunsFile["derivations"][number]).series;
+		renamed.benchmark = "memory_read";
+		renamed.id = seriesId(renamed);
+		const merged = writeTree(buildApi({ ...sourcesOf(fixture), runsV1: series }));
 		const path = "v1/benchmarks/memory_read.json";
 		const checkMerged = (change: (copy: string) => void): string[] => {
 			const copy = mkdtempSync(join(tmpdir(), "api-broken-"));
 			cpSync(merged, copy, { recursive: true });
 			change(copy);
-			return checkApi({ tree: copy, runs: fixture.runs, base: DEFAULT_BASE, series, requests: fixture.requests }).problems;
+			return checkApi({ tree: copy, runs: fixture.runs, base: DEFAULT_BASE, runsV1: series, requests: fixture.requests }).problems;
 		};
 		expect(checkMerged(() => {})).toEqual([]);
 		const ids = JSON.parse(readFileSync(join(merged, path), "utf8")).series.map((row: Json) => row.id) as string[];
@@ -914,10 +980,10 @@ describe("the check fails loudly", () => {
 	test("when a schema in the tree is not this repository's, and validates with this repository's whatever the tree holds", () => {
 		const blank = check((copy) => {
 			writeFileSync(join(copy, "v1/schemas/series.schema.json"), "{}\n");
-			edit(seriesPath(fixture.memory), (file) => (file.derivations.series_v1.newest_points[0].colour = "red"))(copy);
+			edit(seriesPath(fixture.memory), (file) => (file.derivations.runs_v1.newest_points[0].colour = "red"))(copy);
 		});
 		expect(blank[0]).toBe("v1/schemas/series.schema.json is not byte for byte schemas/api/v1/series.schema.json of this repository");
-		expect(blank).toContainEqual(expect.stringContaining(`${seriesPath(fixture.memory)} does not match v1/schemas/series.schema.json: /derivations/series_v1/newest_points/0 must NOT have additional properties: colour`));
+		expect(blank).toContainEqual(expect.stringContaining(`${seriesPath(fixture.memory)} does not match v1/schemas/series.schema.json: /derivations/runs_v1/newest_points/0 must NOT have additional properties: colour`));
 		// A schema in the tree that is no JSON Schema at all.
 		const invalid = check((copy) => writeFileSync(join(copy, "v1/schemas/series-month.schema.json"), '{"type":"thing"}\n'));
 		expect(invalid).toContainEqual(expect.stringMatching(/^v1\/schemas\/series-month\.schema\.json is not a valid JSON Schema: /));
@@ -945,7 +1011,7 @@ describe("what a Method can emit and today's data do not show", () => {
 	});
 
 	test("matches the schemas, and the check finds no problem", () => {
-		const result = checkApi({ tree: edgeDirectory, runs: edges.runs, base: DEFAULT_BASE, series: edges.series, requests: edges.requests });
+		const result = checkApi({ tree: edgeDirectory, runs: edges.runs, base: DEFAULT_BASE, runsV1: edges.runsV1, requests: edges.requests });
 		expect(result.problems).toEqual([]);
 		expect(result.series).toBe(6);
 		expect(result.months).toBe(6);
@@ -954,35 +1020,35 @@ describe("what a Method can emit and today's data do not show", () => {
 	test("a counted Run of 0 ns per repetition, with bytes per repetition: its bytes per second, and every percentile of it, is null", () => {
 		const id = edges.zeroTime as string;
 		const file = json(edgeTree, seriesPath(id));
-		const [point] = json(edgeTree, monthPath(id, "2026-11")).derivations.series_v1.points;
+		const [point] = json(edgeTree, monthPath(id, "2026-11")).derivations.runs_v1.points;
 		expect([point.counted, point.time_per_repetition_ns, point.bytes_per_repetition, point.bytes_per_second]).toEqual([true, 0, 4096, null]);
-		expect(file.derivations.series_v1.newest_points).toEqual([point]);
+		expect(file.derivations.runs_v1.newest_points).toEqual([point]);
 		const stat = { count: 1, p5: null, p50: null, p95: null };
-		expect(file.derivations.series_v1.percentiles.bytes_per_second).toEqual(stat);
-		expect(file.derivations.series_v1.groups[0].percentiles.bytes_per_second).toEqual(stat);
-		expect(file.derivations.series_v1.percentiles.time_per_repetition_ns).toEqual({ count: 1, p5: 0, p50: 0, p95: 0 });
+		expect(file.derivations.runs_v1.percentiles.bytes_per_second).toEqual(stat);
+		expect(file.derivations.runs_v1.groups[0].percentiles.bytes_per_second).toEqual(stat);
+		expect(file.derivations.runs_v1.percentiles.time_per_repetition_ns).toEqual({ count: 1, p5: 0, p50: 0, p95: 0 });
 		// The Run behind them, which the tree leaves out, is the counted point with a bytes_per_repetition: its bytes per second, null, is infinite.
-		expect(edges.series.derivations.find((d) => d.series.id === id)?.percentiles.bytes_per_second?.runs).toEqual([point.run]);
+		expect(edges.runsV1.derivations.find((d) => d.series.id === id)?.percentiles.bytes_per_second?.runs).toEqual([point.run]);
 		const row = json(edgeTree, "v1/series.json").series.find((r: Json) => r.id === id);
-		expect(row.derivations.series_v1.percentiles.bytes_per_second).toEqual({ count: 1, p5: null, p50: null, p95: null });
-		expect(row.derivations.series_v1.counted_runs).toBe(1);
+		expect(row.derivations.runs_v1.percentiles.bytes_per_second).toEqual({ count: 1, p5: null, p50: null, p95: null });
+		expect(row.derivations.runs_v1.counted_runs).toBe(1);
 	});
 
 	test("a counted Run whose time per repetition overflows a double: its time, and every percentile of time, is null; its bytes per second is 0", () => {
 		const id = edges.overflowTime as string;
 		const file = json(edgeTree, seriesPath(id));
-		const [point] = json(edgeTree, monthPath(id, "2026-11")).derivations.series_v1.points;
+		const [point] = json(edgeTree, monthPath(id, "2026-11")).derivations.runs_v1.points;
 		expect(point.samples.map((sample: Json) => sample.ns)).toEqual([OVERFLOW_X, Number.MAX_VALUE - OVERFLOW_X]);
 		expect([point.counted, point.time_per_repetition_ns, point.bytes_per_repetition, point.bytes_per_second]).toEqual([true, null, 4096, 0]);
 		const time = { count: 1, p5: null, p50: null, p95: null };
-		expect(file.derivations.series_v1.percentiles.time_per_repetition_ns).toEqual(time);
-		expect(file.derivations.series_v1.groups[0].percentiles.time_per_repetition_ns).toEqual(time);
-		expect(file.derivations.series_v1.percentiles.bytes_per_second).toEqual({ count: 1, p5: 0, p50: 0, p95: 0 });
+		expect(file.derivations.runs_v1.percentiles.time_per_repetition_ns).toEqual(time);
+		expect(file.derivations.runs_v1.groups[0].percentiles.time_per_repetition_ns).toEqual(time);
+		expect(file.derivations.runs_v1.percentiles.bytes_per_second).toEqual({ count: 1, p5: 0, p50: 0, p95: 0 });
 		// The Run behind them, which the tree leaves out, is the counted point: its time, null, is infinite.
-		expect(edges.series.derivations.find((d) => d.series.id === id)?.percentiles.time_per_repetition_ns?.runs).toEqual([point.run]);
+		expect(edges.runsV1.derivations.find((d) => d.series.id === id)?.percentiles.time_per_repetition_ns?.runs).toEqual([point.run]);
 		const row = json(edgeTree, "v1/series.json").series.find((r: Json) => r.id === id);
-		expect(row.derivations.series_v1.percentiles.time_per_repetition_ns).toEqual({ count: 1, p5: null, p50: null, p95: null });
-		expect(row.derivations.series_v1.counted_runs).toBe(1);
+		expect(row.derivations.runs_v1.percentiles.time_per_repetition_ns).toEqual({ count: 1, p5: null, p50: null, p95: null });
+		expect(row.derivations.runs_v1.counted_runs).toBe(1);
 	});
 
 	test("a parameter whose value is an address under the base is data, not a link", () => {

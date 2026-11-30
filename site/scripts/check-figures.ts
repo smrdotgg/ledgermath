@@ -53,7 +53,7 @@ import {
 	siteData,
 	trim,
 } from "../src/data";
-import { readTree, type Tree } from "../src/data/tree";
+import { instanceTypeOf, readTree, type Tree } from "../src/data/tree";
 import { HOME, PAGES } from "../src/pages.text";
 import { NO_TREE, treeArgument } from "./build";
 import { decodeEntities } from "./check-output";
@@ -247,11 +247,11 @@ export function checkFigures(html: string, tree: Tree, page = "index.html", { ho
 		if (!place) say(`the figure ${JSON.stringify(shown)} (Series ${row.id}) is in neither the table nor a graph`);
 		else {
 			if (place.choice !== choice) say(`the figure ${JSON.stringify(shown)} in ${place.where} is of Series ${row.id}, a ${row.benchmark} Series`);
-			if (place.type !== row.instance_type) say(`the figure ${JSON.stringify(shown)} in ${place.where} is of Series ${row.id}, which ran on ${row.instance_type}`);
+			if (place.type !== instanceTypeOf(row)) say(`the figure ${JSON.stringify(shown)} in ${place.where} is of Series ${row.id}, which ran on ${instanceTypeOf(row)}`);
 			const expected = expectedCell(place.choice, place.type);
 			if (expected && expected.series?.id !== row.id) say(`the figure in ${place.where} is of Series ${row.id}, not ${expected.series?.id ?? "none"}, the one the headline selection names`);
 		}
-		const p = row.derivations.series_v1.percentiles[choice.lead === "rate" ? "bytes_per_second" : "time_per_repetition_ns"];
+		const p = row.derivations.runs_v1.percentiles[choice.lead === "rate" ? "bytes_per_second" : "time_per_repetition_ns"];
 		if (!p || p.p50 === null) {
 			say(`the figure ${JSON.stringify(shown)} is of Series ${row.id}, which has no ${choice.lead} median`);
 			continue;

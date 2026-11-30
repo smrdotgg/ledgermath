@@ -17,7 +17,7 @@ entering it. One repetition makes one call:
 | `getrusage` | `getrusage(RUSAGE_SELF)` |
 | `stat` | `stat()` of `LM_PARAM_PATH` |
 
-Each Run that Method `series` v1 counts gives one figure, the time of one repetition in
+Each Run that Method `runs` v1 counts gives one figure, the time of one repetition in
 nanoseconds (`time_per_repetition_ns`): the median, over the Run's counted samples, of a
 sample's time divided by its repetitions. A Run it does not count gives none. The harness
 reads the clock once at each edge of a sample, around the whole loop of its repetitions,

@@ -19,7 +19,8 @@ import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 
 import type { DerivationsFile as RequestsDerivationsFile } from "../methods/requests/v1/output";
-import type { DerivationsFile, Group, Point, SectionEffect, SeriesDerivation, Stat } from "../methods/v1/output";
+import type { DerivationsFile, Group, Point, SectionEffect, SeriesDerivation, Stat } from "../methods/runs/v1/output";
+import { type SeriesIdentity, targetFields } from "../methods/series";
 import {
 	bytesPerSecondUnit,
 	type ChartMedian,
@@ -59,11 +60,24 @@ const short = (value: string | number | null): string => {
 	return hash ? `${hash[1]}${(hash[2] as string).slice(0, 12)}…` : text;
 };
 
-export function seriesLabel(series: SeriesDerivation["series"]): string {
+/** How a field of a target is named when the Run could not read it. */
+const NO_TARGET_FIELD: Readonly<Record<string, string>> = { instance_type: "no instance type", availability_zone_id: "no zone ID" };
+
+/**
+ * A Series in words: its benchmark, params and build; its target (for aws,
+ * its instance type and zone ID; for another provider, the provider); and the
+ * Service it measured, when it measured one.
+ */
+export function seriesLabel(series: SeriesIdentity): string {
 	const params = Object.entries(series.params)
 		.map(([key, value]) => `${key}=${String(value)}`)
 		.join(" ");
-	return [series.benchmark, params, series.build, series.instance_type ?? "no instance type", series.availability_zone_id ?? "no zone ID"]
+	const fields = targetFields(series.target.provider);
+	const target =
+		fields.length === 0
+			? [`provider ${series.target.provider}`]
+			: fields.map((field) => series.target[field] ?? (Object.hasOwn(NO_TARGET_FIELD, field) ? NO_TARGET_FIELD[field] : `no ${field}`) ?? `no ${field}`);
+	return [series.benchmark, params, series.build, ...target, ...(series.service === null ? [] : [`service ${series.service}`])]
 		.filter((part) => part !== "")
 		.join(" · ");
 }
@@ -354,7 +368,7 @@ function requestsPieces(options: PageOptions): { link: string[]; part: string[] 
 	return { link: [], part: [] };
 }
 
-/** The page when Method series v1 failed: what says so, and the requests' part. */
+/** The page when Method runs v1 failed: what says so, and the requests' part. */
 export function renderWithoutSeries(failure: MethodFailure, options: PageOptions): string {
 	const { part } = requestsPieces(options);
 	return [
@@ -363,7 +377,7 @@ export function renderWithoutSeries(failure: MethodFailure, options: PageOptions
 		"<head>",
 		'<meta charset="utf-8">',
 		'<meta name="viewport" content="width=device-width, initial-scale=1">',
-		"<title>LedgerMath: every Series (Method series v1 missing)</title>",
+		"<title>LedgerMath: every Series (Method runs v1 missing)</title>",
 		`<style>${STYLE}</style>`,
 		"</head>",
 		"<body>",
@@ -376,8 +390,8 @@ export function renderWithoutSeries(failure: MethodFailure, options: PageOptions
 }
 
 export function renderPage(file: DerivationsFile, options: PageOptions): string {
-	if (file.schema !== "ledgermath.derivations/1" || file.method.name !== "series" || file.method.version !== 1) {
-		throw new Error(`this page knows Method series version 1, not ${JSON.stringify(file.method)}`);
+	if (file.schema !== "ledgermath.derivations/1" || file.method.name !== "runs" || file.method.version !== 1) {
+		throw new Error(`this page knows Method runs version 1, not ${JSON.stringify(file.method)}`);
 	}
 	const runs = file.derivations.flatMap((derivation) => derivation.points);
 	const newest = runs.reduce<string | null>((max, point) => (max === null || point.started_at > max ? point.started_at : max), null);

@@ -57,7 +57,7 @@ function build(runs: string): string {
 	const tree = buildApi({
 		base: DEFAULT_BASE,
 		docs: "https://example.test/docs",
-		series: structuredClone(fixture.series),
+		runsV1: structuredClone(fixture.runsV1),
 		requests: structuredClone(fixture.requests),
 		prices: readPriceFiles(runs),
 		boots: readBootSummaries(runs),
@@ -243,7 +243,7 @@ function holds(names: readonly string[]): void {
 	cpSync(fixture.runs, runs, { recursive: true });
 	for (const name of names) (ADDITIONS[name] as (runs: string) => void)(runs);
 	const tree = build(runs);
-	expect(checkApi({ tree, runs, base: DEFAULT_BASE, series: fixture.series, requests: fixture.requests }).problems).toEqual([]);
+	expect(checkApi({ tree, runs, base: DEFAULT_BASE, runsV1: fixture.runsV1, requests: fixture.requests }).problems).toEqual([]);
 	const gate = checkStability(before, tree);
 	expect([gate.compared, gate.problems]).toEqual([true, []]);
 	const after = pointLinks(tree);

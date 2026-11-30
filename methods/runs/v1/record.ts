@@ -1,20 +1,20 @@
 /**
- * Method version 1's reduced record of a stream (methods/records.ts): its
- * StreamSummary (facts.ts), kept as JSON. Each counted sample is kept as
+ * Method runs, version 1: its reduced record of a stream (methods/records.ts):
+ * its StreamSummary (facts.ts), kept as JSON. Each counted sample is kept as
  * [sample, ns, repetitions]; ns_per_repetition is ns / repetitions again
  * when it is read back, the same division countedSamples makes, so the
  * same double.
  */
 
-import { reducerKey, type StreamReducer } from "../records";
-import { readStream } from "../run";
+import { reducerKey, type StreamReducer } from "../../records";
+import { readStream } from "../../run";
 import { type StreamSummary, summarizeStream } from "./facts";
 import type { SampleTime } from "./numbers";
 
-/** series-v1-<digest of this module's code and what it imports> (methods/records.ts). */
-export const SERIES_RECORD_KEY = reducerKey("series", 1, import.meta.path);
+/** runs-v1-<digest of this module's code and what it imports> (methods/records.ts). */
+export const RUNS_RECORD_KEY = reducerKey("runs", 1, import.meta.path);
 
-interface SeriesRecordJson {
+interface RunsRecordJson {
 	problems: string[];
 	counted: number | null;
 	samples: Array<[number, number, number]> | { error: string };
@@ -24,7 +24,7 @@ interface SeriesRecordJson {
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
 function fromJson(value: unknown): StreamSummary | null {
-	const json = value as Partial<SeriesRecordJson> | null;
+	const json = value as Partial<RunsRecordJson> | null;
 	if (typeof json !== "object" || json === null) return null;
 	const { problems, counted, samples, bytes_per_repetition: bytes } = json;
 	if (!Array.isArray(problems) || !problems.every((problem) => typeof problem === "string")) return null;
@@ -45,10 +45,10 @@ function fromJson(value: unknown): StreamSummary | null {
 	return { problems, counted: counted ?? null, samples: read, bytesPerRepetition: bytes ?? null };
 }
 
-export const SERIES_RECORD: StreamReducer<StreamSummary> = {
-	key: SERIES_RECORD_KEY,
+export const RUNS_RECORD: StreamReducer<StreamSummary> = {
+	key: RUNS_RECORD_KEY,
 	reduce: (stdout) => summarizeStream(readStream(stdout)),
-	toJson: (summary): SeriesRecordJson => ({
+	toJson: (summary): RunsRecordJson => ({
 		problems: summary.problems,
 		counted: summary.counted,
 		samples:

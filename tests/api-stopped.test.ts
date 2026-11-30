@@ -115,7 +115,7 @@ function asLayout1(tree: ReadonlyMap<string, Uint8Array>): Map<string, Uint8Arra
 
 async function treeOf(benchmarks: readonly string[]): Promise<Map<string, Uint8Array>> {
 	const fixture = await makeManyFixture(benchmarks.flatMap((benchmark) => [0, 1].map((n) => ({ benchmark, params: { n } }))));
-	return buildApi({ base: DEFAULT_BASE, docs: "https://example.test/docs", series: fixture.series, requests: fixture.requests, prices: [], boots: new Map(), bootFiles: [], schemas: readApiSchemas() });
+	return buildApi({ base: DEFAULT_BASE, docs: "https://example.test/docs", runsV1: fixture.runsV1, requests: fixture.requests, prices: [], boots: new Map(), bootFiles: [], schemas: readApiSchemas() });
 }
 
 /**

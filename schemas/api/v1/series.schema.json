@@ -2,14 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:ledgermath:api:v1:series",
   "title": "LedgerMath data API, version 1: one Series",
-  "description": "v1/series/<id>.json: one Series, its summary and its newest Runs. A Series is the Runs of one benchmark, parameter set (params), build, instance type and Availability Zone ID. Under derivations, keyed <method name>_v<version>, is each Method's Derivation of it, at the same paths and in the same words as LedgerMath's Method writes it, with the Method's own definitions beside it: the percentiles, the groups its split facts make and their facts and figures, how often each dump section changed, how many Runs it counts and does not, and the points of the newest Runs (newest_points; as many as newest_runs says). What grows with every Run is not here: every Run's point, and what differed between consecutive Runs, is in the file of the month the Run started in, which months lists with its address, and the Series' points are those of its month files, oldest month first. The lists of Run ids behind each percentile and in each group are not repeated either; each is recovered from those points by the rule its field's description gives. So the number of points this file holds is bounded, by newest_runs; its summaries still grow with what the data hold: a group for each new combination of the machine's split facts, a value for each new distinct value of a request fact, an entry in months for each month. Each point also gives the sha256 of its Run file and the addresses of its evidence: the Run file (evidence) and its boot's summary (boot_summary). Numbers are exactly as the Derivation holds them; a duration is in nanoseconds of the Run's clock unless its field's name says otherwise. The file changes when the Series gains a Run, a Method first applies to it or a Method's words change, or a boot summary of one of its Runs arrives (that month file's sha256 changes, and the point too when it is a newest one), and when LedgerMath changes how the files are written (the layout of v1/index.json increases). Version 1 only ever gains fields: a field, once in a v1 file, keeps its name, its type and its meaning, and a reader ignores any field it does not know, which is why no object in this schema forbids members it does not list. A new Method, or a new version of one, is a new key beside the old ones. A change that would break a reader is published as v2, beside v1.",
+  "description": "v1/series/<id>.json: one Series, its summary and its newest Runs. A Series is the Runs of one benchmark, parameter set (params), build, target (what they ran on, in the provider's words: for aws, the instance type and Availability Zone ID) and Service, as LedgerMath defines it, the same for every Method (the list of every Series and the table of contents give the definition). Under derivations, keyed <method name>_v<version>, is each Method's Derivation of it, at the same paths and in the same words as LedgerMath's Method writes it, with the Method's own definitions beside it: the percentiles, the groups its split facts make and their facts and figures, how often each dump section changed, how many Runs it counts and does not, and the points of the newest Runs (newest_points; as many as newest_runs says). What grows with every Run is not here: every Run's point, and what differed between consecutive Runs, is in the file of the month the Run started in, which months lists with its address, and the Series' points are those of its month files, oldest month first. The lists of Run ids behind each percentile and in each group are not repeated either; each is recovered from those points by the rule its field's description gives. So the number of points this file holds is bounded, by newest_runs; its summaries still grow with what the data hold: a group for each new combination of the machine's split facts, a value for each new distinct value of a request fact, an entry in months for each month. Each point also gives the sha256 of its Run file and the addresses of its evidence: the Run file (evidence) and its boot's summary (boot_summary). Numbers are exactly as the Derivation holds them; a duration is in nanoseconds of the Run's clock unless its field's name says otherwise. The file changes when the Series gains a Run, a Method first applies to it or a Method's words change, or a boot summary of one of its Runs arrives (that month file's sha256 changes, and the point too when it is a newest one), and when LedgerMath changes how the files are written (the layout of v1/index.json increases). Version 1 only ever gains fields: a field, once in a v1 file, keeps its name, its type and its meaning, and a reader ignores any field it does not know, which is why no object in this schema forbids members it does not list. A new Method, or a new version of one, is a new key beside the old ones. A change that would break a reader is published as v2, beside v1.",
   "type": "object",
-  "required": ["schema", "schema_url", "index", "id", "url", "benchmark", "params", "build", "instance_type", "availability_zone_id", "runs", "oldest_run_started_at", "newest_run_started_at", "newest_runs", "months", "derivations"],
+  "required": ["schema", "schema_url", "index", "id", "url", "benchmark", "params", "build", "target", "service", "runs", "oldest_run_started_at", "newest_run_started_at", "newest_runs", "months", "derivations"],
   "properties": {
     "schema": { "description": "What this file is, and which version of its shape.", "const": "ledgermath.api.series/1" },
     "schema_url": { "description": "The address of this schema.", "$ref": "#/$defs/url" },
     "index": { "description": "The address of the table of contents, v1/index.json.", "$ref": "#/$defs/url" },
-    "id": { "description": "The Series' id: the first 12 hex digits of the sha256 of its key (benchmark, params, build, instance type, zone ID) as canonical JSON.", "type": "string", "pattern": "^[0-9a-f]{12}$" },
+    "id": { "description": "The Series' id: the first 12 hex digits of the sha256 of its key (benchmark, params, build, target, service) as canonical JSON.", "type": "string", "pattern": "^[0-9a-f]{12}$" },
     "url": { "description": "This file's own address.", "$ref": "#/$defs/url" },
     "benchmark": { "description": "The benchmark's name, as its Runs give it.", "type": "string" },
     "params": {
@@ -18,8 +18,8 @@
       "additionalProperties": { "description": "One parameter's value, under the parameter's name, as each Run was given it.", "anyOf": [{ "type": "string" }, { "type": "number" }, { "type": "boolean" }] }
     },
     "build": { "description": "The named build of the benchmark (static, dynamic).", "type": "string" },
-    "instance_type": { "description": "The EC2 instance type, as the provider names it.", "anyOf": [{ "type": "string" }, { "type": "null" }] },
-    "availability_zone_id": { "description": "The Availability Zone ID, as the provider names it.", "anyOf": [{ "type": "string" }, { "type": "null" }] },
+    "target": { "$ref": "#/$defs/target" },
+    "service": { "$ref": "#/$defs/service" },
     "runs": { "description": "Runs in the Series, counted or not.", "type": "integer", "minimum": 1 },
     "boots": { "description": "How many boots its Runs were made on: the distinct boots its points name, counted or not. A boot is one fresh machine; each point names its boot (boot) and links its summary (boot_summary). Written since layout 2 (the layout of v1/index.json); a file written before it lacks it.", "type": "integer", "minimum": 1 },
     "oldest_run_started_at": { "description": "When its oldest Run started.", "$ref": "#/$defs/time" },
@@ -32,11 +32,11 @@
       "items": { "$ref": "#/$defs/month" }
     },
     "derivations": {
-      "description": "Each Method's Derivation of the Series, keyed <method name>_v<version>. Method series v1 derives every Series; Method requests v1 only those whose samples are requests, and its key is absent from the others.",
+      "description": "Each Method's Derivation of the Series, keyed <method name>_v<version>: a key for each Method that derives it, at least one. Method runs v1 derives every Series; Method requests v1 only those whose samples are requests, and its key is absent from the others.",
       "type": "object",
-      "required": ["series_v1"],
+      "minProperties": 1,
       "properties": {
-        "series_v1": { "$ref": "#/$defs/series_v1" },
+        "runs_v1": { "$ref": "#/$defs/runs_v1" },
         "requests_v1": { "$ref": "#/$defs/requests_v1" }
       }
     }
@@ -44,6 +44,21 @@
   "$defs": {
     "url": { "description": "An address: an absolute URL starting http:// or https://.", "type": "string", "pattern": "^https?://" },
     "time": { "description": "UTC, to the nanosecond, as the Run records it.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$" },
+    "target": {
+      "description": "What the Series' Runs ran on, in the provider's own words, as each Run file gives them: provider, the provider's name; for aws, instance_type and availability_zone_id too, each null when the box could not read it. For any other provider, unknown included (a box that could not read its instance ID), provider alone: no field of one provider is in another's target. A field of a provider whose target LedgerMath reads with other fields is a member of its own, a string or null.",
+      "type": "object",
+      "required": ["provider"],
+      "properties": {
+        "provider": { "description": "The provider the Runs ran on, whose words the other members are: aws; or unknown, when the box could not read its instance ID.", "type": "string" },
+        "instance_type": { "description": "For aws: the EC2 instance type, as the provider names it; null when the box could not read it. Absent for any other provider.", "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "availability_zone_id": { "description": "For aws: the Availability Zone ID, as the provider names it (such as use2-az3, which names the same zone in every account); null when the box could not read it. Absent for any other provider.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
+      },
+      "additionalProperties": { "description": "Another field of what the Runs ran on, for a provider whose target LedgerMath reads with other fields: the provider's words, or null when the box could not read them.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
+    },
+    "service": {
+      "description": "The name of the Service the Series' Runs measured, such as s3_fixtures, or null for Runs that measured none. The Service's inputs (its endpoint, say) are not part of the Series, so a Service set up anew stays one Series: they are in each Run file, and, for a Series Method requests v1 derives, in its recorded services.",
+      "anyOf": [{ "type": "string" }, { "type": "null" }]
+    },
     "number_or_null": { "description": "A number, or null.", "anyOf": [{ "type": "number" }, { "type": "null" }] },
     "string_or_null": { "description": "A string, or null.", "anyOf": [{ "type": "string" }, { "type": "null" }] },
     "definitions": { "description": "How each number is made, in the Method's words, by name.", "type": "object", "additionalProperties": { "description": "One definition, in the Method's words, under the name of what it defines.", "type": "string" } },
@@ -100,18 +115,18 @@
     "point_counted": { "description": "Whether the Method counts the Run. A Run it does not count is shown, with why, and is left out of the Method's statistics.", "type": "boolean" },
     "point_failure": { "description": "Why it is not counted, or null: the first 10 of its reasons, each cut to its first 500 characters, joined by \"; \", then how many more there are.", "$ref": "#/$defs/string_or_null" },
 
-    "method_series": {
-      "description": "The Method, by name and version: series, version 1.",
+    "method_runs": {
+      "description": "The Method, by name and version: runs, version 1.",
       "type": "object",
       "required": ["name", "version"],
-      "properties": { "name": { "description": "The Method's name: series.", "const": "series" }, "version": { "description": "The Method's version: 1.", "const": 1 } }
+      "properties": { "name": { "description": "The Method's name: runs.", "const": "runs" }, "version": { "description": "The Method's version: 1.", "const": 1 } }
     },
-    "series_v1": {
+    "runs_v1": {
       "description": "Method series, version 1: one number per Run, and the 5th, 50th and 95th percentiles across Runs, for the Series and for each group. Its points are in the month files, under the same key.",
       "type": "object",
       "required": ["method", "definitions", "split_on", "left_out", "not_split_on", "counted_runs", "failed_runs", "percentiles", "groups", "sections", "newest_points"],
       "properties": {
-        "method": { "$ref": "#/$defs/method_series" },
+        "method": { "$ref": "#/$defs/method_runs" },
         "definitions": { "$ref": "#/$defs/definitions" },
         "split_on": { "description": "The facts a Series is split into groups on, in order.", "type": "array", "items": { "$ref": "#/$defs/split_fact" } },
         "left_out": { "description": "What is left out of a dump section before it is compared for the split, and why.", "type": "array", "items": { "$ref": "#/$defs/left_out" } },
@@ -286,21 +301,21 @@
             }
           }
         },
-        "split_on": { "description": "Method series v1's split facts, which give the same groups.", "type": "array", "items": { "$ref": "#/$defs/split_fact" } },
-        "left_out": { "description": "Method series v1's: what is left out of a dump section before it is compared for the split, and why.", "type": "array", "items": { "$ref": "#/$defs/left_out" } },
+        "split_on": { "description": "Method runs v1's split facts, which give the same groups.", "type": "array", "items": { "$ref": "#/$defs/split_fact" } },
+        "left_out": { "description": "Method runs v1's: what is left out of a dump section before it is compared for the split, and why.", "type": "array", "items": { "$ref": "#/$defs/left_out" } },
         "counted_runs": { "description": "Runs this Method counts (exit 0, or 4 with failed requests).", "type": "integer", "minimum": 0 },
         "failed_runs": { "description": "Runs it does not count: shown in their month's file with why, left out of its request statistics.", "type": "integer", "minimum": 0 },
         "recorded": { "$ref": "#/$defs/recorded" },
         "pool": { "description": "Every succeeded request of the Series' counted Runs, whatever their group.", "$ref": "#/$defs/pool" },
         "groups": {
-          "description": "Its groups: Method series v1's, the same letters for the same Runs, in the order each first appears.",
+          "description": "Its groups: Method runs v1's, the same letters for the same Runs, in the order each first appears.",
           "type": "array",
           "items": {
-            "description": "Method series v1's group of the same letter: the same Runs. Its Runs are not listed: they are the points whose group is its id, counted or not, in order of start, then Run id, as the month files hold them. How many there are and when the oldest and newest started are given here, taken from this Method's points, which count Runs as this Method does: what its pooled figures rest on (written since layout 2, the layout of v1/index.json; a file written before it lacks them).",
+            "description": "Method runs v1's group of the same letter: the same Runs. Its Runs are not listed: they are the points whose group is its id, counted or not, in order of start, then Run id, as the month files hold them. How many there are and when the oldest and newest started are given here, taken from this Method's points, which count Runs as this Method does: what its pooled figures rest on (written since layout 2, the layout of v1/index.json; a file written before it lacks them).",
             "type": "object",
             "required": ["id", "facts", "pool"],
             "properties": {
-              "id": { "description": "The group's letters, series v1's for the same Runs. Each of its points gives them as group.", "type": "string" },
+              "id": { "description": "The group's letters, runs v1's for the same Runs. Each of its points gives them as group.", "type": "string" },
               "facts": { "$ref": "#/$defs/facts" },
               "counted_runs": { "$ref": "#/$defs/group_counted_runs" },
               "failed_runs": { "$ref": "#/$defs/group_failed_runs" },

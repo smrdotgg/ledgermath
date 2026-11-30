@@ -2,8 +2,8 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 
 import * as requests from "../methods/requests/v1";
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
-import * as series from "../methods/v1";
-import type { DerivationsFile } from "../methods/v1/output";
+import * as runsMethod from "../methods/runs/v1";
+import type { DerivationsFile } from "../methods/runs/v1/output";
 import { renderPage, seriesLabel } from "../scripts/build-page";
 import { CHAR_WIDTH } from "../scripts/lib/chart";
 import { binLower, binOf, binWidth } from "../methods/requests/v1/numbers";
@@ -17,7 +17,7 @@ const BASE = RUNS_REPOSITORY_BLOB_URL;
 
 async function both(made: HandMade): Promise<{ v1: DerivationsFile; requests: RequestsFile }> {
 	return {
-		v1: series.derive(made.files, await series.gather(made.files, made.fetch)),
+		v1: runsMethod.derive(made.files, await runsMethod.gather(made.files, made.fetch)),
 		requests: requests.derive(made.files, await requests.gather(made.files, made.fetch)),
 	};
 }

@@ -10,7 +10,7 @@ keys (131,072 of them) into a scratch buffer and sorts the copy with an LSD radi
 eight passes of one byte each, with no comparison function. The copy is part of the
 measured work, so that every repetition sorts unsorted keys.
 
-Each Run that Method `series` v1 counts gives one figure, the time of one repetition in
+Each Run that Method `runs` v1 counts gives one figure, the time of one repetition in
 nanoseconds (`time_per_repetition_ns`): the median, over the Run's counted samples, of a
 sample's time divided by its repetitions. A Run it does not count gives none. The harness
 reads the clock once at each edge of a sample, around the whole loop of its repetitions,

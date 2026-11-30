@@ -14,7 +14,7 @@ nothing (the buffered write alone). The set with no sync asks for nothing to be 
 durable, and is scheduled on the root volume only.
 
 One repetition is one write, with its `fdatasync` when `sync` is `fdatasync`. Each Run that
-Method `series` v1 counts gives one figure, the time of one repetition in nanoseconds
+Method `runs` v1 counts gives one figure, the time of one repetition in nanoseconds
 (`time_per_repetition_ns`): the median, over the Run's counted samples, of a sample's time
 divided by its repetitions, so of the samples' mean time of one write. A Run it does not
 count gives none. The harness reads the clock once at each edge of a sample, around the

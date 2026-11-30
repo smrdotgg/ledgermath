@@ -10,7 +10,7 @@ Beside each percentile Method `requests` v1 reports, how many of the n requests 
 
 ## Availability Zone ID
 
-AWS's identifier of an Availability Zone, such as `use2-az3`, as the box reads it from the instance metadata service. It is part of a Series' key (`availability_zone_id`). A Run also records the zone's name (`provider.availability_zone`, such as `us-east-2c`). Met in: every Series' identity; [Machines](/docs/machines).
+AWS's identifier of an Availability Zone, such as `use2-az3`, as the box reads it from the instance metadata service. It is part of a Series' key (`target.availability_zone_id`). A Run also records the zone's name (`provider.availability_zone`, such as `us-east-2c`). Met in: every Series' identity; [Machines](/docs/machines).
 
 ## benchmark
 
@@ -42,11 +42,11 @@ A named way of building a benchmark, such as `static` or `dynamic` (`build`, the
 
 ## bytes per second
 
-Method `series` v1's second number per Run: "Per Run, where the benchmark observed bytes_per_repetition: bytes_per_repetition × 10^9 / the Run's time per repetition in nanoseconds." (`definitions.bytes_per_second`). A point's `bytes_per_second` is null when the Run is not counted, when the benchmark observed no bytes per repetition, or when the quotient is not a finite number. Met in: `bytes_per_second` on points and in percentiles; [Methods](/docs/methods).
+Method `runs` v1's second number per Run: "Per Run, where the benchmark observed bytes_per_repetition: bytes_per_repetition × 10^9 / the Run's time per repetition in nanoseconds." (`definitions.bytes_per_second`). A point's `bytes_per_second` is null when the Run is not counted, when the benchmark observed no bytes per repetition, or when the quotient is not a finite number. Met in: `bytes_per_second` on points and in percentiles; [Methods](/docs/methods).
 
 ## counted Run
 
-A Run a Method uses in its figures. Each Method decides by its own rule, published in full as its `definitions.counted`. In outline: Method `series` v1 requires exit code 0 and a stream that passes the events schema and the order rules with exactly the samples the Run asked for; Method `requests` v1 also accepts exit code 4, and requires every sample to read as one request. One Run can be counted by one Method and failed by the other. Met in: `counted` on every point; `counted_runs`; [Methods](/docs/methods).
+A Run a Method uses in its figures. Each Method decides by its own rule, published in full as its `definitions.counted`. In outline: Method `runs` v1 requires exit code 0 and a stream that passes the events schema and the order rules with exactly the samples the Run asked for; Method `requests` v1 also accepts exit code 4, and requires every sample to read as one request. One Run can be counted by one Method and failed by the other. Met in: `counted` on every point; `counted_runs`; [Methods](/docs/methods).
 
 ## Derivation
 
@@ -54,7 +54,7 @@ What a Method derives from one Series' Runs: every number it gives for that Seri
 
 ## differed
 
-Method `series` v1's entry for each pair of consecutive Runs of a Series: every split fact and every section of the before-dump whose hash changed, each section marked `splits`, `left out` (its change lies only in what is left out) or `not split on`, with the top-level keys that changed for the sections that are read (`definitions.differed`). Filed in the month file of the later Run. Met in: [month files](/docs/api/series-month).
+Method `runs` v1's entry for each pair of consecutive Runs of a Series: every split fact and every section of the before-dump whose hash changed, each section marked `splits`, `left out` (its change lies only in what is left out) or `not split on`, with the top-level keys that changed for the sections that are read (`definitions.differed`). Filed in the month file of the later Run. Met in: [month files](/docs/api/series-month).
 
 ## dump
 
@@ -62,7 +62,7 @@ The box's environment dump, taken just before a Run's binary is launched (the be
 
 ## dump section
 
-One part of a dump, stored as a blob of its own, such as `cpuid` (the raw cpuid leaves of every CPU), `sys_cpu` (topology, caches, vulnerabilities, microcode, cpufreq, cpuidle), `kernel`, `packages` (every installed package and version) or `memory`. Method `series` v1 lists the sections it splits on (`split_on`) and why it does not split on the others it names (`not_split_on`). Met in: group `facts` and `sections` in [Series files](/docs/api/series).
+One part of a dump, stored as a blob of its own, such as `cpuid` (the raw cpuid leaves of every CPU), `sys_cpu` (topology, caches, vulnerabilities, microcode, cpufreq, cpuidle), `kernel`, `packages` (every installed package and version) or `memory`. Method `runs` v1 lists the sections it splits on (`split_on`) and why it does not split on the others it names (`not_split_on`). Met in: group `facts` and `sections` in [Series files](/docs/api/series).
 
 ## event
 
@@ -74,7 +74,7 @@ The records behind the numbers, served under the API's address and linked, never
 
 ## exit code
 
-How a Run's binary ended, in the Run's `exit`: its exit `code`, or the `signal` that ended it, with `timeout_seconds` when the runner killed it for running that long. 0 means the binary completed; any other code means what the benchmark says it means, and does not by itself mean the binary stopped short. Method `series` v1 counts a Run only with code 0; Method `requests` v1 accepts 4 as well. Met in: [Run files](/docs/api/run); `exit_code` on `requests` v1 points.
+How a Run's binary ended, in the Run's `exit`: its exit `code`, or the `signal` that ended it, with `timeout_seconds` when the runner killed it for running that long. 0 means the binary completed; any other code means what the benchmark says it means, and does not by itself mean the binary stopped short. Method `runs` v1 counts a Run only with code 0; Method `requests` v1 accepts 4 as well. Met in: [Run files](/docs/api/run); `exit_code` on `requests` v1 points.
 
 ## failed request
 
@@ -90,7 +90,7 @@ Data a benchmark reads that is written in a known pattern, so that the benchmark
 
 ## group
 
-Within a Series, the Runs whose split facts are all equal. Groups are lettered A, B, C… in the order each first appears, and may interleave in time (`definitions.groups`). Both Methods give their figures for the Series and for each group; Method `requests` v1's groups are Method `series` v1's, letter for letter. Met in: `groups` in [Series files](/docs/api/series); `group` on every point.
+Within a Series, the Runs whose split facts are all equal. Groups are lettered A, B, C… in the order each first appears, and may interleave in time (`definitions.groups`). Both Methods give their figures for the Series and for each group; Method `requests` v1's groups are Method `runs` v1's, letter for letter. Met in: `groups` in [Series files](/docs/api/series); `group` on every point.
 
 ## histogram
 
@@ -98,7 +98,7 @@ How Method `requests` v1 tallies a phase's times, in the same fixed bins for eve
 
 ## image
 
-The machine image the box booted, by AWS's ID (`provider.image_id`, such as `ami-03499a87bbb39a09a`). It is a split fact of Method `series` v1. Met in: `image` in group `facts`; [Machines](/docs/machines).
+The machine image the box booted, by AWS's ID (`provider.image_id`, such as `ami-03499a87bbb39a09a`). It is a split fact of Method `runs` v1. Met in: `image` in group `facts`; [Machines](/docs/machines).
 
 ## instance store
 
@@ -106,7 +106,7 @@ In the disk benchmarks, the disk of a Series whose parameter `disk` is `instance
 
 ## instance type
 
-The EC2 instance type a Run ran on, as AWS names it, such as `m5.large`. It is part of a Series' key (`instance_type`). Met in: every Series' identity; [Machines](/docs/machines).
+The EC2 instance type a Run ran on, as AWS names it, such as `m5.large`. It is part of a Series' key (`target.instance_type`). Met in: every Series' identity; [Machines](/docs/machines).
 
 ## kept connection
 
@@ -118,7 +118,7 @@ A number in the table of contents (`layout`; 2 on 2026-11-26) that increases whe
 
 ## left out
 
-In Method `series` v1, a value measured or assigned anew at every boot, removed from a dump section before the section is compared: the lines of hypervisor leaf `0x40000010` in `cpuid`, the BogoMIPS field of `lscpu`, and the `$ uname -a` entry of `kernel`. Published, with why, at `methods.series_v1.left_out`. Met in: `differed` (`"effect": "left out"`).
+In Method `runs` v1, a value measured or assigned anew at every boot, removed from a dump section before the section is compared: the lines of hypervisor leaf `0x40000010` in `cpuid`, the BogoMIPS field of `lscpu`, and the `$ uname -a` entry of `kernel`. Published, with why, at `methods.runs_v1.left_out`. Met in: `differed` (`"effect": "left out"`).
 
 ## list of every Series
 
@@ -126,11 +126,11 @@ In Method `series` v1, a value measured or assigned anew at every boot, removed 
 
 ## Method
 
-A versioned procedure that turns Runs into published numbers. Two exist: `series` version 1, for every Series, and `requests` version 1, for the Series any of whose Runs' streams holds a request. Each publishes its own definitions in the API. Met in: [Methods](/docs/methods); `methods` in `v1/series.json`.
+A versioned procedure that turns Runs into published numbers. Two exist: `runs` version 1 (named `series` until 2026-11-30), for every Series, and `requests` version 1, for the Series any of whose Runs' streams holds a request. Each publishes its own definitions in the API, which say which Series it derives (`definitions.applies_to`) but never what a Series is: that is LedgerMath's own (see Series). Met in: [Methods](/docs/methods); `methods` in `v1/series.json`.
 
 ## month file
 
-`v1/series/<id>/<yyyy-mm>.json`: every point of a Series' Runs that started that month (UTC), under each Method, and Method `series` v1's `differed` entries. A Series file lists each month file's address, sha256 and size. Met in: [month file](/docs/api/series-month).
+`v1/series/<id>/<yyyy-mm>.json`: every point of a Series' Runs that started that month (UTC), under each Method, and Method `runs` v1's `differed` entries. A Series file lists each month file's address, sha256 and size. Met in: [month file](/docs/api/series-month).
 
 ## new connection
 
@@ -138,7 +138,7 @@ In `http_get`, what a request has when its parameter `connection` is `new`: it r
 
 ## observed
 
-An event in which a benchmark reports what it observed of its own work, under `values`, each key once in the stream; for example `bytes_per_repetition`, from which Method `series` v1 makes bytes per second. Met in: the [events schema](/docs/api/events); `bytes_per_repetition` on `series` v1 points.
+An event in which a benchmark reports what it observed of its own work, under `values`, each key once in the stream; for example `bytes_per_repetition`, from which Method `runs` v1 makes bytes per second. Met in: the [events schema](/docs/api/events); `bytes_per_repetition` on `runs` v1 points.
 
 ## parameter set
 
@@ -150,7 +150,7 @@ A Run's or a Series' parameter set, as a JSON object of names and values. See pa
 
 ## percentile
 
-In Method `series` v1, the 5th, 50th and 95th percentiles (`p5`, `p50`, `p95`) of one number across counted Runs of a Series or of a group, by linear interpolation between closest ranks (R type 7). Each Run gives at most one value, so these are percentiles across Runs, not across samples. Time per repetition is taken over every counted Run; bytes per second over the counted Runs that observed bytes per repetition. In Method `requests` v1, the 50th, 90th, 95th, 99th and 99.9th percentiles (`p50` to `p99.9`) of a phase's times across requests, within one Run or pooled. Met in: [Methods](/docs/methods).
+In Method `runs` v1, the 5th, 50th and 95th percentiles (`p5`, `p50`, `p95`) of one number across counted Runs of a Series or of a group, by linear interpolation between closest ranks (R type 7). Each Run gives at most one value, so these are percentiles across Runs, not across samples. Time per repetition is taken over every counted Run; bytes per second over the counted Runs that observed bytes per repetition. In Method `requests` v1, the 50th, 90th, 95th, 99th and 99.9th percentiles (`p50` to `p99.9`) of a phase's times across requests, within one Run or pooled. Met in: [Methods](/docs/methods).
 
 ## phase
 
@@ -178,7 +178,7 @@ The AWS Region a box ran in, as the Run's provider names it (`provider.region`, 
 
 ## repetition
 
-One pass of the work a sample times. A `sample_started` event says how many repetitions lie between the sample's two timestamps (`repetitions`, at least 1), and Method `series` v1 divides the sample's time by that number. An `http_get` sample is one request, of one repetition. Met in: `samples` on `series` v1 points.
+One pass of the work a sample times. A `sample_started` event says how many repetitions lie between the sample's two timestamps (`repetitions`, at least 1), and Method `runs` v1 divides the sample's time by that number. An `http_get` sample is one request, of one repetition. Met in: `samples` on `runs` v1 points.
 
 ## request
 
@@ -210,15 +210,15 @@ The clock a Run's `started` event names (`clock`). Every event's `t` is whole na
 
 ## runner
 
-The program on the box that builds the benchmarks, runs each execution, takes the dumps, and writes the Runs and the boot summary. A Run names it (`runner`) by a blob listing each of its files with its sha256. It is a split fact of Method `series` v1. Met in: `runner` in group `facts`.
+The program on the box that builds the benchmarks, runs each execution, takes the dumps, and writes the Runs and the boot summary. A Run names it (`runner`) by a blob listing each of its files with its sha256. It is a split fact of Method `runs` v1. Met in: `runner` in group `facts`.
 
 ## sample
 
-One timed interval of a Run, between a `sample_started` and a `sample_ended` event of the same number; its time is the difference of their `t`. A Run asks its binary for a number of samples (`samples`, delivered as `LM_SAMPLES`), warmup samples not included. Met in: `samples` on `series` v1 points.
+One timed interval of a Run, between a `sample_started` and a `sample_ended` event of the same number; its time is the difference of their `t`. A Run asks its binary for a number of samples (`samples`, delivered as `LM_SAMPLES`), warmup samples not included. Met in: `samples` on `runs` v1 points.
 
 ## Series
 
-"The Runs that share a benchmark, params, build, instance type and zone ID." (`definitions.series` of Method `series` v1.) Its id is 12 lower-case hex digits, the first of the sha256 of its key written as JSON with object keys sorted at every depth and no whitespace, each key and value written as JavaScript's `JSON.stringify` writes it; the UTF-8 bytes of that text are hashed. For example, Series `b433e2d4c4b0` has the key `{"availability_zone_id":"use2-az3","benchmark":"compressed_memory_read","build":"static","instance_type":"c6i.8xlarge","params":{"bits":8,"blocks":1000000}}`. Met in: [Series file](/docs/api/series); [series list](/docs/api/series-list).
+The Runs that share a key: benchmark, params, build, target and service, each read from the Run file alone. It is LedgerMath's own definition, the same for every Method (`series.definition` in `v1/index.json`, and `definition` in `v1/series.json`); no Method redefines it, and nothing is written into a Run for it. The target is what the Runs ran on, in the provider's own words: `provider`, and for `aws` the instance type and the zone ID (each null when the box could not read it); for any other provider, the provider alone. The service is the name of the Service the Runs measured, or null; its inputs, such as an endpoint, are not in the key. A Series' id is 12 lower-case hex digits, the first of the sha256 of its key written as JSON with object keys sorted at every depth and no whitespace, each key and value written as JavaScript's `JSON.stringify` writes it; the UTF-8 bytes of that text are hashed. For example, Series `de1c23bb672d` has the key `{"benchmark":"compressed_memory_read","build":"static","params":{"bits":8,"blocks":1000000},"service":null,"target":{"availability_zone_id":"use2-az3","instance_type":"c6i.8xlarge","provider":"aws"}}`. Met in: [Series file](/docs/api/series); [series list](/docs/api/series-list).
 
 ## Series file
 
@@ -226,11 +226,11 @@ One timed interval of a Run, between a `sample_started` and a `sample_ended` eve
 
 ## Service
 
-A managed service a benchmark measures from the outside, named in the benchmark's schedule entry and recorded in the Run (`service`) with the inputs that are not secret; secret inputs are named, and their values are written nowhere. On 2026-11-26 the schedule named one: `s3_fixtures`, a private S3 bucket of Fixtures. Met in: `recorded.services` of Method `requests` v1.
+A managed service a benchmark measures from the outside, named in the benchmark's schedule entry and recorded in the Run (`service`) with the inputs that are not secret; secret inputs are named, and their values are written nowhere. On 2026-11-26 the schedule named one: `s3_fixtures`, a private S3 bucket of Fixtures. Its name is part of a Series' key (`service`); its inputs are not, so a Service set up anew is still one Series. Met in: every Series' identity; `recorded.services` of Method `requests` v1.
 
 ## split fact
 
-A recorded fact Method `series` v1 compares between Runs to put them in groups: the binary, the runner, the sample count, the image, and the dump sections `cpuid`, `lscpu`, `sys_cpu`, `kernel`, `process` and `packages`. A fact read from a section with values left out (`cpuid`, `lscpu`, `kernel`) is written `canonical-json-sha256:<hex>`; the binary, the runner and the other sections are given by their blob's `sha256:<hex>`. A fact is null when the Run does not record it: a section its before-dump lacks, or no image ID. Published, with what each is, at `methods.series_v1.split_on`. Met in: group `facts`.
+A recorded fact Method `runs` v1 compares between Runs to put them in groups: the binary, the runner, the sample count, the image, and the dump sections `cpuid`, `lscpu`, `sys_cpu`, `kernel`, `process` and `packages`. A fact read from a section with values left out (`cpuid`, `lscpu`, `kernel`) is written `canonical-json-sha256:<hex>`; the binary, the runner and the other sections are given by their blob's `sha256:<hex>`. A fact is null when the Run does not record it: a section its before-dump lacks, or no image ID. Published, with what each is, at `methods.runs_v1.split_on`. Met in: group `facts`.
 
 ## stream
 
@@ -254,7 +254,7 @@ On each point of Method `requests` v1, the Series' pooled figures, without histo
 
 ## time per repetition
 
-Method `series` v1's one number per Run, in nanoseconds (`time_per_repetition_ns`): "for each counted sample (warmup samples left out), sample_ended.t minus sample_started.t, divided by the sample's repetitions; the Run's number is the median of those (the mean of the two middle values when there is an even number of samples)" (`definitions.time_per_repetition`). Null on a point whose Run is not counted, and on one whose number overflows a double, which no real clock comes near. Met in: [Methods](/docs/methods).
+Method `runs` v1's one number per Run, in nanoseconds (`time_per_repetition_ns`): "for each counted sample (warmup samples left out), sample_ended.t minus sample_started.t, divided by the sample's repetitions; the Run's number is the median of those (the mean of the two middle values when there is an even number of samples)" (`definitions.time_per_repetition`). Null on a point whose Run is not counted, and on one whose number overflows a double, which no real clock comes near. Met in: [Methods](/docs/methods).
 
 ## unreadable
 

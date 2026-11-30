@@ -1,11 +1,11 @@
 {
   "schema": "ledgermath.derivations/1",
   "method": {
-    "name": "series",
+    "name": "runs",
     "version": 1
   },
   "definitions": {
-    "series": "The Runs that share a benchmark, params, build, instance type and zone ID.",
+    "applies_to": "Every Series, as LedgerMath defines it (not this Method): every Run of it is shown, counted or not.",
     "time_per_repetition": "Per Run: for each counted sample (warmup samples left out), sample_ended.t minus sample_started.t, divided by the sample's repetitions; the Run's number is the median of those (the mean of the two middle values when there is an even number of samples).",
     "bytes_per_second": "Per Run, where the benchmark observed bytes_per_repetition: bytes_per_repetition × 10^9 / the Run's time per repetition in nanoseconds.",
     "percentiles": "5th, 50th and 95th percentiles across the counted Runs of a Series, and of each group, by linear interpolation between closest ranks (R type 7): with n values sorted, h = (n − 1) × p / 100 and the percentile is x[⌊h⌋] + (h − ⌊h⌋) × (x[⌊h⌋+1] − x[⌊h⌋]). Each number's percentiles are taken over that number's values, so the bytes-per-second percentiles are not the time percentiles inverted.",
@@ -253,18 +253,22 @@
   "derivations": [
     {
       "method": {
-        "name": "series",
+        "name": "runs",
         "version": 1
       },
       "series": {
-        "id": "392fbc05ee42",
+        "id": "37936560f7f2",
         "benchmark": "fake",
         "params": {
           "n": 1
         },
         "build": "static",
-        "instance_type": "m5.large",
-        "availability_zone_id": "use2-az3"
+        "target": {
+          "provider": "aws",
+          "instance_type": "m5.large",
+          "availability_zone_id": "use2-az3"
+        },
+        "service": null
       },
       "runs": [
         {
@@ -361,18 +365,22 @@
     },
     {
       "method": {
-        "name": "series",
+        "name": "runs",
         "version": 1
       },
       "series": {
-        "id": "313a49c3d043",
+        "id": "46a1737de0a0",
         "benchmark": "fake",
         "params": {
           "n": 2
         },
         "build": "static",
-        "instance_type": "m5.large",
-        "availability_zone_id": "use2-az3"
+        "target": {
+          "provider": "aws",
+          "instance_type": "m5.large",
+          "availability_zone_id": "use2-az3"
+        },
+        "service": "s3_fixtures"
       },
       "runs": [
         {
@@ -469,18 +477,22 @@
     },
     {
       "method": {
-        "name": "series",
+        "name": "runs",
         "version": 1
       },
       "series": {
-        "id": "d964707d80b0",
+        "id": "40802c72a262",
         "benchmark": "fake",
         "params": {
           "n": 3
         },
         "build": "static",
-        "instance_type": "m5.large",
-        "availability_zone_id": "use2-az3"
+        "target": {
+          "provider": "aws",
+          "instance_type": "m5.large",
+          "availability_zone_id": "use2-az3"
+        },
+        "service": "s3_fixtures"
       },
       "runs": [
         {
@@ -577,11 +589,11 @@
     },
     {
       "method": {
-        "name": "series",
+        "name": "runs",
         "version": 1
       },
       "series": {
-        "id": "8893a1541b84",
+        "id": "00508c5676e3",
         "benchmark": "memory_read",
         "params": {
           "size_bytes": 1073741824,
@@ -589,8 +601,12 @@
           "path": "avx2"
         },
         "build": "dynamic",
-        "instance_type": "m6id.xlarge",
-        "availability_zone_id": "use2-az1"
+        "target": {
+          "provider": "aws",
+          "instance_type": "m6id.xlarge",
+          "availability_zone_id": "use2-az1"
+        },
+        "service": null
       },
       "runs": [
         {
@@ -821,11 +837,11 @@
     },
     {
       "method": {
-        "name": "series",
+        "name": "runs",
         "version": 1
       },
       "series": {
-        "id": "d58ce975f40a",
+        "id": "911ca5943851",
         "benchmark": "memory_read",
         "params": {
           "size_bytes": 1073741824,
@@ -833,8 +849,12 @@
           "path": "avx2"
         },
         "build": "static",
-        "instance_type": "m6id.xlarge",
-        "availability_zone_id": "use2-az1"
+        "target": {
+          "provider": "aws",
+          "instance_type": "m6id.xlarge",
+          "availability_zone_id": "use2-az1"
+        },
+        "service": null
       },
       "runs": [
         {
@@ -1065,11 +1085,11 @@
     },
     {
       "method": {
-        "name": "series",
+        "name": "runs",
         "version": 1
       },
       "series": {
-        "id": "aa2a56a772a6",
+        "id": "2d346a134f83",
         "benchmark": "memory_read",
         "params": {
           "size_bytes": 1073741824,
@@ -1077,8 +1097,12 @@
           "path": "avx2"
         },
         "build": "dynamic",
-        "instance_type": "m6id.xlarge",
-        "availability_zone_id": "use2-az1"
+        "target": {
+          "provider": "aws",
+          "instance_type": "m6id.xlarge",
+          "availability_zone_id": "use2-az1"
+        },
+        "service": null
       },
       "runs": [
         {
@@ -1309,11 +1333,11 @@
     },
     {
       "method": {
-        "name": "series",
+        "name": "runs",
         "version": 1
       },
       "series": {
-        "id": "ad3f2e9bc87d",
+        "id": "46cb28223fe4",
         "benchmark": "memory_read",
         "params": {
           "size_bytes": 1073741824,
@@ -1321,8 +1345,12 @@
           "path": "avx2"
         },
         "build": "static",
-        "instance_type": "m6id.xlarge",
-        "availability_zone_id": "use2-az1"
+        "target": {
+          "provider": "aws",
+          "instance_type": "m6id.xlarge",
+          "availability_zone_id": "use2-az1"
+        },
+        "service": null
       },
       "runs": [
         {
@@ -1553,11 +1581,11 @@
     },
     {
       "method": {
-        "name": "series",
+        "name": "runs",
         "version": 1
       },
       "series": {
-        "id": "1a2a41553f9e",
+        "id": "47bb4a140813",
         "benchmark": "memory_read",
         "params": {
           "size_bytes": 1073741824,
@@ -1565,8 +1593,12 @@
           "path": "scalar"
         },
         "build": "dynamic",
-        "instance_type": "m6id.xlarge",
-        "availability_zone_id": "use2-az1"
+        "target": {
+          "provider": "aws",
+          "instance_type": "m6id.xlarge",
+          "availability_zone_id": "use2-az1"
+        },
+        "service": null
       },
       "runs": [
         {
@@ -1797,11 +1829,11 @@
     },
     {
       "method": {
-        "name": "series",
+        "name": "runs",
         "version": 1
       },
       "series": {
-        "id": "c3c6637093cf",
+        "id": "eb2b913f7f62",
         "benchmark": "memory_read",
         "params": {
           "size_bytes": 1073741824,
@@ -1809,8 +1841,12 @@
           "path": "scalar"
         },
         "build": "static",
-        "instance_type": "m6id.xlarge",
-        "availability_zone_id": "use2-az1"
+        "target": {
+          "provider": "aws",
+          "instance_type": "m6id.xlarge",
+          "availability_zone_id": "use2-az1"
+        },
+        "service": null
       },
       "runs": [
         {
@@ -2041,11 +2077,11 @@
     },
     {
       "method": {
-        "name": "series",
+        "name": "runs",
         "version": 1
       },
       "series": {
-        "id": "46a331b34985",
+        "id": "12391a6660dd",
         "benchmark": "memory_read",
         "params": {
           "size_bytes": 1073741824,
@@ -2053,8 +2089,12 @@
           "path": "scalar"
         },
         "build": "dynamic",
-        "instance_type": "m6id.xlarge",
-        "availability_zone_id": "use2-az1"
+        "target": {
+          "provider": "aws",
+          "instance_type": "m6id.xlarge",
+          "availability_zone_id": "use2-az1"
+        },
+        "service": null
       },
       "runs": [
         {
@@ -2329,11 +2369,11 @@
     },
     {
       "method": {
-        "name": "series",
+        "name": "runs",
         "version": 1
       },
       "series": {
-        "id": "31faa050d430",
+        "id": "7a8d385ffb48",
         "benchmark": "memory_read",
         "params": {
           "size_bytes": 1073741824,
@@ -2341,8 +2381,12 @@
           "path": "scalar"
         },
         "build": "static",
-        "instance_type": "m6id.xlarge",
-        "availability_zone_id": "use2-az1"
+        "target": {
+          "provider": "aws",
+          "instance_type": "m6id.xlarge",
+          "availability_zone_id": "use2-az1"
+        },
+        "service": null
       },
       "runs": [
         {
@@ -2726,11 +2770,11 @@
     },
     {
       "method": {
-        "name": "series",
+        "name": "runs",
         "version": 1
       },
       "series": {
-        "id": "be2187bd6194",
+        "id": "5bcb93075f90",
         "benchmark": "memory_read",
         "params": {
           "size_bytes": 1073741824,
@@ -2738,8 +2782,12 @@
           "path": "sse"
         },
         "build": "static",
-        "instance_type": "m6id.xlarge",
-        "availability_zone_id": "use2-az1"
+        "target": {
+          "provider": "aws",
+          "instance_type": "m6id.xlarge",
+          "availability_zone_id": "use2-az1"
+        },
+        "service": null
       },
       "runs": [
         {

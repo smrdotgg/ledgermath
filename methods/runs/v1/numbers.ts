@@ -3,7 +3,7 @@
  * Pure arithmetic on numbers already in the Run; nothing here reads a blob.
  */
 
-import type { RunEvent } from "../run";
+import type { RunEvent } from "../../run";
 
 /** One counted sample: its two event timestamps' difference, and that per repetition. */
 export interface SampleTime {

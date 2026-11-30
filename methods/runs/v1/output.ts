@@ -1,25 +1,20 @@
 /**
- * What Method version 1 writes: one file of Derivations. Each Derivation is
- * one Series, names the Method and its version, and cites every Run it used
- * by id, path and the sha256 of the Run file. Every number in it is derived
- * from those Runs alone, and the page needs nothing else.
+ * What Method runs, version 1, writes: one file of Derivations. Each
+ * Derivation is one Series (methods/series.ts, LedgerMath's own), names the
+ * Method and its version, and cites every Run it used by id, path and the
+ * sha256 of the Run file. Every number in it is derived from those Runs
+ * alone, and the page needs nothing else.
  */
 
-import type { ParamValue } from "../run";
+import type { CitedRun, SeriesIdentity, UnreadableRun } from "../../series";
 import type { Facts, LeftOut, SplitFact } from "./facts";
 import type { SampleTime } from "./numbers";
 
-export interface MethodName {
-	name: "series";
-	version: 1;
-}
+export type { CitedRun };
 
-export interface CitedRun {
-	id: string;
-	/** From the root of the Runs repository: runs/<yyyy>/<mm>/<dd>/<id>.json. */
-	path: string;
-	/** The sha256 of the Run file's bytes, in hex. */
-	sha256: string;
+export interface MethodName {
+	name: "runs";
+	version: 1;
 }
 
 /** One Run on a Series' chart. */
@@ -122,14 +117,8 @@ export interface SectionEvidence {
 
 export interface SeriesDerivation {
 	method: MethodName;
-	series: {
-		id: string;
-		benchmark: string;
-		params: Record<string, ParamValue>;
-		build: string;
-		instance_type: string | null;
-		availability_zone_id: string | null;
-	};
+	/** The Series: its id and key, as LedgerMath defines them. */
+	series: SeriesIdentity;
 	/** Every Run this Derivation used, in time order. */
 	runs: CitedRun[];
 	points: Point[];
@@ -151,8 +140,8 @@ export interface DerivationsFile {
 	not_split_on: readonly SplitFact[];
 	/** Run files read. */
 	runs_read: number;
-	/** Run files that do not validate against schemas/run.schema.json, and are in no Series. */
-	unreadable: Array<CitedRun & { reason: string }>;
+	/** Run files that do not validate against schemas/run.schema.json, and are in no Series (readRuns, methods/series.ts). */
+	unreadable: UnreadableRun[];
 	/** How often each dump section changed, over every Run read: the evidence for the split facts. */
 	sections: SectionEvidence[];
 	derivations: SeriesDerivation[];

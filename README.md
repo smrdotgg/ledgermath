@@ -29,7 +29,7 @@ as the base the build started from (last section).
 | `scripts/check-targets.ts` | Checks `schedule.json`'s targets' `vcpus`, their zone offerings and `vcpu_quota.limit` against AWS, read-only, in the account of the stage it is given; needs AWS access, so not part of `bun test` |
 | `scripts/box-in-container/` | Boots `runner/box.sh` in Amazon Linux 2023 with S3 and shutdown stubbed, in several scenarios, `http_get` against a stand-in for S3 among them |
 | `infra/runs/` | The `-runs` SST stage: stack, launch Lambda, reaper, user-data, the schedule's check (`schedule.ts`), the targets and their launch schedules (`placement.ts`), which account a stage deploys to and which one stage is scheduled (`stages.ts`), what stops SST acting on another account than a stage's (`deploy-account.ts`), the workflow's AWS role, the `s3_fixtures` Service's bucket, objects and role (`fixtures.ts`), AWS-LC's source archive (`tls-archive.ts`), the data API's private bucket and the workflow's permission to upload to it (`api-bucket.ts`), the public data API's CloudFront distribution on the Free plan at `api.ledgermath.com`, for one stage, behind one switch (`public-blobs.ts`, named for the design it grew from; what a deploy may do from what is deployed, `public-blobs-guard.ts`; the resources, `public-blobs-stack.ts`; the watch that disables it without a plan, `plan-watch.ts`, `plan-watch-handler.ts`) |
-| `methods/` | Methods, versioned, turning Runs into Derivations (`methods/README.md`): `series` v1 (`v1/`) one number per Run for every Series; `requests` v1 (`requests/v1/`) each phase of a request across requests, for the Series of requests; `records.ts` the reduced record of a stream, kept between runs |
+| `methods/` | Methods, versioned, turning Runs into Derivations (`methods/README.md`): `series.ts` the Series, LedgerMath's own, which no Method redefines; `runs` v1 (`runs/v1/`) one number per Run for every Series; `requests` v1 (`requests/v1/`) each phase of a request across requests, for the Series of requests; `records.ts` the reduced record of a stream, kept between runs |
 | `scripts/copy-runs.ts` | The copy job: the bucket's Run files and boot summaries into the Runs repository |
 | `scripts/copy-bucket.ts` | Copies one `-runs` bucket into another, across two accounts, only ever adding, and checks the copy (`scripts/lib/bucket-copy.ts`): the move to the production account |
 | `scripts/derive.ts`, `scripts/build-page.ts` | Run the Methods over the Runs; turn their Derivations into the page |
@@ -37,6 +37,7 @@ as the base the build started from (last section).
 | `scripts/api-reference.ts`, `scripts/lib/api-reference.ts`, `scripts/lib/api-reference-words.ts` | The data API's reference, as Markdown, generated from the schemas: a page per kind of file with every field, the overview with the API's contract quoted from `scripts/lib/api.ts`, and the machines page from `schedule.json`; the words written by hand (section "The API reference") |
 | `scripts/lib/docs-addresses.ts` | The addresses of the documentation pages, the one list a link between pages is held to |
 | `scripts/fetch-api-sample.ts`, `docs/api-sample/` | Takes the fixed sample of the data API's files the reference's examples come from; the sample, as served, with its manifest `sample.json` |
+| `scripts/migrate-core-series.ts` | Once, for layout 3 (ADR-0038): empties the API bucket's `v1/` so layout 3 can be published whole; a dry run unless `--apply`, and refuses a bucket holding any key outside `v1/` (never the Runs bucket) or one already of layout 3. Its header gives the steps of the migration |
 | `scripts/read-api-tree.ts` | Reads from the API bucket itself the three files the website is built from (the table of contents, the Series list, the newest price file), of one publication, for the production deploys (section "Where it is deployed") |
 | `scripts/alarm.ts` | Opens, or comments on, one issue when a watched Series has had no Run for 48 hours, the newest price file is more than 48 hours old, or the API bucket's table of contents is more than 14 hours old (or missing, or unreadable) |
 | `.github/workflows/runs.yml` | On a schedule: copy, push, derive, page, the data API's files, alarm; then publish the data API, and rebuild and deploy the website from what the API bucket holds |
@@ -1672,7 +1673,7 @@ shapes, and refuses any other host.
 
 Step 3 (#39). The Run files and boot summaries are copied, byte for byte and under the
 same paths, into the public repository `smrdotgg/ledgermath-runs`; blobs stay in the
-bucket and are fetched by hash when needed. Method series v1 (`methods/README.md`) turns
+bucket and are fetched by hash when needed. Method runs v1 (`methods/README.md`) turns
 the Runs into a file of Derivations, one per Series, and Method requests v1 another, one
 per Series whose samples are requests (`http_get`'s): each phase of a request (name
 lookup, connect, TLS, send, first byte, headers, body, the whole request) across the
@@ -2094,9 +2095,10 @@ previous commit's `source/` archive: "Deploy").
 
 ### Why no Series starts a new group
 
-A Series is its benchmark, params, build, instance type and zone ID, and Method series v1
-splits it on the binary, the runner manifest, `samples`, the image and the dump sections
-`cpuid`, `lscpu`, `sys_cpu`, `kernel`, `process` and `packages` (`methods/v1/facts.ts`).
+A Series is its benchmark, params, build, target and service, LedgerMath's own and the same for
+every Method (`methods/series.ts`, ADR-0038), and Method runs v1 splits it on the binary, the
+runner manifest, `samples`, the image and the dump sections `cpuid`, `lscpu`, `sys_cpu`,
+`kernel`, `process` and `packages` (`methods/runs/v1/facts.ts`).
 None of them reads the account:
 
 - The zone ID `use2-az3` is `us-east-2c` in both accounts, and the pinned image
@@ -2398,7 +2400,7 @@ and each writes its Runs to its own stage's bucket. Nothing removes either set. 
 recorded truthfully and kept, so these are two real sets of Runs of the same targets, made
 by two boxes minutes apart, not damaged data. A reader of a Series sees, at that slot, two
 Runs minutes apart where there is usually one; both count in the Series' percentiles and
-counts, and they fall in one group unless a fact Method series v1 splits on differs between
+counts, and they fall in one group unless a fact Method runs v1 splits on differs between
 the two boxes, as it can between any two boxes of a type (an `m5.large` can come on another
 processor). Both sets are published: the development bucket's by the workflow while it reads
 that bucket, the production bucket's once it reads that one. So when the cutover goes on
@@ -2731,7 +2733,7 @@ bucket's tree there.
 | `v1/series.json` | One row per Series, each on a line of its own: what it is, how many Runs and on how many boots, its oldest and newest Run, a summary of each Method's Derivation under `derivations.<method>_v<version>`, and the `url` of its file. Above the rows, each Method's own words, with the Run files it could not read (`methods.<method>_v<version>.unreadable`) |
 | `v1/benchmarks/<benchmark>.json` | One benchmark's rows of `v1/series.json`, each row byte for byte and in the same order in files of one update, as many as fit its budget, under a head like the list's (`count`, `newest_run_started_at`), with how many of its Series are in `v1/series.json` alone (`left_out`, below) |
 | `v1/series/<id>.json` | One Series: its Runs and boots; each Method's summary at the Derivations' own paths (percentiles, groups and their facts and figures, each group with its `counted_runs`, `failed_runs` and the starts of its oldest and newest Run, section counts, `counted_runs`, `failed_runs`), with the Method's definitions; the points of its newest 12 Runs (`newest_points`; `newest_runs` says how many); and `months`, each month a Run of it started in, oldest first, with the month file's `url`, its Runs, its first and last start, and the month file's `sha256` and size in `bytes` |
-| `v1/series/<id>/<yyyy-mm>.json` | One month of a Series: every point of the Runs that started that month (UTC), each Method's under its key, and series v1's `differed` entry for each pair of consecutive Runs whose later Run started that month. Every point gives its Run file's `sha256`, `evidence` (the Run file's address) and `boot_summary` (its boot's, or null when the Runs repository has none) |
+| `v1/series/<id>/<yyyy-mm>.json` | One month of a Series: every point of the Runs that started that month (UTC), each Method's under its key, and runs v1's `differed` entry for each pair of consecutive Runs whose later Run started that month. Every point gives its Run file's `sha256`, `evidence` (the Run file's address) and `boot_summary` (its boot's, or null when the Runs repository has none) |
 | `v1/prices/<yyyy-mm-dd>.json` | That day's price file, byte for byte |
 | `v1/schemas/<name>.schema.json` | `index`, `series-list`, `benchmark`, `series`, `series-month` (kept in `schemas/api/v1/`) and `prices`; and `events`, the schema of one line of a Run's stdout (`schemas/events.schema.json`), which describes no file of the tree but is what both Methods' definitions hold a Run's events to |
 
@@ -2779,8 +2781,8 @@ address is `--base`, so a private or test address can stand in.
   and the set of lists is exactly the set of benchmarks whose names fit. No file links a
   list but the table of contents, so no link points up or across to a file written in a
   later phase of the upload. **No total of the Runs can stop a publish.** A list holds, of its Series whose rows take at most 16,384 bytes as JSON with no
-  white space (`ROW_BYTES`: a row's params, build, instance type and zone ID come from the
-  Runs, and the Run schema bounds none), in its order, as many as fit in 250,000 bytes, each
+  white space (`ROW_BYTES`: a row's params, build, target and service come from the
+  Runs, and the Run schema bounds none but the Service's name), in its order, as many as fit in 250,000 bytes, each
   row counted as its bytes and 6 more (`LIST_BYTES`); the first that does not fit and every
   one after it are left out and counted (`left_out`), so a list stays under its 256 KB
   ceiling however many Series there are. The table of contents' `benchmarks.list` gives
@@ -2814,7 +2816,7 @@ address is `--base`, so a private or test address can stand in.
   boot before it, so a round stays whole with two machine types in a row refused a boot or
   one boot as late as a scheduled launch may start, and a boot started by hand away from
   the schedule's times is a round of its own. A Run is failed when Method requests v1 does
-  not count it, for a Run of a Series requests v1 derives, and when series v1 does not,
+  not count it, for a Run of a Series requests v1 derives, and when runs v1 does not,
   for any other: an `http_get` Run that exited 4 because a request failed is counted by
   requests v1 and is not failed, as its Series file's `requests_v1.failed_runs` says. A Run
   the summaries list that no Method has a point of (no Run file, or one no Method could
@@ -2933,7 +2935,7 @@ address is `--base`, so a private or test address can stand in.
   `new_baseline` once it is merged ("A new kind of file in the data API", under "Deploy").
   Since layout 2 writes month files as layout 1 did (`MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT`
   in `scripts/lib/api.ts`, which `tests/api-golden.test.ts` holds to a month file layout 1
-  wrote, kept in `tests/api-layout-1/`), that run's gate still compares every month file
+  wrote, then kept in `tests/api-layout-1/`), that run's gate still compares every month file
   with the tree before, by the four causes: the new baseline lets the Series files, the list
   and the table of contents change, and no month file. It does so only when every file of
   the tree before could be read and parsed and that tree is whole; a broken tree before is a
@@ -2942,6 +2944,19 @@ address is `--base`, so a private or test address can stand in.
   before leave every field layout 2 added optional, so a file fetched before and a schema
   fetched today agree, and so do the reverse; the check requires the present build to write
   them all (`tests/api-layouts.test.ts`).
+  `layout` is 3 since 2026-11-30 (ADR-0038; ADR-0030, rule 14): the Series is LedgerMath's own
+  (`methods/series.ts`), keyed on benchmark, params, build, `target` (the provider, and for AWS
+  `instance_type` and `availability_zone_id`) and `service` (the Service's name, never its
+  inputs), so every Series' id changed; `target` and `service` replace `instance_type` and
+  `availability_zone_id` in every row, Series file and month file; Method series v1 is Method
+  runs v1, under `runs_v1`; the table of contents (`series.definition`) and the list
+  (`definition`) say what a Series is, and the list gives `runs_read` and `unreadable` once, at
+  its top. Every file's bytes changed, month files too, so `MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT`
+  is 3 (held to a month file of layout 3 kept in `tests/api-layout-3/`). Before the API had a
+  reader, the tree of layout 2 was removed from the API bucket (`scripts/migrate-core-series.ts`,
+  whose header gives the steps) and layout 3 published as a new baseline; under it the gate
+  holds every Run the tree before published, whatever Series it is now in, and not its Series
+  ids, which all changed (`CORE_SERIES_SINCE_LAYOUT`, `checkStability`).
 - **The gate against the tree before.** `check-api.ts --previous DIR` holds a tree to the
   contract against the tree before it. A previous tree of the same layout and base is
   compared strictly, always: it must be whole (every month file its Series files list
@@ -2980,8 +2995,9 @@ address is `--base`, so a private or test address can stand in.
   to `LATE_RUN_MAY_CHANGE` in `scripts/lib/api-check.ts`, with its consequence check where
   one can be made, and to cause (c) everywhere the contract is written, in a reviewed
   change; if it does not, the Method or the tree is wrong.
-- **Each Method's part is labelled.** The 25 `http_get` Series carry both `series_v1` and
-  `requests_v1`, each with its `method`; the others carry `series_v1` only.
+- **Each Method's part is labelled.** The 25 `http_get` Series carry both `runs_v1` and
+  `requests_v1`, each with its `method`; the others carry `runs_v1` only. `derivations` holds a
+  key for each Method that derives the Series, and the schemas require neither.
 - **Words a reader of the API alone can follow.** Its first readers have the API and
   nothing else, so no word the tree publishes (its own texts, each Method's definitions
   and words, the price rules' words for what each selects, the schemas' descriptions)
@@ -3451,20 +3467,28 @@ every field; the shared shapes.
   the same bytes, for a price file or a Run file, which is never edited (`writtenOnce` in
   `scripts/lib/api-reference-words.ts`).
 
-**The sample** follows one Series, `124066cf09f9` (`http_get` on `m5.large`, which Method
-requests v1 derives beside series v1), through every kind of file, taken on 2026-11-26: the
+**The sample** follows one Series, `5e3c18abfba8` (`http_get` on `m5.large`, which Method
+requests v1 derives beside runs v1), through every kind of file, taken on 2026-11-26: the
 table of contents, the list of Series, `http_get`'s list, the Series' file, its month file of
 2026-11, the Run file of its newest point, that Run's stdout blob, and the day's price file.
 Beside them, one Run's environment dump, for the start-here page's fleet example: the Run file
-of the newest point of a second Series, `a655ffb3e7dd` (`memory_read` on `c6i.8xlarge`), the
+of the newest point of a second Series, `059244469f06` (`memory_read` on `c6i.8xlarge`), the
 index of its before-dump, and the dump's section `memory`, which holds the box's own
 `/proc/meminfo` (added on 2026-11-27 from the Run the sample's list names as that Series'
-newest; a Run file and its blobs never change). 1,216,792 bytes in eleven files, 565,082 of
+newest; a Run file and its blobs never change). 1,229,383 bytes in eleven files, 565,151 of
 them the month file. `docs/api-sample/sample.json` lists each with its kind, address, size and
-sha256. To take it again (into a directory that does not exist yet, or is empty):
+sha256. Written again as layout 3 on 2026-11-30 (ADR-0038), before a tree of layout 3 was
+served: the five files of the API's own were rewritten as the build of layout 3 writes the
+same data (every Series re-keyed with its target and service, `http_get`'s Service being
+`s3_fixtures`; Method series v1 as runs v1; what a Series is, and the Run files read, at the
+top of the list), with their sizes and sha256 in `sample.json` and the month file's in its
+Series file; the Run files, the blobs and the price file are as served, byte for byte. The
+Series it follows was `124066cf09f9`, and the dump's `a655ffb3e7dd`, before. Take it again
+from the live API once it serves layout 3. To take it again (into a directory that does not
+exist yet, or is empty):
 
 ```bash
-bun scripts/fetch-api-sample.ts --series 124066cf09f9 --dump-series a655ffb3e7dd --out docs/api-sample
+bun scripts/fetch-api-sample.ts --series 5e3c18abfba8 --dump-series 059244469f06 --out docs/api-sample
 ```
 
 It follows the files' own links, and writes nothing unless they agree as one update (the month

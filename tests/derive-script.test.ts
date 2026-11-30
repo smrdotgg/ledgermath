@@ -5,10 +5,11 @@ import { join, resolve } from "node:path";
 
 import * as requests from "../methods/requests/v1";
 import { REQUESTS_RECORD_KEY } from "../methods/requests/v1/record";
+import { RUNS_RECORD_KEY } from "../methods/runs/v1/record";
 import type { Run } from "../methods/run";
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
-import * as series from "../methods/v1";
-import type { DerivationsFile } from "../methods/v1/output";
+import * as runsMethod from "../methods/runs/v1";
+import type { DerivationsFile } from "../methods/runs/v1/output";
 import { renderPage } from "../scripts/build-page";
 import { failurePath, type MethodFailure } from "../scripts/lib/method-failure";
 import { RUNS_REPOSITORY_BLOB_URL } from "../scripts/lib/runs-repository";
@@ -59,7 +60,7 @@ describe("scripts/derive.ts", () => {
 
 	test("when one Method fails, the other's Derivations are written, a note in place of the failed one's, and the exit is 1; the page says what is missing", () => {
 		const { dir, made } = directory("one-fails");
-		// A dump section only series v1 reads (packages) cannot be fetched: series v1 fails, requests v1 does not.
+		// A dump section only runs v1 reads (packages) cannot be fetched: runs v1 fails, requests v1 does not.
 		const index = (made.files[0]?.record as Run).environment.before;
 		const before = JSON.parse(new TextDecoder().decode(made.blobs.get(index) as Uint8Array)) as { sections: Record<string, string> };
 		const packages = join(dir, "blobs", "sha256", (before.sections.packages as string).slice("sha256:".length));
@@ -68,17 +69,17 @@ describe("scripts/derive.ts", () => {
 		const requestsOut = join(dir, "page", "requests-derivations.json");
 		const first = run("derive.ts", ["--runs", dir, "--blobs", join(dir, "blobs"), "--records", join(dir, "records"), "--out", out, "--requests-out", requestsOut]);
 		expect(first.code).toBe(1);
-		expect(first.stderr).toContain("method series v1 failed, and wrote no Derivations: blob sha256:");
+		expect(first.stderr).toContain("method runs v1 failed, and wrote no Derivations: blob sha256:");
 		expect(existsSync(out)).toBe(false);
 		const note = JSON.parse(readFileSync(failurePath(out), "utf8")) as MethodFailure;
-		expect(note).toEqual({ schema: "ledgermath.method-failure/1", method: { name: "series", version: 1 }, error: expect.stringContaining("cannot be fetched") });
+		expect(note).toEqual({ schema: "ledgermath.method-failure/1", method: { name: "runs", version: 1 }, error: expect.stringContaining("cannot be fetched") });
 		const r = JSON.parse(readFileSync(requestsOut, "utf8")) as RequestsFile;
 		expect(r.derivations.length).toBe(2);
 
 		const page = run("build-page.ts", [out, join(dir, "page", "index.html"), "--requests", requestsOut]);
 		expect(page.code).toBe(0);
 		const html = readFileSync(join(dir, "page", "index.html"), "utf8");
-		expect(html).toContain("<b>This part is missing.</b> Method series v1 failed on this run and made no Derivations: blob sha256:");
+		expect(html).toContain("<b>This part is missing.</b> Method runs v1 failed on this run and made no Derivations: blob sha256:");
 		expect((html.match(/<section class="series requests"/g) ?? []).length).toBe(2);
 
 		// Once the blob is back, the Method succeeds and its note goes.
@@ -92,14 +93,34 @@ describe("scripts/derive.ts", () => {
 	test("records made by other code for a Method asked for are removed; another Method's are left", () => {
 		const { dir } = directory("other-code");
 		const records = join(dir, "records");
-		for (const name of ["requests-v1-r1", "requests-v1-0123456789abcdef", "series-v1-fedcba9876543210", "series-v2-0123456789abcdef"]) {
+		for (const name of ["requests-v1-r1", "requests-v1-0123456789abcdef", "runs-v1-fedcba9876543210", "runs-v2-0123456789abcdef"]) {
 			mkdirSync(join(records, name), { recursive: true });
 			writeFileSync(join(records, name, "x.json"), "{}\n");
 		}
 		const result = run("derive.ts", ["--runs", dir, "--blobs", join(dir, "blobs"), "--records", records, "--requests-out", join(dir, "r.json")]);
 		expect(result.code).toBe(0);
 		expect(result.stdout).toContain("removed the records of other code, never read: requests-v1-0123456789abcdef, requests-v1-r1");
-		expect(readdirSync(records).sort()).toEqual([REQUESTS_RECORD_KEY, "series-v1-fedcba9876543210", "series-v2-0123456789abcdef"].sort());
+		expect(readdirSync(records).sort()).toEqual([REQUESTS_RECORD_KEY, "runs-v1-fedcba9876543210", "runs-v2-0123456789abcdef"].sort());
+	});
+
+	test("the records Method runs v1 kept under its old name, series v1, are removed whatever Methods are asked for, and nothing else of that name", () => {
+		const { dir } = directory("retired-records");
+		const records = join(dir, "records");
+		// series-v1-<16 hex digits> is a record directory of the retired name; series-v1-notes is not a record directory's name, and stays.
+		for (const name of ["series-v1-fedcba9876543210", "series-v1-0123456789abcdef", "series-v1-notes", "runs-v2-0123456789abcdef"]) {
+			mkdirSync(join(records, name), { recursive: true });
+			writeFileSync(join(records, name, "x.json"), "{}\n");
+		}
+		const result = run("derive.ts", ["--runs", dir, "--blobs", join(dir, "blobs"), "--records", records, "--requests-out", join(dir, "r.json")]);
+		expect(result.code).toBe(0);
+		expect(result.stdout).toContain("removed the records of other code, never read: series-v1-0123456789abcdef, series-v1-fedcba9876543210");
+		expect(readdirSync(records).sort()).toEqual([REQUESTS_RECORD_KEY, "runs-v2-0123456789abcdef", "series-v1-notes"].sort());
+		// With runs v1 asked for, its own key stays and the retired ones are gone just the same.
+		mkdirSync(join(records, "series-v1-1111111111111111"), { recursive: true });
+		const both = run("derive.ts", ["--runs", dir, "--blobs", join(dir, "blobs"), "--records", records, "--out", join(dir, "d.json"), "--requests-out", join(dir, "r.json")]);
+		expect(both.code).toBe(0);
+		expect(readdirSync(records).filter((name) => name.startsWith("series-v1-"))).toEqual(["series-v1-notes"]);
+		expect(readdirSync(records)).toContain(RUNS_RECORD_KEY);
 	});
 
 	test("build-page refuses to build from a part that is neither Derivations nor a note", () => {
@@ -113,7 +134,7 @@ describe("scripts/derive.ts", () => {
 describe("the page with a Method's part missing", () => {
 	test("says where the requests' part would be that it is missing and why, and version 1's part is otherwise the same", async () => {
 		const { made } = directory("page-missing");
-		const v1 = series.derive(made.files, await series.gather(made.files, made.fetch));
+		const v1 = runsMethod.derive(made.files, await runsMethod.gather(made.files, made.fetch));
 		const failure: MethodFailure = { schema: "ledgermath.method-failure/1", method: { name: "requests", version: 1 }, error: "a tally of 200 whose bins hold 201" };
 		const alone = renderPage(v1, { runUrlBase: RUNS_REPOSITORY_BLOB_URL });
 		const html = renderPage(v1, { runUrlBase: RUNS_REPOSITORY_BLOB_URL, requestsFailure: failure });

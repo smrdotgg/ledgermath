@@ -1,7 +1,9 @@
 /**
  * Runs the Methods over a directory of Runs and writes their Derivations:
- * Method series v1 (every Series, one number per Run) and Method requests v1
+ * Method runs v1 (every Series, one number per Run) and Method requests v1
  * (the Series whose samples are requests, a latency distribution per phase).
+ * Which Runs make a Series is LedgerMath's own, the same for both
+ * (methods/series.ts).
  *
  *     bun scripts/derive.ts --runs DIR [--out FILE] [--requests-out FILE] [--blobs DIR]...
  *                           [--bucket NAME | --blobs-url URL [--blobs-per-second N]] [--cache DIR] [--records DIR]
@@ -9,7 +11,7 @@
  *
  *   --runs DIR          holds runs/<yyyy>/<mm>/<dd>/<id>.json: a checkout of the Runs
  *                       repository, or a copy of the bucket
- *   --out FILE          Method series v1's Derivations
+ *   --out FILE          Method runs v1's Derivations
  *   --requests-out FILE Method requests v1's Derivations
  *   --blobs DIR         a directory of sha256/<hex> blobs, such as tests/samples/scheduled/blobs;
  *                       may be given more than once, and is looked in before the bucket
@@ -31,7 +33,9 @@
  *                       (methods/records.ts): a stream with a record for every Method
  *                       asked for is not fetched again. Records made by other code
  *                       for a Method asked for (DIR/<method>-v<version>-<another
- *                       digest>), which are never read, are removed
+ *                       digest>), which are never read, are removed, and so are
+ *                       those of the name Method runs v1 had before it was
+ *                       renamed (DIR/series-v1-<digest>, RETIRED_RECORDS)
  *   --region R          the bucket's region (default us-east-2)
  *
  * At least one of --out and --requests-out. With --records, a stream that
@@ -57,8 +61,9 @@ import { directoryRecords, keepRecords, type RecordStore, type ReduceCounts, typ
 import * as requests from "../methods/requests/v1";
 import { REQUESTS_RECORD } from "../methods/requests/v1/record";
 import type { FetchBlob } from "../methods/run";
-import * as series from "../methods/v1";
-import { SERIES_RECORD } from "../methods/v1/record";
+import * as runsMethod from "../methods/runs/v1";
+import { RUNS_RECORD } from "../methods/runs/v1/record";
+import { readRuns } from "../methods/series";
 import { S3Bucket } from "./lib/bucket";
 import { type BlobStore, blobsFromBucket, blobsFromDirectories, firstOf, publicBlobStore, retryingStore } from "./lib/blobs";
 import { failurePath, methodFailure } from "./lib/method-failure";
@@ -98,25 +103,35 @@ async function runMethod(method: { name: string; version: number }, out: string,
 }
 
 /**
+ * The prefixes of records no Method's code makes any more, whatever Methods
+ * are asked for: Method runs v1 was Method series v1 until 2026-11-30
+ * (ADR-0038), and its records were kept as series-v1-<digest>. No key of
+ * this code begins so, so nothing ever reads them again.
+ */
+export const RETIRED_RECORDS: readonly string[] = ["series-v1-"];
+
+/**
  * Removes, from a directory of records, every directory of a Method asked for
  * that is not its current key: records made by other code, which no key of
  * this code names, so the cache that keeps the directory does not grow with
- * every change to the code. Returns their names.
+ * every change to the code; and every directory of a retired Method's name
+ * (RETIRED_RECORDS). Returns their names.
  */
-function removeOtherCode(directory: string, keys: ReadonlyArray<string | null>): string[] {
+export function removeOtherCode(directory: string, keys: ReadonlyArray<string | null>): string[] {
 	if (!existsSync(directory)) return [];
-	const removed: string[] = [];
+	const removed = new Set<string>();
+	const remove = (name: string): void => {
+		if (removed.has(name)) return;
+		rmSync(join(directory, name), { recursive: true, force: true });
+		removed.add(name);
+	};
 	for (const key of keys) {
 		if (key === null) continue;
 		const prefix = key.replace(/[0-9a-f]{16}$/, "");
-		for (const name of readdirSync(directory)) {
-			if (name.startsWith(prefix) && name !== key) {
-				rmSync(join(directory, name), { recursive: true, force: true });
-				removed.push(name);
-			}
-		}
+		for (const name of readdirSync(directory)) if (name.startsWith(prefix) && name !== key) remove(name);
 	}
-	return removed.sort();
+	for (const prefix of RETIRED_RECORDS) for (const name of readdirSync(directory)) if (name.startsWith(prefix) && /^[a-z][a-z0-9_]*-v[0-9]+-[0-9a-f]{16}$/.test(name)) remove(name);
+	return [...removed].sort();
 }
 
 async function main(): Promise<void> {
@@ -174,9 +189,9 @@ async function main(): Promise<void> {
 		// that validate are asked for their streams. Should the pass fail, each
 		// Method below reads what it still lacks itself, and fails on its own.
 		const reducers: Array<StreamReducer<unknown>> = [];
-		if (values.out) reducers.push(SERIES_RECORD as StreamReducer<unknown>);
+		if (values.out) reducers.push(RUNS_RECORD as StreamReducer<unknown>);
 		if (values["requests-out"]) reducers.push(REQUESTS_RECORD as StreamReducer<unknown>);
-		const stdouts = series.readRuns(files).runs.map(({ run }) => run.stdout);
+		const stdouts = readRuns(files).runs.map(({ run }) => run.stdout);
 		try {
 			await keepRecords(stdouts, reducers, fetchStream, records, READS_IN_FLIGHT, counts);
 		} catch (error) {
@@ -189,12 +204,12 @@ async function main(): Promise<void> {
 	if (values.out) {
 		const out = values.out;
 		ok =
-			(await runMethod(series.METHOD, out, async () => {
-				const gathered = await series.gather(files, fetchBlob, gatherOptions);
-				const derivations = series.derive(files, gathered);
+			(await runMethod(runsMethod.METHOD, out, async () => {
+				const gathered = await runsMethod.gather(files, fetchBlob, gatherOptions);
+				const derivations = runsMethod.derive(files, gathered);
 				const counted = derivations.derivations.reduce((sum, d) => sum + d.points.filter((point) => point.counted).length, 0);
 				return {
-					text: series.serialize(derivations),
+					text: runsMethod.serialize(derivations),
 					summary:
 						`method ${derivations.method.name} v${derivations.method.version}: ${files.length} Run files, ` +
 						`${derivations.derivations.length} Series, ${counted} counted Runs, ${files.length - derivations.unreadable.length - counted} failed, ` +
@@ -224,7 +239,7 @@ async function main(): Promise<void> {
 	if (bucket !== null && bucket.retried() > 0) console.log(`reads from ${bucket.name} made again after a failure that may pass: ${bucket.retried()} (each is logged above, with why)`);
 	if (records !== null) {
 		console.log(`streams: ${counts.fetched} fetched and reduced, ${counts.kept} records read back from ${values.records}`);
-		const removed = removeOtherCode(values.records as string, [values.out ? SERIES_RECORD.key : null, values["requests-out"] ? REQUESTS_RECORD.key : null]);
+		const removed = removeOtherCode(values.records as string, [values.out ? RUNS_RECORD.key : null, values["requests-out"] ? REQUESTS_RECORD.key : null]);
 		if (removed.length > 0) console.log(`removed the records of other code, never read: ${removed.join(", ")}`);
 	}
 	if (!ok) process.exit(1);

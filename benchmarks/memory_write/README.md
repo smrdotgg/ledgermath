@@ -11,7 +11,7 @@ writes every element once: two 32-byte AVX2 stores of the element's index, then 
 volatile read of its last word. `sequential` writes the elements in order; `random`
 writes them in an order shuffled once at startup from a fixed seed.
 
-Each Run that Method `series` v1 counts gives one figure, the time of one repetition in
+Each Run that Method `runs` v1 counts gives one figure, the time of one repetition in
 nanoseconds (`time_per_repetition_ns`): the median, over the Run's counted samples, of a
 sample's time divided by its repetitions. A Run it does not count gives none. The harness
 reads the clock once at each edge of a sample, around the whole loop of its repetitions,

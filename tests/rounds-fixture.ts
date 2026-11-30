@@ -17,7 +17,7 @@
  *   and a parameter set not run.
  * - 22:11, three boots before midnight UTC; its c6i.8xlarge boot also left two
  *   Runs of a Series of requests: one that exited 4, a request having failed
- *   (Method requests v1 counts it, Method series v1 does not), and one that
+ *   (Method requests v1 counts it, Method runs v1 does not), and one that
  *   exited 1 (neither counts it).
  * - 23:55, three boots on either side of midnight UTC (their summaries under
  *   two days), 64 minutes after the round before: one round; its c8i.2xlarge
@@ -38,8 +38,8 @@ import { dirname, join } from "node:path";
 import * as requestsMethod from "../methods/requests/v1";
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
 import type { Run } from "../methods/run";
-import * as seriesMethod from "../methods/v1";
-import type { DerivationsFile as SeriesFile } from "../methods/v1/output";
+import * as seriesMethod from "../methods/runs/v1";
+import type { DerivationsFile as RunsFile } from "../methods/runs/v1/output";
 import { HandMade, rampRequests, requestRun } from "./hand-made-requests";
 import { bootSummaryPath, bootSummaryText, type HandMadeBoot } from "./hand-made-runs";
 
@@ -63,7 +63,7 @@ export const NOT_A_UUID = "boot-by-another-name";
 export interface RoundsFixture {
 	/** The checkout: runs/ and boots/. */
 	runs: string;
-	series: SeriesFile;
+	runsV1: RunsFile;
 	requests: RequestsFile;
 	/** Each boot of a round, by the name the test gives it. */
 	boots: Record<string, HandMadeBoot>;
@@ -149,10 +149,10 @@ export async function makeRoundsFixture(): Promise<RoundsFixture> {
 	for (const file of made.files) put(file.path, `${JSON.stringify(file.record, null, 2)}\n`);
 	for (const boot of Object.values(boots)) put(bootSummaryPath(boot), bootSummaryText(boot));
 	put(UNKNOWN, bootSummaryText({ boot: "", startedAt: unknownAt, instanceType: M5, runs: [unknownRun] }));
-	const http = (series.derivations.find((d) => d.series.benchmark === "http_get") as SeriesFile["derivations"][number]).series.id;
+	const http = (series.derivations.find((d) => d.series.benchmark === "http_get") as RunsFile["derivations"][number]).series.id;
 	return {
 		runs,
-		series: JSON.parse(seriesMethod.serialize(series)) as SeriesFile,
+		runsV1: JSON.parse(seriesMethod.serialize(series)) as RunsFile,
 		requests: JSON.parse(requestsMethod.serialize(requests)) as RequestsFile,
 		boots,
 		http,

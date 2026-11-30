@@ -110,12 +110,15 @@ only with a deploy.
 ## Propose a Method version
 
 A Method turns Runs into Derivations; [`methods/README.md`](methods/README.md) describes
-the two there are, `series` v1 (`methods/v1/`) and `requests` v1 (`methods/requests/v1/`).
+the two there are, `runs` v1 (`methods/runs/v1/`) and `requests` v1 (`methods/requests/v1/`). A Method
+never says what a Series is: that is LedgerMath's own (`methods/series.ts`, ADR-0038), the same for
+every Method; a Method says which Series it derives (its definition `applies_to`) and what it makes
+of them, groups included.
 Once a version's Derivations are published, it is never edited: a change to what it outputs
-is a new version in its own directory (`methods/v2/` beside `methods/v1/` for `series`,
+is a new version in its own directory (`methods/runs/v2/` beside `methods/runs/v1/` for `runs`,
 `methods/requests/v2/` for `requests`), with its own `output.ts`, and `scripts/derive.ts`
 and the page (`scripts/build-page.ts`) learn to choose it. The data API (`scripts/lib/api.ts`) gives
-it a key of its own, `series_v2` beside `series_v1`, never in its place (ADR-0030). A record kept of a stream is keyed by the
+it a key of its own, `runs_v2` beside `runs_v1`, never in its place (ADR-0030). A record kept of a stream is keyed by the
 digest of the code that made it (`methods/records.ts`), so any change to that code makes
 every stream be read again once, and records kept by other code are never read; the Run
 and event schemas count by what they accept, not by their titles and descriptions. A stored Run is never touched. The pull request says what the new

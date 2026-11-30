@@ -185,7 +185,7 @@ function groupsTable(file: DerivationsFile, derivation: SeriesDerivation): strin
 		const changed = file.split_on.filter(({ fact }) => (group.facts[fact] ?? null) !== ((derivation.groups[0] as (typeof derivation.groups)[number]).facts[fact] ?? null)).map(({ fact }) => fact);
 		return `<tr><th scope="row">${esc(group.id)}</th><td class="n">${group.runs.length}</td><td class="n">${group.pool.runs}</td><td class="n">${group.pool.requests}</td>${pctCell(total, "p50")}${pctCell(total, "p95")}${pctCell(total, "p99")}${pctCell(first, "p50")}${pctCell(first, "p99")}<td>${changed.length === 0 ? "" : `differs from A in ${esc(changed.join(", "))}`}</td></tr>`;
 	});
-	return `<h3>Groups (series v1's split facts)</h3><table class="stats"><thead><tr><th>group</th><th>Runs</th><th>counted</th><th>requests</th><th>whole request 50th</th><th>95th</th><th>99th (at or above)</th><th>first byte 50th</th><th>99th (at or above)</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table>${TAIL_NOTE}`;
+	return `<h3>Groups (runs v1's split facts)</h3><table class="stats"><thead><tr><th>group</th><th>Runs</th><th>counted</th><th>requests</th><th>whole request 50th</th><th>95th</th><th>99th (at or above)</th><th>first byte 50th</th><th>99th (at or above)</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table>${TAIL_NOTE}`;
 }
 
 function runsTable(derivation: SeriesDerivation, options: RequestPageOptions): string {
@@ -216,7 +216,7 @@ function seriesSection(file: DerivationsFile, derivation: SeriesDerivation, opti
 	return [
 		`<section class="series requests" id="r-${esc(derivation.series.id)}">`,
 		`<h2>${esc(options.label(derivation.series))}: per request</h2>`,
-		`<p class="meta">${plural(derivation.points.length, "Run")}: ${counted} counted, ${failedRuns.length} failed. Pooled across the counted Runs: ${plural(pool.requests, "succeeded request")}, ${pool.failed} failed. Percentiles are across requests, each request one sample; a percentile is shown only when the requests support it, and pooled ones are read from the histograms, within ${(file.histogram.precision * 100).toFixed(2)}%. <a href="#s-${esc(derivation.series.id)}">One number per Run (Method series v1)</a>.</p>`,
+		`<p class="meta">${plural(derivation.points.length, "Run")}: ${counted} counted, ${failedRuns.length} failed. Pooled across the counted Runs: ${plural(pool.requests, "succeeded request")}, ${pool.failed} failed. Percentiles are across requests, each request one sample; a percentile is shown only when the requests support it, and pooled ones are read from the histograms, within ${(file.histogram.precision * 100).toFixed(2)}%. <a href="#s-${esc(derivation.series.id)}">One number per Run (Method runs v1)</a>.</p>`,
 		poolTable(file, pool),
 		timeChart(file, derivation, "total", options),
 		pool.phases.first_byte === undefined ? "" : timeChart(file, derivation, "first_byte", options),

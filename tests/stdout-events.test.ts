@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 import { directoryRecords } from "../methods/records";
 import { readStream } from "../methods/run";
-import { derive, gather, serialize } from "../methods/v1";
+import { derive, gather, serialize } from "../methods/runs/v1";
 import { checkBucketDirectory, type RunRecord } from "../scripts/check-runs";
 import { blobsFromDirectories } from "../scripts/lib/blobs";
 import { readRunFiles } from "../scripts/lib/run-files";
@@ -141,7 +141,11 @@ function omitted(directory: string): Set<string> {
 describe("Method version 1 reads every Run's events from its stdout blob", () => {
 	test("and gives, byte for byte, what it gave when it read the older sample Runs' events from their records", async () => {
 		// tests/samples/older-shape-derivations.json is version 1's output for these
-		// Runs, made by its code before this change, which read run.events.
+		// Runs, made by its code before this change, which read run.events. Written
+		// again on 2026-11-30, when Method series v1 became Method runs v1 and the
+		// Series LedgerMath's own (ADR-0038): only the Method's name, its definition of
+		// what it applies to and each Series' identity changed; the same Series, of the
+		// same Runs, with every number the same.
 		const directory = join(scratch, "older-samples");
 		for (const sample of OLDER) cpSync(join(SAMPLES, sample, "runs"), join(directory, "runs"), { recursive: true });
 		const runs = readRunFiles(directory);

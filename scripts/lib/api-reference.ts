@@ -220,7 +220,7 @@ const ITEM: Step = { item: true };
 const SHAPE: Step = { shape: true };
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
-/** A path as the pages write it: derivations.series_v1.counted_runs, months[].url, params.*, at_or_above["p99.9"], ….p50. */
+/** A path as the pages write it: derivations.runs_v1.counted_runs, months[].url, params.*, at_or_above["p99.9"], ….p50. */
 export function renderPath(path: readonly Step[]): string {
 	let out = "";
 	for (const step of path) {

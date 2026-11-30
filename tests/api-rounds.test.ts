@@ -21,7 +21,7 @@
  *   and a parameter set not run.
  * - 22:11, three boots before midnight UTC; its c6i.8xlarge boot also left two
  *   Runs of a Series of requests: one that exited 4, a request having failed
- *   (Method requests v1 counts it, Method series v1 does not), and one that
+ *   (Method requests v1 counts it, Method runs v1 does not), and one that
  *   exited 1 (neither counts it).
  * - 23:55, three boots on either side of midnight UTC (their summaries under
  *   two days), 64 minutes after the round before: one round; its c8i.2xlarge
@@ -40,7 +40,7 @@ import { dirname, join } from "node:path";
 import { isServedKey } from "../infra/runs/public-blobs";
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
 import type { Run } from "../methods/run";
-import type { DerivationsFile as SeriesFile } from "../methods/v1/output";
+import type { DerivationsFile as RunsFile } from "../methods/runs/v1/output";
 import {
 	type ApiSources,
 	type BootFile,
@@ -71,11 +71,11 @@ setDefaultTimeout(120_000);
 
 type Json = Record<string, any>;
 
-function sourcesOf(fixture: { runs: string; series: SeriesFile; requests: RequestsFile }, bootFiles?: BootFile[]): ApiSources {
+function sourcesOf(fixture: { runs: string; runsV1: RunsFile; requests: RequestsFile }, bootFiles?: BootFile[]): ApiSources {
 	return {
 		base: DEFAULT_BASE,
 		docs: "https://example.test/docs",
-		series: structuredClone(fixture.series),
+		runsV1: structuredClone(fixture.runsV1),
 		requests: structuredClone(fixture.requests),
 		prices: readPriceFiles(fixture.runs),
 		boots: readBootSummaries(fixture.runs),
@@ -180,10 +180,10 @@ describe("the newest rounds of boots", () => {
 
 	test("count a Run of a Series of requests that exited 4 as not failed, as requests v1 and the Series' file do, and one that exited 1 as failed", () => {
 		const file = json(tree, seriesPath(fixture.http));
-		// Method series v1 counts neither; Method requests v1, whose figures a Series of requests is for, counts the Run that exited 4.
-		expect([file.derivations.series_v1.failed_runs, file.derivations.requests_v1.failed_runs]).toEqual([2, 1]);
+		// Method runs v1 counts neither; Method requests v1, whose figures a Series of requests is for, counts the Run that exited 4.
+		expect([file.derivations.runs_v1.failed_runs, file.derivations.requests_v1.failed_runs]).toEqual([2, 1]);
 		const verdicts = (key: string) => Object.fromEntries((file.derivations[key].newest_points as Json[]).map((point) => [point.run, point.counted]));
-		expect(verdicts("series_v1")).toEqual({ [fixture.exitedFour]: false, [fixture.exitedOne]: false });
+		expect(verdicts("runs_v1")).toEqual({ [fixture.exitedFour]: false, [fixture.exitedOne]: false });
 		expect(verdicts("requests_v1")).toEqual({ [fixture.exitedFour]: true, [fixture.exitedOne]: false });
 		const evening = (recent(tree).rounds as Json[])[1] as Json;
 		expect([evening.by_boot[0].instance_type, evening.by_boot[0].runs, evening.by_boot[0].failed_runs]).toEqual([C6I, 3, 1]);
@@ -247,7 +247,7 @@ describe("the newest rounds of boots", () => {
 	test("are the same bytes from the same data in any order", () => {
 		const files = readBootFiles(fixture.runs);
 		const sources = sourcesOf(fixture, [...files].reverse());
-		sources.series.derivations.reverse();
+		sources.runsV1.derivations.reverse();
 		sources.requests.derivations.reverse();
 		const shuffled = [...files.filter((_, i) => i % 2 === 1), ...files.filter((_, i) => i % 2 === 0)];
 		for (const again of [buildApi(sources), buildApi(sourcesOf(fixture, shuffled))]) {
@@ -301,7 +301,7 @@ describe("a boot summary the rounds cannot be told from", () => {
 
 	test("one old summary that cannot be read beside newer good ones stops nothing: the tree is made, checked and passes, and lists it", () => {
 		const runs = mkdtempSync(join(tmpdir(), "api-rounds-old-"));
-		for (const path of [...readBootFiles(fixture.runs).map((file) => file.path), ...fixture.series.derivations.flatMap((d) => d.runs.map((run) => run.path))]) {
+		for (const path of [...readBootFiles(fixture.runs).map((file) => file.path), ...fixture.runsV1.derivations.flatMap((d) => d.runs.map((run) => run.path))]) {
 			mkdirSync(dirname(join(runs, path)), { recursive: true });
 			writeFileSync(join(runs, path), readFileSync(join(fixture.runs, path)));
 		}
@@ -316,7 +316,7 @@ describe("a boot summary the rounds cannot be told from", () => {
 				{ path: oldPath("brace"), boot_summary: address(oldPath("brace")), why: LEFT_OUT_WHY.json },
 			],
 		});
-		expect(checkApi({ tree: writeTree(built), runs, base: DEFAULT_BASE, series: fixture.series, requests: fixture.requests }).problems).toEqual([]);
+		expect(checkApi({ tree: writeTree(built), runs, base: DEFAULT_BASE, runsV1: fixture.runsV1, requests: fixture.requests }).problems).toEqual([]);
 	});
 
 	test("is listed newest path first, at most 8, and counted all", () => {
@@ -371,14 +371,14 @@ describe("a boot summary the rounds cannot be told from", () => {
 		const hand = fixture.boots["hand-m5"] as HandMadeBoot;
 		const earlier = fileOf(`boots/2026/11/19/${hand.boot}.json`, bootSummaryText({ ...hand, startedAt: "2026-11-19T13:44:05.000000000Z" }));
 		const runs = mkdtempSync(join(tmpdir(), "api-rounds-earlier-"));
-		for (const path of [...readBootFiles(fixture.runs).map((file) => file.path), ...fixture.series.derivations.flatMap((d) => d.runs.map((run) => run.path)), earlier.path]) {
+		for (const path of [...readBootFiles(fixture.runs).map((file) => file.path), ...fixture.runsV1.derivations.flatMap((d) => d.runs.map((run) => run.path)), earlier.path]) {
 			mkdirSync(dirname(join(runs, path)), { recursive: true });
 			writeFileSync(join(runs, path), path === earlier.path ? earlier.bytes : readFileSync(join(fixture.runs, path)));
 		}
 		const built = buildApi(sourcesOf({ ...fixture, runs }));
 		expect(recent(built).left_out.summaries).toContainEqual({ path: bootSummaryPath(hand), boot_summary: address(bootSummaryPath(hand)), why: LEFT_OUT_WHY.same_boot });
 		const after = writeTree(built);
-		expect(checkApi({ tree: after, runs, base: DEFAULT_BASE, series: fixture.series, requests: fixture.requests }).problems).toEqual([]);
+		expect(checkApi({ tree: after, runs, base: DEFAULT_BASE, runsV1: fixture.runsV1, requests: fixture.requests }).problems).toEqual([]);
 		const gate = checkStability(directory, after);
 		expect(gate.problems.length).toBeGreaterThan(0);
 		expect(gate.problems.every((problem) => problem.includes("boot_summary"))).toBe(true);
@@ -433,7 +433,7 @@ describe("what boot summaries can write into the table of contents", () => {
 		// recent_rounds at the bounds, as written: under 52,000 bytes, whatever the boot summaries hold.
 		expect(written - rest).toBeLessThan(52_000);
 		expect(written).toBeLessThan(ceiling);
-		expect(checkApi({ tree: writeTree(built), runs: fixture.runs, base: DEFAULT_BASE, series: fixture.series, requests: fixture.requests }).problems.filter((problem) => problem.includes("ceiling"))).toEqual([]);
+		expect(checkApi({ tree: writeTree(built), runs: fixture.runs, base: DEFAULT_BASE, runsV1: fixture.runsV1, requests: fixture.requests }).problems.filter((problem) => problem.includes("ceiling"))).toEqual([]);
 	});
 });
 
@@ -465,12 +465,12 @@ describe("the check of the newest rounds of boots", () => {
 		const index = json(tree, INDEX_PATH);
 		change(index.recent_rounds);
 		writeFileSync(join(copy, INDEX_PATH), writerForm(INDEX_PATH, index));
-		return checkApi({ tree: copy, runs: fixture.runs, base: DEFAULT_BASE, series: fixture.series, requests: fixture.requests }).problems;
+		return checkApi({ tree: copy, runs: fixture.runs, base: DEFAULT_BASE, runsV1: fixture.runsV1, requests: fixture.requests }).problems;
 	};
 	const against = "as the boot summaries of the checkout and the Derivations make it";
 
 	test("passes the tree as built, the boot whose id could not be read included", () => {
-		expect(checkApi({ tree: directory, runs: fixture.runs, base: DEFAULT_BASE, series: fixture.series, requests: fixture.requests }).problems).toEqual([]);
+		expect(checkApi({ tree: directory, runs: fixture.runs, base: DEFAULT_BASE, runsV1: fixture.runsV1, requests: fixture.requests }).problems).toEqual([]);
 	});
 
 	test("catches a wrong count, a missing boot and a boot in the wrong round", () => {
@@ -530,16 +530,16 @@ describe("the check of the newest rounds of boots", () => {
 
 	test("catches a tree made before a summary arrived that cannot be read: its list of summaries left out is not the checkout's", () => {
 		const runs = mkdtempSync(join(tmpdir(), "api-rounds-broken-"));
-		for (const path of [...readBootFiles(fixture.runs).map((file) => file.path), ...fixture.series.derivations.flatMap((d) => d.runs.map((run) => run.path))]) {
+		for (const path of [...readBootFiles(fixture.runs).map((file) => file.path), ...fixture.runsV1.derivations.flatMap((d) => d.runs.map((run) => run.path))]) {
 			mkdirSync(dirname(join(runs, path)), { recursive: true });
 			writeFileSync(join(runs, path), readFileSync(join(fixture.runs, path)));
 		}
 		const hand = bootSummaryPath(fixture.boots["hand-m5"] as HandMadeBoot);
 		writeFileSync(join(runs, hand), "{");
-		const problems = checkApi({ tree: directory, runs, base: DEFAULT_BASE, series: fixture.series, requests: fixture.requests }).problems;
+		const problems = checkApi({ tree: directory, runs, base: DEFAULT_BASE, runsV1: fixture.runsV1, requests: fixture.requests }).problems;
 		expect(problems).toContain(`v1/index.json: /recent_rounds/rounds/3/started_at is "2026-11-20T13:44:05.000000000Z", not "2026-11-20T10:11:43.000000000Z", ${against}`);
 		expect(problems).toContain(`v1/index.json: /recent_rounds/left_out/count is 1, not 2, ${against}`);
 		// No summary is itself a problem: built from that checkout, the tree passes.
-		expect(checkApi({ tree: writeTree(buildApi(sourcesOf({ ...fixture, runs }))), runs, base: DEFAULT_BASE, series: fixture.series, requests: fixture.requests }).problems).toEqual([]);
+		expect(checkApi({ tree: writeTree(buildApi(sourcesOf({ ...fixture, runs }))), runs, base: DEFAULT_BASE, runsV1: fixture.runsV1, requests: fixture.requests }).problems).toEqual([]);
 	});
 });

@@ -1,7 +1,7 @@
 /**
  * A Runs repository checkout and its two files of Derivations, for the data
  * API's tests: hand-made Runs (tests/hand-made-runs.ts,
- * tests/hand-made-requests.ts) derived by Method series v1 and Method
+ * tests/hand-made-requests.ts) derived by Method runs v1 and Method
  * requests v1, a boot summary, two price files and a Run file that does not
  * validate. Nothing in it was measured.
  *
@@ -42,7 +42,7 @@
  * With `methodLater`, after those, a Series of http_get (8192-byte objects)
  * whose one Run, at 2026-11-30T23:59:59.999Z, failed with exit code 1 before
  * its stream held any request: Method requests v1 does not derive it, and its
- * November is series v1's only. With `methodLaterRun` too, a Run more of it,
+ * November is runs v1's only. With `methodLaterRun` too, a Run more of it,
  * at 2026-12-01T00:00:00Z, that succeeded: Method requests v1 then derives
  * the Series, and its November month file gains requests v1's block.
  *
@@ -87,8 +87,8 @@ import { dirname, join } from "node:path";
 import * as requests from "../methods/requests/v1";
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
 import type { Run, RunFile } from "../methods/run";
-import * as series from "../methods/v1";
-import type { DerivationsFile as SeriesFile } from "../methods/v1/output";
+import * as runsMethod from "../methods/runs/v1";
+import type { DerivationsFile as RunsFile } from "../methods/runs/v1/output";
 import { HandMade, paramsOf, rampRequests, requestRun, S3_FIXTURES } from "./hand-made-requests";
 import { bootSummaryText } from "./hand-made-runs";
 import { SAMPLE_FILE } from "./prices-fixtures";
@@ -98,7 +98,7 @@ export interface ApiFixture {
 	runs: string;
 	derivationsPath: string;
 	requestsPath: string;
-	series: SeriesFile;
+	runsV1: RunsFile;
 	requests: RequestsFile;
 	memory: string;
 	/** The syscall Series; empty with `small`, which has none. */
@@ -234,7 +234,7 @@ export async function makeApiFixture(
 	const unreadable: RunFile = { path: unreadablePath, sha256: createHash("sha256").update(unreadableBytes).digest("hex"), record: JSON.parse(unreadableBytes) };
 	const files = [...made.files, unreadable].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
-	const seriesFile = series.derive(files, await series.gather(files, made.fetch));
+	const runsFile = runsMethod.derive(files, await runsMethod.gather(files, made.fetch));
 	const requestsFile = requests.derive(files, await requests.gather(files, made.fetch));
 
 	const runs = mkdtempSync(join(tmpdir(), "api-runs-"));
@@ -264,11 +264,11 @@ export async function makeApiFixture(
 	const derived = mkdtempSync(join(tmpdir(), "api-derivations-"));
 	const derivationsPath = join(derived, "derivations.json");
 	const requestsPath = join(derived, "requests-derivations.json");
-	writeFileSync(derivationsPath, series.serialize(seriesFile));
+	writeFileSync(derivationsPath, runsMethod.serialize(runsFile));
 	writeFileSync(requestsPath, requests.serialize(requestsFile));
 
-	const idOf = (which: (derivation: SeriesFile["derivations"][number]) => boolean): string => {
-		const found = seriesFile.derivations.find(which);
+	const idOf = (which: (derivation: RunsFile["derivations"][number]) => boolean): string => {
+		const found = runsFile.derivations.find(which);
 		if (found === undefined) throw new Error("no such Series");
 		return found.series.id;
 	};
@@ -279,7 +279,7 @@ export async function makeApiFixture(
 		derivationsPath,
 		requestsPath,
 		// As a reader of the files would have them, not the objects the Methods returned.
-		series: JSON.parse(series.serialize(seriesFile)) as SeriesFile,
+		runsV1: JSON.parse(runsMethod.serialize(runsFile)) as RunsFile,
 		requests: JSON.parse(requests.serialize(requestsFile)) as RequestsFile,
 		memory: id("memory_read"),
 		syscall: options.small ? "" : id("syscall"),
@@ -299,25 +299,25 @@ export async function makeApiFixture(
  */
 export async function makeManyFixture(
 	entries: ReadonlyArray<{ benchmark: string; params: Record<string, string | number | boolean>; startedAt?: string; processor?: string }>,
-): Promise<{ runs: string; series: SeriesFile; requests: RequestsFile }> {
+): Promise<{ runs: string; runsV1: RunsFile; requests: RequestsFile }> {
 	const made = new HandMade();
 	for (const entry of entries) {
 		made.run({ startedAt: entry.startedAt ?? "2026-11-01T01:02:03Z", benchmark: entry.benchmark, binary: entry.benchmark, params: entry.params, samplesNs: [5], ...(entry.processor === undefined ? {} : { processor: entry.processor }) });
 	}
 	const files = [...made.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-	const seriesFile = series.derive(files, await series.gather(files, made.fetch));
+	const runsFile = runsMethod.derive(files, await runsMethod.gather(files, made.fetch));
 	const requestsFile = requests.derive(files, await requests.gather(files, made.fetch));
 	const runs = mkdtempSync(join(tmpdir(), "api-many-runs-"));
 	for (const file of made.files) {
 		mkdirSync(dirname(join(runs, file.path)), { recursive: true });
 		writeFileSync(join(runs, file.path), `${JSON.stringify(file.record, null, 2)}\n`);
 	}
-	return { runs, series: JSON.parse(series.serialize(seriesFile)) as SeriesFile, requests: JSON.parse(requests.serialize(requestsFile)) as RequestsFile };
+	return { runs, runsV1: JSON.parse(runsMethod.serialize(runsFile)) as RunsFile, requests: JSON.parse(requests.serialize(requestsFile)) as RequestsFile };
 }
 
 export interface LongFixture {
 	runs: string;
-	series: SeriesFile;
+	runsV1: RunsFile;
 	requests: RequestsFile;
 	/** The syscall Series and the http_get Series, of both Methods. */
 	syscall: string;
@@ -346,17 +346,17 @@ export async function makeLongFixture(count: number): Promise<LongFixture> {
 		requestRun(made, { startedAt: startedAt.replace(":13:", ":20:"), stream: { connection: "new", requests: rampRequests(100, 20_000_000, 50_000) } });
 	}
 	const files = [...made.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-	const seriesFile = series.derive(files, await series.gather(files, made.fetch));
+	const runsFile = runsMethod.derive(files, await runsMethod.gather(files, made.fetch));
 	const requestsFile = requests.derive(files, await requests.gather(files, made.fetch));
 	const runs = mkdtempSync(join(tmpdir(), "api-long-runs-"));
 	for (const file of made.files) {
 		mkdirSync(dirname(join(runs, file.path)), { recursive: true });
 		writeFileSync(join(runs, file.path), `${JSON.stringify(file.record, null, 2)}\n`);
 	}
-	const id = (benchmark: string): string => (seriesFile.derivations.find((d) => d.series.benchmark === benchmark) as SeriesFile["derivations"][number]).series.id;
+	const id = (benchmark: string): string => (runsFile.derivations.find((d) => d.series.benchmark === benchmark) as RunsFile["derivations"][number]).series.id;
 	return {
 		runs,
-		series: JSON.parse(series.serialize(seriesFile)) as SeriesFile,
+		runsV1: JSON.parse(runsMethod.serialize(runsFile)) as RunsFile,
 		requests: JSON.parse(requests.serialize(requestsFile)) as RequestsFile,
 		syscall: id("syscall"),
 		http: id("http_get"),
