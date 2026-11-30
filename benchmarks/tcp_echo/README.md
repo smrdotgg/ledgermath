@@ -11,7 +11,7 @@ with no network card. A server thread in the same process accepts one connection
 `127.0.0.1` and echoes back whatever it receives. One repetition sends the whole buffer,
 32 KiB by default, from the main thread and reads all of it back.
 
-Each Run that Method `series` v1 counts gives one figure, the time of one repetition in
+Each Run that Method `runs` v1 counts gives one figure, the time of one repetition in
 nanoseconds (`time_per_repetition_ns`): the median, over the Run's counted samples, of a
 sample's time divided by its repetitions. A Run it does not count gives none. The harness
 reads the clock once at each edge of a sample, around the whole loop of its repetitions,

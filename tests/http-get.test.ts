@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { streamProblems } from "../methods/v1/stream";
+import { streamProblems } from "../methods/runs/v1/stream";
 import { describeErrors, loadValidators } from "../scripts/check-runs";
 
 // benchmarks/http_get end to end, offline. The binary and a test driver
@@ -15,7 +15,7 @@ import { describeErrors, loadValidators } from "../scripts/check-runs";
 // library is built once into benchmarks/http_get/build/aws-lc and reused).
 // The binary then runs against tests/http-get/standin.py, a local stand-in
 // for S3 and the resolver, with a throwaway CA, and every stream it prints
-// must pass scripts/check-events.py, methods/v1/stream.ts and the event
+// must pass scripts/check-events.py, methods/runs/v1/stream.ts and the event
 // schema, and hold none of the test credentials or the signatures it sent.
 //
 // Without CMake or the archive (and no library built before), these tests

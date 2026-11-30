@@ -477,7 +477,7 @@ describe("the runs workflow", () => {
 			"Copy new Run files and boot summaries from the bucket",
 			"Commit and push them to the Runs repository",
 			"Keep the dump blobs and the streams' reduced records",
-			"Derive every Series (Method series v1) and every Series of requests (Method requests v1)",
+			"Derive every Series (Method runs v1) and every Series of requests (Method requests v1)",
 			"Save the dump blobs and the streams' reduced records, however the derive step ended",
 			"Build the page",
 			"Keep the page and the Derivations",

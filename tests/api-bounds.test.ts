@@ -27,7 +27,7 @@ type Json = Record<string, any>;
 /** The tree the build makes of a fixture's Runs, written out; what the check says of it; and the same build again, byte for byte. */
 async function publish(entries: ReadonlyArray<{ benchmark: string; params: Record<string, string | number | boolean> }>) {
 	const fixture = await makeManyFixture(entries);
-	const sources = { base: DEFAULT_BASE, docs: "https://example.test/docs", series: fixture.series, requests: fixture.requests, prices: [], boots: new Map(), bootFiles: [], schemas: readApiSchemas() };
+	const sources = { base: DEFAULT_BASE, docs: "https://example.test/docs", runsV1: fixture.runsV1, requests: fixture.requests, prices: [], boots: new Map(), bootFiles: [], schemas: readApiSchemas() };
 	const tree = buildApi(sources);
 	const again = buildApi(sources);
 	for (const [path, bytes] of tree) expect([path, Buffer.from(again.get(path) as Uint8Array).equals(Buffer.from(bytes))]).toEqual([path, true]);
@@ -36,7 +36,7 @@ async function publish(entries: ReadonlyArray<{ benchmark: string; params: Recor
 		mkdirSync(dirname(join(directory, path)), { recursive: true });
 		writeFileSync(join(directory, path), bytes);
 	}
-	const problems = checkApi({ tree: directory, runs: fixture.runs, base: DEFAULT_BASE, series: fixture.series, requests: fixture.requests }).problems;
+	const problems = checkApi({ tree: directory, runs: fixture.runs, base: DEFAULT_BASE, runsV1: fixture.runsV1, requests: fixture.requests }).problems;
 	const json = (path: string): Json => JSON.parse(new TextDecoder().decode(tree.get(path)));
 	// Every file under its kind's ceiling.
 	for (const [path, bytes] of tree) {

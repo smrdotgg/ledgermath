@@ -2,8 +2,8 @@
   "schema": "ledgermath.api.series/1",
   "schema_url": "https://api.ledgermath.com/v1/schemas/series.schema.json",
   "index": "https://api.ledgermath.com/v1/index.json",
-  "id": "0cacb5fd6fae",
-  "url": "https://api.ledgermath.com/v1/series/0cacb5fd6fae.json",
+  "id": "fc7a6dc0f0f1",
+  "url": "https://api.ledgermath.com/v1/series/fc7a6dc0f0f1.json",
   "benchmark": "memory_read",
   "params": {
     "path": "scalar",
@@ -11,30 +11,34 @@
     "threads": 1
   },
   "build": "static",
-  "instance_type": "c6i.8xlarge",
-  "availability_zone_id": "use2-az3",
+  "target": {
+    "provider": "aws",
+    "instance_type": "c6i.8xlarge",
+    "availability_zone_id": "use2-az3"
+  },
+  "service": null,
   "runs": 5,
   "boots": 5,
   "oldest_run_started_at": "2026-11-12T04:12:00.000000000Z",
   "newest_run_started_at": "2026-12-01T04:12:00.000000000Z",
   "newest_runs": 12,
   "months": [
-    {"month":"2026-11","url":"https://api.ledgermath.com/v1/series/0cacb5fd6fae/2026-11.json","runs":4,"oldest_run_started_at":"2026-11-12T04:12:00.000000000Z","newest_run_started_at":"2026-11-15T04:12:00.000000000Z","sha256":"1f3bd8cf72a04c253543596fdc21e46d8d167f7ac487f2fd0dab2840e127eeaa","bytes":5861},
-    {"month":"2026-12","url":"https://api.ledgermath.com/v1/series/0cacb5fd6fae/2026-12.json","runs":1,"oldest_run_started_at":"2026-12-01T04:12:00.000000000Z","newest_run_started_at":"2026-12-01T04:12:00.000000000Z","sha256":"f26d9c77937905ca6446e1e67d90e7feaf04607fe9f03468066c2a4d71b94564","bytes":2156}
+    {"month":"2026-11","url":"https://api.ledgermath.com/v1/series/fc7a6dc0f0f1/2026-11.json","runs":4,"oldest_run_started_at":"2026-11-12T04:12:00.000000000Z","newest_run_started_at":"2026-11-15T04:12:00.000000000Z","sha256":"08e8bcdbf5f2ead508f54c2cc6a56b47190018f1e2b25f1380970d6bf4992df3","bytes":5921},
+    {"month":"2026-12","url":"https://api.ledgermath.com/v1/series/fc7a6dc0f0f1/2026-12.json","runs":1,"oldest_run_started_at":"2026-12-01T04:12:00.000000000Z","newest_run_started_at":"2026-12-01T04:12:00.000000000Z","sha256":"963cef3d21cf002a742ec6b55efd4392446c64640606329c7d0fe98b56f11b07","bytes":2216}
   ],
   "derivations": {
-    "series_v1": {
+    "runs_v1": {
       "method": {
-        "name": "series",
+        "name": "runs",
         "version": 1
       },
       "definitions": {
+        "applies_to": "Every Series, as LedgerMath defines it (not this Method): every Run of it is shown, counted or not.",
         "bytes_per_second": "Per Run, where the benchmark observed bytes_per_repetition: bytes_per_repetition × 10^9 / the Run's time per repetition in nanoseconds.",
         "counted": "A Run counts when its binary exited 0, every stdout line is an event that matches the events schema (which the data API serves at v1/schemas/events.schema.json), and the stream obeys every one of these order rules: started first and once (and without quick: true, which marks a developer's trial stream); finished last and once; samples numbered from 0 in order, each starting only when none is open and at a t no earlier than the previous sample's sample_ended; every sample_ended closing the open sample, of the same number, at a t no earlier than its start, and every sample closed; each observed key once; exactly one verified; and as many counted samples as the Run asked for. Any other Run is failed: shown, with its reasons (the first 10, each cut to its first 500 characters, then how many more there are), and in no percentile.",
         "differed": "For each pair of consecutive Runs in a Series, every split fact and every dump section of the before-dump whose hash changed, split on or not, with the top-level keys that changed for the sections that are read. Each changed section is marked: it splits, its change lies only in what is left out, or it is not split on.",
         "groups": "Within a Series, the Runs whose split facts are all equal make one group. Groups are lettered in the order each first appears, and may interleave in time. A dump section is compared whole, apart from the per-boot values listed as left out; a fact read from such a section is canonical-json-sha256:<hex>, the sha256 of what remains as JSON with keys sorted and no whitespace (lscpu's output is re-written that way too).",
         "percentiles": "5th, 50th and 95th percentiles across the counted Runs of a Series, and of each group, by linear interpolation between closest ranks (R type 7): with n values sorted, h = (n − 1) × p / 100 and the percentile is x[⌊h⌋] + (h − ⌊h⌋) × (x[⌊h⌋+1] − x[⌊h⌋]). Each number's percentiles are taken over that number's values, so the bytes-per-second percentiles are not the time percentiles inverted.",
-        "series": "The Runs that share a benchmark, params, build, instance type and zone ID.",
         "time_per_repetition": "Per Run: for each counted sample (warmup samples left out), sample_ended.t minus sample_started.t, divided by the sample's repetitions; the Run's number is the median of those (the mean of the two middle values when there is an even number of samples)."
       },
       "split_on": [

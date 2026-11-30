@@ -5,7 +5,7 @@
  *     bun scripts/build-api.ts --derivations FILE --requests-derivations FILE --runs DIR --out DIR
  *                              [--base URL] [--docs URL]
  *
- *   --derivations FILE           Method series v1's Derivations (page/derivations.json)
+ *   --derivations FILE           Method runs v1's Derivations (page/derivations.json)
  *   --requests-derivations FILE  Method requests v1's (page/requests-derivations.json)
  *   --runs DIR                   the Runs repository: its price files are copied into the
  *                                tree, its boot summaries linked from each point, and the
@@ -28,7 +28,7 @@ import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
-import type { DerivationsFile as SeriesFile } from "../methods/v1/output";
+import type { DerivationsFile as RunsFile } from "../methods/runs/v1/output";
 import { buildApi, DEFAULT_BASE, DEFAULT_DOCS, readApiSchemas, readBootFiles, readBootSummaries, readDerivations, readPriceFiles } from "./lib/api";
 
 const USAGE =
@@ -57,7 +57,7 @@ function main(): void {
 	const tree = buildApi({
 		base: values.base ?? DEFAULT_BASE,
 		docs: values.docs ?? DEFAULT_DOCS,
-		series: readDerivations<SeriesFile>(values.derivations, "series"),
+		runsV1: readDerivations<RunsFile>(values.derivations, "runs"),
 		requests: readDerivations<RequestsFile>(values["requests-derivations"], "requests"),
 		prices: readPriceFiles(values.runs),
 		boots: readBootSummaries(values.runs),

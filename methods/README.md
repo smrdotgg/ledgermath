@@ -10,28 +10,42 @@ file.
 A Method is pure: the same Run files and blobs give the same bytes. So any Derivation can
 be recomputed and compared with `cmp`, whoever computes it, wherever.
 
+**A Series is not a Method's.** It is LedgerMath's own, in `series.ts` (ADR-0038): the Runs
+that share a key, benchmark, params, build, target and service, read from the Run file alone
+and never written into one. `target` is what the Run ran on in the provider's own words:
+`provider`, and for `aws` `instance_type` and `availability_zone_id` (null when the box
+could not read one); for any other provider, `unknown` included, `provider` alone.
+`service` is the name of the Service the Run measured, or null; its inputs (an endpoint, say)
+are not in the key, so a Service set up anew, in another account or with a new database, is
+still one Series. A Series' id is the first 12 hex digits of the SHA-256 of its key as
+canonical JSON. Which Run files can be read at all (`readRuns`) is decided there too, the same
+for every Method. No Method, and no version of one, redefines what a Series is: each says
+which Series it derives (its definition `applies_to`) and what it makes of them, and keeps
+its own groups (`split_on`, `left_out`, what differed), which are a judgement about
+comparability and versioned with it.
+
 Two Methods exist, each with a name and a version:
 
-- **`series`**, version 1, in `v1/`: every Series, one number per Run, percentiles across
-  Runs.
+- **`runs`**, version 1, in `runs/v1/`: every Series, one number per Run, percentiles across
+  Runs. It was named `series` until 2026-11-30, when the Series stopped being its own.
 - **`requests`**, version 1, in `requests/v1/`: the Series whose samples are requests, a
   distribution of each phase across the requests, within each Run and pooled.
 
-`requests` is a Method of its own, not version 2 of `series`: a version replaces the one
-before it, and `series` v1 goes on giving every Series, the Series of requests included,
-its one number per Run. Method `series` keeps the directory it had before there were two
-(`v<n>/`); any later Method goes in `<name>/v<n>/`.
+`requests` is a Method of its own, not version 2 of `runs`: a version replaces the one
+before it, and `runs` v1 goes on giving every Series, the Series of requests included, its
+one number per Run. Each Method goes in `<name>/v<n>/`.
 
 | Path | What it is |
 |------|------------|
 | `run.ts` | The Run as every version reads it: types, schema validation, dump indexes, canonical JSON |
+| `series.ts` | The Series, LedgerMath's own: its key, its id, the order of a list, which Run files can be read, and its words for the data API |
 | `records.ts` | A stream's reduced record, kept between runs: the store, its keys, and reading each stream once for every Method |
-| `v1/index.ts` | Method `series` v1: `gather()` fetches the blobs it reads, `derive()` is the Method, `serialize()` the file |
-| `v1/facts.ts` | Series key, the facts version 1 splits on and why, which Runs count |
-| `v1/numbers.ts` | The number a Run gives, the median, percentiles |
-| `v1/stream.ts` | Whether a stream obeys the contract's order: a port of `scripts/check-events.py` |
-| `v1/record.ts` | Version 1's reduced record of a stream: its summary |
-| `v1/output.ts` | The shape of version 1's Derivations file |
+| `runs/v1/index.ts` | Method `runs` v1: `gather()` fetches the blobs it reads, `derive()` is the Method, `serialize()` the file |
+| `runs/v1/facts.ts` | The facts version 1 splits on and why, which Runs count |
+| `runs/v1/numbers.ts` | The number a Run gives, the median, percentiles |
+| `runs/v1/stream.ts` | Whether a stream obeys the contract's order: a port of `scripts/check-events.py` |
+| `runs/v1/record.ts` | Version 1's reduced record of a stream: its summary |
+| `runs/v1/output.ts` | The shape of version 1's Derivations file |
 | `requests/v1/index.ts` | Method `requests` v1: `gather()`, `derive()`, `serialize()` |
 | `requests/v1/requests.ts` | A stream read request by request: the phases, the facts of each request's connection, failures |
 | `requests/v1/numbers.ts` | Percentiles per mille, the support rule, the histogram's bins, percentiles read from a histogram |
@@ -44,7 +58,7 @@ its one number per Run. Method `series` keeps the directory it had before there 
 
 A version may still change until its data is first published; from then on a change
 is a new version. Once Derivations of a version are published, a change to what it
-outputs is a new version, never an edit: version 2 of `series` goes in `v2/`, beside `v1/`
+outputs is a new version, never an edit: version 2 of `runs` goes in `runs/v2/`, beside `runs/v1/`
 (of `requests`, in `requests/v2/`), with its own `output.ts`, and `scripts/derive.ts` and
 the page learn to choose it. Rewriting a Method never touches a stored Run; only the Run
 record is forever.
@@ -70,12 +84,12 @@ between runs (`scripts/derive.ts --records DIR`, as
 Method asked for has no record of it, and then once for all of them.
 
 - **The key** is the stdout blob's hash and the reducer's key, `requests-v1-<16 hex digits>`
-  or `series-v1-<16 hex digits>`: the Method, its version, and the first 16 hex digits of
+  or `runs-v1-<16 hex digits>`: the Method, its version, and the first 16 hex digits of
   the digest of the code that makes the record (`codeDigest`): the source text of the
   reducer's module and of every module it imports by a relative path, transitively, and
   what the schemas `run.ts` compiles say a value must be. Nobody has to remember to change
-  it: any change to that code (for `requests` v1: `records.ts`, `run.ts`, `v1/facts.ts`,
-  `v1/numbers.ts`, `v1/stream.ts`, `requests/v1/numbers.ts`, `requests.ts`, `record.ts`,
+  it: any change to that code (for `requests` v1: `records.ts`, `run.ts`, `runs/v1/facts.ts`,
+  `runs/v1/numbers.ts`, `runs/v1/stream.ts`, `requests/v1/numbers.ts`, `requests.ts`, `record.ts`,
   and the two schemas) gives a new key, under which no record exists yet, so a record made
   by other code is never read. **A schema's words are not in it**: each schema is
   digested as it parses, with every string-valued `title` and `description` it holds as a
@@ -109,20 +123,20 @@ Method asked for has no record of it, and then once for all of them.
   the support rule asks for is there with its `at_or_above` and none it does not, least ≤
   each percentile ≤ greatest in order, each per-Run percentile lies between the bins of the
   two ranked times it falls between, every succeeded request is in every phase and in one
-  value of each fact, and the failures add up; for `series` v1, the samples are whole,
+  value of each fact, and the failures add up; for `runs` v1, the samples are whole,
   in order, and as many as the stream counted. Any other record is ignored, and the stream
   read again: a damaged record costs a fetch, never a figure.
 - **The same bytes, kept or not.** A record is always used as it reads back from its kept
   form, on the run that makes it as on every later one, so the Derivations are the same
   bytes with or without kept records (`tests/requests-method.test.ts`,
   `tests/stdout-events.test.ts`).
-- **What a record holds.** For `series` v1, its stream summary: the stream's problems, its
+- **What a record holds.** For `runs` v1, its stream summary: the stream's problems, its
   count of counted samples, each counted sample as `[sample, ns, repetitions]`, and the bytes
   per repetition observed. For `requests` v1, see below.
 
 ## Version 1, briefly
 
-- **Series**: the Runs that share a benchmark, params, build, instance type and zone ID.
+- **Series**: every Series, as LedgerMath defines it (`series.ts`, above), every Run of it shown.
 - **One number per Run**: the median, over its counted samples, of
   (`sample_ended.t` − `sample_started.t`) / `repetitions`. Warmup samples are left out.
   Where the benchmark observed `bytes_per_repetition`, bytes per second is
@@ -137,16 +151,16 @@ Method asked for has no record of it, and then once for all of them.
   `block_stat`, `nvme_stats` and `net_counters`, which change on every read and are never
   fetched.
 - **Which Runs count**: exit code 0, every stdout line an event matching the events
-  schema, and every order rule of `scripts/check-events.py` (`v1/stream.ts` is a port of it,
+  schema, and every order rule of `scripts/check-events.py` (`runs/v1/stream.ts` is a port of it,
   and `tests/stream.test.ts` checks the two agree), with the Run's own `samples` as the
   count of counted samples to expect. The events are read from each Run's stdout blob,
   which `gather` fetches with its dumps (`readStream`, `methods/run.ts`), reduces to what
-  the Derivations need (`summarizeStream`, `v1/facts.ts`) and lets go, for every Run:
+  the Derivations need (`summarizeStream`, `runs/v1/facts.ts`) and lets go, for every Run:
   those written before the runner stopped copying them into the record count as they did
   when version 1 read them there, byte for byte (`tests/samples/older-shape-derivations.json`).
 - **Failed Runs**: shown, with the reasons, in their group, in no percentile. A point shows
   the first 10 reasons, each cut to its first 500 characters, then how many more there are
-  (`failureText` in `v1/facts.ts`, for both Methods): a stream can have a problem on every
+  (`failureText` in `runs/v1/facts.ts`, for both Methods): a stream can have a problem on every
   line, and one failed Run must not write more into a published file than its ceiling allows.
 
 ### What version 1 splits on, and why
@@ -199,7 +213,7 @@ Nor are those added for the Service benchmarks:
 Between the two real boots, `sys_cpu`, `process`, `packages`, the binaries, the runner
 and the image were identical. Three sections differed, each only in a value assigned or
 measured anew at every boot. Version 1 leaves out exactly these (`LEFT_OUT` in
-`v1/facts.ts`), and nothing else:
+`runs/v1/facts.ts`), and nothing else:
 
 | Section | Left out | Why, with what the Runs show |
 |---------|----------|------------------------------|
@@ -233,7 +247,7 @@ is inferred, not shown (`benchmarks/mutex/README.md`, issue #84).
 
 What a reader can see of it:
 
-- **Two builds are two Series.** `build` is part of a Series' key (`v1/facts.ts`), so a
+- **Two builds are two Series.** `build` is part of a Series' key (`runs/v1/facts.ts`), so a
   static and a dynamic build are never mixed in one Series.
 - **A new binary is a new group.** Every Run records the bytes that ran (`binary.blob`),
   and the binary is one of version 1's split facts: within one Series, a Run with another
@@ -280,7 +294,7 @@ within each Run and pooled across Runs.
 
 ### Which Runs
 
-A Series (`series` v1's key: benchmark, params, build, instance type and zone ID) is this
+A Series (LedgerMath's own, `series.ts`: benchmark, params, build, target and service) is this
 Method's when the stream of any of its Runs holds a request: a `response_ended` or a
 `request_failed` event carrying a whole-number `request`, the two ways a request ends in the
 binary's contract (`benchmarks/http_get/README.md`). Then every Run of the Series is in it,
@@ -292,7 +306,7 @@ does not read into a 0, but for the rule below that an exit 0 has no failure; `h
 exits 4 when a request it made, the warmup's included, failed or was answered with a status
 that is not 2xx, when a setup of a kept connection failed, or when it made fewer requests
 than it was asked for, and 1 before any of these when a body did not match), its stream
-passes every check `series` v1 makes (each line an event of the schema, every order rule of
+passes every check `runs` v1 makes (each line an event of the schema, every order rule of
 `scripts/check-events.py`), it has as many counted samples as the Run asked for (fewer: the
 Run was cut short, at its budget or because nothing was reachable), every timestamp is a
 safe integer (at most 2^53 − 1 ns, about 104 days of the clock: past that the parser has
@@ -376,7 +390,7 @@ Anything else in a sample is a problem: the Run breaks the contract.
 
 For each phase, over the Run's succeeded counted requests: the count, least and greatest
 time, and the 50th, 90th, 95th, 99th and 99.9th percentiles, each exactly, by linear
-interpolation between closest ranks (R type 7, `series` v1's rule, per mille here): with n
+interpolation between closest ranks (R type 7, `runs` v1's rule, per mille here): with n
 times sorted and h = (n − 1) × q / 1000, x[⌊h⌋] + (h − ⌊h⌋) × (x[⌊h⌋+1] − x[⌊h⌋]).
 
 **The support rule.** The q-th per-mille percentile of n requests is reported only when
@@ -396,8 +410,8 @@ in it. Every power of two is exact in a double, so the bin of a time is computed
 
 ### Pooled
 
-Across the counted Runs of a Series, and of each group (`series` v1's split facts and
-letters: the same groups `series` v1 gives the same Runs), the Runs' tallies are summed. The
+Across the counted Runs of a Series, and of each group (`runs` v1's split facts and
+letters: the same groups `runs` v1 gives the same Runs), the Runs' tallies are summed. The
 count, least and greatest are exact. Each percentile follows the same rules as within a Run,
 with each ranked time read as the middle of its bin (the time itself in a bin of width 1),
 held between the least and greatest, the least and greatest themselves exact: so a pooled
@@ -437,7 +451,7 @@ for a stream that holds no request. The pooled figures are made from the records
 
 One file of Derivations (`ledgermath.derivations/1`, method `{"name": "requests",
 "version": 1}`): the definitions above in words, the phases, the percentiles with the fewest
-requests each needs, the histogram's definition and precision, the request facts, `series`
+requests each needs, the histogram's definition and precision, the request facts, `runs`
 v1's split facts, and per Series its Runs cited by id, path and sha256, what they record
 beside their requests, each Run's exact figures, failures and the figures through it, the
 pooled figures with histograms, breakdowns and the facts' values, and each group's. JSON, two-space indented, except that a value whose members

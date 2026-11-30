@@ -18,6 +18,10 @@
  *     for the benchmark, with its reason. Each reason comes from the
  *     benchmark's README.
  *
+ * A choice matches a Series by its benchmark, its build, its params and the
+ * Service its Runs measured (`service`): a choice of a Service's figures
+ * names it, and every other choice matches only Series that measured none.
+ *
  * Every choice is applied to each machine type of the tree the site is built
  * from (siteData in ./index.ts). A choice that matches one Series there fills
  * its cell; one that matches none leaves the cell without a figure, and the
@@ -48,6 +52,11 @@ export type HeadlineChoice = {
 	build: string;
 	/** The params a Series must have, every one of them, to stand for this row. */
 	params: Record<string, string | number | boolean>;
+	/**
+	 * The Service a Series' Runs must have measured, by name (the row's `service`), for it to
+	 * stand for this row; absent, a Series that measured none (`service` null).
+	 */
+	service?: string;
 	/** Which figure leads the row: the median rate (bytes per second) or the median time of one repetition. */
 	lead: "rate" | "time";
 	/**
@@ -250,6 +259,7 @@ export const HEADLINE_CHOICES: readonly HeadlineChoice[] = [
 		setting: "4 KiB object, connection reused, static build",
 		build: "static",
 		params: { object_bytes: 4096, connection: "reused" },
+		service: "s3_fixtures",
 		lead: "time",
 		reason: "A small object on an open connection, as a client with a connection pool sends it: the request's own round trip, without the set-up of a new connection or the transfer of a large body. New connections and larger objects have settings of their own.",
 		readme: README("http_get"),

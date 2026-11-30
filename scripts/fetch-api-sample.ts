@@ -106,7 +106,7 @@ export async function takeSample(base: string, id: string, dumpId: string): Prom
 	const series = parse(seriesBytes);
 	const month = series.months[series.months.length - 1];
 	const monthBytes = await keep("series-month", month.url);
-	const points = series.derivations.series_v1.newest_points as any[];
+	const points = series.derivations.runs_v1.newest_points as any[];
 	const point = points[points.length - 1];
 	const runBytes = await keep("run", point.evidence);
 	const run = parse(runBytes);
@@ -117,7 +117,7 @@ export async function takeSample(base: string, id: string, dumpId: string): Prom
 	const dumpRow = (list.series as any[]).find((candidate) => candidate.id === dumpId);
 	if (dumpRow === undefined) throw new Error(`no Series ${dumpId} in ${index.series.url}`);
 	const dumpSeries = parse(await get(dumpRow.url));
-	const dumpPoints = dumpSeries.derivations.series_v1.newest_points as any[];
+	const dumpPoints = dumpSeries.derivations.runs_v1.newest_points as any[];
 	const dumpPoint = dumpPoints[dumpPoints.length - 1];
 	const dumpRunBytes = await keep("dump-run", dumpPoint.evidence);
 	const dumpRun = parse(dumpRunBytes);

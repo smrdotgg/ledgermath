@@ -44,7 +44,7 @@ beforeAll(async () => {
 	const sources = {
 		base: DEFAULT_BASE,
 		docs: "https://example.test/docs",
-		series: fixture.series,
+		runsV1: fixture.runsV1,
 		requests: fixture.requests,
 		prices: readPriceFiles(fixture.runs),
 		boots: readBootSummaries(fixture.runs),

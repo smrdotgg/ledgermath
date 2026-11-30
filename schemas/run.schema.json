@@ -115,7 +115,7 @@
           "additionalProperties": false,
           "required": ["code"],
           "properties": {
-            "code": { "description": "The binary's exit status, when it exited by itself rather than being killed by a signal. 0 means it completed. Each benchmark defines what its other codes mean; a non-zero code does not by itself mean the binary stopped short (http_get exits 4 only after printing its whole stream, finished included). Method series v1 counts a Run only when its code is 0; Method requests v1 accepts 4 as well, subject to its other checks.", "type": "integer", "minimum": 0 },
+            "code": { "description": "The binary's exit status, when it exited by itself rather than being killed by a signal. 0 means it completed. Each benchmark defines what its other codes mean; a non-zero code does not by itself mean the binary stopped short (http_get exits 4 only after printing its whole stream, finished included). Method runs v1 counts a Run only when its code is 0; Method requests v1 accepts 4 as well, subject to its other checks.", "type": "integer", "minimum": 0 },
             "runner_signal": { "$ref": "#/$defs/runner_signal" }
           }
         },

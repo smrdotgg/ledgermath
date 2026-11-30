@@ -23,7 +23,7 @@ device. `device_counters` gives the device's own count of requests in flight, at
 edges of the measuring only (`in_flight_before`, `in_flight_after`).
 
 One repetition takes one completed read, waiting only when none has arrived, and prepares
-a read in its place. Each Run that Method `series` v1 counts gives one figure, the time of
+a read in its place. Each Run that Method `runs` v1 counts gives one figure, the time of
 one repetition in nanoseconds (`time_per_repetition_ns`): the median, over the Run's
 counted samples, of a sample's time divided by its repetitions, so of the samples' mean
 time per completed read. 10^9 divided by it is the completion rate, reads per second. A Run

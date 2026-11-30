@@ -1,13 +1,16 @@
 /**
  * A stand-in for S3 for the tests, on a local port, path-style: buckets held
  * in memory, and the requests Bun's S3 client and scripts/lib/s3-create.ts
- * make (ListObjectsV2, HEAD, GET, PUT). Not S3. Each request's access key ID,
+ * make (ListObjectsV2, HEAD, GET, PUT), and DELETE, which
+ * scripts/migrate-core-series.ts makes. Not S3. Each request's access key ID,
  * from its Authorization header or a presigned URL, must be one the bucket
- * allows for reading or for writing, so a test can tell which keys were used
- * where. A PUT is held to what S3 checks of it: If-None-Match: * refuses an
- * existing key (412), an x-amz-content-sha256 must be the body's SHA-256
- * (400), and, for a key ID whose secret the stand-in is given, the SigV4
- * signature must be right (403); other requests' signatures are not checked.
+ * allows for reading or for writing (a DELETE is a write), so a test can tell
+ * which keys were used where. A PUT is held to what S3 checks of it:
+ * If-None-Match: * refuses an existing key (412), an x-amz-content-sha256
+ * must be the body's SHA-256 (400), and, for a key ID whose secret the
+ * stand-in is given, the SigV4 signature of a PUT or a DELETE must be right
+ * (403); other requests' signatures are not checked. A DELETE answers 204,
+ * the key there or not, as S3 does.
  * Every write is counted per key, so an overwrite shows. A bucket can give
  * ETags that are not the MD5 of the bytes, as S3 does under SSE-KMS. A test
  * can answer any request itself (fault).
@@ -168,7 +171,7 @@ export class S3Standin {
 
 		const bucket = this.buckets.get(bucketName);
 		if (bucket === undefined) return error(404, "NoSuchBucket", "The specified bucket does not exist");
-		const writing = request.method === "PUT";
+		const writing = request.method === "PUT" || request.method === "DELETE";
 		const allowed = credential !== null && (bucket.writers.has(credential) || (!writing && bucket.readers.has(credential)));
 		if (!allowed) return error(403, "AccessDenied", "Access Denied");
 
@@ -203,6 +206,15 @@ export class S3Standin {
 			...(checksumMode && stored.checksumSha256 !== undefined ? { "x-amz-checksum-sha256": stored.checksumSha256, "x-amz-checksum-type": "FULL_OBJECT" } : {}),
 		});
 		if (request.method === "HEAD") return object === undefined ? new Response(null, { status: 404 }) : new Response(null, { headers: headers(object) });
+		if (request.method === "DELETE") {
+			// As S3 does: 204, whether or not the key was there; and, for a key ID whose secret the stand-in is given, only when the signature holds.
+			const secret = credential === null ? undefined : this.secrets.get(credential);
+			if (secret !== undefined && request.headers.has("authorization") && !signatureHolds(request, url, secret)) {
+				return error(403, "SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided.");
+			}
+			bucket.objects.delete(key);
+			return new Response(null, { status: 204 });
+		}
 		if (request.method === "GET") {
 			return object === undefined ? error(404, "NoSuchKey", "The specified key does not exist.") : new Response(object.bytes, { headers: headers(object) });
 		}

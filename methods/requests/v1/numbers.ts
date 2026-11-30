@@ -46,7 +46,7 @@ export function atOrAbove(count: number, perMille: number): number {
 
 /**
  * The q-th per-mille percentile of sorted values by linear interpolation
- * between closest ranks (R type 7, Method series v1's rule): h = (n − 1) × q
+ * between closest ranks (R type 7, Method runs v1's rule): h = (n − 1) × q
  * / 1000, and the percentile is x[⌊h⌋] + (h − ⌊h⌋) × (x[⌊h⌋+1] − x[⌊h⌋]).
  * (n − 1) × q is a whole number, so the rank's whole part is exact.
  */

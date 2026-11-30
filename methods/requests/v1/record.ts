@@ -11,7 +11,7 @@
 
 import { reducerKey, type StreamReducer } from "../../records";
 import { readStream } from "../../run";
-import { summarizeStream } from "../../v1/facts";
+import { summarizeStream } from "../../runs/v1/facts";
 import { atOrAbove, binLower, binOf, binWidth, exactStats, PERCENTILES, type Stats, supports, type Tally, tallyOf } from "./numbers";
 import { type Failure, holdsRequests, PHASES, type Phase, REQUEST_FACTS, type RequestFact, readRequests } from "./requests";
 

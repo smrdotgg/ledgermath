@@ -9,12 +9,12 @@
 
 import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
-import type { DerivationsFile as SeriesFile } from "../methods/v1/output";
+import type { DerivationsFile as RunsFile } from "../methods/runs/v1/output";
 import { type ApiSources, apiJson, buildApi, DEFAULT_BASE, LAYOUT, MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT, monthPath, readApiSchemas, readBootFiles, readBootSummaries, readPriceFiles, seriesPath } from "../scripts/lib/api";
 import { checkApi, checkStability, describeStability } from "../scripts/lib/api-check";
 import { type ApiFixture, makeApiFixture } from "./api-fixtures";
@@ -25,11 +25,11 @@ const ROOT = join(import.meta.dir, "..");
 
 type Json = Record<string, any>;
 
-function sourcesOf(fixture: { series: SeriesFile; requests: RequestsFile; runs: string }): ApiSources {
+function sourcesOf(fixture: { runsV1: RunsFile; requests: RequestsFile; runs: string }): ApiSources {
 	return {
 		base: DEFAULT_BASE,
 		docs: "https://example.test/docs",
-		series: structuredClone(fixture.series),
+		runsV1: structuredClone(fixture.runsV1),
 		requests: structuredClone(fixture.requests),
 		prices: readPriceFiles(fixture.runs),
 		boots: readBootSummaries(fixture.runs),
@@ -121,13 +121,13 @@ describe("1. every file the build writes is exactly its writing of its own value
 		keepEntry(tampered, dec);
 		// The same values: only the order of through's members differs.
 		expect(readJson(tampered, dec)).toEqual(readJson(lateFailedTree, dec));
-		const problems = checkApi({ tree: tampered, runs: lateFailed.runs, base: DEFAULT_BASE, series: lateFailed.series, requests: lateFailed.requests }).problems;
+		const problems = checkApi({ tree: tampered, runs: lateFailed.runs, base: DEFAULT_BASE, runsV1: lateFailed.runsV1, requests: lateFailed.requests }).problems;
 		expect(problems).toEqual([expect.stringMatching(new RegExp(`^${dec} is not what the build writes for its own values`))]);
 		const compared = checkStability(directory, tampered).problems;
 		expect(compared.length).toBeGreaterThan(0);
 		expect(compared.join("\n")).toContain(`${dec} changed since the previous tree in a way none of the four causes explains: this file is not what the build writes for its own values`);
 		// Untouched, the same late Run passes both, December changed for (c) by its pair entry alone.
-		expect(checkApi({ tree: lateFailedTree, runs: lateFailed.runs, base: DEFAULT_BASE, series: lateFailed.series, requests: lateFailed.requests }).problems).toEqual([]);
+		expect(checkApi({ tree: lateFailedTree, runs: lateFailed.runs, base: DEFAULT_BASE, runsV1: lateFailed.runsV1, requests: lateFailed.requests }).problems).toEqual([]);
 		const clean = checkStability(directory, lateFailedTree);
 		expect(clean.problems).toEqual([]);
 		expect(clean.explained.find((file) => file.path === dec)?.causes).toEqual([{ cause: "c", detail: expect.stringMatching(/^the pair entry of Run .+, now from Run .+, added late$/) }]);
@@ -137,7 +137,7 @@ describe("1. every file the build writes is exactly its writing of its own value
 		const check = (change: (copy: string) => void): string[] => {
 			const copy = copyOf(directory);
 			change(copy);
-			return checkApi({ tree: copy, runs: fixture.runs, base: DEFAULT_BASE, series: fixture.series, requests: fixture.requests }).problems;
+			return checkApi({ tree: copy, runs: fixture.runs, base: DEFAULT_BASE, runsV1: fixture.runsV1, requests: fixture.requests }).problems;
 		};
 		const off = (path: string) => expect.stringMatching(new RegExp(`^${path.replaceAll(".", "\\.")} is not what the build writes for its own values`));
 		const rewrite = (path: string, change: (text: string) => string) => (copy: string) => writeFileSync(join(copy, path), change(readFileSync(join(copy, path), "utf8")));
@@ -184,7 +184,7 @@ describe("2. a late Run excuses only what a late Run can change", () => {
 		point.through.runs = 999;
 		const after = writeTree(buildApi({ ...sourcesOf(lateCounted), requests }));
 		// The tree is the Derivations': the check against them cannot see it.
-		expect(checkApi({ tree: after, runs: lateCounted.runs, base: DEFAULT_BASE, series: lateCounted.series, requests }).problems).toEqual([]);
+		expect(checkApi({ tree: after, runs: lateCounted.runs, base: DEFAULT_BASE, runsV1: lateCounted.runsV1, requests }).problems).toEqual([]);
 		const problems = checkStability(directory, after).problems;
 		expect(problems).toEqual([
 			expect.stringContaining(`${dec()} changed since the previous tree in a way none of the four causes explains: /derivations/requests_v1: the point of Run ${point.run}, after a Run added late: through.runs is 999, not ${runs}`),
@@ -215,7 +215,7 @@ describe("2. a late Run excuses only what a late Run can change", () => {
 		const unchanged = `^${dec()} did not change since the previous tree, but a Run added late before it should have changed it: /derivations/`;
 		expect(problems).toEqual([
 			expect.stringMatching(new RegExp(`${unchanged}requests_v1: the point of Run .+: through\\.runs is ${runs}, not ${runs + 1}`)),
-			expect.stringMatching(new RegExp(`${unchanged}series_v1: the pair entry to .+ is from .+, but the Run right before it is now .+, added late$`)),
+			expect.stringMatching(new RegExp(`${unchanged}runs_v1: the pair entry to .+ is from .+, but the Run right before it is now .+, added late$`)),
 		]);
 	});
 
@@ -235,7 +235,7 @@ describe("3. the previous tree is whole, and its history is honoured across a ch
 	let lost: string;
 	beforeAll(() => {
 		const sources = sourcesOf(fixture);
-		sources.series.derivations = sources.series.derivations.filter((d) => d.series.id !== fixture.syscall);
+		sources.runsV1.derivations = sources.runsV1.derivations.filter((d) => d.series.id !== fixture.syscall);
 		lost = writeTree(buildApi(sources));
 	});
 
@@ -280,12 +280,12 @@ describe("3. the previous tree is whole, and its history is honoured across a ch
 		writeFileSync(join(later, "v1/index.json"), written("v1/index.json", { ...readJson(later, "v1/index.json"), layout: LAYOUT + 1 }));
 		expect(checkStability(later, directory).problems).toEqual([expect.stringContaining(`${later} is a tree of layout ${LAYOUT + 1}, this tree of layout ${LAYOUT}`)]);
 		// A tree of the layout before, as the first run after a raise of layout finds the tree the run before kept: refused, unless declared;
-		// declared, its Series and Runs are all still here.
+		// declared, its Runs are all still here. Its month files are not compared: layout 3 writes them otherwise (MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT).
 		const earlier = copyOf(directory);
 		writeFileSync(join(earlier, "v1/index.json"), written("v1/index.json", { ...readJson(earlier, "v1/index.json"), layout: LAYOUT - 1 }));
 		expect(checkStability(earlier, directory).problems).toEqual([expect.stringContaining(`${earlier} is a tree of layout ${LAYOUT - 1}, this tree of layout ${LAYOUT}`)]);
 		const raised = checkStability(earlier, directory, { newBaseline: true });
-		expect([raised.compared, raised.problems, raised.published]).toEqual([true, [], { series: 3, runs: 9, monthFiles: 5, seriesFilesWithPoints: 0, unread: 0 }]);
+		expect([raised.compared, raised.rekeyed, raised.problems, raised.published]).toEqual([false, true, [], { series: 3, runs: 9, monthFiles: 5, seriesFilesWithPoints: 0, unread: 0 }]);
 		// The layout on main before the split: no layout in the index, every point in the Series file, no month file.
 		const before = writeTree(tree, (path) => !/^v1\/series\//.test(path));
 		const index = readJson(before, "v1/index.json");
@@ -306,7 +306,7 @@ describe("3. the previous tree is whole, and its history is honoured across a ch
 		expect(lostSeries.problems).toEqual([`Series ${fixture.syscall} was published in the previous tree ${before} and is not in this one: a published Series never disappears, a new baseline or not`]);
 		// A Run it published that this tree lacks.
 		const ghost = readJson(before, seriesPath(fixture.memory));
-		ghost.derivations.series_v1.points.push({ ...ghost.derivations.series_v1.points[0], run: "ghost-run" });
+		ghost.derivations.runs_v1.points.push({ ...ghost.derivations.runs_v1.points[0], run: "ghost-run" });
 		writeFileSync(join(before, seriesPath(fixture.memory)), heldOrder(ghost));
 		expect(checkStability(before, directory, { newBaseline: true }).problems).toEqual([
 			`Series ${fixture.memory}: 1 Run published in the previous tree ${before} is in no month file of this one (ghost-run): a published Run never disappears, a new baseline or not`,
@@ -321,13 +321,13 @@ describe("3. the previous tree is whole, and its history is honoured across a ch
 		const nov = monthPath(fixture.syscall, "2026-11");
 		const edited = copyOf(directory);
 		const value = readJson(edited, nov);
-		value.derivations.series_v1.points[0].time_per_repetition_ns += 1;
+		value.derivations.runs_v1.points[0].time_per_repetition_ns += 1;
 		writeFileSync(join(edited, nov), written(nov, value));
 		keepEntry(edited, nov);
 		for (const options of [{}, { newBaseline: true }]) {
 			const result = checkStability(directory, edited, options);
 			expect(result.compared).toBe(true);
-			expect(result.problems).toEqual([expect.stringContaining(`${nov} changed since the previous tree in a way none of the four causes explains: /derivations/series_v1: the point of Run`)]);
+			expect(result.problems).toEqual([expect.stringContaining(`${nov} changed since the previous tree in a way none of the four causes explains: /derivations/runs_v1: the point of Run`)]);
 		}
 		// And a month file whose bytes are not what its Series file lists makes the previous tree no baseline.
 		const unlisted = copyOf(directory);
@@ -340,57 +340,202 @@ describe("3. the previous tree is whole, and its history is honoured across a ch
 	});
 
 	test("a previous tree of an earlier layout that writes month files alike, with a new baseline declared: every month file is still compared by the four causes, and only the rest of the tree may change", () => {
-		expect(MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT).toBeLessThan(LAYOUT);
+		// Layout 3 changed every month file (each Series' id, its target and service), so no layout before it writes month files as it does: the
+		// mechanism is shown across a later layout that writes them as this one does, the tree of this layout the one before.
+		expect(MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT).toBe(LAYOUT);
 		const nov = monthPath(fixture.syscall, "2026-11");
 		const asLayout = (from: string, layout: number): string => {
 			const copy = copyOf(from);
 			writeFileSync(join(copy, "v1/index.json"), written("v1/index.json", { ...readJson(copy, "v1/index.json"), layout }));
 			return copy;
 		};
+		const next = asLayout(directory, LAYOUT + 1);
 		// The tree before the raise, its month files the same: compared, every one the same byte for byte.
-		const earlier = asLayout(directory, LAYOUT - 1);
-		const raised = checkStability(earlier, directory, { newBaseline: true });
-		expect([raised.compared, raised.acrossLayouts, raised.problems, raised.inBoth, raised.unchanged]).toEqual([true, true, [], 5, 5]);
-		expect(describeStability(raised, earlier).join("\n")).toContain("every month file was held to the four causes");
+		const raised = checkStability(directory, next, { newBaseline: true });
+		expect([raised.compared, raised.acrossLayouts, raised.rekeyed, raised.problems, raised.inBoth, raised.unchanged]).toEqual([true, true, undefined, [], 5, 5]);
+		expect(describeStability(raised, directory).join("\n")).toContain("every month file was held to the four causes");
 		// Without the declaration, a change of layout is refused as ever.
-		expect(checkStability(earlier, directory).problems).toEqual([expect.stringContaining(`${earlier} is a tree of layout ${LAYOUT - 1}, this tree of layout ${LAYOUT}`)]);
+		expect(checkStability(directory, next).problems).toEqual([expect.stringContaining(`${directory} is a tree of layout ${LAYOUT}, this tree of layout ${LAYOUT + 1}`)]);
 		// A month file the tree before held otherwise, with no cause: refused, the new baseline notwithstanding.
 		const edited = copyOf(directory);
 		const value = readJson(edited, nov);
-		value.derivations.series_v1.points[0].time_per_repetition_ns += 1;
+		value.derivations.runs_v1.points[0].time_per_repetition_ns += 1;
 		writeFileSync(join(edited, nov), written(nov, value));
 		keepEntry(edited, nov);
-		const changed = checkStability(asLayout(edited, LAYOUT - 1), directory, { newBaseline: true });
+		const changed = checkStability(edited, next, { newBaseline: true });
 		expect(changed.compared).toBe(true);
-		expect(changed.problems).toEqual([expect.stringContaining(`${nov} changed since the previous tree in a way none of the four causes explains: /derivations/series_v1: the point of Run`)]);
-		// A tree before of a layout older than the month files' writing (0 reads as none): not compared, as a new baseline lets it be.
-		const older = checkStability(asLayout(directory, MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT - 1), directory, { newBaseline: true });
-		expect([older.compared, older.problems]).toEqual([false, []]);
+		expect(changed.problems).toEqual([expect.stringContaining(`${nov} changed since the previous tree in a way none of the four causes explains: /derivations/runs_v1: the point of Run`)]);
+		// A tree before of a layout older than the month files' writing: not compared, as a new baseline lets it be; and keyed before layout 3, so
+		// its Runs are held and its Series ids are not.
+		const older = checkStability(asLayout(directory, MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT - 1), next, { newBaseline: true });
+		expect([older.compared, older.rekeyed, older.problems]).toEqual([false, true, []]);
 		// And one that is not whole is a new baseline as before: nothing compared, nothing published missing.
 		const unlisted = copyOf(directory);
 		writeFileSync(join(unlisted, nov), written(nov, value));
-		const notWhole = checkStability(asLayout(unlisted, LAYOUT - 1), directory, { newBaseline: true });
+		const notWhole = checkStability(unlisted, next, { newBaseline: true });
 		expect([notWhole.compared, notWhole.problems]).toEqual([false, []]);
 
 		// A month the tree before holds whose bytes are what its Series file lists, but are no JSON: a plain new baseline, not a refusal.
-		const unparsable = asLayout(directory, LAYOUT - 1);
+		const unparsable = copyOf(directory);
 		writeFileSync(join(unparsable, nov), "not JSON\n");
 		keepEntry(unparsable, nov);
-		const ofUnparsable = checkStability(unparsable, directory, { newBaseline: true });
+		const ofUnparsable = checkStability(unparsable, next, { newBaseline: true });
 		expect([ofUnparsable.compared, ofUnparsable.acrossLayouts, ofUnparsable.problems, ofUnparsable.published?.unread]).toEqual([false, undefined, [], 1]);
-		expect(checkStability(unparsable, directory).problems).toEqual([expect.stringContaining(`${unparsable} is a tree of layout ${LAYOUT - 1}, this tree of layout ${LAYOUT}`)]);
+		expect(checkStability(unparsable, next).problems).toEqual([expect.stringContaining(`${unparsable} is a tree of layout ${LAYOUT}, this tree of layout ${LAYOUT + 1}`)]);
 
 		// A month the tree before holds that cannot be read at all: a plain new baseline, and the gate does not throw. (Root reads it anyway.)
 		if (process.getuid?.() !== 0) {
-			const unreadable = asLayout(directory, LAYOUT - 1);
+			const unreadable = copyOf(directory);
 			chmodSync(join(unreadable, nov), 0);
 			try {
-				const ofUnreadable = checkStability(unreadable, directory, { newBaseline: true });
+				const ofUnreadable = checkStability(unreadable, next, { newBaseline: true });
 				expect([ofUnreadable.compared, ofUnreadable.problems, ofUnreadable.published?.unread]).toEqual([false, [], 1]);
-				expect(checkStability(unreadable, directory).problems).toEqual([expect.stringContaining(`${unreadable} is a tree of layout ${LAYOUT - 1}, this tree of layout ${LAYOUT}`)]);
+				expect(checkStability(unreadable, next).problems).toEqual([expect.stringContaining(`${unreadable} is a tree of layout ${LAYOUT}, this tree of layout ${LAYOUT + 1}`)]);
 			} finally {
 				chmodSync(join(unreadable, nov), 0o644);
 			}
 		}
+	});
+
+	describe("across the change of the Series' key, layout 2 to layout 3 (ADR-0038)", () => {
+		/**
+		 * A copy of a tree as a layout before 3 published it: every Series under another id, as its old key (benchmark, params, build, instance
+		 * type, zone ID) made it, its file, its month files and its row moved there, and its index of that layout. The Runs are the same.
+		 */
+		const keyedBefore = (from: string, layout: number): { tree: string; ids: Map<string, string> } => {
+			const copy = copyOf(from);
+			const list = readJson(copy, "v1/series.json");
+			const ids = new Map<string, string>();
+			for (const row of list.series as Json[]) {
+				const old = createHash("sha256").update(JSON.stringify({ old: row.id })).digest("hex").slice(0, 12);
+				ids.set(row.id, old);
+				const file = readJson(copy, seriesPath(row.id));
+				mkdirSync(join(copy, "v1", "series", old), { recursive: true });
+				for (const entry of file.months as Json[]) {
+					const month = readJson(copy, monthPath(row.id, entry.month));
+					writeFileSync(join(copy, monthPath(old, entry.month)), heldOrder({ ...month, id: old }));
+					const bytes = readFileSync(join(copy, monthPath(old, entry.month)));
+					entry.sha256 = createHash("sha256").update(bytes).digest("hex");
+					entry.bytes = bytes.length;
+				}
+				writeFileSync(join(copy, seriesPath(old)), heldOrder({ ...file, id: old }));
+				rmSync(join(copy, "v1", "series", row.id), { recursive: true });
+				rmSync(join(copy, seriesPath(row.id)));
+				row.id = old;
+			}
+			writeFileSync(join(copy, "v1/series.json"), heldOrder(list));
+			writeFileSync(join(copy, "v1/index.json"), heldOrder({ ...readJson(copy, "v1/index.json"), layout }));
+			return { tree: copy, ids };
+		};
+
+		test("declared: no Series id it published need be here, every Run it published is, and the summary says so", () => {
+			const { tree: earlier, ids } = keyedBefore(directory, LAYOUT - 1);
+			expect([...ids.values()].every((old) => !existsSync(join(directory, seriesPath(old))))).toBe(true);
+			const result = checkStability(earlier, directory, { newBaseline: true });
+			expect([result.compared, result.rekeyed, result.problems, result.published]).toEqual([false, true, [], { series: 3, runs: 9, monthFiles: 5, seriesFilesWithPoints: 0, unread: 0 }]);
+			expect(describeStability(result, earlier).join("\n")).toContain("its Series ids are not held, and every one of its Runs is in this tree");
+			// Not declared: refused, as any change of layout is.
+			expect(checkStability(earlier, directory).problems).toEqual([expect.stringContaining(`${earlier} is a tree of layout ${LAYOUT - 1}, this tree of layout ${LAYOUT}`)]);
+		});
+
+		test("declared: a single Run it published that this tree lacks fails the check, whatever Series it was in", () => {
+			const { tree: earlier, ids } = keyedBefore(directory, LAYOUT - 1);
+			const old = ids.get(fixture.memory) as string;
+			const month = monthPath(old, "2026-11");
+			const ghost = readJson(earlier, month);
+			ghost.derivations.runs_v1.points.push({ ...ghost.derivations.runs_v1.points[0], run: "ghost-run" });
+			writeFileSync(join(earlier, month), heldOrder(ghost));
+			const result = checkStability(earlier, directory, { newBaseline: true });
+			expect(result.problems).toEqual([
+				`1 Run published in the previous tree ${earlier} is in no month file of this one (ghost-run): the Series were keyed anew at layout ${LAYOUT}, so a Series id published before it may go, but a published Run never disappears, a new baseline or not`,
+			]);
+			expect(describeStability(result, earlier).join("\n")).toContain("not every one of its Runs is in this tree");
+			// A whole Series' Runs gone, and its id: each of its Runs is named.
+			const lostRuns = checkStability(earlier, lost, { newBaseline: true });
+			const syscall = (fixture.runsV1.derivations.find((d) => d.series.id === fixture.syscall) as RunsFile["derivations"][number]).runs.map((run) => run.id);
+			expect(lostRuns.problems).toEqual([expect.stringContaining(`${syscall.length + 1} Runs published in the previous tree ${earlier} are in no month file of this one (`)]);
+			for (const run of syscall) expect(lostRuns.problems[0]).toContain(run);
+		});
+
+		test("a previous tree of layout 3 or later is held to its Series ids as before: one under an id this tree lacks fails, declared or not", () => {
+			const { tree: same } = keyedBefore(directory, LAYOUT);
+			for (const options of [{}, { newBaseline: true }]) {
+				const result = checkStability(same, directory, options);
+				expect(result.rekeyed).toBeUndefined();
+				expect(result.problems).toContainEqual(expect.stringMatching(/^Series [0-9a-f]{12} was published in the previous tree and is not in this one: a published Series never disappears$/));
+			}
+			// And a tree written before layout was, under other ids, is held to them as well: only a tree that names its layout, before 3, is let go of its ids.
+			const { tree: none } = keyedBefore(directory, LAYOUT);
+			const index = readJson(none, "v1/index.json");
+			delete index.layout;
+			writeFileSync(join(none, "v1/index.json"), heldOrder(index));
+			const ofNone = checkStability(none, directory, { newBaseline: true });
+			expect([ofNone.rekeyed, ofNone.problems.length]).toEqual([undefined, 3]);
+			for (const problem of ofNone.problems) expect(problem).toMatch(/^Series [0-9a-f]{12} was published in the previous tree .* and is not in this one: a published Series never disappears, a new baseline or not$/);
+		});
+	});
+});
+
+describe("4. a Series derived by requests v1 alone is compared by its Runs as one of both Methods is", () => {
+	/** The fixture's sources with runs v1 not deriving its http_get Series: a Series of requests v1 only, which layout 3 allows. */
+	const requestsOnly = (of: ApiFixture): ApiSources => {
+		const sources = sourcesOf(of);
+		sources.runsV1.derivations = sources.runsV1.derivations.filter((d) => d.series.id !== of.http);
+		return sources;
+	};
+	const passes = (of: ApiFixture, sources: ApiSources): string => {
+		const built = writeTree(buildApi(sources));
+		expect(checkApi({ tree: built, runs: of.runs, base: DEFAULT_BASE, runsV1: sources.runsV1, requests: sources.requests }).problems).toEqual([]);
+		return built;
+	};
+	let before: string;
+	beforeAll(() => {
+		before = passes(fixture, requestsOnly(fixture));
+		const dec = readJson(before, monthPath(fixture.http, "2026-12"));
+		expect(Object.keys(dec.derivations)).toEqual(["requests_v1"]);
+	});
+
+	test("a Run more in December, in order: December's month file gained a Run, for (a)", async () => {
+		const later = await makeApiFixture({ nextMonth: true, laterDecemberRequestsRun: true });
+		const after = passes(later, requestsOnly(later));
+		const dec = monthPath(fixture.http, "2026-12");
+		expect(readJson(after, dec).derivations.requests_v1.points).toHaveLength(2);
+		const result = checkStability(before, after);
+		expect(result.problems).toEqual([]);
+		expect(result.explained.find((file) => file.path === dec)?.causes).toEqual([{ cause: "a", detail: expect.stringMatching(/^Run \S+$/) }]);
+	});
+
+	/** Compares the requests-only tree after a counted late Run in November with the one before; checks the members of December's point that moved. */
+	const lateIn = (late: ApiFixture, moved: string[]): { was: Json; is: Json } => {
+		const after = passes(late, requestsOnly(late));
+		const nov = monthPath(fixture.http, "2026-11");
+		const dec = monthPath(fixture.http, "2026-12");
+		const was = readJson(before, dec).derivations.requests_v1.points[0];
+		const is = readJson(after, dec).derivations.requests_v1.points[0];
+		expect(["group", "through", "group_through_as_of_run"].filter((member) => JSON.stringify(was[member]) !== JSON.stringify(is[member]))).toEqual(moved);
+		expect(is.through.runs).toBe(was.through.runs + 1);
+		const result = checkStability(before, after);
+		expect(result.problems).toEqual([]);
+		expect(result.explained.find((file) => file.path === nov)?.causes).toEqual([{ cause: "c", detail: expect.stringMatching(/^Run \S+, added late$/) }]);
+		const ofDec = result.explained.find((file) => file.path === dec)?.causes ?? [];
+		expect(ofDec.map((cause) => cause.cause)).toEqual(["c"]);
+		expect(ofDec[0]?.detail).toBe(moved.map((member) => `requests_v1 Run ${is.run}'s ${member}, after a Run added late`).join("; "));
+		return { was, is };
+	};
+
+	test("a counted Run added late in November, of a group not seen before: November gained it, and December's group and through moved, for (c)", () => {
+		const { was } = lateIn(lateCounted, ["group", "through"]);
+		// Its through risen by other than the late Run's counts still fails, as for a Series of both Methods.
+		const dec = monthPath(fixture.http, "2026-12");
+		const requests = structuredClone(lateCounted.requests);
+		const point = (requests.derivations.find((d) => d.series.id === lateCounted.http) as RequestsFile["derivations"][number]).points.at(-1) as Json;
+		point.through.runs = 999;
+		const tampered = writeTree(buildApi({ ...requestsOnly(lateCounted), requests }));
+		expect(checkStability(before, tampered).problems).toEqual([expect.stringContaining(`${dec} changed since the previous tree in a way none of the four causes explains: /derivations/requests_v1: the point of Run ${point.run}, after a Run added late: through.runs is 999, not ${was.through.runs + 1}`)]);
+	});
+
+	test("a counted Run added late in November, of December's group: November gained it, and December's through and group_through_as_of_run moved, for (c)", async () => {
+		const { was, is } = lateIn(await makeApiFixture({ nextMonth: true, lateRequestsRunInDecembersGroup: true }), ["through", "group_through_as_of_run"]);
+		expect(is.group_through_as_of_run.runs).toBe(was.group_through_as_of_run.runs + 1);
 	});
 });

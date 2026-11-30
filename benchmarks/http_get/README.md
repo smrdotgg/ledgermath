@@ -30,7 +30,7 @@ requests follow it, at most as many as the Run asks for, 200 in the schedule (40
 16 MiB object); a Run that ends early can make fewer (see "What ends a Run early").
 
 Two Methods read these Runs ([Methods](https://ledgermath.com/docs/methods)). Method
-`series` v1 counts only a Run whose binary exited 0 and whose stream passes its checks,
+`runs` v1 counts only a Run whose binary exited 0 and whose stream passes its checks,
 with as many counted samples as the Run asked for. Each Run it counts gives one figure,
 the median of its counted requests' total times, in nanoseconds
 (`time_per_repetition_ns`); a Run it does not count gives none. A Series gives the 5th,
@@ -60,7 +60,7 @@ sends one request at a time.
   (`network`) and the subnet's route tables and the VPC's endpoints as the EC2 API
   describes them (`ec2_route_tables`, `ec2_vpc_endpoints`): configuration, not the route
   the requests took.
-- Method `series` v1's one figure per counted Run is a median, not a tail. The tail of
+- Method `runs` v1's one figure per counted Run is a median, not a tail. The tail of
   the requests is Method `requests` v1's.
 - The Body phase is not a network figure on its own. It starts once the header block is
   parsed and takes in every later read, any wait for the network included; for a small
@@ -675,7 +675,7 @@ first label chooses its behaviour:
   forms, S3's `SignatureDoesNotMatch` body with the canonical request in hex, and inputs where
   the bytes hold no secret but the text written for them would.
 
-Every stream must pass `scripts/check-events.py`, `methods/v1/stream.ts` and the event
+Every stream must pass `scripts/check-events.py`, `methods/runs/v1/stream.ts` and the event
 schema, have no `t` of 0, and have its events in time order inside each sample. Every stream
 and stderr is searched for the test credentials and for every signature the stand-in
 received.

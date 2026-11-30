@@ -16,7 +16,7 @@ The reads do not depend on one another, so the core may have many cache misses i
 at once. This is the throughput of random reads, not the latency of one: divide a
 repetition's time by `reads_per_repetition` for the time per read at that throughput.
 
-Each Run that Method `series` v1 counts gives one figure, the time of one repetition in
+Each Run that Method `runs` v1 counts gives one figure, the time of one repetition in
 nanoseconds (`time_per_repetition_ns`): the median, over the Run's counted samples, of a
 sample's time divided by its repetitions. A Run it does not count gives none. The harness
 reads the clock once at each edge of a sample, around the whole loop of its repetitions,

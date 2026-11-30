@@ -6,16 +6,16 @@
  *     const derivations = derive(files, gathered);                     // pure
  *     writeFileSync(out, serialize(derivations));
  *
- * Which Runs: a Series (Method series v1's: benchmark, params, build,
- * instance type and zone ID) is this Method's when any of its Runs' streams
- * holds a request, a response_ended or request_failed carrying `request`
- * (requests.ts). Then every Run of the Series is in it, counted or not. No
- * list of benchmark names is kept.
+ * Which Runs: a Series (LedgerMath's own, methods/series.ts: benchmark,
+ * params, build, target and service) is this Method's when any of its Runs'
+ * streams holds a request, a response_ended or request_failed carrying
+ * `request` (requests.ts). Then every Run of the Series is in it, counted or
+ * not. No list of benchmark names is kept.
  *
  * Per request: each phase from the event timestamps, as the binary's README
  * defines it (requests.ts). Per Run: each phase's count, least, greatest and
  * supported percentiles over its succeeded counted requests, exactly. Pooled,
- * across the counted Runs of the Series and of each group (series v1's split
+ * across the counted Runs of the Series and of each group (runs v1's split
  * facts): the same statistics read from the sum of the Runs' tallies, within
  * 0.78% (numbers.ts), and each phase's histogram; broken down by what each
  * request recorded of its connection, where that took more than one value;
@@ -31,20 +31,10 @@
 
 import { eachAtMost, type RecordStore, type ReduceCounts, reduceStreams, type StreamReducer } from "../../records";
 import { canonicalJson, compareText, type FetchBlob, parseDumpIndex, type Run, type RunExit, type RunFile } from "../../run";
-import { countProblem } from "../../v1/stream";
-import {
-	type BlobMap,
-	type Facts,
-	failureText,
-	LEFT_OUT,
-	SPLIT_FACTS,
-	seriesId,
-	seriesKey,
-	seriesKeyText,
-	splitFacts,
-} from "../../v1/facts";
-import { groupLetter, readRuns } from "../../v1/index";
-import type { CitedRun } from "../../v1/output";
+import { type CitedRun, compareSeries, readRuns, seriesIdentity, seriesKey, seriesKeyText } from "../../series";
+import { type BlobMap, type Facts, failureText, LEFT_OUT, SPLIT_FACTS, splitFacts } from "../../runs/v1/facts";
+import { groupLetter } from "../../runs/v1/index";
+import { countProblem } from "../../runs/v1/stream";
 import { leastCount, PERCENTILES, SUB_BINS, type Stats, TALLY_PRECISION, type Tally, TallySum, tallyStats } from "./numbers";
 import type { Breakdown, DerivationsFile, FactValues, Group, MethodName, Point, Pool, PooledPhase, PoolSummary, Recorded, SeriesDerivation } from "./output";
 import { type FailureCount, REQUESTS_RECORD, type RequestsRecord } from "./record";
@@ -55,10 +45,9 @@ export const METHOD: MethodName = { name: "requests", version: 1 };
 const pct = (perMille: number): string => `${perMille / 10}th`;
 
 export const DEFINITIONS: Record<string, string> = {
-	series:
-		"Method series v1's Series: the Runs that share a benchmark, params, build, instance type and zone ID. A Series is " +
-		"this Method's when any of its Runs' streams holds a request (a response_ended or request_failed event carrying " +
-		"an integer `request`); every Run of it is then shown, counted or not.",
+	applies_to:
+		"The Series, as LedgerMath defines it (not this Method), any of whose Runs' streams holds a request (a response_ended " +
+		"or request_failed event carrying an integer `request`); every Run of such a Series is then shown, counted or not.",
 	request:
 		"One counted sample of the stream (warmup false): the events from its sample_started to its sample_ended. Its " +
 		"phases are differences of event timestamps, in nanoseconds of the Run's clock (see phases). A request over a " +
@@ -108,13 +97,13 @@ export const DEFINITIONS: Record<string, string> = {
 		"request fact took. Words, not figures, and nothing about the path between the box and the server, which each " +
 		"Run's environment dumps record (network, ec2_route_tables, ec2_vpc_endpoints).",
 	groups:
-		"Method series v1's groups: within a Series, the Runs whose split facts are all equal, lettered in the order each " +
-		"first appears; the same letters series v1 gives the same Runs.",
+		"Method runs v1's groups: within a Series, the Runs whose split facts are all equal, lettered in the order each " +
+		"first appears; the same letters runs v1 gives the same Runs.",
 	counted:
 		"A Run counts when its binary exited 0 or 4 (the Method reads nothing into a 4 that it does not read into a 0, " +
 		"but for the last rule here, which holds an exit 0 alone), every stdout line is an event that matches the events " +
 		"schema (which the data API serves at v1/schemas/events.schema.json), the stream obeys every order rule Method " +
-		"series v1's definition counted lists (among them that no sample starts at a t earlier than the previous " +
+		"runs v1's definition counted lists (among them that no sample starts at a t earlier than the previous " +
 		"sample's sample_ended), the stream has as many counted samples as the Run asked for (fewer: the Run was cut " +
 		"short), every timestamp is a whole number a JavaScript number holds exactly (at most 2^53 − 1), the stream holds " +
 		"a request (a response_ended or request_failed carrying an integer request), every sample in it, the warmup's " +
@@ -462,36 +451,16 @@ function deriveSeries(list: Analysed[]): SeriesDerivation {
 		const members = list.filter((one) => one.factsText === factsText);
 		return { id, facts: (members[0] as Analysed).facts, runs: members.map((one) => one.run.id), pool: pool(countedRecords(members)) };
 	});
-	const key = seriesKey((list[0] as Analysed).run);
 	const cited: CitedRun[] = list.map(({ run, file }) => ({ id: run.id, path: file.path, sha256: file.sha256 }));
 	return {
 		method: METHOD,
-		series: {
-			id: seriesId(key),
-			benchmark: key.benchmark,
-			params: key.params,
-			build: key.build,
-			instance_type: key.instance_type,
-			availability_zone_id: key.availability_zone_id,
-		},
+		series: seriesIdentity(seriesKey((list[0] as Analysed).run)),
 		runs: cited,
 		recorded: recorded(list.map(({ run }) => run)),
 		points,
 		pool: pool(countedRecords(list)),
 		groups,
 	};
-}
-
-/** The order Series are listed in: benchmark, instance type, zone ID, params, build (series v1's). */
-function seriesOrder(a: SeriesDerivation, b: SeriesDerivation): number {
-	const tuple = (d: SeriesDerivation): string[] => [d.series.benchmark, d.series.instance_type ?? "", d.series.availability_zone_id ?? "", canonicalJson(d.series.params), d.series.build];
-	const x = tuple(a);
-	const y = tuple(b);
-	for (let i = 0; i < x.length; i++) {
-		const order = compareText(x[i] as string, y[i] as string);
-		if (order !== 0) return order;
-	}
-	return 0;
 }
 
 /**
@@ -539,7 +508,7 @@ export function derive(files: readonly RunFile[], gathered: Gathered): Derivatio
 		left_out: LEFT_OUT,
 		runs_read: files.length,
 		unreadable,
-		derivations: [...bySeries.values()].map(deriveSeries).sort(seriesOrder),
+		derivations: [...bySeries.values()].map(deriveSeries).sort((a, b) => compareSeries(a.series, b.series)),
 	};
 }
 

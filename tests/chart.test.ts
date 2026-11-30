@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { derive, gather } from "../methods/v1";
+import { derive, gather } from "../methods/runs/v1";
 import { renderPage } from "../scripts/build-page";
 import { CHAR_WIDTH, FONT_SIZE, renderChart } from "../scripts/lib/chart";
 import { RUNS_REPOSITORY_BLOB_URL } from "../scripts/lib/runs-repository";

@@ -1,12 +1,13 @@
 /**
- * Method version 1: Runs in, Derivations out.
+ * Method runs, version 1: Runs in, Derivations out.
  *
  *     const gathered = await gather(files, fetchBlob);   // the only I/O: blobs by hash
  *     const derivations = derive(files, gathered);       // pure
  *     writeFileSync(out, serialize(derivations));
  *
- * Series: the Runs that share a benchmark, params, build, instance type and
- * zone ID. One number per Run: the median over its counted samples of
+ * Every Series (methods/series.ts: LedgerMath's own, the Runs that share a
+ * benchmark, params, build, target and service), every Run of it shown. One
+ * number per Run: the median over its counted samples of
  * (sample_ended.t - sample_started.t) / repetitions, and bytes per second
  * where the benchmark observed bytes_per_repetition. Percentiles (5th, 50th,
  * 95th) across the counted Runs of a Series, and of each group within it.
@@ -27,31 +28,15 @@
  * again, and the Derivations are the same bytes either way.
  *
  * Once Derivations of this version are published, a change to what it
- * outputs is version 2, in methods/v2/, beside this one.
+ * outputs is version 2, in methods/runs/v2/, beside this one.
  */
 
-import { basename } from "node:path";
-
-import { eachAtMost, type RecordStore, type ReduceCounts, reduceStreams, type StreamReducer } from "../records";
-import { canonicalJson, compareText, type FetchBlob, parseDumpIndex, type Run, type RunFile, schemaErrors, schemaValidators } from "../run";
-import {
-	type BlobMap,
-	changedKeys,
-	type Facts,
-	failureText,
-	LEFT_OUT,
-	NOT_SPLIT_ON,
-	outcome,
-	SPLIT_FACTS,
-	type StreamSummary,
-	seriesId,
-	seriesKey,
-	seriesKeyText,
-	splitFacts,
-	UNREAD_SECTIONS,
-} from "./facts";
+import { eachAtMost, type RecordStore, type ReduceCounts, reduceStreams, type StreamReducer } from "../../records";
+import { compareText, type FetchBlob, parseDumpIndex, type Run, type RunFile } from "../../run";
+import { compareSeries, partition, type ReadRun, readRuns, seriesIdentity, seriesKey } from "../../series";
+import { type BlobMap, changedKeys, type Facts, failureText, LEFT_OUT, NOT_SPLIT_ON, outcome, SPLIT_FACTS, type StreamSummary, splitFacts, UNREAD_SECTIONS } from "./facts";
 import { median, percentile } from "./numbers";
-import { SERIES_RECORD } from "./record";
+import { RUNS_RECORD } from "./record";
 import type {
 	CitedRun,
 	DerivationsFile,
@@ -67,10 +52,10 @@ import type {
 	Stat,
 } from "./output";
 
-export const METHOD: MethodName = { name: "series", version: 1 };
+export const METHOD: MethodName = { name: "runs", version: 1 };
 
 export const DEFINITIONS: Record<string, string> = {
-	series: "The Runs that share a benchmark, params, build, instance type and zone ID.",
+	applies_to: "Every Series, as LedgerMath defines it (not this Method): every Run of it is shown, counted or not.",
 	time_per_repetition:
 		"Per Run: for each counted sample (warmup samples left out), sample_ended.t minus sample_started.t, divided by " +
 		"the sample's repetitions; the Run's number is the median of those (the mean of the two middle values when " +
@@ -103,31 +88,6 @@ export const DEFINITIONS: Record<string, string> = {
 		"Each changed section is marked: it splits, its change lies only in what is left out, or it is not split on.",
 };
 
-interface ReadRun {
-	file: RunFile;
-	run: Run;
-}
-
-/** The Run files that validate against the Run schema, and those that do not. */
-export function readRuns(files: readonly RunFile[]): { runs: ReadRun[]; unreadable: DerivationsFile["unreadable"] } {
-	const validate = schemaValidators().run;
-	const runs: ReadRun[] = [];
-	const unreadable: DerivationsFile["unreadable"] = [];
-	for (const file of files) {
-		if (validate(file.record)) runs.push({ file, run: file.record });
-		else {
-			unreadable.push({
-				id: basename(file.path, ".json"),
-				path: file.path,
-				sha256: file.sha256,
-				reason: schemaErrors(validate),
-			});
-		}
-	}
-	unreadable.sort((a, b) => compareText(a.path, b.path));
-	return { runs, unreadable };
-}
-
 /** What derive() reads: the dump blobs by hash, and each stdout blob's summary by its hash. */
 export interface Gathered {
 	blobs: BlobMap;
@@ -137,7 +97,7 @@ export interface Gathered {
 }
 
 export interface GatherOptions {
-	/** Where each stream's summary is kept between runs (methods/records.ts), keyed by SERIES_RECORD_KEY. */
+	/** Where each stream's summary is kept between runs (methods/records.ts), keyed by RUNS_RECORD_KEY. */
 	records?: RecordStore | null;
 	/** Fetches stdout blobs, when they come from elsewhere than the dumps (a source that keeps nothing). */
 	fetchStream?: FetchBlob;
@@ -179,7 +139,7 @@ export async function gather(files: readonly RunFile[], fetchBlob: FetchBlob, op
 	const counts: ReduceCounts = { fetched: 0, kept: 0 };
 	const [summaries] = await reduceStreams(
 		runs.map(({ run }) => run.stdout),
-		[SERIES_RECORD as StreamReducer<unknown>],
+		[RUNS_RECORD as StreamReducer<unknown>],
 		options.fetchStream ?? fetchBlob,
 		options.records ?? null,
 		concurrency,
@@ -197,7 +157,6 @@ function dumpSections(hash: string, blobs: BlobMap): Record<string, string> {
 interface Analysed {
 	file: RunFile;
 	run: Run;
-	keyText: string;
 	facts: Facts;
 	factsText: string;
 	before: Record<string, string>;
@@ -218,7 +177,6 @@ function analyse({ file, run }: ReadRun, { blobs, streams }: Gathered): Analysed
 	return {
 		file,
 		run,
-		keyText: seriesKeyText(seriesKey(run)),
 		facts,
 		factsText: JSON.stringify(SPLIT_FACTS.map(({ fact }) => facts[fact] ?? null)),
 		before,
@@ -336,18 +294,10 @@ function deriveSeries(runs: Analysed[], blobs: BlobMap): SeriesDerivation {
 		const facts = (runs.find((analysed) => analysed.factsText === factsText) as Analysed).facts;
 		return { id, facts, runs: members.map((point) => point.run), percentiles: percentilesOf(members) };
 	});
-	const key = seriesKey(first.run);
 	const cited: CitedRun[] = runs.map(({ run, file }) => ({ id: run.id, path: file.path, sha256: file.sha256 }));
 	return {
 		method: METHOD,
-		series: {
-			id: seriesId(key),
-			benchmark: key.benchmark,
-			params: key.params,
-			build: key.build,
-			instance_type: key.instance_type,
-			availability_zone_id: key.availability_zone_id,
-		},
+		series: seriesIdentity(seriesKey(first.run)),
 		runs: cited,
 		points,
 		percentiles: percentilesOf(points),
@@ -411,24 +361,6 @@ function sectionEvidence(runs: readonly Analysed[], series: readonly SeriesDeriv
 	return [...evidence.values()].sort((a, b) => compareText(a.section, b.section));
 }
 
-/** The order Series are listed in: benchmark, instance type, zone ID, params, build. */
-function seriesOrder(a: SeriesDerivation, b: SeriesDerivation): number {
-	const tuple = (d: SeriesDerivation): string[] => [
-		d.series.benchmark,
-		d.series.instance_type ?? "",
-		d.series.availability_zone_id ?? "",
-		canonicalJson(d.series.params),
-		d.series.build,
-	];
-	const x = tuple(a);
-	const y = tuple(b);
-	for (let i = 0; i < x.length; i++) {
-		const order = compareText(x[i] as string, y[i] as string);
-		if (order !== 0) return order;
-	}
-	return 0;
-}
-
 /**
  * The Derivations of version 1 for these Run files, reading only what
  * gather() gathered for them. Pure: the same files and blobs give the same
@@ -438,13 +370,8 @@ export function derive(files: readonly RunFile[], gathered: Gathered): Derivatio
 	const { blobs } = gathered;
 	const { runs, unreadable } = readRuns(files);
 	const analysed = runs.map((read) => analyse(read, gathered));
-	const bySeries = new Map<string, Analysed[]>();
-	for (const one of analysed) {
-		const list = bySeries.get(one.keyText) ?? [];
-		list.push(one);
-		bySeries.set(one.keyText, list);
-	}
-	const derivations = [...bySeries.values()].map((list) => deriveSeries(list, blobs)).sort(seriesOrder);
+	// Every Series, as LedgerMath defines it, in the order every list gives (methods/series.ts).
+	const derivations = [...partition(analysed).values()].map(({ runs: list }) => deriveSeries(list, blobs)).sort((a, b) => compareSeries(a.series, b.series));
 	return {
 		schema: "ledgermath.derivations/1",
 		method: METHOD,

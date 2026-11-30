@@ -17,7 +17,7 @@ With `threads` `all`, a repetition ends once every thread has read its slice and
 thread has added up their sums: the main thread releases the threads at one barrier, waits
 at another until all of them are done, and adds up their sums. The measured time includes that synchronisation and that sum.
 
-Each Run that Method `series` v1 counts gives one figure, the time of one repetition in
+Each Run that Method `runs` v1 counts gives one figure, the time of one repetition in
 nanoseconds (`time_per_repetition_ns`): the median, over the Run's counted samples, of a
 sample's time divided by its repetitions. A Run it does not count gives none. The harness
 reads the clock once at each edge of a sample, around the whole loop of its repetitions,

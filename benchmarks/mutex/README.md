@@ -14,7 +14,7 @@ the repetition's target, unlock and stop; otherwise increment the counter and th
 protected lines, then unlock. A sample's time divided by (repetitions × 10,000) is the
 time per critical section across all threads: a Method's division, not the binary's.
 
-Each Run that Method `series` v1 counts gives one figure, the time of one repetition in
+Each Run that Method `runs` v1 counts gives one figure, the time of one repetition in
 nanoseconds (`time_per_repetition_ns`): the median, over the Run's counted samples, of a
 sample's time divided by its repetitions. A Run it does not count gives none. It is the
 time of 10,000 critical sections, not of one: divide it by
@@ -248,7 +248,7 @@ Runs too (on `c6i.8xlarge`, counted samples up to 2.5% above their Run's median)
 Runs' medians stay at a level. Whether the Run between is a third kind of host, or a host
 that changed while it ran, is not known.
 
-**How the percentiles read.** Method `series` v1 gives the 5th, 50th and 95th percentiles
+**How the percentiles read.** Method `runs` v1 gives the 5th, 50th and 95th percentiles
 across a Series' counted Runs, and across each group's. On `c6i.8xlarge`, in the 57 Runs
 above, about a quarter of the Runs are fast, so the median (183,854 ns) is the slow level
 and the 5th percentile (141,014 ns) is the fast one. The range between them, about 30%, is
@@ -318,7 +318,7 @@ hosts or the time is not known.
 **Which Series.** `one_cpu` with `idle_threads` 0. The investigation swept it on Ice Lake
 (the processor of `c6i.8xlarge` and `i4i.2xlarge`) and on `m5.large`. Each of the 65
 `m5.large` boots checked, from 2026-11-11 to 2026-11-26 (the boots of Series
-`7e2262f0ec23`, `memory_read` on that type), recorded in its dump section `lscpu` an Intel
+`d55713ab8d12`, `memory_read` on that type), recorded in its dump section `lscpu` an Intel
 Xeon Platinum 8259CL, family 6, model 85, stepping 7: a Cascade Lake part. AWS's catalog
 words for the type, in the price files, name another, the Intel Xeon Platinum 8175.
 

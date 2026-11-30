@@ -7,7 +7,7 @@
  *                              [--previous DIR [--allow-no-previous]]
  *
  *   --tree DIR                   the tree, as written: it holds v1/
- *   --derivations FILE           Method series v1's Derivations it was cut from
+ *   --derivations FILE           Method runs v1's Derivations it was cut from
  *   --requests-derivations FILE  Method requests v1's
  *   --runs DIR                   the Runs repository checkout whose evidence it links
  *   --base URL                   the address it was built for (default https://api.ledgermath.com)
@@ -21,6 +21,8 @@
  *                                pass it (the runs workflow passes it only from its input new_baseline).
  *                                A previous tree of this layout is compared all the same; one of another
  *                                layout is not, but every Series and Run it published must still be here
+ *                                (from a tree of a layout before 3, whose Series were keyed otherwise,
+ *                                every Run, its Series ids not: ADR-0038)
  *
  * Prints every problem and exits 1 when there is any; 0 when there is none.
  * With --previous, it also lists each month file that changed, by cause, and
@@ -32,7 +34,7 @@ import { appendFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
-import type { DerivationsFile as SeriesFile } from "../methods/v1/output";
+import type { DerivationsFile as RunsFile } from "../methods/runs/v1/output";
 import { DEFAULT_BASE, readDerivations } from "./lib/api";
 import { checkApi, checkStability, describeStability, type StabilityResult } from "./lib/api-check";
 
@@ -63,7 +65,7 @@ function main(): void {
 		tree: values.tree,
 		runs: values.runs,
 		base: values.base ?? DEFAULT_BASE,
-		series: readDerivations<SeriesFile>(values.derivations, "series"),
+		runsV1: readDerivations<RunsFile>(values.derivations, "runs"),
 		requests: readDerivations<RequestsFile>(values["requests-derivations"], "requests"),
 	});
 	let stability: StabilityResult | undefined;

@@ -1,42 +1,42 @@
 {
 	"taken_at": "2026-11-26T23:30:59.388Z",
 	"base": "https://api.ledgermath.com",
-	"series": "124066cf09f9",
+	"series": "5e3c18abfba8",
 	"files": [
 		{
 			"kind": "index",
 			"path": "v1/index.json",
 			"url": "https://api.ledgermath.com/v1/index.json",
-			"bytes": 30871,
-			"sha256": "af261b26b8c7c2465a85ca64d5a6ffcf7da12e756cdf665dd0aa874d22e53fb6"
+			"bytes": 32893,
+			"sha256": "2c420b0e42f0259fc08429e980cdea0d0d2fe756b221a7e8bce987e3cd33d0fa"
 		},
 		{
 			"kind": "series-list",
 			"path": "v1/series.json",
 			"url": "https://api.ledgermath.com/v1/series.json",
-			"bytes": 198777,
-			"sha256": "26ab712aa0590dcb8389648f546ced4c382aa19d3b6b8683ade5cccd90fd75ab"
+			"bytes": 208045,
+			"sha256": "65cde4c8071657e2ddc05298e71fe7542b3064a6144abe936cb790a1313aaf54"
 		},
 		{
 			"kind": "benchmark",
 			"path": "v1/benchmarks/http_get.json",
 			"url": "https://api.ledgermath.com/v1/benchmarks/http_get.json",
-			"bytes": 57331,
-			"sha256": "cc95feda7291a2bee76f5877489148acc9957f42f616abe28863182ee0af9f90"
+			"bytes": 58531,
+			"sha256": "5200425119261de89618591ba5adc2c0d068caeaad4756429fb97df288a7853b"
 		},
 		{
 			"kind": "series",
-			"path": "v1/series/124066cf09f9.json",
-			"url": "https://api.ledgermath.com/v1/series/124066cf09f9.json",
-			"bytes": 151953,
-			"sha256": "56a179d507ae7a9c08716374f7ff0b627d0426c36d3ce1130025a26194545756"
+			"path": "v1/series/5e3c18abfba8.json",
+			"url": "https://api.ledgermath.com/v1/series/5e3c18abfba8.json",
+			"bytes": 151985,
+			"sha256": "16519b45628f5e7923e4fde50fe68a887bed27c2816bdd9170fb8c98a11a0e93"
 		},
 		{
 			"kind": "series-month",
-			"path": "v1/series/124066cf09f9/2026-11.json",
-			"url": "https://api.ledgermath.com/v1/series/124066cf09f9/2026-11.json",
-			"bytes": 565082,
-			"sha256": "11cc78ca2533093f1c44ce2518673e9286dd2d6e9375ebd04c16875929216d96"
+			"path": "v1/series/5e3c18abfba8/2026-11.json",
+			"url": "https://api.ledgermath.com/v1/series/5e3c18abfba8/2026-11.json",
+			"bytes": 565151,
+			"sha256": "aa614353595cdffdcf30a532f6509f271b9f8ecf21c9e9731b08059093e14e15"
 		},
 		{
 			"kind": "prices",

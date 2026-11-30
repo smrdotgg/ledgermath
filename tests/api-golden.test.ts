@@ -44,7 +44,7 @@ test("every file the build writes from the small fixture is, byte for byte, its 
 	const tree = buildApi({
 		base: DEFAULT_BASE,
 		docs: "https://example.test/docs",
-		series: fixture.series,
+		runsV1: fixture.runsV1,
 		requests: fixture.requests,
 		prices,
 		boots: readBootSummaries(fixture.runs),
@@ -94,27 +94,29 @@ test("every file the build writes from the small fixture is, byte for byte, its 
 });
 
 test("while MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT says month files are written as at a layout, the build writes a real month file of that layout byte for byte", async () => {
-	// tests/api-layout-1/ holds a month file as the build wrote it at layout 1 (main's tests/api-golden/ before layout 2), from the small fixture.
-	// Should a change write month files otherwise and leave the constant as it is, the gate, under a new baseline, would hold every month file of a
-	// layout-1 tree to the four causes and refuse them all: this fails first, saying to raise the constant with the change.
-	const kept = "v1/series/0cacb5fd6fae/2026-12.json";
-	const layout1 = readFileSync(join(import.meta.dir, "api-layout-1", kept));
+	// tests/api-layout-3/ holds a month file as the build wrote it at layout 3 (tests/api-golden/ when layout 3 began, 2026-11-30), from the small
+	// fixture. Layout 3 wrote every month file anew (each Series' id, its target and service), so the constant is 3. Should a later change write
+	// month files otherwise and leave the constant as it is, the gate, under a new baseline, would hold every month file of a layout-3 tree to the
+	// four causes and refuse them all: this fails first, saying to raise the constant with the change.
+	expect(MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT).toBe(3);
+	const kept = "v1/series/fc7a6dc0f0f1/2026-12.json";
+	const layout3 = readFileSync(join(import.meta.dir, "api-layout-3", kept));
 	const fixture = await makeApiFixture({ small: true });
 	const tree = buildApi({
 		base: DEFAULT_BASE,
 		docs: "https://example.test/docs",
-		series: fixture.series,
+		runsV1: fixture.runsV1,
 		requests: fixture.requests,
 		prices: readPriceFiles(fixture.runs),
 		boots: readBootSummaries(fixture.runs),
 		bootFiles: readBootFiles(fixture.runs),
 		schemas: readApiSchemas(),
 	});
-	if (MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT <= 1) {
-		expect([kept, Buffer.from(tree.get(kept) ?? []).equals(layout1), "a month file written otherwise than at layout 1: set MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT to LAYOUT"]).toEqual([
+	if (MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT <= 3) {
+		expect([kept, Buffer.from(tree.get(kept) ?? []).equals(layout3), "a month file written otherwise than at layout 3: set MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT to LAYOUT"]).toEqual([
 			kept,
 			true,
-			"a month file written otherwise than at layout 1: set MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT to LAYOUT",
+			"a month file written otherwise than at layout 3: set MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT to LAYOUT",
 		]);
 	}
 });

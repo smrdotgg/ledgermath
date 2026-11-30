@@ -37,7 +37,7 @@ version 1 gives from `bytes_per_repetition`.
 
 ### The figure
 
-Each Run that Method `series` v1 counts gives one figure, the time of one repetition in
+Each Run that Method `runs` v1 counts gives one figure, the time of one repetition in
 nanoseconds (`time_per_repetition_ns`): the median, over the Run's counted samples (10 in
 the schedule), of a sample's time divided by its repetitions, so of the samples' mean time
 per read call. A Run it does not count gives none. The harness reads the clock once at

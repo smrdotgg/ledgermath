@@ -35,7 +35,7 @@
  */
 
 import { benchmarkDocsUrl, DOCS_URL, HEADLINE_CHOICES, type HeadlineChoice } from "./headline";
-import type { PriceFile, SeriesRow, Tree } from "./tree";
+import { instanceTypeOf, type PriceFile, type SeriesRow, type Tree } from "./tree";
 
 export * from "./figures";
 export { benchmarkDocsUrl, DOCS_URL, GRAPH_BENCHMARKS, HEADLINE_CHOICES } from "./headline";
@@ -147,12 +147,26 @@ export function hasParams(row: SeriesRow, params: Record<string, unknown>): bool
 	return Object.entries(params).every(([key, value]) => row.params[key] === value);
 }
 
+/**
+ * True when ROW stands for CHOICE: the same benchmark and build, every one of the choice's params,
+ * and the Service the choice names (none, when it names none). A row read from a list written
+ * before layout 3 (FROM_LAYOUT_2) does not say which Service its Runs measured, so there a row of
+ * no Service may stand for a choice of one as well. PRE-MIGRATION FALLBACK: drop FROM_LAYOUT_2
+ * with fromLayout2 in ./tree.ts.
+ */
+export function matchesChoice(choice: HeadlineChoice, row: SeriesRow, fromLayout2 = false): boolean {
+	const service = choice.service ?? null;
+	return row.benchmark === choice.benchmark && row.build === choice.build && hasParams(row, choice.params) && (row.service === service || (fromLayout2 && row.service === null));
+}
+
 /** How a page says a percentile the data give as null (the schema's words for what null means). */
 export const NO_PERCENTILE = "infinite or undefined";
 
 /** The figure that leads a headline cell, as the rule in ./headline names it, or null when the Series has no median to show. */
 export function leadFigure(choice: HeadlineChoice, row: SeriesRow): LeadFigure | null {
-	const p = row.derivations.series_v1.percentiles;
+	const runs = row.derivations.runs_v1;
+	if (runs === undefined) return null;
+	const p = runs.percentiles;
 	const figure = choice.lead === "rate" ? p.bytes_per_second : p.time_per_repetition_ns;
 	if (!figure || figure.p50 === null) return null;
 	return { kind: choice.lead, p5: figure.p5, p50: figure.p50, p95: figure.p95, count: figure.count };
@@ -161,10 +175,13 @@ export function leadFigure(choice: HeadlineChoice, row: SeriesRow): LeadFigure |
 /**
  * Why a Series has no lead figure, in the schema's own terms (series-list.schema.json): the time
  * is null when no Run counts; the rate when no counted Run observed bytes per repetition; a
- * median when it is infinite or undefined. Null when it has one.
+ * median when it is infinite or undefined; both when Method runs v1 does not derive the Series.
+ * Null when it has one.
  */
 export function whyNoFigure(choice: HeadlineChoice, row: SeriesRow): string | null {
-	const p = row.derivations.series_v1.percentiles;
+	const runs = row.derivations.runs_v1;
+	if (runs === undefined) return "Method runs v1 does not derive this Series, so the data give it no runs v1 figures";
+	const p = runs.percentiles;
 	const figure = choice.lead === "rate" ? p.bytes_per_second : p.time_per_repetition_ns;
 	if (!figure) return choice.lead === "rate" ? "no counted Run of this Series observed bytes per repetition" : "no Run of this Series counts yet";
 	if (figure.p50 === null) return "the data give this Series' median as null: infinite or undefined";
@@ -202,7 +219,7 @@ function machine(prices: PriceFile, instanceType: string, series: readonly Serie
 			rateCode: dimension.rateCode,
 			effectiveDate: term.effectiveDate,
 		},
-		series: series.filter((row) => row.instance_type === instanceType),
+		series: series.filter((row) => instanceTypeOf(row) === instanceType),
 	};
 }
 
@@ -221,9 +238,9 @@ export function siteData(tree: Tree): SiteData {
 		.map((type) => machine(tree.prices, type, series))
 		.sort((a, b) => Number(a.price.usdPerHour) - Number(b.price.usdPerHour) || a.instanceType.localeCompare(b.instanceType));
 	for (const m of machines) if (m.series.length === 0) notes.push(`no Series ran on ${m.instanceType}: its column shows a dash in every cell`);
-	const unpriced = [...new Set(series.flatMap((row) => (row.instance_type === null ? [] : [row.instance_type])))].filter((type) => !machines.some((m) => m.instanceType === type)).sort();
+	const unpriced = [...new Set(series.flatMap((row) => instanceTypeOf(row) ?? []))].filter((type) => !machines.some((m) => m.instanceType === type)).sort();
 	if (unpriced.length > 0) notes.push(`Series ran on ${unpriced.join(", ")}, which the newest price file does not price: the table leaves them out`);
-	const untyped = series.filter((row) => row.instance_type === null);
+	const untyped = series.filter((row) => instanceTypeOf(row) === null);
 	if (untyped.length > 0) notes.push(`${untyped.length} Series name no instance type (${untyped.map((row) => row.id).join(", ")}): they stand under no machine type, and the table leaves them out`);
 
 	const unchosen = [...new Set(series.map((row) => row.benchmark))].filter((name) => !HEADLINE_CHOICES.some((c) => c.benchmark === name)).sort();
@@ -232,7 +249,7 @@ export function siteData(tree: Tree): SiteData {
 	const headline = HEADLINE_CHOICES.map((choice): HeadlineRow => ({
 		choice,
 		cells: machines.map((m): HeadlineCell => {
-			const found = m.series.filter((row) => row.benchmark === choice.benchmark && row.build === choice.build && hasParams(row, choice.params));
+			const found = m.series.filter((row) => matchesChoice(choice, row, tree.seriesList.fromLayout2 === true));
 			if (found.length > 1) {
 				throw new Error(`headline ${choice.benchmark} on ${m.instanceType}: ${found.length} Series match its settings (${found.map((row) => row.id).join(", ")}), so the rule in src/data/headline.ts no longer says which to show`);
 			}

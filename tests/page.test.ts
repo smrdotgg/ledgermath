@@ -3,8 +3,8 @@ import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { derive, gather } from "../methods/v1";
-import type { DerivationsFile } from "../methods/v1/output";
+import { derive, gather } from "../methods/runs/v1";
+import type { DerivationsFile } from "../methods/runs/v1/output";
 import { renderPage, seriesLabel } from "../scripts/build-page";
 import { blobsFromDirectories } from "../scripts/lib/blobs";
 import { esc } from "../scripts/lib/chart";
@@ -74,7 +74,7 @@ describe("the page", () => {
 			const counted = derivation.points.filter((point) => point.counted).length;
 			expect(section).toContain(`<td class="n">${counted}</td>`);
 		}
-		expect(html).toContain("Method series, version 1");
+		expect(html).toContain("Method runs, version 1");
 	});
 
 	test("marks failed Runs and lists why", async () => {
@@ -134,7 +134,7 @@ describe("the page", () => {
 
 	test("refuses Derivations of a Method it does not know", async () => {
 		const file = await samplesDerived();
-		const other = { ...file, method: { name: "series", version: 2 } } as unknown as DerivationsFile;
+		const other = { ...file, method: { name: "runs", version: 2 } } as unknown as DerivationsFile;
 		expect(() => renderPage(other, { runUrlBase: BASE })).toThrow("version 1");
 	});
 });

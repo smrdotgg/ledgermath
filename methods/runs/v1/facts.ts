@@ -1,41 +1,14 @@
 /**
- * Method version 1: which Runs make one Series, which recorded facts split a
- * Series into groups, and which Runs count.
+ * Method runs, version 1: which recorded facts split a Series into groups,
+ * and which Runs count. Which Runs make one Series is not a Method's to say:
+ * the Series is LedgerMath's own (methods/series.ts).
  */
 
 import { createHash } from "node:crypto";
 
-import { canonicalJson, type ParamValue, type Run, type RunExit, type Stream, schemaValidators } from "../run";
+import { canonicalJson, type Run, type RunExit, type Stream, schemaValidators } from "../../run";
 import { countedSamples, observedBytesPerRepetition, type SampleTime } from "./numbers";
 import { countProblem, streamCheck } from "./stream";
-
-/** The Runs that share these make one Series. */
-export interface SeriesKey {
-	benchmark: string;
-	params: Record<string, ParamValue>;
-	build: string;
-	instance_type: string | null;
-	availability_zone_id: string | null;
-}
-
-export function seriesKey(run: Run): SeriesKey {
-	return {
-		benchmark: run.benchmark,
-		params: run.params,
-		build: run.binary.build,
-		instance_type: run.provider.instance_type ?? null,
-		availability_zone_id: run.provider.availability_zone_id ?? null,
-	};
-}
-
-/** The same text for every Run of one Series, whatever order its params were written in. */
-export function seriesKeyText(key: SeriesKey): string {
-	return canonicalJson(key);
-}
-
-export function seriesId(key: SeriesKey): string {
-	return createHash("sha256").update(seriesKeyText(key)).digest("hex").slice(0, 12);
-}
 
 /**
  * Dump sections whose contents version 1 does not read. Each changes on every

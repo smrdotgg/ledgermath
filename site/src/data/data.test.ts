@@ -13,7 +13,9 @@ import {
 	group,
 	halve,
 	HEADLINE_CHOICES,
+	type HeadlineChoice,
 	leadFigure,
+	matchesChoice,
 	pageData,
 	perUnit,
 	plain,
@@ -24,7 +26,7 @@ import {
 	siteData,
 	type SiteData,
 } from ".";
-import { compareMoments, readTree, type Tree } from "./tree";
+import { compareMoments, instanceTypeOf, parseSeriesList, readTree, type SeriesRow, type Tree } from "./tree";
 
 const FIXTURE = join(import.meta.dir, "..", "..", "fixtures", "tree");
 const tree = readTree(FIXTURE);
@@ -65,7 +67,7 @@ describe("the fixture tree", () => {
 	test("counts", () => {
 		expect(data.series.length).toBe(187);
 		expect(data.series.reduce((sum, row) => sum + row.runs, 0)).toBe(6335);
-		expect(data.series.reduce((sum, row) => sum + row.derivations.series_v1.failed_runs, 0)).toBe(0);
+		expect(data.series.reduce((sum, row) => sum + row.derivations.runs_v1!.failed_runs, 0)).toBe(0);
 		expect(data.newestRunStartedAt).toBe("2026-11-19T17:07:23.182448102Z");
 		expect(data.priceDate).toBe("2026-11-19");
 		expect(data.region).toBe("us-east-2");
@@ -174,7 +176,7 @@ describe("the headline selection", () => {
 		for (const row of data.headline) {
 			expect(row.cells.map((c) => c.machine.instanceType)).toEqual(data.machines.map((m) => m.instanceType));
 			for (const cell of row.cells) {
-				expect(cell.series?.instance_type).toBe(cell.machine.instanceType);
+				expect(cell.series === null ? null : instanceTypeOf(cell.series)).toBe(cell.machine.instanceType);
 				expect(cell.figure).toEqual(leadFigure(row.choice, cell.series!));
 				expect(Number.isFinite(cell.figure!.p50)).toBe(true);
 			}
@@ -226,7 +228,7 @@ describe("what a tree lacks, the page leaves out, and the build says so", () => 
 		const d = siteData(
 			variant((t) => {
 				const row = t.seriesList.series.find((r) => r.id === hashOnM5.id)!;
-				row.derivations.series_v1.percentiles.time_per_repetition_ns = null;
+				row.derivations.runs_v1!.percentiles.time_per_repetition_ns = null;
 			}),
 		);
 		expect(m5(d).series?.id).toBe(hashOnM5.id);
@@ -236,21 +238,21 @@ describe("what a tree lacks, the page leaves out, and the build says so", () => 
 	});
 
 	test("a headline Series whose median the tree gives as null, as the schema allows: no figure, and why", () => {
-		const d = siteData(variant((t) => (t.seriesList.series.find((r) => r.id === hashOnM5.id)!.derivations.series_v1.percentiles.time_per_repetition_ns!.p50 = null)));
+		const d = siteData(variant((t) => (t.seriesList.series.find((r) => r.id === hashOnM5.id)!.derivations.runs_v1!.percentiles.time_per_repetition_ns!.p50 = null)));
 		expect(m5(d)).toMatchObject({ figure: null, absent: "the data give this Series' median as null: infinite or undefined" });
 		expect(d.notes).toEqual([`Series ${hashOnM5.id} (hash on m5.large) has no time median (the data give this Series' median as null: infinite or undefined): its cell shows none`]);
 	});
 
 	test("a headline Series with a percentile given as null: the figure stands, the percentile is null, and the build says so", () => {
-		const d = siteData(variant((t) => (t.seriesList.series.find((r) => r.id === hashOnM5.id)!.derivations.series_v1.percentiles.time_per_repetition_ns!.p95 = null)));
+		const d = siteData(variant((t) => (t.seriesList.series.find((r) => r.id === hashOnM5.id)!.derivations.runs_v1!.percentiles.time_per_repetition_ns!.p95 = null)));
 		expect(m5(d).figure).toMatchObject({ p95: null });
-		expect(m5(d).figure!.p50).toBe(hashOnM5.derivations.series_v1.percentiles.time_per_repetition_ns!.p50!);
+		expect(m5(d).figure!.p50).toBe(hashOnM5.derivations.runs_v1!.percentiles.time_per_repetition_ns!.p50!);
 		expect(d.notes).toEqual([`Series ${hashOnM5.id} (hash on m5.large) has a percentile given as null: its title says so`]);
 	});
 
 	test("a Series that names no instance type, as the schema allows: it stands under no machine type, and the build says so", () => {
 		const d = siteData(
-			variant((t) => t.seriesList.series.push({ ...structuredClone(hashOnM5), id: "222222222222", url: "https://api.ledgermath.com/v1/series/222222222222.json", instance_type: null })),
+			variant((t) => t.seriesList.series.push({ ...structuredClone(hashOnM5), id: "222222222222", url: "https://api.ledgermath.com/v1/series/222222222222.json", target: { provider: "aws", instance_type: null, availability_zone_id: "use2-az3" } })),
 		);
 		expect(d.notes).toEqual(["1 Series name no instance type (222222222222): they stand under no machine type, and the table leaves them out"]);
 		expect(m5(d).series?.id).toBe(hashOnM5.id);
@@ -264,8 +266,8 @@ describe("what a tree lacks, the page leaves out, and the build says so", () => 
 	test("a machine type with no Series, Series on a type with no price, a benchmark with no choice: each said, and left out", () => {
 		const d = siteData(
 			variant((t) => {
-				t.seriesList.series = t.seriesList.series.filter((row) => row.instance_type !== "c6i.8xlarge").map((row) => (row.benchmark === "sort" ? { ...row, benchmark: "sort2" } : row));
-				t.seriesList.series.push({ ...structuredClone(hashOnM5), id: "111111111111", url: "https://api.ledgermath.com/v1/series/111111111111.json", instance_type: "x9.large" });
+				t.seriesList.series = t.seriesList.series.filter((row) => instanceTypeOf(row) !== "c6i.8xlarge").map((row) => (row.benchmark === "sort" ? { ...row, benchmark: "sort2" } : row));
+				t.seriesList.series.push({ ...structuredClone(hashOnM5), id: "111111111111", url: "https://api.ledgermath.com/v1/series/111111111111.json", target: { provider: "aws", instance_type: "x9.large", availability_zone_id: "use2-az3" } });
 			}),
 		);
 		expect(d.notes).toContain("no Series ran on c6i.8xlarge: its column shows a dash in every cell");
@@ -277,6 +279,142 @@ describe("what a tree lacks, the page leaves out, and the build says so", () => 
 	test("a Series whose address is not under the tree's base: the build fails", () => {
 		const t = variant((t) => (t.seriesList.series[0]!.url = "https://example.com/v1/series/x.json"));
 		expect(() => siteData(t)).toThrow("is not under the tree's base https://api.ledgermath.com/");
+	});
+});
+
+describe("the layouts of the Series list", () => {
+	const LAYOUT_2 = join(import.meta.dir, "..", "..", "fixtures", "tree-layout-2");
+	const before = readTree(LAYOUT_2);
+	/** A Series by what it measured and where, whatever its id: a layout-2 id and a layout-3 id of one Series differ. */
+	const keyOf = (row: SeriesRow): string => JSON.stringify([row.benchmark, Object.entries(row.params).sort(), row.build, instanceTypeOf(row), row.target.availability_zone_id ?? null]);
+
+	test("layout 3, the fixture tree: each row gives its target and service, and Method runs v1's summary, as written", () => {
+		const raw = JSON.parse(readFileSync(join(FIXTURE, "v1", "series.json"), "utf8")) as { series: Record<string, unknown>[] };
+		for (const row of raw.series) {
+			expect(Object.keys(row)).toEqual(expect.arrayContaining(["target", "service"]));
+			expect(Object.keys(row)).not.toContain("instance_type");
+			expect(Object.keys(row.derivations as object)).not.toContain("series_v1");
+		}
+		const memory = tree.seriesList.series.find((row) => row.benchmark === "memory_read" && instanceTypeOf(row) === "c6i.8xlarge")!;
+		expect(memory.target).toEqual({ provider: "aws", instance_type: "c6i.8xlarge", availability_zone_id: "use2-az3" });
+		expect(memory.service).toBeNull();
+		expect(tree.seriesList.series.filter((row) => row.benchmark === "http_get").every((row) => row.service === "s3_fixtures")).toBe(true);
+		expect(memory.derivations.runs_v1!.counted_runs).toBeGreaterThan(0);
+	});
+
+	test("layout 2, as the API served it until it was migrated: each row is read as layout 3 writes it, the same figures under runs_v1", () => {
+		const raw = JSON.parse(readFileSync(join(LAYOUT_2, "v1", "series.json"), "utf8")) as { series: Array<Record<string, any>> };
+		expect(raw.series.every((row) => "instance_type" in row && "series_v1" in row.derivations && !("target" in row))).toBe(true);
+		expect(before.seriesList.series.length).toBe(raw.series.length);
+		before.seriesList.series.forEach((row, i) => {
+			const old = raw.series[i]!;
+			expect(row.target).toEqual({ provider: "aws", instance_type: old.instance_type, availability_zone_id: old.availability_zone_id });
+			expect(row.service).toBeNull();
+			expect(row.derivations.runs_v1).toEqual(old.derivations.series_v1);
+			expect(Object.keys(row)).not.toContain("instance_type");
+			expect(Object.keys(row)).not.toContain("availability_zone_id");
+			expect(Object.keys(row.derivations)).not.toContain("series_v1");
+			expect([row.id, row.url, row.runs]).toEqual([old.id, old.url, old.runs]);
+		});
+	});
+
+	test("the two give the same page: every Series' figures, every machine and every headline cell's figure, Series for Series", () => {
+		const after = new Map(tree.seriesList.series.map((row) => [keyOf(row), row] as const));
+		expect(after.size).toBe(before.seriesList.series.length);
+		for (const row of before.seriesList.series) {
+			const same = after.get(keyOf(row));
+			expect([keyOf(row), same === undefined]).toEqual([keyOf(row), false]);
+			const { method: _was, ...figures } = row.derivations.runs_v1!;
+			const { method: _is, ...now } = same!.derivations.runs_v1!;
+			expect(now).toEqual(figures);
+			expect(same!.runs).toBe(row.runs);
+		}
+		const old = siteData(before);
+		expect(old.machines.map((m) => [m.instanceType, m.series.length])).toEqual(data.machines.map((m) => [m.instanceType, m.series.length]));
+		expect(old.headline.map((row) => row.cells.map((cell) => cell.figure))).toEqual(data.headline.map((row) => row.cells.map((cell) => cell.figure)));
+		expect(old.notes).toEqual(data.notes);
+	});
+
+	test("a list with rows of neither shape is refused, naming the row and the field", () => {
+		const raw = JSON.parse(readFileSync(join(FIXTURE, "v1", "series.json"), "utf8")) as { series: Array<Record<string, any>> };
+		const { target: _target, ...lacking } = raw.series[0]!;
+		raw.series[0] = lacking;
+		expect(() => parseSeriesList(raw, "v1/series.json")).toThrow("v1/series.json: series[0].target is not an object");
+		const layout2 = JSON.parse(readFileSync(join(LAYOUT_2, "v1", "series.json"), "utf8")) as { series: Array<Record<string, any>> };
+		expect(Object.keys(layout2.series[0]!.derivations)).toEqual(["series_v1"]);
+		delete layout2.series[0]!.derivations.series_v1;
+		expect(() => parseSeriesList(layout2, "v1/series.json")).toThrow("v1/series.json: series[0].derivations names no Method: a Series is derived by at least one");
+		// Runs v1 given, but not as an object: refused, as before.
+		const broken = JSON.parse(readFileSync(join(FIXTURE, "v1", "series.json"), "utf8")) as { series: Array<Record<string, any>> };
+		broken.series[0]!.derivations.runs_v1 = null;
+		expect(() => parseSeriesList(broken, "v1/series.json")).toThrow("v1/series.json: series[0].derivations.runs_v1 is not an object");
+	});
+
+	test("layout 3 lets a Series be derived by requests v1 alone: such a row is read, and only its own headline cell goes without a figure", () => {
+		const raw = JSON.parse(readFileSync(join(FIXTURE, "v1", "series.json"), "utf8")) as { series: Array<Record<string, any>> };
+		const chosen = tree.seriesList.series.find((row) => row.benchmark === "http_get" && row.params.object_bytes === 4096 && row.params.connection === "reused" && instanceTypeOf(row) === "m5.large")!;
+		const i = raw.series.findIndex((row) => row.id === chosen.id);
+		expect(Object.keys(raw.series[i]!.derivations)).toEqual(["runs_v1", "requests_v1"]);
+		delete raw.series[i]!.derivations.runs_v1;
+		const list = parseSeriesList(raw, "v1/series.json");
+		expect(list.fromLayout2).toBeUndefined();
+		const row = list.series[i]!;
+		expect(Object.keys(row.derivations)).toEqual(["requests_v1"]);
+		const d = siteData({ ...tree, seriesList: list });
+		const cells = d.headline.flatMap((r) => r.cells.map((cell) => ({ choice: r.choice, cell })));
+		const its = cells.find(({ cell }) => cell.series?.id === chosen.id)!;
+		expect(its.choice.label).toBe("GET 4 KiB from S3");
+		expect(its.cell).toMatchObject({ figure: null, absent: "Method runs v1 does not derive this Series, so the data give it no runs v1 figures" });
+		expect(d.notes).toEqual([`Series ${chosen.id} (http_get on m5.large) has no time median (Method runs v1 does not derive this Series, so the data give it no runs v1 figures): its cell shows none`]);
+		// Every other cell as before.
+		for (const { cell } of cells) if (cell !== its.cell) expect(cell.figure).not.toBeNull();
+		expect(cells.filter(({ cell }) => cell.figure === null)).toHaveLength(1);
+		expect(() => pageData(d)).not.toThrow();
+	});
+});
+
+describe("the headline selection names the Service it shows", () => {
+	const LAYOUT_2 = join(import.meta.dir, "..", "..", "fixtures", "tree-layout-2");
+	const s3 = HEADLINE_CHOICES.find((choice) => choice.label === "GET 4 KiB from S3")!;
+	const cell = (d: SiteData, choice: HeadlineChoice, type: string) => d.headline.find((row) => row.choice === choice)!.cells.find((c) => c.machine.instanceType === type)!;
+	const chosen = cell(data, s3, "m5.large").series!;
+	const withService = (service: string | null, id = chosen.id): SeriesRow => ({ ...structuredClone(chosen), id, url: `https://api.ledgermath.com/v1/series/${id}.json`, service });
+
+	test("GET 4 KiB from S3 is of s3_fixtures; every other choice of no Service", () => {
+		expect(s3.service).toBe("s3_fixtures");
+		expect(chosen.service).toBe("s3_fixtures");
+		for (const choice of HEADLINE_CHOICES) if (choice !== s3) expect(choice.service).toBeUndefined();
+		for (const row of data.headline) for (const c of row.cells) expect(c.series!.service).toBe(row.choice.service ?? null);
+	});
+
+	for (const service of ["other_service", null]) {
+		test(`layout 3: the matching http_get row of Service ${JSON.stringify(service)} does not stand for GET 4 KiB from S3, alone or beside s3_fixtures'`, () => {
+			const alone = siteData(variant((t) => (t.seriesList.series = t.seriesList.series.map((row) => (row.id === chosen.id ? withService(service) : row)))));
+			expect(cell(alone, s3, "m5.large")).toMatchObject({ series: null, figure: null });
+			expect(alone.notes).toEqual(["no Series for http_get on m5.large: its cell shows no figure"]);
+			expect(matchesChoice(s3, withService(service), false)).toBe(false);
+			const beside = siteData(variant((t) => t.seriesList.series.push(withService(service, "333333333333"))));
+			expect(cell(beside, s3, "m5.large").series?.id).toBe(chosen.id);
+			expect(beside.notes).toEqual([]);
+		});
+	}
+
+	test("a machine choice of no Service does not take a Series that measured one", () => {
+		const hash = HEADLINE_CHOICES.find((choice) => choice.benchmark === "hash")!;
+		const hashOnM5 = cell(data, hash, "m5.large").series!;
+		const d = siteData(variant((t) => t.seriesList.series.push({ ...structuredClone(hashOnM5), id: "444444444444", url: "https://api.ledgermath.com/v1/series/444444444444.json", service: "s3_fixtures" })));
+		expect(cell(d, hash, "m5.large").series?.id).toBe(hashOnM5.id);
+	});
+
+	test("layout 2, read through the fallback: its rows of no Service still stand for GET 4 KiB from S3, one per machine type", () => {
+		const before = readTree(LAYOUT_2);
+		expect(before.seriesList.fromLayout2).toBe(true);
+		expect(tree.seriesList.fromLayout2).toBeUndefined();
+		const old = siteData(before);
+		const row = old.headline.find((r) => r.choice === s3)!;
+		for (const c of row.cells) expect([c.series?.service, c.figure === null]).toEqual([null, false]);
+		expect(matchesChoice(s3, withService(null), true)).toBe(true);
+		expect(matchesChoice(s3, withService("other_service"), true)).toBe(false);
 	});
 });
 
@@ -311,16 +449,17 @@ describe("readTree", () => {
 			onDisk((path, json) => {
 				if (path !== "v1/series.json") return json;
 				const rows = json.series as any[];
-				rows[0].derivations.series_v1.percentiles.bytes_per_second.p95 = null;
-				rows[1].derivations.series_v1.percentiles.bytes_per_second.p50 = null;
-				rows[2].derivations.series_v1.percentiles.time_per_repetition_ns = { ...rows[2].derivations.series_v1.percentiles.time_per_repetition_ns, p5: null, p50: null, p95: null };
-				rows[3].instance_type = null;
-				rows[4].availability_zone_id = null;
+				rows[0].derivations.runs_v1.percentiles.bytes_per_second.p95 = null;
+				rows[1].derivations.runs_v1.percentiles.bytes_per_second.p50 = null;
+				rows[2].derivations.runs_v1.percentiles.time_per_repetition_ns = { ...rows[2].derivations.runs_v1.percentiles.time_per_repetition_ns, p5: null, p50: null, p95: null };
+				rows[3].target.instance_type = null;
+				rows[4].target.availability_zone_id = null;
 				return json;
 			}),
 		);
-		expect(t.seriesList.series[1]!.derivations.series_v1.percentiles.bytes_per_second!.p50).toBeNull();
-		expect(t.seriesList.series[3]!.instance_type).toBeNull();
+		expect(t.seriesList.series[1]!.derivations.runs_v1!.percentiles.bytes_per_second!.p50).toBeNull();
+		expect(instanceTypeOf(t.seriesList.series[3]!)).toBeNull();
+		expect(t.seriesList.series[4]!.target.availability_zone_id).toBeNull();
 		expect(() => siteData(t)).not.toThrow();
 	});
 
@@ -344,6 +483,37 @@ describe("readTree", () => {
 				}),
 			),
 		).toThrow('the count of Series, in the table of contents and in the Series list: 187 and 186');
+	});
+
+	test("refuses a table of contents and a Series list of two layouts, which agree on everything else, at the cutover", () => {
+		// The two fixtures are one publication written in two layouts: the same count, newest Run and price date.
+		const layout2List = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "fixtures", "tree-layout-2", "v1", "series.json"), "utf8"));
+		const layout3List = JSON.parse(readFileSync(join(FIXTURE, "v1", "series.json"), "utf8"));
+		const withList = (list: unknown, layout: number | undefined) =>
+			onDisk((path, json) => (path === "v1/series.json" ? list : path === "v1/index.json" ? { ...json, layout } : json));
+		expect(() => readTree(withList(layout2List, 3))).toThrow(
+			/two publications of the API.*: the layout, in the table of contents and as the Series list's rows are written: 3 and before layout 3$/,
+		);
+		expect(() => readTree(withList(layout3List, 2))).toThrow("the layout, in the table of contents and as the Series list's rows are written: 2 and layout 3");
+		// A table of contents with no layout was written before the API gave one: before layout 3.
+		expect(() => readTree(withList(layout3List, undefined))).toThrow("the layout, in the table of contents and as the Series list's rows are written: none (before layout 3) and layout 3");
+		// Of one layout, they are read.
+		expect(readTree(withList(layout3List, 3)).seriesList.fromLayout2).toBeUndefined();
+		expect(readTree(withList(layout3List, 4)).index.layout).toBe(4);
+		expect(readTree(withList(layout2List, 2)).seriesList.fromLayout2).toBe(true);
+		expect(readTree(withList(layout2List, undefined)).seriesList.fromLayout2).toBe(true);
+		// A list of no rows shows no layout, and is held to none.
+		const empty = (list: Record<string, unknown>) => ({ ...list, count: 0, newest_run_started_at: null, series: [] });
+		const none = (layout: number) =>
+			onDisk((path, json) => (path === "v1/series.json" ? empty(json) : path === "v1/index.json" ? { ...json, layout, newest_run_started_at: null, series: { ...(json.series as object), count: 0 } } : json));
+		expect(readTree(none(2)).seriesList.series).toEqual([]);
+		expect(readTree(none(3)).seriesList.series).toEqual([]);
+	});
+
+	test("refuses a layout that is not a whole number from 1", () => {
+		for (const layout of [0, -1, 2.5, "3", null]) {
+			expect(() => readTree(onDisk((path, json) => (path === "v1/index.json" ? { ...json, layout } : json)))).toThrow("v1/index.json: layout is");
+		}
 	});
 
 	test("refuses a table of contents that names no price file, saying why", () => {

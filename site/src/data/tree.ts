@@ -34,13 +34,13 @@ export const INDEX_PATH = "v1/index.json";
 // ---------------------------------------------------------------- the parts the site reads
 
 /**
- * Percentiles of one number across a Series' counted Runs (Method `series` v1). The schema lets
+ * Percentiles of one number across a Series' counted Runs (Method `runs` v1). The schema lets
  * any of the three be null: "infinite or undefined", taken from or interpolated towards a Run's
  * figure past a double's range (a counted Run that took no time has an infinite rate).
  */
 export type Percentiles = { count: number; p5: number | null; p50: number | null; p95: number | null };
 
-/** Method `series` v1's summary of one Series, as the Series list gives it. */
+/** Method `runs` v1's summary of one Series, as the Series list gives it. */
 export type SeriesDerivation = {
 	counted_runs: number;
 	failed_runs: number;
@@ -53,7 +53,14 @@ export type SeriesDerivation = {
 	[more: string]: unknown;
 };
 
-/** One row of the Series list: one Series. */
+/**
+ * What a Series' Runs ran on, in the provider's words (the row's `target`): the provider, and for
+ * aws the instance type and the Availability Zone ID, each null when the box could not read it.
+ * Another provider's target is the provider alone.
+ */
+export type SeriesTarget = { provider: string; instance_type?: string | null; availability_zone_id?: string | null; [more: string]: unknown };
+
+/** One row of the Series list: one Series, as the site reads it (the API's layout 3; parseSeriesList reads an earlier list into it). */
 export type SeriesRow = {
 	id: string;
 	/** The address of this Series' own file in the API. */
@@ -61,12 +68,26 @@ export type SeriesRow = {
 	benchmark: string;
 	params: Record<string, string | number | boolean>;
 	build: string;
-	/** The EC2 instance type; the schema lets it be null, and such a Series stands under no machine type. */
-	instance_type: string | null;
+	target: SeriesTarget;
+	/** The Service its Runs measured, by name, or null. */
+	service: string | null;
 	runs: number;
-	derivations: { series_v1: SeriesDerivation; [more: string]: unknown };
+	/**
+	 * The Methods that derive it, at least one. Method runs v1 (`runs_v1`) derives every Series
+	 * today, but the API's layout 3 lets a Series be derived by requests v1 alone; such a row has
+	 * no runs v1 figures, and the site shows none for it.
+	 */
+	derivations: { runs_v1?: SeriesDerivation; [more: string]: unknown };
 	[more: string]: unknown;
 };
+
+/**
+ * The EC2 instance type a Series ran on: its target's, for aws. Null for another provider, or when
+ * the box could not read it: such a Series stands under no machine type.
+ */
+export function instanceTypeOf(row: Pick<SeriesRow, "target">): string | null {
+	return row.target.provider === "aws" ? (row.target.instance_type ?? null) : null;
+}
 
 export type SeriesList = {
 	schema: string;
@@ -77,6 +98,12 @@ export type SeriesList = {
 	/** When the newest Run of any Series started; null when there is no Series. */
 	newest_run_started_at: string | null;
 	series: SeriesRow[];
+	/**
+	 * True when the list was written before layout 3 and read as layout 3 writes it (fromLayout2):
+	 * its rows do not say which Service their Runs measured. PRE-MIGRATION FALLBACK: goes with
+	 * fromLayout2.
+	 */
+	fromLayout2?: true;
 	[more: string]: unknown;
 };
 
@@ -102,6 +129,11 @@ export type ApiIndex = {
 	prices: { newest: { date: string; url: string; [more: string]: unknown }; [more: string]: unknown };
 	/** The latest rounds of boots, newest first. A tree from before the API gave them has none. */
 	recent_rounds?: { rounds: RecentRound[]; [more: string]: unknown };
+	/**
+	 * How the API's files are written, a whole number from 1; it increases when LedgerMath changes
+	 * that. A table of contents written before the API gave its layout has none.
+	 */
+	layout?: number;
 	[more: string]: unknown;
 };
 
@@ -261,6 +293,7 @@ export function parseIndex(json: unknown, file = INDEX_PATH): ApiIndex {
 	const url = string(index.url, at(where, "url"));
 	baseOf(url, file);
 	momentOrNull(index.newest_run_started_at, at(where, "newest_run_started_at"));
+	if (index.layout !== undefined && count(index.layout, at(where, "layout")) < 1) fail(at(where, "layout"), "is 0, not a whole number from 1");
 	const series = object(index.series, at(where, "series"));
 	string(series.url, at(at(where, "series"), "url"));
 	count(series.count, at(at(where, "series"), "count"));
@@ -299,9 +332,39 @@ function percentiles(value: unknown, where: Where): Percentiles | null {
 }
 
 /**
+ * A row as the API wrote it before layout 3 (ADR-0038), read as layout 3 writes it. Until the
+ * API bucket is migrated and the `runs` workflow publishes layout 3, https://api.ledgermath.com
+ * serves layout 2, whose rows name the instance type and zone ID (`instance_type`,
+ * `availability_zone_id`) where layout 3 gives `target` and `service`, and Method `series` v1
+ * (`derivations.series_v1`) where layout 3 gives Method `runs` v1 (`derivations.runs_v1`), the
+ * same figures under the Method's new name. Every Run of layout 2 ran on aws, and the row does not
+ * say which Service its Runs measured, so service is null here. The site reads no Series' id as a
+ * key, so a layout-2 id (keyed without target and service) shows as it is.
+ *
+ * PRE-MIGRATION FALLBACK: delete this, and its call, once the live table of contents gives
+ * layout 3 (`curl -s https://api.ledgermath.com/v1/index.json | jq .layout`), so that the
+ * pull request's site check, which builds from the live tree, and the site rebuilt between the
+ * merge and the migration, keep working meanwhile.
+ */
+function fromLayout2(row: Record<string, unknown>, r: Where): Record<string, unknown> {
+	const { instance_type: instanceType, availability_zone_id: zone, derivations, ...rest } = row;
+	stringOrNull(instanceType, at(r, "instance_type"));
+	stringOrNull(zone ?? null, at(r, "availability_zone_id"));
+	const { series_v1: series, ...others } = object(derivations, at(r, "derivations"));
+	return {
+		...rest,
+		target: { provider: "aws", instance_type: instanceType, availability_zone_id: zone ?? null },
+		service: null,
+		derivations: series === undefined ? others : { runs_v1: series, ...others },
+	};
+}
+
+/**
  * Checks the Series list; FILE names it in errors. It takes everything the list's schema
  * (series-list.schema.json) allows, nulls included, so that no one Series can stop the build:
- * what the page cannot show of a Series it leaves out, and says so (siteData).
+ * what the page cannot show of a Series it leaves out, and says so (siteData). A row of a list
+ * written before layout 3 is read as layout 3 writes it (fromLayout2), so the rows it returns
+ * are all of one shape.
  */
 export function parseSeriesList(json: unknown, file: string): SeriesList {
 	const where: Where = { file, path: "" };
@@ -311,27 +374,39 @@ export function parseSeriesList(json: unknown, file: string): SeriesList {
 	string(list.url, at(where, "url"));
 	count(list.count, at(where, "count"));
 	momentOrNull(list.newest_run_started_at, at(where, "newest_run_started_at"));
-	const rows = array(list.series, at(where, "series"));
-	rows.forEach((value, i) => {
+	let readAsLayout2 = false;
+	const rows = array(list.series, at(where, "series")).map((value, i) => {
 		const r = at(at(where, "series"), i);
-		const row = object(value, r);
+		const given = object(value, r);
+		// A row with no target is of a list written before layout 3: read as layout 3 writes it.
+		const old = given.target === undefined && "instance_type" in given;
+		if (old) readAsLayout2 = true;
+		const row = old ? fromLayout2(given, r) : given;
 		for (const key of ["id", "url", "benchmark", "build"]) string(row[key], at(r, key));
-		stringOrNull(row.instance_type, at(r, "instance_type"));
+		const target = object(row.target, at(r, "target"));
+		string(target.provider, at(at(r, "target"), "provider"));
+		for (const key of ["instance_type", "availability_zone_id"]) if (key in target) stringOrNull(target[key], at(at(r, "target"), key));
+		stringOrNull(row.service, at(r, "service"));
 		const params = object(row.params, at(r, "params"));
 		for (const [key, param] of Object.entries(params)) {
 			if (!["string", "number", "boolean"].includes(typeof param)) fail(at(at(r, "params"), key), "is not a string, a number or a boolean");
 		}
 		count(row.runs, at(r, "runs"));
-		const d = at(at(r, "derivations"), "series_v1");
-		const derivation = object(object(row.derivations, at(r, "derivations")).series_v1, d);
+		const derivations = object(row.derivations, at(r, "derivations"));
+		if (Object.keys(derivations).length === 0) fail(at(r, "derivations"), "names no Method: a Series is derived by at least one");
+		// Runs v1's figures, when it derives the Series: a Series of requests v1 alone has none, and shows none.
+		if (derivations.runs_v1 === undefined) return row;
+		const d = at(at(r, "derivations"), "runs_v1");
+		const derivation = object(derivations.runs_v1, d);
 		count(derivation.counted_runs, at(d, "counted_runs"));
 		count(derivation.failed_runs, at(d, "failed_runs"));
 		const p = object(derivation.percentiles, at(d, "percentiles"));
 		percentiles(p.time_per_repetition_ns, at(at(d, "percentiles"), "time_per_repetition_ns"));
 		percentiles(p.bytes_per_second, at(at(d, "percentiles"), "bytes_per_second"));
+		return row;
 	});
 	if (list.count !== rows.length) fail(at(where, "count"), `is ${list.count}, but the file lists ${rows.length} Series`);
-	return list as SeriesList;
+	return { ...list, series: rows, ...(readAsLayout2 ? { fromLayout2: true } : {}) } as SeriesList;
 }
 
 /** Checks a price file, as far as the site reads it; FILE names it in errors. */
@@ -383,7 +458,13 @@ export function treeFiles(index: ApiIndex, file = INDEX_PATH): { kind: "seriesLi
  *  - both say when the newest Run of any Series started (`newest_run_started_at`);
  *  - the newest price file was fetched on the date the table of contents gives it
  *    (`prices.newest.date` is "the UTC date the prices were fetched", and the Runs repository's
- *    own price check holds every price file to it).
+ *    own price check holds every price file to it);
+ *  - the Series list's rows are written in the table of contents' layout: layout 3's rows give
+ *    a target, earlier layouts' do not (fromLayout2). The layout changed without a new Run, so
+ *    at the cutover a layout-3 table of contents and a cached layout-2 list (or the other way
+ *    round) agree on everything above, and the page would cite Series IDs the API has retired.
+ *    A table of contents with no layout was written before the API gave one, so before layout
+ *    3. A list of no rows shows no layout, and is not held to one.
  */
 export function publicationMismatches(index: ApiIndex, seriesList: SeriesList, prices: PriceFile): string[] {
 	const found: string[] = [];
@@ -395,6 +476,14 @@ export function publicationMismatches(index: ApiIndex, seriesList: SeriesList, p
 	differ("the count of Series, in the table of contents and in the Series list", index.series.count, seriesList.count);
 	differ("the newest Run's start, in the table of contents and in the Series list", index.newest_run_started_at, seriesList.newest_run_started_at);
 	differ("the newest price file's date, in the table of contents and as the file's fetch time gives it", index.prices.newest.date, prices.fetched_at.slice(0, 10));
+	// PRE-MIGRATION FALLBACK: goes with fromLayout2, once no list before layout 3 can be read.
+	if (seriesList.series.length > 0) {
+		const indexLayout = index.layout === undefined ? "none (before layout 3)" : String(index.layout);
+		const listLayout = seriesList.fromLayout2 ? "before layout 3" : "layout 3";
+		if ((index.layout ?? 0) >= 3 === Boolean(seriesList.fromLayout2)) {
+			found.push(`the layout, in the table of contents and as the Series list's rows are written: ${indexLayout} and ${listLayout}`);
+		}
+	}
 	return found;
 }
 

@@ -152,11 +152,11 @@ describe("a read that fails for a reason that may pass", () => {
 	});
 
 	test("stops the Method as a blob that cannot be had always has, once it has been tried enough", async () => {
-		const series = await import("../methods/v1");
+		const runsMethod = await import("../methods/runs/v1");
 		const { readRunFiles } = await import("../scripts/lib/run-files");
 		const files = readRunFiles(SAMPLES);
 		const failing = retryingStore(scripted([NO_ANSWER]), { ...recorded().options, tries: 2 });
-		await expect(series.gather(files, blobsFromBucket(failing, null))).rejects.toThrow("an unexpected error has occurred, on each of 2 tries");
+		await expect(runsMethod.gather(files, blobsFromBucket(failing, null))).rejects.toThrow("an unexpected error has occurred, on each of 2 tries");
 	});
 });
 
@@ -238,7 +238,7 @@ describe("a pass over the streams that meets a read it cannot make", () => {
 		};
 		/** Lets every promise that can move, move. */
 		const settle = (): Promise<void> => Bun.sleep(0);
-		const reducer: StreamReducer<unknown> = { key: "series-v1-0123456789abcdef", reduce: () => ({}), toJson: (record) => record, fromJson: (value) => value };
+		const reducer: StreamReducer<unknown> = { key: "runs-v1-0123456789abcdef", reduce: () => ({}), toJson: (record) => record, fromJson: (value) => value };
 		const counts = { fetched: 0, kept: 0 };
 		let ended = false;
 		const pass = keepRecords(hashes, [reducer], fetchStream, memoryRecords(), 16, counts).then(

@@ -57,7 +57,7 @@
     "series": {
       "description": "The list of Series.",
       "type": "object",
-      "required": ["url", "schema_url", "count", "series_file_schema_url", "month_file_schema_url"],
+      "required": ["url", "schema_url", "count", "series_file_schema_url", "month_file_schema_url", "definition"],
       "properties": {
         "url": { "description": "v1/series.json: one row per Series, each with the address of its own file.", "$ref": "#/$defs/url" },
         "schema_url": { "description": "The schema of v1/series.json.", "$ref": "#/$defs/url" },
@@ -69,7 +69,8 @@
           "type": "string",
           "pattern": "^https?://.*/v1/series/\\{id\\}\\.json$"
         },
-        "about": { "description": "Where the Series are listed, and what a Series' id is and where a reader finds one, in words. Written since layout 2.", "type": "string" }
+        "about": { "description": "Where the Series are listed, and what a Series' id is and where a reader finds one, in words. Written since layout 2.", "type": "string" },
+        "definition": { "$ref": "#/$defs/series_definition" }
       }
     },
     "benchmarks": {
@@ -130,6 +131,25 @@
   "$defs": {
     "url": { "description": "An address: an absolute URL starting http:// or https://.", "type": "string", "pattern": "^https?://" },
     "time": { "description": "UTC, to the nanosecond, as the Run or the boot summary it is read from records it.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$" },
+    "series_definition": {
+      "description": "What a Series is, in LedgerMath's words: its own definition, the same for every Method, which no version of a Method redefines.",
+      "type": "object",
+      "required": ["about", "key", "id"],
+      "properties": {
+        "about": { "description": "What a Series is, in words: the Runs that share a key, read from the Run file alone.", "type": "string" },
+        "key": { "description": "Each field of a Series' key, in order, with LedgerMath's words for it: the Runs that share all of them make one Series.", "type": "array", "items": { "$ref": "#/$defs/key_field" } },
+        "id": { "description": "How a Series' id is made from its key, in words.", "type": "string" }
+      }
+    },
+    "key_field": {
+      "description": "One field of a Series' key: its name, as each row and Series file gives it, and what it is, in LedgerMath's words.",
+      "type": "object",
+      "required": ["field", "what"],
+      "properties": {
+        "field": { "description": "The field's name: benchmark, params, build, target or service.", "type": "string" },
+        "what": { "description": "What the field is and where in a Run file it is read from, in LedgerMath's words.", "type": "string" }
+      }
+    },
     "price_file": {
       "description": "One price file held: the date it is filed under, its own path, and its address in the API.",
       "type": "object",
@@ -186,7 +206,7 @@
     "instance_type": { "description": "An instance type as a summary in a round names it: 1 to 64 letters, digits, dots, hyphens or underscores, so it is written as many bytes as characters.", "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
     "runs": { "description": "How many Runs the boots left: the Runs their summaries list.", "type": "integer", "minimum": 0 },
     "failed_runs": {
-      "description": "How many of those Runs are failed: not counted by Method requests v1, for a Run of a Series that Method derives (a Series of requests), and by Method series v1, for a Run of any other Series. So a Run of a Series of requests that exited 4, a request having failed, is failed only when requests v1 does not count it, as the Series' own figures say. Each failed Run is a point with counted false and its failure in its Series' month file, under that Method.",
+      "description": "How many of those Runs are failed: not counted by Method requests v1, for a Run of a Series that Method derives (a Series of requests), and by Method runs v1, for a Run of any other Series. So a Run of a Series of requests that exited 4, a request having failed, is failed only when requests v1 does not count it, as the Series' own figures say. Each failed Run is a point with counted false and its failure in its Series' month file, under that Method.",
       "type": "integer",
       "minimum": 0
     },

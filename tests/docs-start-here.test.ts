@@ -83,10 +83,19 @@ function sampleBlob(hash: unknown): { url: string; text: string } | undefined {
 }
 
 /** A Series' key as one text, from a row of the list or from a Run file: whether a Run is of a Series. */
-const keyText = (key: { benchmark: string; params: Record<string, unknown>; build: string; instance_type: string; availability_zone_id: string }): string =>
-	JSON.stringify([key.benchmark, Object.entries(key.params).sort(([a], [b]) => (a < b ? -1 : 1)), key.build, key.instance_type, key.availability_zone_id]);
+const keyText = (key: { benchmark: string; params: Record<string, unknown>; build: string; target: Record<string, unknown>; service: string | null }): string =>
+	JSON.stringify([key.benchmark, Object.entries(key.params).sort(([a], [b]) => (a < b ? -1 : 1)), key.build, Object.entries(key.target).sort(([a], [b]) => (a < b ? -1 : 1)), key.service]);
 
-/** A member of a JSON value by its dotted place, such as derivations.series_v1.percentiles.bytes_per_second.p50. */
+/** A Run file's Series key, by the design (the data API's definition): for aws, its instance type and zone ID beside the provider; the Service's name or null. */
+const keyOfRun = (run: Json): Parameters<typeof keyText>[0] => ({
+	benchmark: run.benchmark,
+	params: run.params,
+	build: run.binary.build,
+	target: run.provider.name === "aws" ? { provider: "aws", instance_type: run.provider.instance_type ?? null, availability_zone_id: run.provider.availability_zone_id ?? null } : { provider: run.provider.name },
+	service: run.service?.name ?? null,
+});
+
+/** A member of a JSON value by its dotted place, such as derivations.runs_v1.percentiles.bytes_per_second.p50. */
 function at(value: Json, place: string): Json {
 	return place.split(".").reduce((node: Json, key) => (node === undefined || node === null ? undefined : node[key]), value);
 }
@@ -333,8 +342,7 @@ function checkRow(row: Row, read: Set<string>, cited: Json[], counts: Quantity[]
 		const found = (SERIES_LIST.json.series as Json[]).find((one) => one.id === seriesId);
 		if (found === undefined) return { problems: [`${row.input}: no Series ${seriesId} in ${SERIES_LIST.url}`], tier: false };
 		if (!cited.includes(found)) cited.push(found);
-		const fromRun = { benchmark: run.json.benchmark, params: run.json.params, build: run.json.binary.build, instance_type: run.json.provider.instance_type, availability_zone_id: run.json.provider.availability_zone_id };
-		if (keyText(fromRun) !== keyText(found)) problems.push(`${row.input}: the Run ${id} is not of Series ${seriesId}`);
+		if (keyText(keyOfRun(run.json)) !== keyText(found)) problems.push(`${row.input}: the Run ${id} is not of Series ${seriesId}`);
 		const index = sampleBlob(at(run.json, which));
 		if (index === undefined) return { problems: [...problems, `${row.input}: the sample holds no dump ${at(run.json, which)}, the Run's ${which}`], tier: false };
 		read.add(index.url);
@@ -355,7 +363,7 @@ function checkRow(row: Row, read: Set<string>, cited: Json[], counts: Quantity[]
 		const found = (SERIES_LIST.json.series as Json[]).find((one) => one.id === series);
 		if (found === undefined) return { problems: [`${row.input}: no Series ${series} in ${SERIES_LIST.url}`], tier: false };
 		if (!cited.includes(found)) cited.push(found);
-		const key = ["series_v1", "requests_v1"].includes(codes[1] as string) ? codes[1] : undefined;
+		const key = ["runs_v1", "requests_v1"].includes(codes[1] as string) ? codes[1] : undefined;
 		const place = (key === undefined ? codes[1] : codes[2]) as string;
 		const full = key === undefined ? place : `derivations.${key}.${place}`;
 		const value = at(found, full);
@@ -566,7 +574,7 @@ describe("the worked examples of the start-here page", () => {
 			["AWS's words", fleet, "`attributes.memory`", "`attributes.vcpu`", /AWS's words are "32"/],
 			["a line of a dump", fleet, "64776680 kB", "64776681 kB", /the dump says 64776680 kB, the page says 64776681 kB/],
 			["a dump's field", fleet, "`MemTotal`", "`MemAvailable`", /the dump says 63751952 kB/],
-			["a dump's Run of another Series", fleet, "of Series `a655ffb3e7dd`, `environment", "of Series `cdd7309941eb`, `environment", /is not of Series cdd7309941eb/],
+			["a dump's Run of another Series", fleet, "of Series `059244469f06`, `environment", "of Series `705dcb40045c`, `environment", /is not of Series 705dcb40045c/],
 			["a price", tiered, "0.0850000000 USD per GB", "0.0800000000 USD per GB", /the price file says 0\.0850000000 USD per GB/],
 			["a tier's bounds", tiered, "10240 to 51200 GB", "10240 to 51300 GB", /the price file says 10240 to 51200 GB/],
 			["an operand", tiered, "102400 GB × 0.07", "102400 GB × 0.071", /0\.071 .* is from nowhere above/],
@@ -584,8 +592,8 @@ describe("the worked examples of the start-here page", () => {
 			["an operand's unit", tiered, "× 0.09 USD per GB", "× 0.09 USD per Hrs", /0\.09 GB\^-1|0\.09 Hrs\^-1 USD\^1 is from nowhere above/],
 			["a unit in the words", fleet, "a 10 TB data set", "a 10 GB data set", /^"10 GB" is no input of the example/],
 			// Item 14: what the example names of its Series.
-			["a parameter", fleet, "`threads` `all`", "`threads` `1`", /Series a655ffb3e7dd's threads is all, the page says 1/],
-			["a build", fleet, "build `static`", "build `dynamic`", /Series a655ffb3e7dd's build is static, the page says dynamic/],
+			["a parameter", fleet, "`threads` `all`", "`threads` `1`", /Series 059244469f06's threads is all, the page says 1/],
+			["a build", fleet, "build `static`", "build `dynamic`", /Series 059244469f06's build is static, the page says dynamic/],
 			["a benchmark", notHeld, "[tcp_echo](/docs/benchmarks/tcp_echo)", "[memory_read](/docs/benchmarks/memory_read)", /it cites no Series of memory_read/],
 		];
 		for (const [what, example, from, to, finding] of cases) {

@@ -17,7 +17,7 @@ The Run's dump records the machine's cache sizes (`lscpu` and `cache/index*/size
 `compressed_memory_read` benchmark of Simon Eskildsen's Napkin Math, the project LedgerMath
 began from, does with the Rust crate `bitpacking` (BitPacker8x at 8 bits).
 
-Each Run that Method `series` v1 counts gives one figure, the time of one repetition in
+Each Run that Method `runs` v1 counts gives one figure, the time of one repetition in
 nanoseconds (`time_per_repetition_ns`): the median, over the Run's counted samples, of a
 sample's time divided by its repetitions. A Run it does not count gives none. The harness
 reads the clock once at each edge of a sample, around the whole loop of its repetitions,

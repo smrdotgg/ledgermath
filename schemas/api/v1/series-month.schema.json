@@ -2,14 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:ledgermath:api:v1:series-month",
   "title": "LedgerMath data API, version 1: one month of a Series",
-  "description": "v1/series/<id>/<yyyy-mm>.json: one month of one Series: every point of the Series' Runs that started that month (UTC, by the Run's start), under derivations, keyed <method name>_v<version> as in the Series' file, at the same paths and in the same words as LedgerMath's Method writes its Derivations; and series v1's entries of what differed between consecutive Runs, each filed under the month of the later Run. The Series' file (series_url) lists every month and holds each Method's summary, its definitions and the figures the points are read by. Each point also gives the sha256 of its Run file and the addresses of its evidence: the Run file (evidence) and its boot's summary (boot_summary). Numbers are exactly as the Derivation holds them; a duration is in nanoseconds of the Run's clock unless its field's name says otherwise. For a given layout (the layout of v1/index.json), a month file's bytes change only when (a) a Run that started in that month is added, (b) a boot summary that was missing arrives, (c) a Run arrives late, having started before a Run of the Series already in the files, in that month or an earlier one, or (d) a Method first applies to the Series; otherwise they do not change. These four are the only causes for a given layout: layout increases when LedgerMath changes how the files are written, and only then may a file's bytes change without one of them. A past month is therefore not immutable: each entry of the Series file's months gives its month file's sha256 and size in bytes, so a reader holding a copy can tell whether it is current, and fetches the file again only when the sha256 differs. A Series file and a month file fetched together can still be from different updates of the files: a cache may hold one of them from before the other changed, and an update that stopped halfway leaves them so until the next one. So a reader checks the sha256 of every month file it fetches against the one its Series file lists; on a mismatch, it fetches the Series file again, then the month file, and compares again; while they still differ, it uses neither, and tries again later. What each cause changes: (a) the month gains the Run's point, its pair entry and its count and span; (b) the point's boot_summary turns from null into the summary's address, and nothing else; (c) as (a), and in that month and every later one the points after the late Run may change only what depends on earlier Runs: their group, and requests v1's through and group_through_as_of_run (through's counts rise by exactly what the late Runs it pools add, and not at all when none of them is counted), and the pair entry of the Run right after it then comes from the late Run; (d) the Method's block appears, under its key, in every month file of the Series. Version 1 only ever gains fields: a field, once in a v1 file, keeps its name, its type and its meaning, and a reader ignores any field it does not know, which is why no object in this schema forbids members it does not list. A new Method, or a new version of one, is a new key beside the old ones. A change that would break a reader is published as v2, beside v1.",
+  "description": "v1/series/<id>/<yyyy-mm>.json: one month of one Series: every point of the Series' Runs that started that month (UTC, by the Run's start), under derivations, keyed <method name>_v<version> as in the Series' file, at the same paths and in the same words as LedgerMath's Method writes its Derivations; and runs v1's entries of what differed between consecutive Runs, each filed under the month of the later Run. The Series' file (series_url) lists every month and holds each Method's summary, its definitions and the figures the points are read by. Each point also gives the sha256 of its Run file and the addresses of its evidence: the Run file (evidence) and its boot's summary (boot_summary). Numbers are exactly as the Derivation holds them; a duration is in nanoseconds of the Run's clock unless its field's name says otherwise. For a given layout (the layout of v1/index.json), a month file's bytes change only when (a) a Run that started in that month is added, (b) a boot summary that was missing arrives, (c) a Run arrives late, having started before a Run of the Series already in the files, in that month or an earlier one, or (d) a Method first applies to the Series; otherwise they do not change. These four are the only causes for a given layout: layout increases when LedgerMath changes how the files are written, and only then may a file's bytes change without one of them. A past month is therefore not immutable: each entry of the Series file's months gives its month file's sha256 and size in bytes, so a reader holding a copy can tell whether it is current, and fetches the file again only when the sha256 differs. A Series file and a month file fetched together can still be from different updates of the files: a cache may hold one of them from before the other changed, and an update that stopped halfway leaves them so until the next one. So a reader checks the sha256 of every month file it fetches against the one its Series file lists; on a mismatch, it fetches the Series file again, then the month file, and compares again; while they still differ, it uses neither, and tries again later. What each cause changes: (a) the month gains the Run's point, its pair entry and its count and span; (b) the point's boot_summary turns from null into the summary's address, and nothing else; (c) as (a), and in that month and every later one the points after the late Run may change only what depends on earlier Runs: their group, and requests v1's through and group_through_as_of_run (through's counts rise by exactly what the late Runs it pools add, and not at all when none of them is counted), and the pair entry of the Run right after it then comes from the late Run; (d) the Method's block appears, under its key, in every month file of the Series. Version 1 only ever gains fields: a field, once in a v1 file, keeps its name, its type and its meaning, and a reader ignores any field it does not know, which is why no object in this schema forbids members it does not list. A new Method, or a new version of one, is a new key beside the old ones. A change that would break a reader is published as v2, beside v1.",
   "type": "object",
-  "required": ["schema", "schema_url", "index", "id", "month", "url", "series_url", "benchmark", "params", "build", "instance_type", "availability_zone_id", "runs", "oldest_run_started_at", "newest_run_started_at", "derivations"],
+  "required": ["schema", "schema_url", "index", "id", "month", "url", "series_url", "benchmark", "params", "build", "target", "service", "runs", "oldest_run_started_at", "newest_run_started_at", "derivations"],
   "properties": {
     "schema": { "description": "What this file is, and which version of its shape.", "const": "ledgermath.api.series-month/1" },
     "schema_url": { "description": "The address of this schema.", "$ref": "#/$defs/url" },
     "index": { "description": "The address of the table of contents, v1/index.json.", "$ref": "#/$defs/url" },
-    "id": { "description": "The Series' id: the first 12 hex digits of the sha256 of its key (benchmark, params, build, instance type, zone ID) as canonical JSON.", "type": "string", "pattern": "^[0-9a-f]{12}$" },
+    "id": { "description": "The Series' id: the first 12 hex digits of the sha256 of its key (benchmark, params, build, target, service) as canonical JSON.", "type": "string", "pattern": "^[0-9a-f]{12}$" },
     "month": { "description": "The month, yyyy-mm, UTC: every Run here started in it.", "type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$" },
     "url": { "description": "This file's own address.", "$ref": "#/$defs/url" },
     "series_url": { "description": "The address of the Series' file, v1/series/<id>.json, which lists every month of the Series.", "$ref": "#/$defs/url" },
@@ -20,17 +20,17 @@
       "additionalProperties": { "description": "One parameter's value, under the parameter's name, as each Run was given it.", "anyOf": [{ "type": "string" }, { "type": "number" }, { "type": "boolean" }] }
     },
     "build": { "description": "The named build of the benchmark (static, dynamic).", "type": "string" },
-    "instance_type": { "description": "The EC2 instance type, as the provider names it.", "anyOf": [{ "type": "string" }, { "type": "null" }] },
-    "availability_zone_id": { "description": "The Availability Zone ID, as the provider names it.", "anyOf": [{ "type": "string" }, { "type": "null" }] },
+    "target": { "$ref": "#/$defs/target" },
+    "service": { "$ref": "#/$defs/service" },
     "runs": { "description": "Runs of the Series that started this month, counted or not.", "type": "integer", "minimum": 1 },
     "oldest_run_started_at": { "description": "When the oldest of them started.", "$ref": "#/$defs/time" },
     "newest_run_started_at": { "description": "When the newest of them started.", "$ref": "#/$defs/time" },
     "derivations": {
-      "description": "Each Method's points of the month, keyed <method name>_v<version> as in the Series' file. Method series v1 derives every Series; Method requests v1 only those whose samples are requests, and its key is absent from the others.",
+      "description": "Each Method's points of the month, keyed <method name>_v<version> as in the Series' file: a key for each Method that derives the Series, at least one. Method runs v1 derives every Series; Method requests v1 only those whose samples are requests, and its key is absent from the others.",
       "type": "object",
-      "required": ["series_v1"],
+      "minProperties": 1,
       "properties": {
-        "series_v1": { "$ref": "#/$defs/series_v1_month" },
+        "runs_v1": { "$ref": "#/$defs/runs_v1_month" },
         "requests_v1": { "$ref": "#/$defs/requests_v1_month" }
       }
     }
@@ -38,6 +38,21 @@
   "$defs": {
     "url": { "description": "An address: an absolute URL starting http:// or https://.", "type": "string", "pattern": "^https?://" },
     "time": { "description": "UTC, to the nanosecond, as the Run records it.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$" },
+    "target": {
+      "description": "What the Series' Runs ran on, in the provider's own words, as each Run file gives them: provider, the provider's name; for aws, instance_type and availability_zone_id too, each null when the box could not read it. For any other provider, unknown included (a box that could not read its instance ID), provider alone: no field of one provider is in another's target. A field of a provider whose target LedgerMath reads with other fields is a member of its own, a string or null.",
+      "type": "object",
+      "required": ["provider"],
+      "properties": {
+        "provider": { "description": "The provider the Runs ran on, whose words the other members are: aws; or unknown, when the box could not read its instance ID.", "type": "string" },
+        "instance_type": { "description": "For aws: the EC2 instance type, as the provider names it; null when the box could not read it. Absent for any other provider.", "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "availability_zone_id": { "description": "For aws: the Availability Zone ID, as the provider names it (such as use2-az3, which names the same zone in every account); null when the box could not read it. Absent for any other provider.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
+      },
+      "additionalProperties": { "description": "Another field of what the Runs ran on, for a provider whose target LedgerMath reads with other fields: the provider's words, or null when the box could not read them.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
+    },
+    "service": {
+      "description": "The name of the Service the Series' Runs measured, such as s3_fixtures, or null for Runs that measured none. The Service's inputs (its endpoint, say) are not part of the Series, so a Service set up anew stays one Series: they are in each Run file, and, for a Series Method requests v1 derives, in its recorded services.",
+      "anyOf": [{ "type": "string" }, { "type": "null" }]
+    },
     "number_or_null": { "description": "A number, or null.", "anyOf": [{ "type": "number" }, { "type": "null" }] },
     "string_or_null": { "description": "A string, or null.", "anyOf": [{ "type": "string" }, { "type": "null" }] },
     "point_run": { "description": "The Run's id.", "type": "string" },
@@ -54,18 +69,18 @@
     "point_counted": { "description": "Whether the Method counts the Run. A Run it does not count is shown, with why, and is left out of the Method's statistics.", "type": "boolean" },
     "point_failure": { "description": "Why it is not counted, or null: the first 10 of its reasons, each cut to its first 500 characters, joined by \"; \", then how many more there are.", "$ref": "#/$defs/string_or_null" },
 
-    "method_series": {
-      "description": "The Method, by name and version: series, version 1.",
+    "method_runs": {
+      "description": "The Method, by name and version: runs, version 1.",
       "type": "object",
       "required": ["name", "version"],
-      "properties": { "name": { "description": "The Method's name: series.", "const": "series" }, "version": { "description": "The Method's version: 1.", "const": 1 } }
+      "properties": { "name": { "description": "The Method's name: runs.", "const": "runs" }, "version": { "description": "The Method's version: 1.", "const": 1 } }
     },
-    "series_v1_month": {
+    "runs_v1_month": {
       "description": "Method series, version 1, for the month's Runs.",
       "type": "object",
       "required": ["method", "points", "differed"],
       "properties": {
-        "method": { "$ref": "#/$defs/method_series" },
+        "method": { "$ref": "#/$defs/method_runs" },
         "points": { "description": "Every Run of the Series that started this month, in time order.", "type": "array", "items": { "$ref": "#/$defs/series_point" } },
         "differed": { "description": "What differed between each pair of consecutive Runs of the Series whose later Run started this month, in order: the first entry's earlier Run is the previous month's last when the Series has one.", "type": "array", "items": { "$ref": "#/$defs/differed" } }
       }

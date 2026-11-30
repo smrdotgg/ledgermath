@@ -3,9 +3,10 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { Run } from "../methods/run";
 import * as requests from "../methods/requests/v1";
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
-import { derive, gather } from "../methods/v1";
-import { NOT_SPLIT_ON, SPLIT_FACTS, seriesId, seriesKey } from "../methods/v1/facts";
-import type { DerivationsFile, SeriesDerivation } from "../methods/v1/output";
+import { derive, gather } from "../methods/runs/v1";
+import { NOT_SPLIT_ON, SPLIT_FACTS } from "../methods/runs/v1/facts";
+import { seriesId, seriesKey } from "../methods/series";
+import type { DerivationsFile, SeriesDerivation } from "../methods/runs/v1/output";
 import { rampRequests, requestRun } from "./hand-made-requests";
 import { HandMade, type HandMadeAccount } from "./hand-made-runs";
 

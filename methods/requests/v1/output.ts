@@ -6,9 +6,8 @@
  * lookup tool need nothing else.
  */
 
-import type { ParamValue } from "../../run";
-import type { Facts, LeftOut, SplitFact } from "../../v1/facts";
-import type { CitedRun } from "../../v1/output";
+import type { Facts, LeftOut, SplitFact } from "../../runs/v1/facts";
+import type { CitedRun, SeriesIdentity, UnreadableRun } from "../../series";
 import type { PercentileName, Stats } from "./numbers";
 import type { FailureCount } from "./record";
 import type { Failure, Phase, RequestFact } from "./requests";
@@ -91,7 +90,7 @@ export interface Point {
 	path: string;
 	started_at: string;
 	boot: string;
-	/** The group its split facts put it in: version 1's split facts, so the same letters as series v1. */
+	/** The group its split facts put it in: runs v1's split facts, so the same letters as runs v1. */
 	group: string;
 	/** False for a failed Run: shown, in no figure. */
 	counted: boolean;
@@ -125,14 +124,8 @@ export interface Group {
 
 export interface SeriesDerivation {
 	method: MethodName;
-	series: {
-		id: string;
-		benchmark: string;
-		params: Record<string, ParamValue>;
-		build: string;
-		instance_type: string | null;
-		availability_zone_id: string | null;
-	};
+	/** The Series: its id and key, as LedgerMath defines them. */
+	series: SeriesIdentity;
 	/** Every Run this Derivation used, in time order. */
 	runs: CitedRun[];
 	/** What every Run of the Series records beside its requests, counted or not. */
@@ -157,7 +150,7 @@ export interface DerivationsFile {
 	left_out: readonly LeftOut[];
 	/** Run files read, of every kind. */
 	runs_read: number;
-	/** Run files that do not validate against schemas/run.schema.json, and are in no Series. */
-	unreadable: Array<CitedRun & { reason: string }>;
+	/** Run files that do not validate against schemas/run.schema.json, and are in no Series (readRuns, methods/series.ts). */
+	unreadable: UnreadableRun[];
 	derivations: SeriesDerivation[];
 }
