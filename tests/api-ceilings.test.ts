@@ -108,6 +108,8 @@ const LAYOUT_2_ABOUT =
 	"every Run's point is in the file of the month it started in, and months says when such a file changes.";
 /** The layout-2 ceilings: what the check refused at layout 2. */
 const LAYOUT_2 = { index: 120_000, list: 1_050_000, series: 1_470_000 };
+/** The table of contents' benchmarks.about as layout 2 wrote it before LIST_BYTES rose from 250,000 to 1,000,000. */
+const BENCHMARKS_BEFORE_1MB = BENCHMARKS.replace("1000000 bytes", "250000 bytes");
 /** The table of contents' versioning as layouts 2 and 3 wrote it before v1/findings.json was published. */
 const VERSIONING_BEFORE_FINDINGS = VERSIONING.replace("benchmark, findings, series", "benchmark, series");
 /** The table of contents' figures as layouts 2 and 3 wrote them: the four Methods of 2026-12-02 made them longer. */
@@ -170,7 +172,7 @@ describe("each ceiling layout 2 raised rose by the most layout 2 can add, derive
 		const after = {
 			...before,
 			series: { ...before.series, series_file_url_template: `${DEFAULT_BASE}/v1/series/{id}.json`, about: LAYOUT_2_SERIES_FILES },
-			benchmarks: { about: BENCHMARKS, schema_url: `${DEFAULT_BASE}/v1/schemas/benchmark.schema.json`, benchmark_file_url_template: `${DEFAULT_BASE}/v1/benchmarks/{benchmark}.json`, count: MAX, unlisted: MAX, left_out: MAX, list },
+			benchmarks: { about: BENCHMARKS_BEFORE_1MB, schema_url: `${DEFAULT_BASE}/v1/schemas/benchmark.schema.json`, benchmark_file_url_template: `${DEFAULT_BASE}/v1/benchmarks/{benchmark}.json`, count: MAX, unlisted: MAX, left_out: MAX, list },
 		};
 		const schema = `    {"name":"benchmark","describes":"v1/benchmarks/<benchmark>.json","url":"${DEFAULT_BASE}/v1/schemas/benchmark.schema.json"},\n`.length;
 		const words = bytes(VERSIONING_BEFORE_FINDINGS) + bytes(FIGURES_BEFORE_METHODS) - LAYOUT_1_WORDS;
@@ -393,6 +395,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		const before = {
 			versioning: VERSIONING_BEFORE_FINDINGS,
 			figures: FIGURES_BEFORE_METHODS,
+			benchmarks: { about: BENCHMARKS_BEFORE_1MB },
 			months: MONTHS.replace("the through and group_through_as_of_run of requests v1 and requests v2", "requests v1's through and group_through_as_of_run"),
 			recent_rounds: {
 				about: ROUNDS.replace(
@@ -401,7 +404,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 				).replace("is failed only when that Method does not count it", "is failed only when requests v1 does not count it"),
 			},
 		};
-		expect([before.versioning !== VERSIONING, before.figures !== FIGURES, before.months !== MONTHS, before.recent_rounds.about !== ROUNDS]).toEqual([true, true, true, true]);
+		expect([before.versioning !== VERSIONING, before.figures !== FIGURES, before.benchmarks.about !== BENCHMARKS, before.months !== MONTHS, before.recent_rounds.about !== ROUNDS]).toEqual([true, true, true, true, true]);
 		// Six Methods at most, each with a count of 16 digits.
 		const methods = ["runs_v1", "requests_v1", "ops_v1", "requests_v2", "economics_v1", "findings_v1"].map((key) => ({ key, method: { name: key.replace(/_v[0-9]+$/, ""), version: 1 }, series: MAX }));
 		// The most entries the budget lets the list give, each written on a line of its own with 8 bytes more than its JSON (6 of indentation, a comma and a line break),
@@ -415,6 +418,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			...before,
 			versioning: VERSIONING,
 			figures: FIGURES,
+			benchmarks: { about: BENCHMARKS },
 			months: MONTHS,
 			recent_rounds: { about: ROUNDS },
 			methods,

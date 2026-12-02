@@ -757,7 +757,7 @@ describe("the check keeps up with the months", () => {
 		expect(CEILINGS.map((ceiling) => [ceiling.kind, ceiling.bytes])).toEqual([
 			["the table of contents", 150_000],
 			["the list of Series", 3_607_000],
-			["a benchmark's list of Series", 256_000],
+			["a benchmark's list of Series", 1_024_000],
 			["the list of findings", 1_000_000],
 			["a Series file", 1_470_000],
 			["a month file", 5_000_000],

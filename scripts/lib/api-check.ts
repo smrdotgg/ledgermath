@@ -94,7 +94,7 @@
  *   its key, its Runs and their points' starts and boots.
  * - Each benchmark's list holds, of that benchmark's Series whose rows take
  *   at most 16,384 bytes written as JSON with no white space, in the list's
- *   order, as many as fit in 250,000 bytes (each row counted as its bytes and
+ *   order, as many as fit in 1,000,000 bytes (each row counted as its bytes and
  *   6 more), each the row its Series file makes (so the list's, byte for
  *   byte), and counts the rest as left out; its count and newest Run are
  *   right. The lists are exactly those of the benchmarks whose names the
@@ -237,7 +237,7 @@ const ROW_BYTES = 16_384;
  * By the design: a benchmark's list holds, of those, in its order, as many as fit in this many bytes, each row counted as its bytes as JSON with
  * no white space and 6 more; the first that does not fit and every one after it are left out.
  */
-const LIST_BYTES = 250_000;
+const LIST_BYTES = 1_000_000;
 /** By the design: the table of contents' list of benchmarks holds, in name order, as many entries as fit in this many bytes, each counted the same way. */
 const BENCHMARKS_LISTED_BYTES = 16_000;
 /** By the design: v1/findings.json holds findings whose entry (with url) takes at most FINDINGS_FILE_FINDING_BYTES, as many as fit in FINDINGS_FILE_BYTES. */
@@ -359,9 +359,9 @@ export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number
 	{
 		kind: "a benchmark's list of Series",
 		path: BENCHMARK_PATH,
-		bytes: 256_000,
+		bytes: 1_024_000,
 		whenHit:
-			"the build gives a list's rows at most 250,000 bytes (LIST_BYTES in scripts/lib/api.ts), leaving out and counting what does not fit, and its head takes a few hundred, so no Runs bring it here: the build, its budget or its base address changed; a row took up to 830 bytes, or 2,527 for http_get with requests v1's pooled phases, and the largest list was http_get's, 57 KB for 25 Series, on 2026-11-25; when a list leaves many Series out, splitting it (by instance type, say) changes what its address holds, a v2 change, so decide it with the maintainer",
+			"the build gives a list's rows at most 1,000,000 bytes (LIST_BYTES in scripts/lib/api.ts, raised from 250,000 on 2026-12-02 for the 7x7 S3 mesh's 250 http_get and 240 s3_throughput Series), leaving out and counting what does not fit, and its head takes a few hundred, so no Runs bring it here: the build, its budget or its base address changed; when a list leaves many Series out, splitting it (by Region or instance type, say) changes what its address holds, a v2 change, so decide it with the maintainer",
 	},
 	{
 		kind: "the list of findings",

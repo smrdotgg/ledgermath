@@ -244,12 +244,13 @@ export const ROW_BYTES = 16_384;
  * first that does not fit and every one after it are left out of the list,
  * counted in it (left_out) and in the table of contents, and stay in the list
  * of every Series and in their own files. So no number of Series, and no
- * string a Run holds, can put a benchmark's list over its ceiling (256,000
+ * string a Run holds, can put a benchmark's list over its ceiling (1,024,000
  * bytes, scripts/lib/api-check.ts), which would stop every publish: its head
- * takes a few hundred bytes more. The largest list on 2026-11-25 gave its
- * rows 57,000 bytes (http_get's 25 Series).
+ * takes a few hundred bytes more. Raised from 250,000 on 2026-12-02 after the
+ * 7x7 cross-Region S3 mesh brought http_get (250 Series, ~514 KB) and
+ * s3_throughput (240 Series, ~422 KB) past 250 KB (~55 KB and ~40 KB gzipped).
  */
-export const LIST_BYTES = 250_000;
+export const LIST_BYTES = 1_000_000;
 /**
  * The most bytes the table of contents gives its list of benchmarks
  * (benchmarks.list), each entry counted as its bytes written as JSON with no

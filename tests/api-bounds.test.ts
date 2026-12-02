@@ -53,13 +53,13 @@ async function publish(entries: ReadonlyArray<{ benchmark: string; params: Recor
 }
 
 describe("no total of the Runs can stop a publish", () => {
-	test("18 Series of one benchmark, each with a param of 14,500 characters: its list holds as many as fit, in its order, and counts the rest, each still in the list of every Series and in its own file", async () => {
-		const { tree, problems, json } = await publish(Array.from({ length: 18 }, (_, i) => ({ benchmark: "memory_read", params: { n: i, p: "x".repeat(14_500) } })));
+	test("72 Series of one benchmark, each with a param of 14,500 characters: its list holds as many as fit, in its order, and counts the rest, each still in the list of every Series and in its own file", async () => {
+		const { tree, problems, json } = await publish(Array.from({ length: 72 }, (_, i) => ({ benchmark: "memory_read", params: { n: i, p: "x".repeat(14_500) } })));
 		expect(problems).toEqual([]);
 		const list = json(benchmarkPath("memory_read"));
 		const all = json("v1/series.json").series as Json[];
 		const rows = all.filter((row) => row.benchmark === "memory_read");
-		expect(rows.length).toBe(18);
+		expect(rows.length).toBe(72);
 		// Each row is under ROW_BYTES; together they are not under LIST_BYTES: the list is a prefix of them, as many as fit.
 		for (const row of rows) expect(listedBytes(row) - 6).toBeLessThanOrEqual(ROW_BYTES);
 		let fit = 0;
@@ -69,12 +69,12 @@ describe("no total of the Runs can stop a publish", () => {
 			used += listedBytes(row);
 			fit++;
 		}
-		expect(fit).toBeLessThan(18);
-		expect([list.count, list.left_out]).toEqual([fit, 18 - fit]);
+		expect(fit).toBeLessThan(72);
+		expect([list.count, list.left_out]).toEqual([fit, 72 - fit]);
 		expect(list.series).toEqual(rows.slice(0, fit));
-		expect((tree.get(benchmarkPath("memory_read")) as Uint8Array).length).toBeLessThanOrEqual(256_000);
+		expect((tree.get(benchmarkPath("memory_read")) as Uint8Array).length).toBeLessThanOrEqual(1_024_000);
 		const index = json("v1/index.json");
-		expect([index.benchmarks.left_out, index.benchmarks.list]).toEqual([18 - fit, [{ name: "memory_read", url: `${DEFAULT_BASE}/${benchmarkPath("memory_read")}`, series: fit, runs: fit, newest_run_started_at: "2026-11-01T01:02:03.000000000Z" }]]);
+		expect([index.benchmarks.left_out, index.benchmarks.list]).toEqual([72 - fit, [{ name: "memory_read", url: `${DEFAULT_BASE}/${benchmarkPath("memory_read")}`, series: fit, runs: fit, newest_run_started_at: "2026-11-01T01:02:03.000000000Z" }]]);
 		// A Series left out of the list is in the list of every Series and has its own file.
 		for (const row of rows.slice(fit)) {
 			expect(all.some((one) => one.id === row.id)).toBe(true);
@@ -83,7 +83,7 @@ describe("no total of the Runs can stop a publish", () => {
 	});
 
 	test("1,100 Series of one benchmark: its list holds as many as fit and counts the rest; the list of every Series holds them all", async () => {
-		const { problems, json } = await publish(Array.from({ length: 1_100 }, (_, i) => ({ benchmark: "memory_read", params: { n: i } })));
+		const { problems, json } = await publish(Array.from({ length: 1_100 }, (_, i) => ({ benchmark: "memory_read", params: { n: i, p: "x".repeat(500) } })));
 		expect(problems).toEqual([]);
 		const list = json(benchmarkPath("memory_read"));
 		expect(list.count + list.left_out).toBe(1_100);
