@@ -82,13 +82,14 @@ which says in `left_out` how many it leaves out.
 |---|---|---|
 | `LM_PARAM_OBJECT_BYTES` | `4096`, `131072`, `16777216` | The size of the Fixture object. The body of each 2xx response that ends without a failure is checked against the first this-many bytes of the Fixture pattern; the body buffer is this plus 64 KiB |
 | `LM_PARAM_KEY` | `http_get/v1/<object_bytes>` | The object key, sent as the path, encoded as S3 wants (once, every byte but `A-Z a-z 0-9 - . _ ~ /` as `%XX`) |
+| `LM_PARAM_KEY_POOL_SIZE` | optional (`0`) | When unset or `0`, every request fetches `LM_PARAM_KEY` verbatim. When `> 0`, request `k` (0 warmup, 1..N counted) fetches `<key>/<index>` with zero-padded `%04llu` where `index = k % key_pool_size`, hitting distinct objects that each hold the same `object_bytes` Fixture |
 | `LM_PARAM_CONNECTION` | `new`, `reused` | `new`: every request resolves the name, connects and secures a connection of its own, inside its sample. `reused`: one kept connection, opened outside any sample, carries every request; it is reopened (outside a sample) when the server closes it |
 | `LM_PARAM_GAP_MEAN_MS` | `200` | The mean of the pause before each request after the first: exponential, from a fixed seed, so every Run pauses the same sequence |
 | `LM_PARAM_BUDGET_SECONDS` | `240` (`120` for 16 MiB) | No request starts once this long has passed since the Run began preparing its first request (signing it with `auth` `sigv4` and, over a reused connection, opening that connection); the Run then ends early. See "What ends a Run early" |
 | `LM_PARAM_TIMEOUT_MS` | `10000` | The longest the binary waits for any one thing: the DNS reply, `connect`, and each TLS read or write (the sockets' `SO_RCVTIMEO` and `SO_SNDTIMEO`; the latter also bounds a blocking `connect` on Linux) |
 | `LM_PARAM_CA_FILE` | `/etc/pki/tls/certs/ca-bundle.crt` | The PEM bundle the server's chain is verified against: the box's own trust store |
 | `LM_PARAM_RESOLV_CONF` | `/etc/resolv.conf` | The file whose first IPv4 `nameserver` line is the resolver queried. An address may carry a port, `<address>:<port>`, which no system resolver reads; the tests' stand-in listens on one |
-| `LM_PARAM_AUTH` | `sigv4` | `sigv4`: each request is signed with the credentials below. `none`: unsigned, and no credential is read. That is how a public object can be fetched (it was, once; see "A real exchange") |
+| `LM_PARAM_AUTH` | `sigv4` | `sigv4`: each request is signed for service `s3` with `x-amz-security-token`. `s3express`: signed for service `s3express` with `x-amz-s3session-token`. `none`: unsigned, and no credential is read |
 
 `LM_SAMPLES` is the number of counted requests asked for; request 0 is a warmup sample before them.
 `--quick` takes 3 counted requests and gives every unset parameter a default (4 KiB, a new
@@ -111,6 +112,7 @@ Two `observed` events. The first comes before any sample, so a crash still leave
 | `fixture_sha256` | The Fixture digest every 2xx body must have |
 | `body_buffer_bytes` | `object_bytes` + 64 KiB |
 | `cpu_clock_read_ns` | The median cost of one read of the thread CPU clock |
+| `key_pool_size` | Emitted only when `LM_PARAM_KEY_POOL_SIZE` is set |
 
 The second comes after the last sample:
 
@@ -604,10 +606,10 @@ These come from the runner, never from the schedule, and never reach the Run:
 | Variable | Meaning |
 |---|---|
 | `LM_SERVICE_ENDPOINT` | `https://<host>[:<port>]`, no path. On the box `https://<fixtures-bucket>.s3.us-east-2.amazonaws.com`: virtual-hosted style, so the bucket is the host's first label. The host is resolved, used for SNI and certificate verification, and sent as `Host` (with the port when it is not 443) |
-| `LM_SERVICE_REGION` | The Region the signature is scoped to, `us-east-2`. Read only with `auth` `sigv4` |
-| `LM_SERVICE_AWS_ACCESS_KEY_ID` | Short-lived credentials from `AssumeRole`: the key ID (16 to 128 capital letters and digits) |
+| `LM_SERVICE_REGION` | The Region the signature is scoped to, `us-east-2`. Read with `auth` `sigv4` or `s3express` |
+| `LM_SERVICE_AWS_ACCESS_KEY_ID` | Short-lived credentials from `AssumeRole` or `CreateSession`: the key ID (16 to 128 capital letters and digits) |
 | `LM_SERVICE_AWS_SECRET_ACCESS_KEY` | The secret key (at least 16 characters) |
-| `LM_SERVICE_AWS_SESSION_TOKEN` | The session token (at least 16 characters); optional, sent as `x-amz-security-token` when given |
+| `LM_SERVICE_AWS_SESSION_TOKEN` | The session token (at least 16 characters); optional, sent as `x-amz-security-token` (`sigv4`) or `x-amz-s3session-token` (`s3express`) when given |
 
 A missing or malformed input is a usage error: exit 2 after `started` alone, with a line on
 stderr naming the variable and never its value.
