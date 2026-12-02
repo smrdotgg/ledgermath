@@ -133,7 +133,7 @@ export const DEFINITIONS: Record<string, string> = {
 		"connection, after none, first_byte after request_sent, headers after first_byte or response_headers, body after " +
 		"response_headers), and whose connection holds; or its events are exactly a new connection's order, " +
 		`name_resolved, connection_opened, connection_secured, request_sent, first_byte, response_headers, ${ENDED}, or a ` +
-		`reused one's, its last four, its connection holds, every phase is at least 0, sample_ended is at ${ENDED}'s t, ` +
+		`reused one's, its last four, its connection holds, every phase is at least 0, ${ENDED} is at or after response_headers (with a body or without one), sample_ended is at ${ENDED}'s t, ` +
 		`${ENDED}.bytes, when given, is a whole number of at least 0, and ${ENDED}.status is a three-digit whole number ` +
 		"that response_headers.status, when given, equals. Its connection holds when, over a new connection, its " +
 		"connection_secured and request_sent name the connection its connection_opened names, and when its request_sent, " +

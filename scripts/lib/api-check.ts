@@ -139,7 +139,9 @@
  *   checkout. Only the blob address template is not a file; it is checked to
  *   be exactly the base and /blobs/sha256/{hex}. Strings elsewhere, such as a
  *   Run's parameters, are data and are not read as links.
- * - Each price file is byte for byte the checkout's.
+ * - Each price file is byte for byte the checkout's, and, for a tree cut from
+ *   economics v1, has the sha256 economics v1 records of the file it read at
+ *   that path: every price a figure cites is the price the tree serves.
  *
  * checkStability() holds a tree, besides, to what its month files promise
  * against the tree before it: that a month file's bytes change only for the
@@ -323,10 +325,10 @@ const POINTS_SHOWN = 10;
  * row of the list gains a summary of economics v1 (396 bytes at most) and of
  * findings v1 (322) for every Series, of ops v1 (3,723, at most ROW_METRICS
  * metrics) for a Series of operations and of requests v2 (3,343) for one of
- * requests v2; the list each Method's words once (33,022). For the 504
+ * requests v2; the list each Method's words once (34,507). For the 504
  * Series schedule.json made that day, 163 of operations and 30 of requests
- * v2 (a test holds schedule.json to those counts), that is 1,102,033 bytes
- * (1,155,000 to 2,258,000). A benchmark's list keeps its budget: its
+ * v2 (a test holds schedule.json to those counts), that is 1,103,518 bytes
+ * (1,155,000 to 2,259,000). A benchmark's list keeps its budget: its
  * largest, http_get's 64 rows, takes about 208 KB with the summaries, and
  * what does not fit is left out and counted, never refused. A Series file
  * gains each Method's part, with its pooled histograms, and a month file ops
@@ -344,9 +346,9 @@ export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number
 	{
 		kind: "the list of Series",
 		path: /^v1\/series\.json$/,
-		bytes: 2_258_000,
+		bytes: 2_259_000,
 		whenHit:
-			"a row is about 1 KB, so this is about 1,000 Series (1,000,000 at layout 1, raised by the 4.9% at most a row's boots add, and by the 9.8% a row's target and service add, for aws and s3_fixtures, and what a Series is, once, at layout 3; a longer provider's or Service's name adds its extra length to each of its rows); on 2026-12-02 raised by the 1,102,033 bytes the four Methods' summaries can add at most to the 504 Series schedule.json made then, and their words, once; a schedule that makes more Series fails tests/api-ceilings.test.ts before it brings the list here; one Run's long params can bring it here sooner, which #81 is to bound; splitting the list (by benchmark, say) changes what v1/series.json holds, a v2 change, so decide it with the maintainer; each benchmark's list already holds its rows, so a reader seldom needs this one",
+			"a row is about 1 KB, so this is about 1,000 Series (1,000,000 at layout 1, raised by the 4.9% at most a row's boots add, and by the 9.8% a row's target and service add, for aws and s3_fixtures, and what a Series is, once, at layout 3; a longer provider's or Service's name adds its extra length to each of its rows); on 2026-12-02 raised by the 1,103,518 bytes the four Methods' summaries can add at most to the 504 Series schedule.json made then, and their words, once; a schedule that makes more Series fails tests/api-ceilings.test.ts before it brings the list here; one Run's long params can bring it here sooner, which #81 is to bound; splitting the list (by benchmark, say) changes what v1/series.json holds, a v2 change, so decide it with the maintainer; each benchmark's list already holds its rows, so a reader seldom needs this one",
 	},
 	{
 		kind: "a benchmark's list of Series",
@@ -386,13 +388,16 @@ export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number
 /**
  * A schema with every object that lists its properties, and says nothing of
  * others, closed to others: what the check validates the API's own files
- * against, so that every field they hold is one the schema describes.
+ * against, so that every field they hold is one the schema describes. A
+ * predicate (if, not) is left as written: it tests a value, and closed it
+ * would never hold of an object with any other member (a finding's kind
+ * beside its id), so its then would never apply.
  */
 export function closeSchema(schema: unknown): unknown {
 	if (Array.isArray(schema)) return schema.map(closeSchema);
 	if (typeof schema !== "object" || schema === null) return schema;
 	const out: Json = {};
-	for (const [key, value] of Object.entries(schema as Json)) out[key] = key === "const" || key === "enum" ? value : closeSchema(value);
+	for (const [key, value] of Object.entries(schema as Json)) out[key] = key === "const" || key === "enum" || key === "if" || key === "not" ? value : closeSchema(value);
 	if (isObject(out.properties) && !("additionalProperties" in out) && !("patternProperties" in out) && !("unevaluatedProperties" in out)) out.additionalProperties = false;
 	return out;
 }
@@ -1672,10 +1677,16 @@ export function checkApi(sources: CheckSources): CheckResult {
 		}
 	}
 
+	const readByEconomics = new Map((sources.economics?.price_files ?? []).map((file) => [file.path, file.sha256]));
 	for (const path of checkoutPrices) {
 		const at = priceFile(dateOf(path));
 		if (!held.has(at)) continue;
 		if (!read(at).equals(readFileSync(join(sources.runs, ...path.split("/"))))) problems.push(`${at} is not byte for byte ${path} of the checkout`);
+		const recorded = readByEconomics.get(path);
+		const served = `sha256:${createHash("sha256").update(read(at)).digest("hex")}`;
+		if (recorded !== undefined && recorded !== served) {
+			problems.push(`${at} has sha256 ${served}, but economics v1 read ${path} as ${show(recorded)}: the prices its figures cite may not be the prices the tree serves`);
+		}
 		const value = parse(at);
 		if (value !== undefined) validate(at, value, "prices");
 	}

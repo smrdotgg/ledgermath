@@ -7,7 +7,9 @@
  *
  * Its input is Method runs v1's Derivations (the figures of every Series),
  * the daily price files (prices/<yyyy>/<mm>/<dd>/aws.json, each as loaded,
- * with its path), the EBS volumes the disk benchmarks name, and, optionally,
+ * with its path and the SHA-256 of its bytes, which the file records, so a
+ * reader can tell the prices cited from any other file at that path), the
+ * EBS volumes the disk benchmarks name (the schedule's), and, optionally,
  * the files of other Methods (ops, requests), which it reads only to say
  * which of them derived each Series. Nothing else: no clock, no network.
  *
@@ -59,6 +61,7 @@ import {
 } from "./ratios";
 
 export type { Citation, LoadedPriceFile, PriceFileLike } from "./prices";
+export { loadPriceFile, SHA256, sha256Of } from "./prices";
 export type { Figure, Profile, VolumeSpec } from "./ratios";
 
 export interface MethodName {
@@ -80,7 +83,12 @@ export const DEFINITIONS: Record<string, string> = {
 		"Each price is the newest price file's that holds it, the files ordered by when each was fetched: a price is found by AWS's own attributes " +
 		"(product family, Region, instance type or volume type, group, usage type, unit), whatever rule set the file was cut with. A price no file " +
 		"holds is not covered, and the figures that need it say which price and why. Every figure cites each price it used: the price file's path, " +
-		"the SKU, the rate code, the USD price as AWS wrote it, AWS's unit, and the rule that selected the SKU.",
+		"the SKU, the rate code, the USD price as AWS wrote it, AWS's unit, and the rule that selected the SKU. The Method's file records the " +
+		"SHA-256 of each price file it read (price_files), and the data API serves those files, byte for byte, at v1/prices/<yyyy-mm-dd>.json.",
+	volume:
+		"For a disk benchmark whose disk param names an attached EBS volume: the volume's type, size, IOPS and throughput as the schedule given " +
+		"to the Method names them (source: schedule), which every volume figure is made from. The Runs do not record a volume's provisioning, so " +
+		"a schedule that changes a volume reprices its Series' Runs, old ones too, at the next derivation; the volume a figure used is always beside it.",
 	usd_per_hour: "The On-Demand price per hour of the Series' instance type in its Region: Linux, shared tenancy, no pre-installed software, no licence, no capacity reservation.",
 	volume_usd_per_month:
 		"For a disk benchmark whose disk is an attached EBS volume: the volume's storage (its GiB at the price per GB-month) plus its provisioned IOPS and " +
@@ -95,7 +103,8 @@ export const DEFINITIONS: Record<string, string> = {
 		"the total price per hour divided by the bytes per second in units of 10^9: what one GB/s of that rate costs for an hour.",
 	usd_per_tb_transferred: "Beside it: the total price per hour × (10^12 / the bytes per second) / 3,600, what the box's time costs to move 10^12 bytes at that rate.",
 	usd_per_10k_iops:
-		"For a benchmark whose repetition is one I/O to a disk (a sequential io_uring read aside): IOPS is 10^9 / the time per repetition in nanoseconds, " +
+		"For a benchmark whose repetition is one I/O to a disk (a sequential io_uring read aside, and a disk_write with sync none, whose writes the page cache " +
+		"absorbs, so its rate is the page cache's and not the device's): IOPS is 10^9 / the time per repetition in nanoseconds, " +
 		"and this is the total price per hour divided by (IOPS / 10,000).",
 	usd_per_10k_iops_month: "The same, per month: the total price per hour × 730 / (IOPS / 10,000).",
 	compute_usd_per_1m_ops:
@@ -174,8 +183,8 @@ export interface SeriesEconomics {
 	/** The other Methods given that derived this Series too. */
 	derived_by: Array<{ name: string; version: number }>;
 	profile: Profile;
-	/** The attached volume the benchmark used, when it used one. */
-	volume: (VolumeSpec & { name: string }) | null;
+	/** The attached volume the benchmark used, when it used one, as the schedule gave it: what its volume figures are made from. */
+	volume: SeriesVolume | null;
 	basis: Basis;
 	/** Whether the instance's price is covered: false when no file holds it, with why. */
 	covered: boolean;
@@ -183,8 +192,13 @@ export interface SeriesEconomics {
 	ratios: Ratios;
 }
 
+/** An attached volume as a Series used it: its name (the disk param), its spec, and where the spec was read (the schedule given to the Method). */
+export type SeriesVolume = VolumeSpec & { name: string; source: "schedule" };
+
 export interface PriceFileRead {
 	path: string;
+	/** sha256:<hex> of the file's bytes, as read. */
+	sha256: string;
 	fetched_at: string;
 	rules: { name: string; version: number };
 	region: string;
@@ -271,7 +285,7 @@ function deriveSeries(
 	const { basis, group, groupRuns, seriesRuns, runs } = basisOf(series, profile);
 	const instanceType = target.provider === "aws" ? (target.instance_type ?? null) : null;
 	const region = target.provider === "aws" ? regionOfZoneId(target.availability_zone_id) : null;
-	const volume = profile.disk !== null && Object.hasOwn(volumes, profile.disk) ? { name: profile.disk, ...(volumes[profile.disk] as VolumeSpec) } : null;
+	const volume: SeriesVolume | null = profile.disk !== null && Object.hasOwn(volumes, profile.disk) ? { name: profile.disk, ...(volumes[profile.disk] as VolumeSpec), source: "schedule" } : null;
 
 	let instance: Figure;
 	if (target.provider !== "aws") instance = uncovered(`the Series ran on provider ${target.provider}, and only AWS's prices are read`);
@@ -445,7 +459,7 @@ export function derive(input: EconomicsInput): EconomicsFile {
 			io2_tiers: IO2_TIERS.map((tier) => ({ group: tier.group, from: tier.from, to: Number.isFinite(tier.to) ? tier.to : null })),
 			operations_per_repetition: { ...OPERATIONS_PER_REPETITION },
 		},
-		price_files: files.map((file) => ({ path: file.path, fetched_at: file.fetched_at, rules: file.rules, region: file.region, instance_types: file.instance_types })),
+		price_files: files.map((file) => ({ path: file.path, sha256: file.sha256, fetched_at: file.fetched_at, rules: file.rules, region: file.region, instance_types: file.instance_types })),
 		volumes: Object.keys(volumes)
 			.sort(compareText)
 			.map((name) => ({ name, ...(volumes[name] as VolumeSpec) })),

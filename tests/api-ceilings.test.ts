@@ -342,10 +342,10 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		};
 		expect(fixture.economics.regions.map((region) => region.region)).toEqual(["us-east-2"]);
 		const headers = written({ methods: { runs_v1: {}, ...words } }, shapes["series-list"]) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
-		expect(headers).toBe(33_022);
+		expect(headers).toBe(34_507);
 		const perRow = adds({ economics_v1: summaries.economics_v1 }) + adds({ findings_v1: summaries.findings_v1 });
 		const bound = LAYOUT_3.list + SCHEDULED.series * perRow + SCHEDULED.ops.series * adds({ ops_v1: summaries.ops_v1 }) + SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) + headers;
-		expect(bound).toBe(2_257_033);
+		expect(bound).toBe(2_258_518);
 		expect([ceiling("the list of Series") >= bound, ceiling("the list of Series") - bound < 2_000]).toEqual([true, true]);
 	});
 

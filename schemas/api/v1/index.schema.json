@@ -163,8 +163,8 @@
             "required": ["id", "kind", "severity", "series_id", "url", "summary"],
             "properties": {
               "id": { "description": "The finding's id: 12 lower-case hex digits.", "type": "string" },
-              "kind": { "description": "Which rule found it: code_or_kernel_shift, cloud_drift, multimodal_levels or best_value.", "type": "string" },
-              "severity": { "description": "How much a reader should mind it: high, medium or info.", "type": "string" },
+              "kind": { "description": "Which rule found it.", "enum": ["code_or_kernel_shift", "cloud_drift", "multimodal_levels", "best_value"] },
+              "severity": { "description": "How much a reader should mind it.", "enum": ["high", "medium", "info"] },
               "series_id": { "description": "The id of the Series it is of.", "type": "string" },
               "url": { "description": "The address of that Series' file, which gives the finding in full.", "$ref": "#/$defs/url" },
               "summary": { "description": "The finding in words, naming the Series' benchmark and params as its Runs give them.", "type": "string" }

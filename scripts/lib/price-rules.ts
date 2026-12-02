@@ -348,7 +348,7 @@ const RULES_V2: RuleSet = {
 			},
 		},
 		{
-			// S3 Express One Zone data access per GB for objects above 512 KiB: upload and retrieval.
+			// S3 Express One Zone data access per GB, upload and retrieval: AWS charges it on every byte transferred.
 			name: "s3-express-data-access",
 			offerCode: "AmazonS3",
 			selects:

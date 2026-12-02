@@ -13,7 +13,7 @@
  */
 
 import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -223,6 +223,38 @@ describe("the check holds the tree to what it was cut from", () => {
 		const cites = structuredClone(fixture.economics);
 		(cites.derivations[0] as Json).runs = [];
 		expect(() => buildApi({ ...sources, economics: cites })).toThrow(/economics v1 cites other Runs/);
+	});
+
+	test("a price file changed at its path after economics v1 read it: the build refuses to copy it, and the check finds a tree that serves it", () => {
+		const [original] = sources.prices;
+		if (original === undefined) throw new Error("the fixture has no price file");
+		const text = new TextDecoder().decode(original.bytes);
+		// m5.large's On-Demand price, doubled: economics v1 cites 0.096, so a tree serving this file would cite a price it does not serve.
+		const doubled = new TextEncoder().encode(text.replace('"USD": "0.0960000000"', '"USD": "0.1920000000"'));
+		expect(doubled).not.toEqual(original.bytes);
+		expect(() => buildApi({ ...sources, prices: [{ path: original.path, bytes: doubled }] })).toThrow(
+			new RegExp(`^economics v1 read ${original.path.replaceAll("/", "\\/")} as sha256:[0-9a-f]{64}, and the tree would copy other bytes at that path \\(sha256:[0-9a-f]{64}\\)`),
+		);
+		// A checkout and a tree that both hold the changed file: byte for byte the same, but not the file economics v1 read.
+		const runs = mkdtempSync(join(tmpdir(), "api-methods-runs-"));
+		cpSync(fixture.runs, runs, { recursive: true });
+		writeFileSync(join(runs, ...original.path.split("/")), doubled);
+		const served = mkdtempSync(join(tmpdir(), "api-methods-tree-"));
+		cpSync(directory, served, { recursive: true });
+		const at = `v1/prices/${original.path.slice("prices/".length, -"/aws.json".length).replaceAll("/", "-")}.json`;
+		writeFileSync(join(served, ...at.split("/")), doubled);
+		const problems = checkApi({ ...checkOf(fixture, served, sources), runs }).problems;
+		expect(problems).toEqual([expect.stringMatching(new RegExp(`^${at.replaceAll("/", "\\/").replaceAll(".", "\\.")} has sha256 sha256:[0-9a-f]{64}, but economics v1 read ${original.path.replaceAll("/", "\\/")} as "sha256:[0-9a-f]{64}"`))]);
+	});
+
+	test("a finding without the figures of its kind is refused by its kind's part of the schema: a best_value with no leader", () => {
+		const changed = structuredClone(fixture.findings);
+		const best = changed.findings.find((finding) => finding.kind === "best_value") as Json;
+		delete best.leader;
+		const built = writeTree(buildApi({ ...sources, findings: changed }));
+		const problems = checkApi({ ...checkOf(fixture, built, sources), findings: changed }).problems;
+		const files = [fixture.memoryC6i, fixture.memoryM5].map((id) => seriesPath(id));
+		for (const file of files) expect(problems).toContainEqual(expect.stringMatching(new RegExp(`^${file.replaceAll("/", "\\/").replaceAll(".", "\\.")} does not match v1\\/schemas\\/series\\.schema\\.json: .*must have required property 'leader'`)));
 	});
 });
 

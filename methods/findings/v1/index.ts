@@ -169,26 +169,54 @@ export function findingId(key: Record<string, unknown>): string {
 
 // ---- words ----
 
+/**
+ * What no words a summary takes from a Series (its params, benchmark, build,
+ * Service, instance type, zone) may hold: anything a reader of the published
+ * words alone cannot follow, whatever a Run's params say. A program's option
+ * (--quick), an issue or pull request, an ADR, a README, a numbered section,
+ * the dev log, the repository on GitHub, a function, a source, document or
+ * JSON file, and the files LedgerMath's repository holds at its root with no
+ * extension (a path needs a /, which no word here may hold, and a file a .,
+ * which only an instance type may).
+ */
+const UNFOLLOWABLE: readonly RegExp[] = [
+	/(?<![\w-])--[A-Za-z]/,
+	/(?<![\w&/#])#\d+\b|\b(?:issue|pull request|PR)s?\s+#?\d+/i,
+	/\bADR[- ]?\d+/i,
+	/\breadme\b/i,
+	/\bsection\s+\d+/i,
+	/\bdev[- ]log\b/i,
+	/github\.com|\bsmrdotgg\b/i,
+	/\(\)/,
+	/(?<![\w./-])[\w./-]*[\w-]\.(?:py|ts|tsx|js|mjs|cjs|md|c|h|sh|toml|ya?ml|lock|json|jsonc)(?![\w-])/,
+	/(?<![\w./-])(?:LICENSE|NOTICE)(?![\w-])/,
+];
+
+/** Whether words a summary takes from a Series can be followed by a reader of the published words alone (UNFOLLOWABLE). */
+const followable = (text: string): boolean => !UNFOLLOWABLE.some((pattern) => pattern.test(text));
+
 /** A param value safe to name in a summary: a number, a boolean, or a short word that cannot be read as a path, a file, an option or an issue. */
 function wordable(value: ParamValue): boolean {
 	if (typeof value !== "string") return Number.isFinite(value as number) || typeof value === "boolean";
-	return /^[A-Za-z0-9_+:-]{1,64}$/.test(value) && !value.startsWith("-") && !/^readme$/i.test(value) && !/^adr/i.test(value);
+	return /^[A-Za-z0-9_+:-]{1,64}$/.test(value) && !value.startsWith("-") && !value.includes("--") && !/^adr/i.test(value) && followable(value);
 }
 
-/** The params a summary names: those whose values are words (wordable), not timeouts and budgets (names ending _ms or _seconds), in name order. */
+/** The params a summary names: those whose values are words (wordable), not timeouts and budgets (names ending _ms or _seconds), each name and value together followable (not "pr 5"), in name order. */
 function paramsText(params: Readonly<Record<string, ParamValue>>): string {
 	return Object.keys(params)
 		.sort(compareText)
-		.filter((name) => /^[a-z][a-z0-9_]*$/.test(name) && !/_(ms|seconds)$/.test(name) && wordable(params[name] as ParamValue))
+		.filter((name) => /^[a-z][a-z0-9_]*$/.test(name) && !/_(ms|seconds)$/.test(name) && wordable(params[name] as ParamValue) && followable(`${name} ${String(params[name])}`))
 		.map((name) => `${name} ${String(params[name])}`)
 		.join(", ");
 }
 
+/** An instance type as a summary names it: lower-case letters, digits, . and -, followable; otherwise in words. */
+const instanceTypeText = (type: unknown): string => (typeof type === "string" && /^[a-z0-9.-]{1,64}$/.test(type) && followable(type) ? type : "an unknown instance type");
+
 function targetText(target: SeriesTarget): string {
 	if (target.provider !== "aws") return `provider ${wordable(target.provider) ? target.provider : "(unnamed)"}`;
-	const type = typeof target.instance_type === "string" && /^[a-z0-9.-]+$/.test(target.instance_type) ? target.instance_type : "an unknown instance type";
-	const zone = typeof target.availability_zone_id === "string" && /^[a-z0-9-]+$/.test(target.availability_zone_id) ? `zone ${target.availability_zone_id}` : "an unrecorded zone";
-	return `${type} in ${zone}`;
+	const zone = typeof target.availability_zone_id === "string" && /^[a-z0-9-]{1,64}$/.test(target.availability_zone_id) && followable(target.availability_zone_id) ? `zone ${target.availability_zone_id}` : "an unrecorded zone";
+	return `${instanceTypeText(target.instance_type)} in ${zone}`;
 }
 
 function seriesText(series: SeriesIdentity): string {
@@ -311,8 +339,8 @@ function valueFinding(best: BestValue): ValueFinding {
 	const service = series.service !== null && wordable(series.service) ? `, against ${series.service}` : "";
 	const benchmark = wordable(series.benchmark) ? series.benchmark : "a benchmark";
 	const summary =
-		`${benchmark}${params === "" ? "" : ` (${params})`}${build}${service}: of ${best.instance_types.length} instance types priced, ${best.leader.instance_type} has the ` +
-		`lowest ${METRIC_WORDS[best.metric]}, ${usdText(best.leader.value)}, ${best.advantage.toFixed(2)} times less than ${best.runner_up.instance_type} at ${usdText(best.runner_up.value)}.`;
+		`${benchmark}${params === "" ? "" : ` (${params})`}${build}${service}: of ${best.instance_types.length} instance types priced, ${instanceTypeText(best.leader.instance_type)} has the ` +
+		`lowest ${METRIC_WORDS[best.metric]}, ${usdText(best.leader.value)}, ${best.advantage.toFixed(2)} times less than ${instanceTypeText(best.runner_up.instance_type)} at ${usdText(best.runner_up.value)}.`;
 	return {
 		id: findingId({ kind: "best_value", series_id: series.id, benchmark: series.benchmark, params: series.params, build: series.build, service: series.service, metric: best.metric }),
 		kind: "best_value",

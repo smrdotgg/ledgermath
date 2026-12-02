@@ -69,7 +69,7 @@ export type TransferKind = "cross_az" | "same_az" | "s3_express_retrieval" | "s3
 export interface Profile {
 	/** Bytes per second is a sustained rate worth a price per GB/s. */
 	bandwidth: boolean;
-	/** One repetition is one I/O, so 10^9 / time per repetition is IOPS. */
+	/** One repetition is one I/O to the device, so 10^9 / time per repetition is IOPS: not a disk_write with sync none, whose writes the page cache absorbs. */
 	iops: boolean;
 	/** One repetition is a fixed number of operations, so the box's time per operation has a price. */
 	per_operation: boolean;
@@ -108,7 +108,9 @@ export function profileOf(benchmark: string, params: Readonly<Record<string, Par
 	const disk = typeof params.disk === "string" ? params.disk : null;
 	const ioUring = benchmark === "disk_read_io_uring";
 	const bandwidth = BANDWIDTH.has(benchmark) || (ioUring && access === "sequential");
-	const iops = IOPS.has(benchmark) && !(ioUring && access === "sequential");
+	// disk_write with sync none times a pwrite the page cache absorbs: the page cache's rate, not the device's IOPS.
+	const buffered = benchmark === "disk_write" && params.sync === "none";
+	const iops = IOPS.has(benchmark) && !(ioUring && access === "sequential") && !buffered;
 	const perOperation = PER_OPERATION.has(benchmark) || benchmark.startsWith("disk_");
 	const s3Request = Object.hasOwn(S3_REQUESTS, benchmark) ? (S3_REQUESTS[benchmark] as S3Request) : null;
 	let transfer: TransferKind | null = null;

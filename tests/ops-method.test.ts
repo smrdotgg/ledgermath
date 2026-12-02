@@ -6,7 +6,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 
 import * as ops from "../methods/ops/v1";
-import { histogramSummary } from "../methods/ops/v1/ops";
+import { histogramSummary, MetricSum, type OpHistogram } from "../methods/ops/v1/ops";
 import { OPS_RECORD, OPS_RECORD_KEY, type OpsRecord, reduceOps } from "../methods/ops/v1/record";
 import { codeDigest, memoryRecords, SCHEMA_FILES } from "../methods/records";
 import { exactStats, TALLY_PRECISION, TallySum, tallyOf, tallyStats } from "../methods/requests/v1/numbers";
@@ -97,6 +97,10 @@ interface OpsStream {
 	/** Each counted sample's time; defaults to 1 ms each. */
 	sampleNs?: number[];
 	repetitions?: number;
+	/** Each counted sample's repetitions, over `repetitions`. */
+	sampleRepetitions?: number[];
+	/** Each sample's throughput_sample.throughput_bps, the warmup's first, as s3_throughput writes one; none when absent. */
+	throughputBps?: unknown[];
 	histograms: HistogramSpec[];
 	bytesPerRepetition?: number;
 	quick?: boolean;
@@ -107,11 +111,17 @@ function opsStream(spec: OpsStream): string {
 	let t = 1_000_000;
 	events.push({ event: "started", t, schema: "ledgermath.events/1", wall_utc: "2026-12-01T10:00:00.000000000Z", clock: "CLOCK_MONOTONIC_RAW", clock_read_ns: 20, quick: spec.quick ?? false });
 	events.push({ event: "observed", t: (t += 1000), values: { ...(spec.bytesPerRepetition === undefined ? {} : { bytes_per_repetition: spec.bytesPerRepetition }), warmup_reads: 64 } });
+	const throughput = (sample: number, warmup: boolean, at: number): void => {
+		if (spec.throughputBps !== undefined) events.push({ event: "throughput_sample", t: at, sample, warmup, throughput_bps: spec.throughputBps[sample] });
+	};
 	events.push({ event: "sample_started", t: (t += 1000), sample: 0, warmup: true, repetitions: 1 });
+	throughput(0, true, t + 2_000_000);
 	events.push({ event: "sample_ended", t: (t += 2_000_000), sample: 0 });
 	for (let i = 0; i < spec.samples; i++) {
-		events.push({ event: "sample_started", t: (t += 1000), sample: i + 1, warmup: false, repetitions: spec.repetitions ?? 1 });
-		events.push({ event: "sample_ended", t: (t += spec.sampleNs?.[i] ?? 1_000_000), sample: i + 1 });
+		events.push({ event: "sample_started", t: (t += 1000), sample: i + 1, warmup: false, repetitions: spec.sampleRepetitions?.[i] ?? spec.repetitions ?? 1 });
+		const ended = t + (spec.sampleNs?.[i] ?? 1_000_000);
+		throughput(i + 1, false, ended);
+		events.push({ event: "sample_ended", t: (t = ended), sample: i + 1 });
 	}
 	for (const histogram of spec.histograms) events.push(opHistogram(histogram, (t += 1000)));
 	events.push({ event: "verified", t: (t += 1000), checksum: "0x00000000000000aa" });
@@ -303,7 +313,7 @@ describe("Method ops v1 over Runs", () => {
 			["p99_9_ns", 1000],
 		]);
 		// One time supports no percentile at all, and still has its least, greatest and mean.
-		expect(histogramSummary({ count: 1, overflow: 0, min: 500, max: 500, sum: 500, bins: [[binOfHere(500), 1]] })).toEqual({ count: 1, overflow: 0, min_ns: 500, max_ns: 500, mean_ns: 500, p50_ns: null, p90_ns: null, p95_ns: null, p99_ns: null, p99_9_ns: null });
+		expect(histogramSummary({ count: 1, overflow: 0, overflow_from_ns: null, min: 500, max: 500, sum: 500, bins: [[binOfHere(500), 1]] })).toEqual({ count: 1, overflow: 0, min_ns: 500, max_ns: 500, mean_ns: 500, p50_ns: null, p90_ns: null, p95_ns: null, p99_ns: null, p99_9_ns: null });
 	});
 
 	test("times past the last bin: counted in overflow, max_ns exact, and a percentile that needs one of them is null", async () => {
@@ -546,6 +556,64 @@ describe("the reduced record of a Run's stream, kept between runs", () => {
 		expect([...store.texts.keys()].every((key) => key.startsWith(`${OPS_RECORD_KEY}/sha256:`))).toBe(true);
 	});
 
+	test("s3_throughput, exit 4: a sample in which no GET completed moved 0 bytes, whatever placeholder repetitions it wrote; the rate is its throughput_samples', and its record reads back", async () => {
+		const object = 1_048_576;
+		// Two counted samples of 200 ms in which nothing completed (s3_throughput then writes repetitions 1), and one in which three GETs did.
+		const stream: OpsStream = {
+			samples: 3,
+			sampleNs: [200_000_000, 200_000_000, 200_000_000],
+			sampleRepetitions: [1, 1, 3],
+			bytesPerRepetition: object,
+			throughputBps: [5_000_000, 0, 0, (3 * object * 1e9) / 200_000_000],
+			histograms: [{ metric: "get_latency", interval: "counted_samples", times: [60_000_000, 61_000_000, 62_000_000] }],
+		};
+		const record = reduceOps(bytes(opsStream(stream)));
+		// The repetitions alone would credit each empty sample with one object: 1 MiB × 10^9 / median(200 ms, 200 ms, 66.7 ms) = 5.24 MB/s.
+		expect(record.bytes_per_second).toBe(0);
+		expect(record.bytes_per_second_from).toBe("throughput_samples");
+		expect(record.bytes_per_repetition).toBe(object);
+		expect(OPS_RECORD.fromJson(JSON.parse(JSON.stringify(OPS_RECORD.toJson(record))))).toEqual(record);
+		// A throughput_bps that is not a finite number of at least 0, or a counted sample with none, gives no rate: not the repetitions' instead.
+		for (const bad of [-1, "fast", null]) {
+			const broken = reduceOps(bytes(opsStream({ ...stream, throughputBps: [0, 0, bad, 1] })));
+			expect({ bad, rate: broken.bytes_per_second, from: broken.bytes_per_second_from, metrics: broken.metrics.length }).toEqual({ bad, rate: null, from: null, metrics: 1 });
+			expect(OPS_RECORD.fromJson(JSON.parse(JSON.stringify(OPS_RECORD.toJson(broken))))).toEqual(broken);
+		}
+		const made = new HandMade();
+		opsRun(made, { startedAt: "2026-12-01T11:00:00Z", benchmark: "s3_throughput", params: { concurrency: 2 }, exit: { code: 4 }, stream });
+		opsRun(made, { startedAt: "2026-12-01T12:00:00Z", benchmark: "s3_throughput", params: { concurrency: 2 }, stream: { ...stream, sampleRepetitions: [3, 3, 3], throughputBps: [5_000_000, 15_000_000, 16_000_000, 17_000_000] } });
+		const store = memoryRecords();
+		const making = await ops.gather(made.files, made.fetch, { records: store });
+		const kept = await ops.gather(made.files, made.fetch, { records: store });
+		expect([making.counts, kept.counts]).toEqual([
+			{ fetched: 2, kept: 0 },
+			{ fetched: 0, kept: 2 },
+		]);
+		const file = ops.derive(made.files, kept);
+		expect(ops.serialize(file)).toBe(ops.serialize(ops.derive(made.files, making)));
+		const s = seriesOf(file, "s3_throughput");
+		expect(s.points.map((point) => [point.counted, point.exit_code, point.bytes_per_second])).toEqual([
+			[true, 4, 0],
+			[true, 0, 16_000_000],
+		]);
+		expect(s.pool.bytes_per_second).toEqual({ runs: 2, min: 0, p50: 8_000_000, max: 16_000_000 });
+	});
+
+	test("a bytes per repetition so small its rate underflows to 0 gives no rate, and the record still reads back: the reducer never throws on its own record", async () => {
+		const stream: OpsStream = { samples: 1, sampleNs: [6_000_000_000], bytesPerRepetition: 5e-324, histograms: [{ metric: "probe", times: [100, 200, 300] }] };
+		const record = reduceOps(bytes(opsStream(stream)));
+		expect((5e-324 * 1e9) / 6e9).toBe(0);
+		expect([record.bytes_per_repetition, record.bytes_per_second, record.bytes_per_second_from]).toEqual([5e-324, null, null]);
+		expect(OPS_RECORD.fromJson(JSON.parse(JSON.stringify(OPS_RECORD.toJson(record))))).toEqual(record);
+		const made = new HandMade();
+		opsRun(made, { startedAt: "2026-12-01T10:00:00Z", benchmark: "net_rtt", stream });
+		const store = memoryRecords();
+		await ops.gather(made.files, made.fetch, { records: store });
+		const kept = await ops.gather(made.files, made.fetch, { records: store });
+		expect(kept.counts).toEqual({ fetched: 0, kept: 1 });
+		expect(seriesOf(ops.derive(made.files, kept), "net_rtt").points[0]?.bytes_per_second).toBeNull();
+	});
+
 	test("the record's key: ops, version 1, and the digest of the code that reduces, which is none of another Method's", () => {
 		expect(OPS_RECORD_KEY).toMatch(/^ops-v1-[0-9a-f]{16}$/);
 		const { files } = codeDigest([`${import.meta.dir}/../methods/ops/v1/record.ts`], SCHEMA_FILES);
@@ -561,6 +629,48 @@ describe("the reduced record of a Run's stream, kept between runs", () => {
 			"schemas/events.schema.json",
 			"schemas/run.schema.json",
 		]);
+	});
+});
+
+describe("pooling histograms whose overflows start at different times", () => {
+	const histogram = (h: Omit<OpHistogram, "metric" | "interval">): OpHistogram => ({ metric: "launch", interval: null, ...h });
+	// Two times counted in overflow from 128 ns: each 128 ns or more, but where above that, the histogram does not say.
+	const early = histogram({ count: 2, overflow: 2, overflow_from_ns: 128, min_ns: 128, max_ns: 128, sum_ns: 256, bins: [] });
+	// Four times of 200 ns and four of 300 ns, binned, with overflow only from 2^48.
+	const binned = histogram({ count: 8, overflow: 0, overflow_from_ns: OVERFLOW, min_ns: 200, max_ns: 300, sum_ns: 2000, bins: [[binOfHere(200), 4], [binOfHere(300), 4]] });
+
+	test("the sum is coarsened at the lowest start of an overflow: no binned time ranks above an overflowed time it may be below, so the median is unknown, never 300 ns", () => {
+		// The times are 128, 128, 200 ×4, 300 ×4: the median is 200 ns. Ranked as summed, the two overflows above every binned time, it read 300 ns.
+		const sum = new MetricSum();
+		sum.add(early);
+		sum.add(binned);
+		const pooled = sum.histogram();
+		expect(pooled).toEqual({ count: 10, overflow: 10, overflow_from_ns: 128, min: 128, max: 300, sum: 2256, bins: [] });
+		const summary = sum.summary();
+		expect([summary.count, summary.overflow, summary.min_ns, summary.max_ns, summary.mean_ns, summary.p50_ns, summary.p90_ns]).toEqual([10, 10, 128, 300, 225.6, null, null]);
+		// Whatever order the Runs come in.
+		const reversed = new MetricSum();
+		reversed.add(binned);
+		reversed.add(early);
+		expect(reversed.histogram()).toEqual(pooled);
+	});
+
+	test("bins below the lowest start stay binned and are read as before; the overflow then starts at the first bin moved, when that is lower", () => {
+		const low = histogram({ count: 6, overflow: 0, overflow_from_ns: OVERFLOW, min_ns: 50, max_ns: 50, sum_ns: 300, bins: [[50, 6]] });
+		// One time counted in overflow from 129 ns; and two of 128 ns, binned in [128, 130), which reaches past 129: moved, so the overflow starts at 128.
+		const from129 = histogram({ count: 1, overflow: 1, overflow_from_ns: 129, min_ns: 129, max_ns: 129, sum_ns: 129, bins: [] });
+		const at128 = histogram({ count: 2, overflow: 0, overflow_from_ns: OVERFLOW, min_ns: 128, max_ns: 128, sum_ns: 256, bins: [[binOfHere(128), 2]] });
+		const sum = new MetricSum();
+		for (const h of [low, from129, at128, binned]) sum.add(h);
+		const pooled = sum.histogram();
+		expect(pooled).toEqual({ count: 17, overflow: 11, overflow_from_ns: 128, min: 50, max: 300, sum: 2685, bins: [[50, 6]] });
+		// Ranks 0 to 5 are the six times of 50 ns, binned: the 5th percentile and the least are read from them.
+		expect(sum.summary().min_ns).toBe(50);
+		// One Run's own histogram, or Runs sharing where their overflow starts, are not coarsened.
+		const alone = new MetricSum();
+		alone.add(binned);
+		expect(alone.histogram()?.bins).toEqual(binned.bins);
+		expect(alone.summary()).toEqual(histogramSummary({ count: 8, overflow: 0, overflow_from_ns: OVERFLOW, min: 200, max: 300, sum: 2000, bins: binned.bins }));
 	});
 });
 

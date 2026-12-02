@@ -1097,6 +1097,10 @@ describe("the schemas", () => {
 		expect(closed.properties.a.additionalProperties).toBe(false);
 		expect(closed.properties.a.properties.b).toEqual({ const: { properties: 1 } });
 		expect(closed.properties.c.additionalProperties).toEqual({ type: "string" });
+		// A predicate is left open, so that it can hold of an object with other members; what it then requires is closed.
+		const conditional = closeSchema({ type: "object", properties: { kind: { type: "string" } }, allOf: [{ if: { properties: { kind: { const: "a" } }, required: ["kind"] }, then: { required: ["x"], properties: { kind: true, x: { type: "number" } } } }] }) as Json;
+		expect(conditional.allOf[0].if).toEqual({ properties: { kind: { const: "a" } }, required: ["kind"] });
+		expect(conditional.allOf[0].then.additionalProperties).toBe(false);
 	});
 
 	test("are the files the tree serves", () => {

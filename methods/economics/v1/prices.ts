@@ -15,8 +15,12 @@
  * matching price; files are ordered by their own fetch time, then path, so the
  * order they are given in does not matter.
  *
- * Pure: no clock, no network, no file system. The caller reads the files.
+ * Pure: no clock, no network, no file system. The caller reads the files,
+ * and gives each one's bytes (loadPriceFile), so that the SHA-256 recorded of
+ * it is that of what was read.
  */
+
+import { createHash } from "node:crypto";
 
 import { compareText } from "../../run";
 
@@ -59,10 +63,29 @@ export interface PriceFileLike {
 	sources: PriceSourceLike[];
 }
 
-/** One price file as the caller loaded it: its path in the Runs repository (prices/<yyyy>/<mm>/<dd>/aws.json) and its content. */
+/** One price file as the caller loaded it: its path in the Runs repository (prices/<yyyy>/<mm>/<dd>/aws.json), its content, and the SHA-256 of its bytes. */
 export interface LoadedPriceFile {
 	path: string;
 	file: PriceFileLike;
+	/** sha256:<64 lower-case hex digits> of the file's bytes, as read. */
+	sha256: string;
+}
+
+/** A SHA-256 as LedgerMath writes one: sha256:<64 lower-case hex digits>. */
+export const SHA256 = /^sha256:[0-9a-f]{64}$/;
+
+/** sha256:<hex> of bytes. */
+export const sha256Of = (bytes: Uint8Array): string => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+
+/** A price file read from its bytes: parsed as JSON, and its SHA-256 taken from the same bytes. Throws when they are not JSON. */
+export function loadPriceFile(path: string, bytes: Uint8Array): LoadedPriceFile {
+	let file: PriceFileLike;
+	try {
+		file = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as PriceFileLike;
+	} catch (error) {
+		throw new Error(`the price file ${path} is not JSON: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	return { path, file, sha256: sha256Of(bytes) };
 }
 
 /** What a monetary figure cites: the price file, the SKU, the rate code, the price, AWS's unit, and the rule that selected the SKU. */
@@ -96,6 +119,7 @@ export interface PriceRow {
 /** A price file read into rows. */
 export interface IndexedPriceFile {
 	path: string;
+	sha256: string;
 	fetched_at: string;
 	rules: { name: string; version: number };
 	region: string;
@@ -126,7 +150,8 @@ function rangeBound(text: unknown, absent: number): number {
  * price or range does not read as a decimal number is left out: no row is
  * made from a number that cannot be cited exactly.
  */
-export function indexPriceFile({ path, file }: LoadedPriceFile): IndexedPriceFile {
+export function indexPriceFile({ path, file, sha256 }: LoadedPriceFile): IndexedPriceFile {
+	if (typeof sha256 !== "string" || !SHA256.test(sha256)) throw new Error(`the price file ${path} was given with sha256 ${JSON.stringify(sha256)}, not sha256:<64 lower-case hex digits> of its bytes`);
 	const rows: PriceRow[] = [];
 	for (const source of file.sources ?? []) {
 		const ruleOf = new Map<string, string>();
@@ -170,6 +195,7 @@ export function indexPriceFile({ path, file }: LoadedPriceFile): IndexedPriceFil
 	}
 	return {
 		path,
+		sha256,
 		fetched_at: file.fetched_at,
 		rules: { name: file.rules?.name ?? "", version: file.rules?.version ?? 0 },
 		region: file.measured?.region ?? "",

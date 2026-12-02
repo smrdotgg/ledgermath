@@ -607,7 +607,7 @@
         "counted_samples": { "description": "Counted samples in its stream; null when there was none to count.", "anyOf": [{ "type": "integer" }, { "type": "null" }] },
         "metrics": { "description": "Its own figures per metric, by the metric's name; empty for a Run not counted.", "type": "object", "additionalProperties": { "description": "One metric's figures, under the metric's name.", "$ref": "#/$defs/ops_metric" } },
         "bytes_per_repetition": { "description": "The bytes per repetition its stream observed, for a counted Run that observed one; null otherwise.", "$ref": "#/$defs/number_or_null" },
-        "bytes_per_second": { "description": "bytes_per_repetition × 10^9 / the median of its counted samples' times per repetition, as Method runs v1 gives it; null when it observed none, or for a Run not counted.", "$ref": "#/$defs/number_or_null" }
+        "bytes_per_second": { "description": "The median of its counted samples' throughput_sample.throughput_bps, 0 included, when its stream holds one; else bytes_per_repetition × 10^9 / the median of its counted samples' times per repetition, as Method runs v1 gives it; null when neither applies, or for a Run not counted.", "$ref": "#/$defs/number_or_null" }
       }
     },
     "ops_bytes_per_second": {
@@ -918,7 +918,7 @@
           "required": ["bandwidth", "iops", "per_operation", "operations_per_repetition", "s3_request", "transfer", "network", "disk"],
           "properties": {
             "bandwidth": { "description": "Its bytes per second is a sustained rate worth a price per GB/s.", "type": "boolean" },
-            "iops": { "description": "One repetition is one I/O, so 10^9 / the time per repetition is IOPS.", "type": "boolean" },
+            "iops": { "description": "One repetition is one I/O to the device, so 10^9 / the time per repetition is IOPS: not for disk_write with sync none, which the page cache absorbs.", "type": "boolean" },
             "per_operation": { "description": "One repetition is a fixed number of operations, so the box's time per operation has a price.", "type": "boolean" },
             "operations_per_repetition": { "description": "The operations in one repetition.", "type": "number" },
             "s3_request": {
@@ -938,18 +938,19 @@
           }
         },
         "volume": {
-          "description": "The attached EBS volume the benchmark used, when it used one; null otherwise.",
+          "description": "The attached EBS volume the benchmark used, when it used one: the spec every volume figure is made from; null otherwise.",
           "anyOf": [
             {
-              "description": "An attached EBS volume, as the schedule gives it.",
+              "description": "An attached EBS volume, as the schedule given to the Method names it: the Runs do not record it, so a schedule that changes it reprices the Series.",
               "type": "object",
-              "required": ["name", "type", "size_gib", "iops"],
+              "required": ["name", "type", "size_gib", "iops", "source"],
               "properties": {
                 "name": { "description": "The name a disk benchmark's disk param gives it.", "type": "string" },
                 "type": { "description": "The EBS volume type.", "enum": ["gp3", "io2"] },
                 "size_gib": { "description": "Its size, in GiB.", "type": "number" },
                 "iops": { "description": "Its provisioned IOPS.", "type": "number" },
-                "throughput_mib_s": { "description": "Its provisioned throughput, in MiB/s: gp3 only.", "type": "number" }
+                "throughput_mib_s": { "description": "Its provisioned throughput, in MiB/s: gp3 only.", "type": "number" },
+                "source": { "description": "Where the spec was read: schedule, the schedule given to the Method.", "const": "schedule" }
               }
             },
             { "type": "null" }
@@ -1013,7 +1014,142 @@
         "summary": { "description": "The finding in words a reader of the data alone can follow, naming the Series' benchmark and params as its Runs give them.", "type": "string" }
       },
       "additionalProperties": {
-        "description": "A figure the finding was read from, by its kind: for code_or_kernel_shift its cause, direction, pct_change, the groups before and after and the facts that changed; for cloud_drift its group, window, direction, pct_change, z-scores and the recent and baseline Runs; for multimodal_levels its group, Runs and levels; for best_value its metric, unit, the leader and runner-up with the prices they cite, the advantage and the instance types compared."
+        "description": "A figure the finding was read from, by its kind: each kind's are below."
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "code_or_kernel_shift" } }, "required": ["kind"] },
+          "then": {
+            "description": "A shift across a change of binary or kernel.",
+            "required": ["cause", "direction", "pct_change", "before", "after", "changed_facts"],
+            "properties": {
+              "id": true, "kind": true, "severity": true, "series_id": true, "benchmark": true, "params": true, "build": true, "service": true, "target": true, "summary": true,
+              "cause": { "description": "What changed.", "enum": ["binary", "kernel", "binary_and_kernel"] },
+              "direction": { "$ref": "#/$defs/finding_direction" },
+              "pct_change": { "$ref": "#/$defs/finding_pct_change" },
+              "before": { "description": "The group before.", "$ref": "#/$defs/finding_group" },
+              "after": { "description": "The group after.", "$ref": "#/$defs/finding_group" },
+              "changed_facts": { "description": "The split facts that differ between the two.", "type": "array", "items": { "description": "A split fact's name.", "type": "string" } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "cloud_drift" } }, "required": ["kind"] },
+          "then": {
+            "description": "Drift within one group.",
+            "required": ["group", "window", "direction", "pct_change", "z_score", "robust_z_score", "recent", "baseline"],
+            "properties": {
+              "id": true, "kind": true, "severity": true, "series_id": true, "benchmark": true, "params": true, "build": true, "service": true, "target": true, "summary": true,
+              "group": { "description": "The group's letter.", "type": "string" },
+              "window": { "description": "tail: the newest Runs; newest_run: the newest alone.", "enum": ["tail", "newest_run"] },
+              "direction": { "$ref": "#/$defs/finding_direction" },
+              "pct_change": { "$ref": "#/$defs/finding_pct_change" },
+              "z_score": { "description": "The change in baseline standard deviations.", "type": "number" },
+              "robust_z_score": { "description": "The change in baseline median absolute deviations × 1.4826.", "type": "number" },
+              "recent": {
+                "description": "The recent Runs.",
+                "type": "object",
+                "required": ["runs", "median_ns", "run_ids"],
+                "properties": { "runs": { "$ref": "#/$defs/finding_count" }, "median_ns": { "description": "Their median time per repetition.", "type": "number" }, "run_ids": { "$ref": "#/$defs/finding_run_ids" } }
+              },
+              "baseline": {
+                "description": "The Runs before them.",
+                "type": "object",
+                "required": ["runs", "median_ns", "mad_ns", "stddev_ns", "first_run", "last_run"],
+                "properties": {
+                  "runs": { "$ref": "#/$defs/finding_count" },
+                  "median_ns": { "description": "Their median time per repetition.", "type": "number" },
+                  "mad_ns": { "description": "Their median absolute deviation.", "type": "number" },
+                  "stddev_ns": { "description": "Their standard deviation.", "type": "number" },
+                  "first_run": { "description": "The first Run's id.", "type": "string" },
+                  "last_run": { "description": "The last Run's id.", "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "multimodal_levels" } }, "required": ["kind"] },
+          "then": {
+            "description": "Levels within one group.",
+            "required": ["group", "runs", "k", "levels", "variance_explained", "variance_explained_two", "interleaved"],
+            "properties": {
+              "id": true, "kind": true, "severity": true, "series_id": true, "benchmark": true, "params": true, "build": true, "service": true, "target": true, "summary": true,
+              "group": { "description": "The group's letter.", "type": "string" },
+              "runs": { "$ref": "#/$defs/finding_count" },
+              "k": { "description": "How many levels.", "enum": [2, 3] },
+              "levels": {
+                "description": "The levels, lowest first.",
+                "type": "array",
+                "items": {
+                  "description": "One level.",
+                  "type": "object",
+                  "required": ["median_ns", "min_ns", "max_ns", "runs", "share", "mad_ns", "run_ids"],
+                  "properties": {
+                    "median_ns": { "description": "Its median time per repetition.", "type": "number" },
+                    "min_ns": { "description": "Its least.", "type": "number" },
+                    "max_ns": { "description": "Its greatest.", "type": "number" },
+                    "runs": { "$ref": "#/$defs/finding_count" },
+                    "share": { "description": "Its share of the group's Runs.", "type": "number" },
+                    "mad_ns": { "description": "Its median absolute deviation.", "type": "number" },
+                    "run_ids": { "$ref": "#/$defs/finding_run_ids" }
+                  }
+                }
+              },
+              "variance_explained": { "description": "The share of the variance the levels explain.", "type": "number" },
+              "variance_explained_two": { "description": "What two levels explain.", "type": "number" },
+              "interleaved": { "description": "Whether the levels alternate in time.", "type": "boolean" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "best_value" } }, "required": ["kind"] },
+          "then": {
+            "description": "The best value among instance types.",
+            "required": ["metric", "unit", "leader", "runner_up", "advantage", "candidates", "instance_types"],
+            "properties": {
+              "id": true, "kind": true, "severity": true, "series_id": true, "benchmark": true, "params": true, "build": true, "service": true, "target": true, "summary": true,
+              "metric": { "description": "The economics v1 figure compared.", "enum": ["usd_per_gb_s", "usd_per_10k_iops", "compute_usd_per_1m_ops"] },
+              "unit": { "description": "Its unit.", "type": "string" },
+              "leader": { "description": "The lowest value.", "$ref": "#/$defs/finding_value_side" },
+              "runner_up": { "description": "The lowest on another instance type.", "$ref": "#/$defs/finding_value_side" },
+              "advantage": { "description": "The runner-up's value / the leader's.", "type": "number" },
+              "candidates": { "$ref": "#/$defs/finding_count" },
+              "instance_types": { "description": "The instance types compared.", "type": "array", "items": { "description": "An instance type.", "type": "string" } }
+            }
+          }
+        }
+      ]
+    },
+    "finding_direction": { "description": "faster or slower.", "enum": ["faster", "slower"] },
+    "finding_pct_change": { "description": "(after − before) / before × 100: below 0 is faster.", "type": "number" },
+    "finding_count": { "description": "How many Runs.", "type": "integer", "minimum": 0 },
+    "finding_run_ids": { "description": "The Runs' ids.", "type": "array", "items": { "description": "A Run's id.", "type": "string" } },
+    "finding_group": {
+      "description": "A group's counted Runs.",
+      "type": "object",
+      "required": ["group", "runs", "median_ns", "mad_ns"],
+      "properties": {
+        "group": { "description": "Its letter.", "type": "string" },
+        "runs": { "$ref": "#/$defs/finding_count" },
+        "median_ns": { "description": "Their median time per repetition.", "type": "number" },
+        "mad_ns": { "description": "Their median absolute deviation.", "type": "number" }
+      }
+    },
+    "finding_value_side": {
+      "description": "One side of a best_value: a Series' figure, and the prices it cites.",
+      "type": "object",
+      "required": ["series_id", "instance_type", "availability_zone_id", "value", "group_id", "series_run_count", "group_run_count", "formula", "citations"],
+      "properties": {
+        "series_id": { "description": "Its Series' id.", "type": "string" },
+        "instance_type": { "description": "Its instance type.", "type": "string" },
+        "availability_zone_id": { "$ref": "#/$defs/string_or_null" },
+        "value": { "description": "The figure.", "type": "number" },
+        "group_id": { "description": "economics v1's group of it.", "$ref": "#/$defs/string_or_null" },
+        "series_run_count": { "$ref": "#/$defs/finding_count" },
+        "group_run_count": { "$ref": "#/$defs/finding_count" },
+        "formula": { "description": "How it was made.", "type": "string" },
+        "citations": { "description": "Each price it used.", "type": "array", "items": { "$ref": "#/$defs/citation" } }
       }
     },
     "findings_v1": {

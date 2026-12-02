@@ -64,6 +64,8 @@ interface HttpStream {
 	setupFailure?: { phase: string; error: string };
 	/** Over a reused connection, the server closes it after this many requests. */
 	requestsPerConnection?: number;
+	/** Changes the events once made, to break them where no Op can. */
+	transform?: (events: RunEvent[]) => void;
 }
 
 const HOST = "bucket.s3.us-east-2.amazonaws.com";
@@ -212,6 +214,7 @@ function httpStream(spec: HttpStream): string {
 	push("verified", { checksum: "0xbaa446f9e944ecf5" });
 	t += 10_000;
 	push("finished");
+	spec.transform?.(events);
 	return `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
 }
 
@@ -440,6 +443,29 @@ describe("Method requests v2 over Runs", () => {
 		expect(mixed?.failure).toContain("do not all have the same phases (5 with dns, connect, tls, send, first_byte, headers, total; 1 with dns, connect, tls, send, first_byte, headers, body, total)");
 		expect(seriesOf(file, "http_put").points[0]?.failure).toBe("sample 6: http_op_ended.bytes is -1, not a whole number of at least 0");
 		expect(seriesOf(file, "http_head").pool.runs).toBe(0);
+	});
+
+	test("a HEAD whose http_op_ended comes before its response_headers is refused: with no body phase to go below 0, the end is held to the headers by name", async () => {
+		/** The last request's http_op_ended, and sample_ended with it, `before` ns before its response_headers. */
+		const endEarly =
+			(before: number) =>
+			(events: RunEvent[]): void => {
+				const last = (name: string): RunEvent => events.filter((event) => event.event === name).at(-1) as RunEvent;
+				const headers = last("response_headers").t;
+				last("http_op_ended").t = headers - before;
+				last("sample_ended").t = headers - before;
+			};
+		const made = new HandMade();
+		httpRun(made, { startedAt: "2026-12-01T10:00:00Z", stream: { method: "HEAD", connection: "new", ops: rampOps(5, "HEAD", "new"), transform: endEarly(1) } });
+		httpRun(made, { startedAt: "2026-12-01T10:01:00Z", stream: { method: "HEAD", connection: "new", ops: rampOps(5, "HEAD", "new"), transform: endEarly(0) } });
+		const [early, atHeaders] = seriesOf(await derived(made), "http_head").points;
+		expect(early?.counted).toBe(false);
+		expect(early?.failure).toMatch(/^sample 5: http_op_ended \(t [0-9]+\) is before response_headers \(t [0-9]+\)$/);
+		// Ending at the headers' own t is no break: a HEAD's response may end where its headers do.
+		expect(atHeaders?.counted).toBe(true);
+		const record = reduceRequestsV2(bytes(httpStream({ method: "HEAD", connection: "new", ops: rampOps(5, "HEAD", "new"), transform: endEarly(1) })));
+		expect(record.problems.length).toBe(1);
+		expect(REQUESTS_V2_RECORD.fromJson(JSON.parse(JSON.stringify(REQUESTS_V2_RECORD.toJson(record))))).toEqual(record);
 	});
 
 	test("version 2 never claims a Series whose requests end in response_ended (http_get's), which version 1 goes on deriving; nor does version 1 claim version 2's", async () => {

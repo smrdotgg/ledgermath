@@ -503,8 +503,13 @@ overflow, the least, greatest and mean time exactly, and each percentile the cou
 (`p50_ns` … `p99_9_ns`, by the same support rule as `requests` v1) read from the Run's own
 histogram, within 0.78%. **Pooled**, across the counted Runs of the Series and of each
 group (`runs` v1's split facts, the same letters): the histograms summed bin by bin, the same
-figures read from the sum, and the sum's bins, on a pool only. Where the benchmark observed
-`bytes_per_repetition`, each Run's bytes per second as `runs` v1 gives it, and the least,
+figures read from the sum, and the sum's bins, on a pool only. When the Runs' overflows start
+at different times, the sum is coarsened at the lowest start among those that overflowed:
+every time in a bin reaching past it is counted in overflow, so no binned time ranks above an
+overflowed one it may be below. Each Run's bytes per second: the median of its counted
+samples' `throughput_sample.throughput_bps` when its stream holds that event (`s3_throughput`;
+0 for a sample in which nothing completed, whatever placeholder repetitions it wrote), else,
+where the benchmark observed `bytes_per_repetition`, as `runs` v1 gives it; and the least,
 median and greatest across a pool. The bins are `requests` v1's (64 per doubling), so
 histograms add across Runs and across benchmarks alike.
 
@@ -527,7 +532,8 @@ A Series whose requests end in `response_ended` or `request_failed` stays versio
 support rule and percentiles, `requests/v1/numbers.ts`, unchanged): a request ends in
 `http_op_ended` or `http_op_failed`; a response with no body (a `HEAD`'s) has no `body`
 phase; a request succeeded when its response is complete and 2xx, so a conditional write
-refused with `412` is a failure of phase `response`, kind `status_412`; each counted complete
+refused with `412` is a failure of phase `response`, kind `status_412`; a complete response
+must end at or after its headers, held by name since a `HEAD` has no `body` phase; each counted complete
 response is counted by status (`statuses`), the bytes the succeeded requests sent are summed
 (`bytes_sent`), and each Run gives how many distinct targets its requests went to. Its
 request facts add the service a request was signed for (`signing_service`) and a write's
@@ -536,7 +542,11 @@ request facts add the service a request was signed for (`signing_service`) and a
 ## Method `economics`, version 1
 
 **Its input** is `runs` v1's Derivations, the daily price files
-(`prices/<yyyy>/<mm>/<dd>/aws.json`), the EBS volumes `schedule.json` names, and,
+(`prices/<yyyy>/<mm>/<dd>/aws.json`, each with the SHA-256 of its bytes, which its file records
+in `price_files`; the data API's build and check refuse a tree whose copy of a price file has
+another), the EBS volumes `schedule.json` names (each Series' spec written beside its figures,
+`source: "schedule"`: the Runs do not record it, so a schedule that changes a volume reprices
+its Series), and,
 optionally, the files of `ops` v1 and both versions of `requests`, read only to say which of
 them derived each Series (`derived_by`). No clock, no network.
 
@@ -545,7 +555,8 @@ median time per repetition and bytes per second (`basis`, the Runs behind it the
 counted Runs); the On-Demand price per hour of its instance type in its Region, from the
 newest price file holding it; for a disk benchmark on an attached volume, the volume's price
 too; and the ratios that apply to the benchmark: a price per GB/s and per 10^12 bytes moved
-for a sustained rate, per 10,000 IOPS for one I/O a repetition, per million operations for a
+for a sustained rate, per 10,000 IOPS for one I/O to the device a repetition (not
+`disk_write` with `sync` `none`, whose writes the page cache absorbs), per million operations for a
 fixed number of operations a repetition (and AWS's own price for a million S3 requests), per
 GB transferred for bytes a benchmark moves between zones or to S3 Express One Zone. Every
 figure cites each price it used (the price file, SKU, rate code, USD price, unit, rule). A
@@ -558,11 +569,15 @@ a fixed rule, nothing random (`findings/v1/detect.ts`, `THRESHOLDS`):
 `code_or_kernel_shift` (the median moved when the binary or kernel changed, by at least 5%
 and by more than twice the larger of the two groups' median absolute deviations),
 `cloud_drift` (within one group, nothing recorded changing, the newest Runs moved away from
-those before them by at least 5% and by more than 2 standard deviations, robust and plain), `multimodal_levels` (one group's Runs sit at two or three levels no fact tells
+those before them by at least 5% and by more than 2 standard deviations, robust and plain,
+never against a baseline whose standard deviation is 0, which Welford's algorithm gives
+exactly for equal times), `multimodal_levels` (one group's Runs sit at two or three levels no fact tells
 apart) and `best_value` (of the Series sharing a benchmark, params, build and Service, the
 instance type whose price per unit of work is lowest). Each finding has a 12-hex-digit id, a
 severity (`high`, `medium`, `info`), a summary in words a reader of the data alone can
-follow, and the figures it was read from; the list is ranked by severity, kind and size.
+follow (a param, Service, instance type or zone that would name an option, an issue, a file
+or the like is left out of it), and the figures it was read from, which the data API's
+schema requires by kind; the list is ranked by severity, kind and size.
 
 ## In the data API
 

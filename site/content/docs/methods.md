@@ -197,7 +197,8 @@ Its phases, histogram, support rule and percentiles are version 1's. What differ
 
 - A Method's key is `<name>_v<version>`: `runs_v1`, `requests_v1`, `ops_v1`, `requests_v2`, `economics_v1`, `findings_v1`. "A new Method, or a new version of one, is a new key beside the old ones." (`versioning` in `https://api.ledgermath.com/v1/index.json`.) The same text says that a field, once in a v1 file, keeps its name, its type and its meaning.
 - `requests` is a Method of its own, not version 2 of `runs`: `runs` v1 still gives the Series of requests their one number per Run.
-- A Method reads only the Run files and the blobs they name, and the same Runs give the same numbers.
+- The stream Methods (`runs`, `requests`, `ops`) read only the Run files and the blobs they name, and the same Runs give the same numbers.
+- `economics` v1 reads the daily price files too, and `findings` v1's `best_value` reads `economics` v1's figures: a newer price file can change a ratio, or which instance type is the best value, while the Runs stay the same.
 - A figure can change whenever its Series gains a Run. Its moment is the Series' `newest_run_started_at` when the figure was read: the start of the Series' newest Run then.
 
 ## What a quotation names
@@ -208,3 +209,4 @@ Its phases, histogram, support rule and percentiles are version 1's. What differ
 - The count behind it: for a `runs` v1 percentile, its `count`; for a pooled `requests` v1 phase percentile, the phase's `count` and the pool's `runs`; for one Run's own, the phase's `count` and the Run.
 - The unit: nanoseconds of the Run's clock for a time, bytes per second for bytes per second.
 - The moment: the Series file's `newest_run_started_at` when the figure was read.
+- For an `economics` v1 figure or a `best_value` finding, the prices too: each of its `citations`' `price_file`, `sku` and `rate_code`. The moment alone does not pin them.

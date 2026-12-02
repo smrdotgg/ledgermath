@@ -1735,7 +1735,8 @@ function recoverableToo(id: string, ofRuns: RunsDerivation | undefined, ofOps: O
  * every one, covered or not); or when the price files it read are not the
  * ones the tree copies, which the table of contents lists: the list of every
  * Series leaves out economics v1's list of the files it read, which must
- * therefore be those.
+ * therefore be those, each the very bytes it read (the sha256 it records of
+ * each), so that every price a figure cites is the price the tree serves.
  */
 function economicsBySeries(sources: Pick<ApiSources, "economics" | "prices">, series: ReadonlyMap<string, DerivedSeries>): Map<string, SeriesEconomics> {
 	const out = new Map<string, SeriesEconomics>();
@@ -1757,6 +1758,16 @@ function economicsBySeries(sources: Pick<ApiSources, "economics" | "prices">, se
 			`economics v1 read ${read.length} price files (${read.join(", ") || "none"}), and the tree copies ${copied.length} (${copied.join(", ") || "none"}): ` +
 				"the list of every Series leaves out the files economics v1 read, which must be the ones the table of contents lists",
 		);
+	}
+	const bytesOf = new Map(sources.prices.map((one) => [one.path, one.bytes]));
+	for (const one of file.price_files) {
+		const copiedHash = `sha256:${createHash("sha256").update(bytesOf.get(one.path) as Uint8Array).digest("hex")}`;
+		if (one.sha256 !== copiedHash) {
+			throw new Error(
+				`economics v1 read ${one.path} as ${String(one.sha256)}, and the tree would copy other bytes at that path (${copiedHash}): ` +
+					"the prices its figures cite may not be the prices the tree serves, so derive economics v1 again from the price files the tree copies",
+			);
+		}
 	}
 	return out;
 }

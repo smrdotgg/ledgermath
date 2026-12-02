@@ -8,7 +8,9 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { derive as deriveEconomics, type PriceFileLike } from "../methods/economics/v1";
+import Ajv2020 from "ajv/dist/2020";
+
+import { derive as deriveEconomics, type LoadedPriceFile, type PriceFileLike, sha256Of } from "../methods/economics/v1";
 import {
 	DEFINITIONS,
 	derive,
@@ -20,16 +22,19 @@ import {
 	type ShiftFinding,
 	type ValueFinding,
 } from "../methods/findings/v1";
-import { partition } from "../methods/findings/v1/detect";
+import { detectDrift, partition, stddev } from "../methods/findings/v1/detect";
 import { percentile } from "../methods/runs/v1/numbers";
 import type { DerivationsFile, Group, Point, SeriesDerivation, Stat } from "../methods/runs/v1/output";
 import type { ParamValue } from "../methods/run";
 import { seriesIdentity } from "../methods/series";
+import { closeSchema } from "../scripts/lib/api-check";
 import { wordRules } from "../scripts/lib/published-words";
 
 const ROOT = join(import.meta.dir, "..");
 const V1_PATH = "prices/2026/11/11/aws.json";
 const V1: PriceFileLike = JSON.parse(readFileSync(join(import.meta.dir, "samples/prices/repository", V1_PATH), "utf8"));
+/** A price file as the Method is given it, with the SHA-256 of the bytes it was read from (here, its JSON as written). */
+const loaded = (path: string, file: PriceFileLike): LoadedPriceFile => ({ path, file, sha256: sha256Of(new TextEncoder().encode(JSON.stringify(file))) });
 
 // ---- runs v1 Derivations, made by hand ----
 
@@ -294,6 +299,21 @@ describe("cloud_drift", () => {
 		const few = makeSeries({ benchmark: "hash", runs: runsOf([1000, 1001, 999, 1300, 1310]) });
 		expect(findingsOf(few).findings).toEqual([]);
 	});
+
+	test("not when the baseline's standard deviation is 0, however its times round: six of 100.1 ns, then three of 110.11 ns", () => {
+		const constant = [100.1, 100.1, 100.1, 100.1, 100.1, 100.1];
+		// A mean summed first rounds away from 100.1, and leaves a deviation the times do not have.
+		const mean = constant.reduce((sum, value) => sum + value, 0) / constant.length;
+		expect(mean).not.toBe(100.1);
+		expect(stddev(constant)).toBe(0);
+		expect(stddev([100.1])).toBe(0);
+		expect(stddev([1, 2, 3, 4])).toBeCloseTo(sampleStddev([1, 2, 3, 4]), 12);
+		const values = [...constant, 110.11, 110.11, 110.11];
+		const members = values.map((ns, i) => ({ run: `r${i}`, group: "A", ns }));
+		// Read with the deviation rounding leaves, the tail was found at a z-score of about 6.4 × 10^14.
+		expect(detectDrift(members)).toBeNull();
+		expect(of(findingsOf(makeSeries({ benchmark: "hash", runs: runsOf(values) })), "cloud_drift")).toEqual([]);
+	});
 });
 
 describe("multimodal_levels", () => {
@@ -384,7 +404,7 @@ describe("best_value", () => {
 			makeSeries({ benchmark: "disk_read_random", params: { disk: "root_volume" }, instanceType: "i4i.2xlarge", runs: [{ ns: 125000 }] }),
 			makeSeries({ benchmark: "hash", params: { algorithm: "crc32" }, instanceType: "m5.large", runs: [{ ns: 20 }] }),
 		];
-		return { series, file: deriveEconomics({ runs: runsFile(series), prices: [{ path: V1_PATH, file: V1 }] }) };
+		return { series, file: deriveEconomics({ runs: runsFile(series), prices: [loaded(V1_PATH, V1)] }) };
 	}
 
 	test("the lowest price per GB/s of the instance types priced, the runner-up, the advantage and the citations", () => {
@@ -424,7 +444,7 @@ describe("best_value", () => {
 			makeSeries({ benchmark: "hash", params: { algorithm: "crc32" }, instanceType: "m5.large", runs: [{ ns: 20 }] }),
 			makeSeries({ benchmark: "hash", params: { algorithm: "crc32" }, instanceType: "c6i.8xlarge", runs: [{ ns: 10 }] }),
 		];
-		const priced = deriveEconomics({ runs: runsFile(series), prices: [{ path: V1_PATH, file: V1 }] });
+		const priced = deriveEconomics({ runs: runsFile(series), prices: [loaded(V1_PATH, V1)] });
 		const [value] = of(derive({ runs: runsFile(series), economics: priced }), "best_value");
 		expect(value?.metric).toBe("compute_usd_per_1m_ops");
 		expect(value?.leader.value).toBeCloseTo((0.096 / 3600) * 20e-9 * 1e6, 20);
@@ -450,7 +470,7 @@ describe("the file", () => {
 			makeSeries({ benchmark: "memory_read", params: { path: "scalar" }, instanceType: "c6i.8xlarge", runs: [{ ns: 5e7, bytes: 20e9 }, { ns: 5e7, bytes: 20e9 }] }),
 			makeSeries({ benchmark: "memory_read", params: { path: "scalar" }, instanceType: "m5.large", runs: [{ ns: 1e8, bytes: 10e9 }, { ns: 1e8, bytes: 10e9 }] }),
 		];
-		const priced = deriveEconomics({ runs: runsFile(series), prices: [{ path: V1_PATH, file: V1 }] });
+		const priced = deriveEconomics({ runs: runsFile(series), prices: [loaded(V1_PATH, V1)] });
 		return { series, file: derive({ runs: runsFile(series), economics: priced, others: [{ method: { name: "requests", version: 1 } }] }) };
 	}
 
@@ -464,7 +484,7 @@ describe("the file", () => {
 		]);
 		for (const finding of file.findings) expect(finding.id).toMatch(/^[0-9a-f]{12}$/);
 		expect(new Set(file.findings.map((f) => f.id)).size).toBe(file.findings.length);
-		const priced = deriveEconomics({ runs: runsFile([...series].reverse()), prices: [{ path: V1_PATH, file: V1 }] });
+		const priced = deriveEconomics({ runs: runsFile([...series].reverse()), prices: [loaded(V1_PATH, V1)] });
 		const again = derive({ runs: runsFile([...series].reverse()), economics: priced, others: [{ method: { name: "requests", version: 1 } }] });
 		expect(serialize(again)).toBe(serialize(file));
 		expect(file.inputs).toEqual([
@@ -474,6 +494,22 @@ describe("the file", () => {
 		]);
 		expect(file.method).toEqual({ name: "findings", version: 1 });
 		expect(Object.keys(file.by_series)).toEqual(Object.keys(file.by_series).sort());
+	});
+
+	test("every finding of each kind holds every field its kind's part of the data API's schema requires, and no other: and lacking one, is refused", () => {
+		const { file } = everything();
+		expect([...new Set(file.findings.map((finding) => finding.kind))].sort()).toEqual(["best_value", "cloud_drift", "code_or_kernel_shift", "multimodal_levels"]);
+		const closed = closeSchema(JSON.parse(readFileSync(join(ROOT, "schemas", "api", "v1", "series.schema.json"), "utf8"))) as { $schema: string; $defs: Record<string, unknown> };
+		const validate = new Ajv2020({ strict: true, allErrors: true }).compile({ $schema: closed.$schema, $defs: closed.$defs, $ref: "#/$defs/finding" });
+		for (const finding of file.findings) {
+			// As the data API writes it: JSON, as findings v1 does.
+			const written = JSON.parse(JSON.stringify(finding)) as Record<string, unknown>;
+			expect({ kind: finding.kind, valid: validate(written), errors: validate.errors ?? null }).toEqual({ kind: finding.kind, valid: true, errors: null });
+			const required = { code_or_kernel_shift: "before", cloud_drift: "baseline", multimodal_levels: "levels", best_value: "leader" }[finding.kind];
+			const { [required]: _dropped, ...lacking } = written;
+			expect({ kind: finding.kind, valid: validate(lacking) }).toEqual({ kind: finding.kind, valid: false });
+			expect({ kind: finding.kind, valid: validate({ ...written, made_up: 1 }) }).toEqual({ kind: finding.kind, valid: false });
+		}
 	});
 
 	test("every summary and definition names nothing a reader of the data alone cannot fetch, and no path a param holds", () => {
@@ -488,5 +524,25 @@ describe("the file", () => {
 		}
 		const drift = of(file, "cloud_drift")[0] as DriftFinding;
 		expect(drift.summary.startsWith("disk_read_random (disk root_volume), static build, on m5.large in zone use2-az3: the newest 4 Runs of group A are")).toBe(true);
+	});
+
+	test("a param, service or instance type that would name an option, an issue, a section, a file or a README is left out of a summary, which still passes the published words' rules", () => {
+		const next = sequence(17);
+		const rules = wordRules(ROOT);
+		const params = { mode: "test:--quick", pr: 5, section: 2, notes: "x:readme", path: "scalar" };
+		const drifting = (instanceType: string) => makeSeries({ benchmark: "hash", params, service: "dev-log", instanceType, runs: runsOf([...around(next, 1000, 0.02, 20), ...around(next, 1150, 0.02, 4)]) });
+		const fast = makeSeries({ benchmark: "hash", params, instanceType: "c6i.8xlarge", runs: runsOf([...around(next, 100, 0.02, 3)]) });
+		const slow = makeSeries({ benchmark: "hash", params, instanceType: "m5.large", runs: runsOf([...around(next, 900, 0.02, 3)]) });
+		const series = [drifting("--quick"), drifting("bun.lock"), fast, slow];
+		const priced = deriveEconomics({ runs: runsFile(series), prices: [loaded(V1_PATH, V1)] });
+		const file = derive({ runs: runsFile(series), economics: priced });
+		const drifts = of(file, "cloud_drift");
+		expect(drifts).toHaveLength(2);
+		for (const drift of drifts) expect(drift.summary.startsWith("hash (path scalar), static build, on an unknown instance type in zone use2-az3: the newest 4 Runs of group A are")).toBe(true);
+		expect(of(file, "best_value")[0]?.summary.startsWith("hash (path scalar), static build: of 2 instance types priced, ")).toBe(true);
+		for (const finding of file.findings) {
+			expect({ kind: finding.kind, found: rules.referencesIn(finding.summary) }).toEqual({ kind: finding.kind, found: [] });
+			for (const word of ["--quick", "test:", "pr 5", "section 2", "readme", "dev-log", "bun.lock"]) expect({ kind: finding.kind, word, holds: finding.summary.includes(word) }).toEqual({ kind: finding.kind, word, holds: false });
+		}
 	});
 });

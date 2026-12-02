@@ -175,9 +175,9 @@ const seriesOf = (file: { method: { name: string; version: number }; derivations
 /**
  * The price files under `directory`, laid out as prices/ of the Runs
  * repository is (<yyyy>/<mm>/<dd>/aws.json), each with its path in the Runs
- * repository (prices/<yyyy>/<mm>/<dd>/aws.json), in path order: what Method
- * economics v1 reads. Any other file is not one. None when the directory does
- * not exist.
+ * repository (prices/<yyyy>/<mm>/<dd>/aws.json) and the SHA-256 of the bytes
+ * read, in path order: what Method economics v1 reads. Any other file is not
+ * one. None when the directory does not exist.
  */
 export function readPriceDirectory(directory: string): economics.LoadedPriceFile[] {
 	if (!existsSync(directory)) return [];
@@ -186,13 +186,7 @@ export function readPriceDirectory(directory: string): economics.LoadedPriceFile
 		.map((entry) => ({ full: join(entry.parentPath, entry.name), path: `prices/${relative(directory, join(entry.parentPath, entry.name)).split(sep).join("/")}` }))
 		.filter(({ path }) => PRICE_FILE_PATH.test(path))
 		.sort((a, b) => compareText(a.path, b.path))
-		.map(({ full, path }) => {
-			try {
-				return { path, file: JSON.parse(readFileSync(full, "utf8")) as economics.PriceFileLike };
-			} catch (error) {
-				throw new Error(`the price file ${path} is not JSON: ${error instanceof Error ? error.message : String(error)}`);
-			}
-		});
+		.map(({ full, path }) => economics.loadPriceFile(path, new Uint8Array(readFileSync(full))));
 }
 
 async function main(): Promise<void> {

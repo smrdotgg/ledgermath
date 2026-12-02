@@ -170,6 +170,39 @@ export function readOpHistograms(events: readonly RunEvent[]): { histograms: OpH
 	return { histograms, problems };
 }
 
+/** The event in which a benchmark says what one sample moved: its throughput_bps, bytes per second over the sample. */
+export const THROUGHPUT_SAMPLE = "throughput_sample";
+
+/**
+ * When a stream holds a throughput_sample event: each counted sample's
+ * (warmup false) throughput_bps, in order, 0 included. A string saying why
+ * not when a counted sample holds no throughput_sample, more than one, or one
+ * whose throughput_bps is not a finite number of at least 0. Null when the
+ * stream holds none. Read from a stream whose samples pair (no problem of
+ * its own), so each sample_started has its sample_ended.
+ */
+export function countedThroughputs(events: readonly RunEvent[]): number[] | string | null {
+	if (!events.some((event) => event.event === THROUGHPUT_SAMPLE)) return null;
+	const values: number[] = [];
+	let open: RunEvent | null = null;
+	let found = 0;
+	for (const event of events) {
+		if (event.event === "sample_started") {
+			open = event;
+			found = 0;
+		} else if (event.event === "sample_ended") {
+			if (open?.warmup === false && found !== 1) return `counted sample ${String(open.sample)} holds ${found} throughput_sample events, not one`;
+			open = null;
+		} else if (event.event === THROUGHPUT_SAMPLE && open?.warmup === false) {
+			found++;
+			const bps: unknown = event.throughput_bps;
+			if (typeof bps !== "number" || !Number.isFinite(bps) || bps < 0) return `counted sample ${String(open.sample)}: throughput_bps is ${JSON.stringify(bps)}, not a finite number of at least 0`;
+			values.push(bps);
+		}
+	}
+	return values;
+}
+
 // ---------------------------------------------------------------- statistics
 
 /** Each percentile as its figure is named: p50_ns, p90_ns, p95_ns, p99_ns, p99_9_ns. */
@@ -199,6 +232,8 @@ export interface MetricSummary {
 export interface Histogram {
 	count: number;
 	overflow: number;
+	/** The least time the overflow can hold, when that is known: every bin ends at or below it. */
+	overflow_from_ns: number | null;
 	min: number;
 	max: number;
 	sum: number;
@@ -254,18 +289,35 @@ export function histogramSummary(h: Histogram): MetricSummary {
 }
 
 /** A Run's histogram as statistics read it. */
-export const histogramOf = (h: OpHistogram): Histogram => ({ count: h.count, overflow: h.overflow, min: h.min_ns, max: h.max_ns, sum: h.sum_ns, bins: h.bins });
+export const histogramOf = (h: OpHistogram): Histogram => ({ count: h.count, overflow: h.overflow, overflow_from_ns: h.overflow_from_ns, min: h.min_ns, max: h.max_ns, sum: h.sum_ns, bins: h.bins });
+
+/**
+ * The least time a histogram's overflow can hold: its overflow_from_ns, else
+ * the end of its last bin (0 with none), and never below its least time.
+ */
+export function overflowFloor(h: OpHistogram): number {
+	const last = h.bins[h.bins.length - 1];
+	return Math.max(h.overflow_from_ns ?? (last === undefined ? 0 : binLower(last[0]) + binWidth(last[0])), h.min_ns);
+}
 
 /**
  * One metric's histograms added as they come, from the Runs that gave it:
  * the bins summed by Method requests v1's TallySum, the least and greatest
- * exact, the overflow and sums added.
+ * exact, the overflow and sums added. A sum's overflow ranks above every
+ * binned time, which holds only if no binned time may exceed an overflowed
+ * one; so when the Runs' overflows start at different times, the sum is
+ * coarsened at the lowest start among the Runs that overflowed
+ * (overflowFloor): every time in a bin reaching past it is counted in the
+ * overflow, which then starts at that start or at the least time of the
+ * first bin so moved, whichever is lower.
  */
 export class MetricSum {
 	private readonly tallies = new TallySum();
 	runs = 0;
 	overflow = 0;
 	sum = 0;
+	/** The lowest overflowFloor of the histograms added that overflowed; Infinity when none did. */
+	private floor = Number.POSITIVE_INFINITY;
 
 	add(h: OpHistogram): void {
 		this.runs++;
@@ -274,12 +326,23 @@ export class MetricSum {
 		this.tallies.add({ count: h.count, min: h.min_ns, max: h.max_ns, bins: h.bins } satisfies Tally);
 		this.overflow += h.overflow;
 		this.sum += h.sum_ns;
+		if (h.overflow > 0) this.floor = Math.min(this.floor, overflowFloor(h));
 	}
 
 	histogram(): Histogram | null {
 		const tally = this.tallies.tally();
 		if (tally === null) return null;
-		return { count: tally.count, overflow: this.overflow, min: tally.min, max: tally.max, sum: this.sum, bins: tally.bins };
+		let overflow = this.overflow;
+		let from = Number.isFinite(this.floor) ? this.floor : null;
+		const bins: Array<[number, number]> = [];
+		for (const [bin, n] of tally.bins) {
+			// The bins are in rising order: once one reaches past the floor, every later one does.
+			if (from !== null && binLower(bin) + binWidth(bin) > this.floor) {
+				overflow += n;
+				from = Math.min(from, binLower(bin));
+			} else bins.push([bin, n]);
+		}
+		return { count: tally.count, overflow, overflow_from_ns: from, min: tally.min, max: tally.max, sum: this.sum, bins };
 	}
 
 	summary(): MetricSummary {

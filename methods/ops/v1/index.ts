@@ -87,15 +87,21 @@ export const DEFINITIONS: Record<string, string> = {
 		"as wide as the least time in it. A pooled histogram is written as [bin, count] pairs in bin order, no empty bin.",
 	pooled:
 		"Across the counted Runs of a Series, and of each group, per metric: the Runs' histograms summed, bin by bin, " +
-		"their overflows and sums added. count, overflow, min_ns, max_ns and mean_ns are exact; each percentile is read " +
+		"their overflows and sums added. When the Runs' overflows start at different times, the sum is coarsened at the " +
+		"lowest start among the Runs that overflowed (overflow_from_ns, else the end of the last bin, never below min_ns): " +
+		"every time in a bin reaching past it is counted in overflow instead, so that no binned time ranks above an " +
+		"overflowed time it may be below. count, overflow, min_ns, max_ns and mean_ns are exact; each percentile is read " +
 		"from the sum by the same rule as per Run. runs is how many counted Runs gave the metric. Only a pool carries a " +
 		"histogram; a Run's own figures do not.",
 	bytes_per_second:
-		"Per counted Run whose stream observed bytes_per_repetition: bytes_per_repetition × 10^9 / the median, over its " +
-		"counted samples (warmup false), of (sample_ended.t − sample_started.t) / repetitions (the mean of the two middle " +
-		"values when there is an even number), as Method runs v1 gives it; null otherwise, or when that median is 0. Per " +
-		"pool: the least, the median (as per Run) and the greatest of its Runs' figures, with how many Runs gave one; " +
-		"null when none did. Context beside the times, not a time.",
+		"Per counted Run whose stream holds a throughput_sample event: the median, over its counted samples (warmup false), " +
+		"of each one's throughput_sample.throughput_bps (the mean of the two middle values when there is an even number), " +
+		"0 for a sample in which nothing completed; null when a counted sample holds no throughput_sample, more than one, " +
+		"or one whose throughput_bps is not a finite number of at least 0. Per other counted Run whose stream observed " +
+		"bytes_per_repetition: bytes_per_repetition × 10^9 / the median, over its counted samples, of (sample_ended.t − " +
+		"sample_started.t) / repetitions, as Method runs v1 gives it; null otherwise, or when that is not a finite number " +
+		"above 0. Per pool: the least, the median (as per Run) and the greatest of its Runs' figures, with how many Runs " +
+		"gave one; null when none did. Context beside the times, not a time.",
 	groups:
 		"Method runs v1's groups: within a Series, the Runs whose split facts are all equal, lettered in the order each " +
 		"first appears; the same letters runs v1 gives the same Runs.",

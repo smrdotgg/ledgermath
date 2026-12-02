@@ -58,15 +58,24 @@ export function mad(values: readonly number[]): number {
 	return median(values.map((value) => Math.abs(value - center)));
 }
 
-/** The sample standard deviation (n − 1); 0 for one value. */
+/**
+ * The sample standard deviation (n − 1); 0 for one value. By Welford's
+ * algorithm: equal values give exactly 0 (the mean is the first value, and
+ * every deviation from it is 0), where a mean summed first can round away
+ * from them and leave a deviation that is not there.
+ */
 export function stddev(values: readonly number[]): number {
 	if (values.length < 2) return 0;
-	let sum = 0;
-	for (const value of values) sum += value;
-	const mean = sum / values.length;
+	let mean = 0;
 	let squares = 0;
-	for (const value of values) squares += (value - mean) * (value - mean);
-	return Math.sqrt(squares / (values.length - 1));
+	let n = 0;
+	for (const value of values) {
+		n++;
+		const delta = value - mean;
+		mean += delta / n;
+		squares += delta * (value - mean);
+	}
+	return Math.sqrt(Math.max(0, squares) / (n - 1));
 }
 
 /** One counted Run of a Series: its id, its group, and its time per repetition. */

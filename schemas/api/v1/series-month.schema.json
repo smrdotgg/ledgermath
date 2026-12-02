@@ -318,7 +318,7 @@
         "counted_samples": { "description": "Counted samples in its stream; null when there was none to count.", "anyOf": [{ "type": "integer" }, { "type": "null" }] },
         "metrics": { "description": "Its own figures per metric, by the metric's name; empty for a Run not counted.", "type": "object", "additionalProperties": { "description": "One metric's figures, under the metric's name.", "$ref": "#/$defs/ops_metric" } },
         "bytes_per_repetition": { "description": "The bytes per repetition its stream observed, for a counted Run that observed one; null otherwise.", "$ref": "#/$defs/number_or_null" },
-        "bytes_per_second": { "description": "bytes_per_repetition × 10^9 / the median of its counted samples' times per repetition, as Method runs v1 gives it; null when it observed none, or for a Run not counted.", "$ref": "#/$defs/number_or_null" }
+        "bytes_per_second": { "description": "The median of its counted samples' throughput_sample.throughput_bps, 0 included, when its stream holds one; else bytes_per_repetition × 10^9 / the median of its counted samples' times per repetition, as Method runs v1 gives it; null when neither applies, or for a Run not counted.", "$ref": "#/$defs/number_or_null" }
       }
     },
     "ops_v1_month": {

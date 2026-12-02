@@ -321,6 +321,8 @@ export function readRequests(events: readonly RunEvent[]): ReadRequests {
 		span("total", start, end);
 		const negative = PHASES.filter((phase) => (phases[phase] ?? 0) < 0);
 		if (negative.length > 0) return problem(`${negative.join(", ")} ${negative.length === 1 ? "is" : "are"} less than 0`);
+		// With no body (a HEAD) no phase spans response_headers to the end, so it is held there by name.
+		if (ended.t < headers.t) return problem(`${ENDED} (t ${ended.t}) is before response_headers (t ${headers.t})`);
 		const status = ended.status;
 		if (!Number.isInteger(status) || (status as number) < 100 || (status as number) > 999) return problem(`${ENDED}.status is ${JSON.stringify(status)}, not a three-digit whole number`);
 		if (headers.status !== undefined && headers.status !== status) return problem(`response_headers.status ${JSON.stringify(headers.status)} is not ${ENDED}.status ${status as number}`);

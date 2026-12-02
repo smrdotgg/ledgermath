@@ -9,10 +9,11 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { DEFINITIONS, derive, type EconomicsFile, type EconomicsInput, type Figure, type PriceFileLike, type SeriesEconomics, serialize, volumesFromSchedule } from "../methods/economics/v1";
+import { DEFINITIONS, derive, type EconomicsFile, type EconomicsInput, type Figure, type LoadedPriceFile, loadPriceFile, type PriceFileLike, type SeriesEconomics, serialize, sha256Of, volumesFromSchedule } from "../methods/economics/v1";
 import { regionOfZoneId } from "../methods/economics/v1/prices";
 import { percentile } from "../methods/runs/v1/numbers";
 import type { DerivationsFile, Group, Point, SeriesDerivation, Stat } from "../methods/runs/v1/output";
@@ -23,6 +24,8 @@ import { wordRules } from "../scripts/lib/published-words";
 const ROOT = join(import.meta.dir, "..");
 const V1_PATH = "prices/2026/11/10/aws.json";
 const V1: PriceFileLike = JSON.parse(readFileSync(join(import.meta.dir, "samples/prices/repository", V1_PATH), "utf8"));
+/** A price file as the Method is given it, with the SHA-256 of the bytes it was read from (here, its JSON as written). */
+const loaded = (path: string, file: PriceFileLike): LoadedPriceFile => ({ path, file, sha256: sha256Of(new TextEncoder().encode(JSON.stringify(file))) });
 /** The current sample, cut with rule set version 2 (RULES_V2) from the same excerpts of AWS's offer files. */
 const SAMPLE_V2_PATH = "prices/2026/11/11/aws.json";
 const SAMPLE_V2: PriceFileLike = JSON.parse(readFileSync(join(import.meta.dir, "samples/prices/repository", SAMPLE_V2_PATH), "utf8"));
@@ -283,7 +286,7 @@ describe("prices from the sample file of 2026-11-10 (rule set version 1)", () =>
 			makeSeries({ benchmark: "net_rtt", params: { scope: "cross_az", protocol: "tcp_echo" }, instanceType: "c6i.8xlarge", service: "net_peer_cross_az", runs: steady(400000) }),
 			makeSeries({ benchmark: "memory_read", params: { size_bytes: 1073741824, threads: 1, path: "neon" }, instanceType: "c8g.2xlarge", runs: steady(50e6, 3, 20e9) }),
 		],
-		[{ path: V1_PATH, file: V1 }],
+		[loaded(V1_PATH, V1)],
 	);
 
 	test("the instance's price per hour, cited by file, SKU, rate code, price, unit and rule", () => {
@@ -332,6 +335,19 @@ describe("prices from the sample file of 2026-11-10 (rule set version 1)", () =>
 		expect(covered(mutex.ratios.compute_usd_per_1m_ops).value).toBeCloseTo((0.096 / 3600) * (14.1 / 1e9) * 1e6, 18);
 	});
 
+	test("disk_write with sync none is priced per million writes, never per 10,000 IOPS: the page cache absorbs its writes; with fdatasync it is", () => {
+		const series = (sync: string, ns: number) => makeSeries({ benchmark: "disk_write", params: { disk: "root_volume", request_bytes: 8192, sync, file_bytes: 268435456 }, instanceType: "i4i.2xlarge", runs: steady(ns) });
+		// 1.5 µs a buffered pwrite: 666,667 calls a second, which no device does.
+		const priced = economics([series("none", 1500), series("fdatasync", 125000)], [loaded(V1_PATH, V1)]);
+		const [buffered, synced] = ["none", "fdatasync"].map((sync) => priced.derivations.find((d) => d.series.params.sync === sync) as SeriesEconomics);
+		expect([buffered?.profile.iops, buffered?.basis.iops, buffered?.ratios.usd_per_10k_iops, buffered?.ratios.usd_per_10k_iops_month]).toEqual([false, null, null, null]);
+		expect(covered(buffered?.ratios.compute_usd_per_1m_ops ?? null).value).toBeCloseTo((0.686 / 3600) * (1500 / 1e9) * 1e6, 18);
+		expect(buffered?.ratios.usd_per_1m_ops).toEqual(buffered?.ratios.compute_usd_per_1m_ops);
+		expect([synced?.profile.iops, synced?.basis.iops]).toEqual([true, 8000]);
+		expect(covered(synced?.ratios.usd_per_10k_iops ?? null).value).toBeCloseTo(0.686 / 0.8, 14);
+		expect(DEFINITIONS.usd_per_10k_iops).toContain("disk_write with sync none");
+	});
+
 	test("a price per 10,000 IOPS, per hour and per month", () => {
 		const disk = only(file, "disk_read_random");
 		expect(disk.basis.iops).toBe(8000);
@@ -344,7 +360,7 @@ describe("prices from the sample file of 2026-11-10 (rule set version 1)", () =>
 	test("an io2 volume a file of rule set version 1 does not price: not covered, the instance still is", () => {
 		const disk = only(file, "disk_read_latency");
 		expect(disk.covered).toBe(true);
-		expect(disk.volume).toEqual({ name: "io2_16k", type: "io2", size_gib: 32, iops: 16000 });
+		expect(disk.volume).toEqual({ name: "io2_16k", type: "io2", size_gib: 32, iops: 16000, source: "schedule" });
 		expect(notCovered(disk.ratios.volume_usd_per_month)).toContain("EBS io2 storage per GB-month in us-east-2");
 		expect(notCovered(disk.ratios.total_usd_per_hour)).toContain("io2");
 		expect(notCovered(disk.ratios.usd_per_10k_iops)).toContain("io2");
@@ -399,8 +415,8 @@ describe("prices from the sample file of 2026-11-11 (rule set version 2, cut fro
 			makeSeries({ benchmark: "memory_read", params: { size_bytes: 1073741824, threads: 1, path: "scalar" }, instanceType: "m5.large", runs: steady(90e6, 3, 11e9) }),
 		],
 		[
-			{ path: V1_PATH, file: V1 },
-			{ path: SAMPLE_V2_PATH, file: SAMPLE_V2 },
+			loaded(V1_PATH, V1),
+			loaded(SAMPLE_V2_PATH, SAMPLE_V2),
 		],
 	);
 
@@ -446,8 +462,8 @@ describe("prices from a file of a later rule set", () => {
 		makeSeries({ benchmark: "net_throughput", params: { scope: "same_az", streams: 4 }, instanceType: "c8g.2xlarge", service: "net_peer_same_az", runs: steady(1e8, 3, 2.5e9) }),
 	];
 	const both = [
-		{ path: V1_PATH, file: V1 },
-		{ path: V2_PATH, file: v2File() },
+		loaded(V1_PATH, V1),
+		loaded(V2_PATH, v2File()),
 	];
 	const file = economics(series, both);
 
@@ -518,7 +534,7 @@ describe("prices from a file of a later rule set", () => {
 
 	test("S3 Express One Zone in a file that does not price it: not covered, with why", () => {
 		const graviton = [makeSeries({ benchmark: "http_get", params: { auth: "s3express" }, instanceType: "c6i.8xlarge", service: "s3_express", runs: steady(2e6) })];
-		const older = economics(graviton, [{ path: V1_PATH, file: V1 }]);
+		const older = economics(graviton, [loaded(V1_PATH, V1)]);
 		const get = only(older, "http_get");
 		expect(get.covered).toBe(true);
 		expect(notCovered(get.ratios.usd_per_1m_ops)).toContain("the S3 Express One Zone price per Tier2 request in us-east-2");
@@ -551,9 +567,9 @@ describe("prices from a file of a later rule set", () => {
 			delete ec2.terms.OnDemand[sku];
 		}
 		const files = [
-			{ path: V1_PATH, file: V1 },
-			{ path: V2_PATH, file: v2File({ m5: "0.1000000000" }) },
-			{ path: "prices/2026/12/02/aws.json", file: newest },
+			loaded(V1_PATH, V1),
+			loaded(V2_PATH, v2File({ m5: "0.1000000000" })),
+			loaded("prices/2026/12/02/aws.json", newest),
 		];
 		const one = economics(m5, files);
 		const other = economics(m5, [files[2], files[0], files[1]] as typeof files);
@@ -576,7 +592,7 @@ describe("never a number that is not finite", () => {
 				makeSeries({ benchmark: "memory_read", instanceType: "m5.large", zone: null, runs: steady(1e6, 3, 1e9) }),
 				makeSeries({ benchmark: "memory_read", instanceType: "m5.large", zone: "zz9-az1", runs: steady(1e6, 3, 1e9) }),
 			],
-			[{ path: V1_PATH, file: V1 }],
+			[loaded(V1_PATH, V1)],
 		);
 		for (const { at, value } of numbers(file)) expect({ at, finite: Number.isFinite(value) }).toEqual({ at, finite: true });
 		expect(serialize(file)).not.toMatch(/NaN|Infinity|null,\s*"unit"/);
@@ -601,7 +617,7 @@ describe("never a number that is not finite", () => {
 		const ec2 = broken.sources.find((source) => source.offer_code === "AmazonEC2") as PriceFileLike["sources"][number];
 		const terms = ec2.terms.OnDemand["8D49XP354UEYTHGM"] as Record<string, { priceDimensions: Record<string, { pricePerUnit: { USD: string } }> }>;
 		for (const term of Object.values(terms)) for (const dimension of Object.values(term.priceDimensions)) dimension.pricePerUnit.USD = "1e400";
-		const file = economics([makeSeries({ benchmark: "hash", instanceType: "m5.large", runs: steady(10) })], [{ path: V1_PATH, file: broken }]);
+		const file = economics([makeSeries({ benchmark: "hash", instanceType: "m5.large", runs: steady(10) })], [loaded(V1_PATH, broken)]);
 		expect(only(file, "hash").covered).toBe(false);
 	});
 });
@@ -630,7 +646,7 @@ describe("the rest of the file", () => {
 	test("which other Methods derived each Series", () => {
 		const one = makeSeries({ benchmark: "http_get", instanceType: "m5.large", service: "s3_fixtures", runs: steady(1e6) });
 		const two = makeSeries({ benchmark: "hash", instanceType: "m5.large", runs: steady(10) });
-		const file = economics([one, two], [{ path: V1_PATH, file: V1 }], {
+		const file = economics([one, two], [loaded(V1_PATH, V1)], {
 			others: [
 				{ method: { name: "requests", version: 2 }, derivations: [{ series: { id: one.series.id } }] },
 				{ method: { name: "requests", version: 1 }, derivations: [{ series: { id: one.series.id } }] },
@@ -645,10 +661,35 @@ describe("the rest of the file", () => {
 		expect(only(file, "hash").derived_by).toEqual([]);
 	});
 
+	test("each price file read is recorded with the SHA-256 of the bytes it was read from, and one given without a SHA-256 is refused", () => {
+		const bytes = new Uint8Array(readFileSync(join(import.meta.dir, "samples/prices/repository", V1_PATH)));
+		const fromDisk = loadPriceFile(V1_PATH, bytes);
+		expect(fromDisk.sha256).toBe(`sha256:${createHash("sha256").update(bytes).digest("hex")}`);
+		expect(fromDisk.file).toEqual(V1);
+		const file = economics([makeSeries({ benchmark: "hash", instanceType: "m5.large", runs: steady(10) })], [fromDisk]);
+		expect(file.price_files.map((one) => [one.path, one.sha256])).toEqual([[V1_PATH, fromDisk.sha256]]);
+		// The same content from other bytes (one more space) is another file: its SHA-256 says so.
+		const spaced = loadPriceFile(V1_PATH, new Uint8Array([...bytes, 0x20]));
+		expect(spaced.sha256).not.toBe(fromDisk.sha256);
+		expect(() => economics([], [{ path: V1_PATH, file: V1 } as LoadedPriceFile])).toThrow("not sha256:<64 lower-case hex digits> of its bytes");
+		expect(() => loadPriceFile(V1_PATH, new TextEncoder().encode("{"))).toThrow(`the price file ${V1_PATH} is not JSON`);
+	});
+
+	test("an attached volume's spec is beside its figures, with where it was read: the schedule given, which the Runs do not record", () => {
+		const series = makeSeries({ benchmark: "disk_read_latency", params: { disk: "gp3_16k", request_bytes: 8192 }, instanceType: "m6id.2xlarge", runs: steady(250000) });
+		const one = economics([series], [loaded(SAMPLE_V2_PATH, SAMPLE_V2)]).derivations[0] as SeriesEconomics;
+		expect(one.volume).toEqual({ name: "gp3_16k", type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "schedule" });
+		// Another schedule reprices the same Runs, and says which spec it used.
+		const resized = economics([series], [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], { volumes: { gp3_16k: { type: "gp3", size_gib: 64, iops: 3000 } } }).derivations[0] as SeriesEconomics;
+		expect(resized.volume).toEqual({ name: "gp3_16k", type: "gp3", size_gib: 64, iops: 3000, source: "schedule" });
+		expect(covered(resized.ratios.volume_usd_per_month).formula).toContain("volume gp3_16k (gp3, 64 GiB, 3000 IOPS)");
+		expect(DEFINITIONS.volume).toContain("source: schedule");
+	});
+
 	test("the file names the Method, the price files read, the volumes and AWS's fixed numbers", () => {
-		const file = economics([makeSeries({ benchmark: "hash", instanceType: "m5.large", runs: steady(10) })], [{ path: V1_PATH, file: V1 }]);
+		const file = economics([makeSeries({ benchmark: "hash", instanceType: "m5.large", runs: steady(10) })], [loaded(V1_PATH, V1)]);
 		expect(file.method).toEqual({ name: "economics", version: 1 });
-		expect(file.price_files).toEqual([{ path: V1_PATH, fetched_at: "2026-11-10T23:59:59.123Z", rules: { name: "ledgermath.aws-price-rules", version: 1 }, region: "us-east-2", instance_types: ["c6i.8xlarge", "i4i.2xlarge", "m5.large"] }]);
+		expect(file.price_files).toEqual([{ path: V1_PATH, sha256: loaded(V1_PATH, V1).sha256, fetched_at: "2026-11-10T23:59:59.123Z", rules: { name: "ledgermath.aws-price-rules", version: 1 }, region: "us-east-2", instance_types: ["c6i.8xlarge", "i4i.2xlarge", "m5.large"] }]);
 		expect(file.volumes.map((volume) => volume.name)).toEqual(["gp3_16k", "io2_16k", "io2_32k", "io2_40k"]);
 		expect(file.constants.io2_tiers).toEqual([
 			{ group: "EBS IOPS", from: 0, to: 32000 },
