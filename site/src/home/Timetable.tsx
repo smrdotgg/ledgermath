@@ -1,0 +1,338 @@
+// The timetable: one operation per row, from a mutex to another continent, grouped by subsystem
+// fastest to slowest, with a log10 ruler of the same medians above it. Every figure is a cell of
+// ../data's timetable (src/data/timetable.ts says which Series each cell is and which Method each
+// column comes from). The reader picks the machines (the Reference stack, or one instance type for
+// every row), whether the Unit cost column is shown, and which subsystems; a row opens a drawer
+// with its Series fetched whole from the API (./Inspector.tsx).
+//
+// What the build renders is the default state: the Reference stack, Raw, every subsystem, no row
+// open. The application takes that over as it is and changes it only when the reader asks.
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { benchmarkDocsUrl, COST_UNITS, formatCount, formatMoment, type PageData, type PageMachine, type Subsystem, SUBSYSTEMS, type TimetableCell, type TimetableRow, formatUsd } from "../data";
+import { costSaid, duration, exactly, logShare, rate, said, tail } from "./format";
+import { createLoader, Inspector } from "./Inspector";
+
+/** A figure's cell, or why it has none, for the machines the reader picked. */
+type Picked = { index: number; cell: TimetableCell | null; absent: string };
+
+const isCell = (c: TimetableRow["cells"][number] | undefined): c is TimetableCell => !!c && "id" in c;
+
+/** A machine's facts, as its tooltip says them. */
+const hostTitle = (m: PageMachine, az: string | null) =>
+	`${m.instanceType}: ${m.vcpu} vCPU, ${m.memory}, ${m.processor}. ${m.price.description} ($${formatUsd(m.price.usdPerHour).full}/h).${az ? ` Ran in ${az}.` : ""}`;
+
+/** A fact of the configuration: what was set, never a judgement (ADR-0004). */
+export const StateBadge = (props: { text: string }) => <span class="badge">{props.text}</span>;
+
+const Dash = (props: { why: string }) => (
+	<span class="dash" title={`No figure: ${props.why}.`}>
+		—
+	</span>
+);
+
+// ---------------------------------------------------------------- the ruler
+
+/** The ruler runs from 10 ns (10^1) to 100 ms (10^8). */
+const LO = 1;
+const HI = 8;
+const DECADES = ["10 ns", "100 ns", "1 µs", "10 µs", "100 µs", "1 ms", "10 ms", "100 ms"];
+/** A label's width as a share of the ruler, per character: the font is monospaced, .8125rem in a ruler about 66rem wide. */
+const CHAR = 0.0078;
+
+function ScaleRuler(props: { rows: readonly TimetableRow[]; pick: (row: TimetableRow) => Picked; onPick: (row: TimetableRow) => void }) {
+	const marks = createMemo(() => {
+		const out: { row: TimetableRow; ns: number; label: string; value: string; title: string; at: number; lane: number; right: boolean }[] = [];
+		for (const row of props.rows) {
+			if (!row.ruler) continue;
+			const cell = props.pick(row).cell;
+			if (!cell || cell.p50 === null) continue;
+			const shown = duration(cell.p50, row, 3);
+			out.push({ row, ns: shown.value, label: row.ruler, value: said(shown), title: `${row.label}: P50 ${exactly(shown)}`, at: logShare(shown.value, LO, HI), lane: 0, right: false });
+		}
+		out.sort((a, b) => a.at - b.at);
+		// Each label sits above the leader of every marker it spans, so no leader crosses a label,
+		// and above any label it would run into on the same lane: lanes are raised until both hold.
+		const span = out.map((m): [number, number] => {
+			const width = (Math.max(m.label.length, m.value.length) + 2) * CHAR;
+			m.right = m.at + width > 1;
+			return m.right ? [m.at - width, m.at] : [m.at, m.at + width];
+		});
+		for (let pass = 0, moved = true; moved && pass < 24; pass++) {
+			moved = false;
+			out.forEach((a, i) => {
+				const [lo, hi] = span[i]!;
+				out.forEach((b, j) => {
+					if (i === j) return;
+					const covers = b.at >= lo && b.at <= hi;
+					const clash = b.lane === a.lane && span[j]![0] < hi && span[j]![1] > lo && j < i;
+					if ((covers && a.lane <= b.lane) || clash) {
+						a.lane = b.lane + 1;
+						moved = true;
+					}
+				});
+			});
+		}
+		return out;
+	});
+	return (
+		<figure class="ruler" aria-label="Medians on a log scale, 10 ns to 100 ms">
+			<div class="ruler-in">
+			<div class="ruler-marks" style={{ "--lanes": String(Math.max(1, ...marks().map((m) => m.lane + 1))) }}>
+				<For each={marks()}>
+					{(m) => (
+						<span class={{ "ruler-mark": true, right: m.right }} style={{ left: `${(m.at * 100).toFixed(3)}%`, "--lane": String(m.lane) }}>
+							<button type="button" class="ruler-label" title={m.title} onClick={() => props.onPick(m.row)}>
+								<span>{m.label}</span>
+								<span class="muted">{m.value}</span>
+							</button>
+						</span>
+					)}
+				</For>
+			</div>
+			<div class="ruler-axis" aria-hidden="true">
+				<For each={DECADES}>
+					{(d, i) => (
+						<span class="ruler-tick" style={{ left: `${((i() / (HI - LO)) * 100).toFixed(3)}%` }}>
+							<span>{d}</span>
+						</span>
+					)}
+				</For>
+			</div>
+			</div>
+		</figure>
+	);
+}
+
+// ---------------------------------------------------------------- the table
+
+export function Timetable(props: { data: PageData }) {
+	const { timetable: rows, machines } = props.data;
+	/** -1: the Reference stack; else an index into machines. */
+	const [slice, setSlice] = createSignal(-1);
+	const [money, setMoney] = createSignal(false);
+	const [filter, setFilter] = createSignal<Subsystem | "all">("all");
+	const [open, setOpen] = createSignal<string | null>(null);
+	const loader = createLoader();
+
+	const pick = (row: TimetableRow): Picked => {
+		const index = slice() === -1 ? row.refIndex : slice();
+		if (index === null) return { index: -1, cell: null, absent: "no machine type is priced for this row" };
+		const c = row.cells[index];
+		return { index, cell: isCell(c) ? c : null, absent: c && "absent" in c && c.absent ? c.absent : "the data give none" };
+	};
+	const toggle = (row: TimetableRow) => setOpen((now) => (now === row.key ? null : row.key));
+	const goTo = (row: TimetableRow) => {
+		setFilter("all");
+		setOpen(row.key);
+		requestAnimationFrame(() => {
+			const el = document.getElementById(`row-${row.key}`);
+			el?.scrollIntoView({ block: "start" });
+			(el?.querySelector("button.op") as HTMLButtonElement | null)?.focus({ preventScroll: true });
+		});
+	};
+
+	const newest = props.data.newestRunStartedAt ? formatMoment(props.data.newestRunStartedAt) : null;
+
+	return (
+		<section class="numbers" aria-labelledby="numbers">
+			<div class="tt-top">
+				<h2 id="numbers">Timetable</h2>
+				<p class="note">
+					AWS {props.data.region}. P50 and P99 of single operations where the benchmark times each one, else the median across counted Runs.
+					{newest && (
+						<>
+							{" "}
+							Newest Run{" "}
+							<time datetime={newest.iso} title={newest.full}>
+								{newest.longDate}, {newest.minute} UTC
+							</time>
+							; prices of {props.data.priceDate}.
+						</>
+					)}
+				</p>
+			</div>
+
+			<ScaleRuler rows={rows} pick={pick} onPick={goTo} />
+
+			<div class="controls">
+				<div class="control">
+					<span class="control-name" id="slice-name">
+						Machines
+					</span>
+					<div class="pills" role="group" aria-labelledby="slice-name">
+						<button type="button" class="pill" aria-pressed={slice() === -1 ? "true" : "false"} onClick={() => setSlice(-1)} title="For each row, the host that tier is usually measured on">
+							Reference stack
+						</button>
+						<For each={machines}>
+							{(m, i) => (
+								<button type="button" class="pill" aria-pressed={slice() === i() ? "true" : "false"} onClick={() => setSlice(i())} title={hostTitle(m, null)}>
+									{m.instanceType}
+								</button>
+							)}
+						</For>
+					</div>
+				</div>
+				<div class="control-row">
+					<div class="control">
+						<span class="control-name" id="filter-name">
+							Subsystem
+						</span>
+						<div class="pills" role="group" aria-labelledby="filter-name">
+							<button type="button" class="pill" aria-pressed={filter() === "all" ? "true" : "false"} onClick={() => setFilter("all")}>
+								All
+							</button>
+							<For each={SUBSYSTEMS}>
+								{(s) => (
+									<button type="button" class="pill" aria-pressed={filter() === s.id ? "true" : "false"} onClick={() => setFilter(s.id)}>
+										{s.pill}
+									</button>
+								)}
+							</For>
+						</div>
+					</div>
+					<div class="control">
+						<span class="control-name" id="money-name">
+							Show
+						</span>
+						<div class="pills" role="group" aria-labelledby="money-name">
+							<button type="button" class="pill" aria-pressed={money() ? "false" : "true"} onClick={() => setMoney(false)}>
+								Raw
+							</button>
+							<button type="button" class="pill" aria-pressed={money() ? "true" : "false"} onClick={() => setMoney(true)} title="Unit cost: economics v1, from the newest price file">
+								$/perf
+							</button>
+						</div>
+					</div>
+				</div>
+			</div>
+
+			<div class="scroll" tabindex="0" role="region" aria-label="The timetable">
+				<table class={{ tt: true, money: money() }}>
+					<colgroup>
+						<col class="c-op" />
+						<col class="c-p50" />
+						<col class="c-p99" />
+						<col class="c-rate" />
+						<col class="c-cost" />
+						<col class="c-host" />
+					</colgroup>
+					<thead>
+						<tr>
+							<th scope="col">Operation</th>
+							<th scope="col">P50</th>
+							<th scope="col">P99 (tail)</th>
+							<th scope="col">Rate</th>
+							<th scope="col" class="cost-head">
+								Unit cost
+							</th>
+							<th scope="col">Host</th>
+						</tr>
+					</thead>
+					<For each={SUBSYSTEMS}>
+						{(s) => (
+							<tbody hidden={filter() !== "all" && filter() !== s.id}>
+								<tr class="section">
+									<th scope="rowgroup" colspan="6">
+										<span>{s.title}</span>
+									</th>
+								</tr>
+								<For each={rows.filter((row) => row.subsystem === s.id)}>{(row) => <Row row={row} />}</For>
+							</tbody>
+						)}
+					</For>
+				</table>
+			</div>
+		</section>
+	);
+
+	function Row(p: { row: TimetableRow }) {
+		const row = p.row;
+		const picked = () => pick(row);
+		const cell = () => picked().cell;
+		const host = () => machines[picked().index];
+		const isOpen = () => open() === row.key && !!cell();
+		const p50 = () => {
+			const c = cell();
+			return c && c.p50 !== null ? duration(c.p50, row) : null;
+		};
+		const p99 = () => {
+			const c = cell();
+			return c && c.p99 !== null ? duration(c.p99, row) : null;
+		};
+		const wide = () => {
+			const c = cell();
+			return c ? tail(c.p50, c.p99) : null;
+		};
+		return (
+			<>
+				<tr id={`row-${row.key}`} class={{ row: true, dim: !p50(), open: isOpen(), can: !!cell() }} onClick={() => cell() && toggle(row)}>
+					<th scope="row">
+						<button type="button" class="op" aria-expanded={isOpen() ? "true" : "false"} aria-controls={`drawer-${row.key}`} disabled={!cell()}>
+							{row.label}
+						</button>
+						<span class="badges">
+							<For each={row.badges}>{(b) => <StateBadge text={b} />}</For>
+						</span>
+					</th>
+					<td class="num">
+						{p50() ? (
+							<span title={`P50 ${exactly(p50()!)}${cell()!.method === "runs_v1" ? `: the median across ${formatCount(cell()!.runs?.count ?? 0).full} counted Runs of each Run's median` : ""}`}>
+								{said(p50()!)}
+								<span class="per">{row.perCount ? `/ ${row.perCount.of}` : row.per ? `/ ${row.per}` : cell()!.method === "ops_v1" ? "/ op" : "/ request"}</span>
+							</span>
+						) : (
+							<Dash why={cell()?.absent ?? picked().absent} />
+						)}
+					</td>
+					<td class={{ num: true, wide: !!wide() && wide()!.ratio >= 2 }}>
+						{p99() ? (
+							<span title={`P99 ${exactly(p99()!)}${wide() ? `. P99 ÷ P50 = ${wide()!.ratio}` : ""}`}>
+								{said(p99()!)}
+								{wide() && <span class="mult">{wide()!.text}</span>}
+							</span>
+						) : (
+							<Dash
+								why={
+									!cell()
+										? picked().absent
+										: cell()!.method === "runs_v1"
+											? "this benchmark times a loop, not single operations, so the data have no per-operation tail"
+											: (cell()!.absent ?? "too few operations for a 99th percentile (the Method needs 100)")
+								}
+							/>
+						)}
+					</td>
+					<td class="num">
+						{cell()?.rate != null ? (
+							<span title={`Median bytes per second across counted Runs (runs v1): ${exactly(rate(cell()!.rate!))}`}>{said(rate(cell()!.rate!))}</span>
+						) : row.rate ? (
+							<Dash why={cell() ? "no counted Run observed bytes per repetition" : picked().absent} />
+						) : (
+							<span class="none" />
+						)}
+					</td>
+					<td class="num cost">
+						{row.cost && cell()?.cost != null ? (
+							<span title={`${costSaid(row.cost, cell()!.cost!).title}. Open the row for the formula and the prices it cites.`}>
+								{costSaid(row.cost, cell()!.cost!).short}
+								<span class="per">{COST_UNITS[row.cost].short}</span>
+							</span>
+						) : (
+							<Dash why={!row.cost ? "economics v1 gives no unit cost that fits this benchmark" : cell() ? "economics v1 does not cover this Series" : picked().absent} />
+						)}
+					</td>
+					<td class="host">
+						{host() && cell() ? <span title={hostTitle(host()!, cell()!.az)}>{host()!.instanceType}</span> : host() ? <span class="muted">{host()!.instanceType}</span> : <Dash why={picked().absent} />}
+					</td>
+				</tr>
+				<Show when={isOpen()}>
+					<tr class="drawer" id={`drawer-${row.key}`}>
+						<td colspan="6">
+							<Inspector row={row} cell={() => cell()!} host={() => host()!} loader={loader} docs={benchmarkDocsUrl(row.benchmark)} />
+						</td>
+					</tr>
+				</Show>
+			</>
+		);
+	}
+}

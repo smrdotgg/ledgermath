@@ -85,35 +85,137 @@ h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
 .latest li { display: grid; gap: .1rem; padding: .8rem 0; border-top: 1px solid var(--rule); }
 .latest li span { color: var(--muted); }
 
-/* ---------------------------------------------------------------- the three graphs */
-.graphs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3rem 4rem; }
-.graph h2 { font-size: 1.25rem; line-height: 1.75rem; }
-.unit, .price, .note { color: var(--muted); }
-.graph ul { margin-top: 1.25rem; display: grid; gap: 1rem; }
-.graph li { display: grid; grid-template-columns: 1fr auto; gap: .4rem 1rem; align-items: baseline; }
-.graph .price { margin-left: .5em; }
-/* Dots drawn as on smr.gg: a dashed line whose dashes have no length and round ends, one per unit.
-   In the light scheme each is a square of the same size: a dash as long as the line is thick. */
-.bar { grid-column: 1 / -1; display: block; width: 100%; height: auto; overflow: visible; fill: none; stroke-width: .8; stroke-linecap: round; stroke-dasharray: 0 1; stroke-dashoffset: .5; }
-@media (prefers-color-scheme: light) { .bar { stroke-linecap: butt; stroke-dasharray: .8 .2; stroke-dashoffset: .9; } }
-.bar .on { stroke: var(--fg); }
-.bar .off { stroke: var(--off); }
-
-/* ---------------------------------------------------------------- the table */
-.numbers { padding-top: 6rem; }
+/* ---------------------------------------------------------------- the timetable (home/Timetable.tsx)
+   One operation per row, as a train timetable: thin rules, figures in tabular columns, nothing
+   moving. The column widths are fixed, so that switching machines or showing the unit cost moves
+   nothing; a row's drawer opens beneath it. */
+.unit, .price, .note, .muted, .dash { color: var(--muted); }
+.small { font-size: .75rem; line-height: 1.4; }
+.numbers { padding-top: 1rem; }
 .numbers h2 { font-size: 1.5rem; line-height: 2rem; }
+.tt-top .note { margin-top: .4rem; max-width: 54rem; }
+
+/* The ruler: a log10 axis from 10 ns to 100 ms, each median a dot on it with its name on a lane
+   above, joined to it by a dotted leader. Every label is a button that opens its row. */
+.ruler { margin: 2.25rem 0 0; overflow-x: auto; font-size: .8125rem; line-height: 1.2; }
+.ruler-in { min-width: 46rem; padding: 0 .25rem; }
+.ruler-marks { position: relative; height: calc(var(--lanes) * 2.25rem + .75rem); }
+.ruler-mark { position: absolute; bottom: 0; width: 0; height: calc((var(--lane) + 1) * 2.25rem); pointer-events: none; }
+.ruler-mark::before { content: ""; position: absolute; left: 0; top: .2rem; bottom: 0; border-left: 1px dotted var(--rule); }
+.ruler-mark::after { content: ""; position: absolute; left: -.25rem; bottom: -.25rem; width: .5rem; height: .5rem; border-radius: 50%; background: var(--fg); }
+.ruler-label { position: absolute; top: 0; left: .35rem; display: grid; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; white-space: nowrap; cursor: pointer; pointer-events: auto; }
+.ruler-mark.right .ruler-label { left: auto; right: .35rem; text-align: right; }
+.ruler-mark:hover::before, .ruler-mark:focus-within::before { border-left-color: var(--fg); }
+.ruler-label:hover .muted, .ruler-label:focus-visible .muted { color: var(--fg); }
+.ruler-label:focus-visible { outline: none; }
+.ruler-label:focus-visible > span:first-child, .ruler-label:hover > span:first-child { text-decoration: underline; text-underline-offset: .25em; }
+.ruler-axis { position: relative; height: 1.75rem; border-top: 1px solid var(--rule); color: var(--muted); }
+.ruler-tick { position: absolute; top: 0; height: .4rem; border-left: 1px solid var(--rule); }
+.ruler-tick span { position: absolute; top: .55rem; transform: translateX(-50%); white-space: nowrap; }
+.ruler-tick:first-child span { transform: none; }
+.ruler-tick:last-child span { transform: translateX(-100%); }
+@media (prefers-color-scheme: light) { .ruler-mark::after { border-radius: 0; } }
+
+/* The controls: rows of pills, the one chosen filled. */
+.controls { margin-top: 2rem; display: grid; gap: .75rem; }
+.control-row { display: flex; flex-wrap: wrap; gap: .75rem 3rem; }
+.control { display: flex; align-items: baseline; gap: .5rem 1rem; }
+.control-name { flex: none; width: 5.5rem; color: var(--muted); font-size: .875rem; }
+.control-row .control-name { width: auto; }
+.control-row .control:first-child .control-name { width: 5.5rem; }
+.pills { display: flex; flex-wrap: wrap; gap: .4rem; }
+.pill, .seg button { font: inherit; font-size: .875rem; line-height: 1.25; color: var(--muted); background: none; border: 1px solid var(--rule); border-radius: 0; padding: .3rem .65rem; cursor: pointer; transition: color .2s, border-color .2s; }
+.pill:hover, .pill:focus-visible, .seg button:hover, .seg button:focus-visible { color: var(--fg); border-color: var(--fg); outline: none; }
+.pill[aria-pressed="true"], .seg button[aria-pressed="true"] { color: var(--bg); background: var(--fg); border-color: var(--fg); }
+.seg { display: inline-flex; flex-wrap: wrap; }
+.seg button { font-size: .75rem; padding: .15rem .5rem; }
+.seg button + button { margin-left: -1px; }
+
+/* The table. */
 .scroll { margin-top: 1.5rem; overflow-x: auto; }
 .scroll:focus-visible { outline: 1px solid var(--rule); outline-offset: .5rem; }
 table { width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums; }
 th, td { padding: .45rem 0 .45rem 2rem; font: inherit; text-align: right; vertical-align: baseline; }
 th:first-child, td:first-child { padding-left: 0; text-align: left; }
-thead th { padding-bottom: .9rem; }
-thead .price { display: block; }
-/* A row's name and, in a column of its own, the unit of its figures. max-content keeps wider tables scrolling inside .scroll instead of crushing the row name. */
-.head { display: grid; grid-template-columns: minmax(max-content, 1fr) 11rem; column-gap: 1.25rem; align-items: baseline; }
+.tt { table-layout: fixed; min-width: 62rem; }
+.tt .c-p50 { width: 10.5rem; }
+.tt .c-p99 { width: 10rem; }
+.tt .c-rate { width: 7.5rem; }
+.tt .c-cost { width: 10rem; }
+.tt .c-host { width: 8.5rem; }
+.tt th, .tt td { padding: .55rem 0 .55rem 1.25rem; vertical-align: top; }
+.tt th:first-child, .tt td:first-child { padding-left: 0; }
+.tt thead th { padding-top: 0; padding-bottom: .6rem; color: var(--muted); font-size: .875rem; border-bottom: 1px solid var(--rule); }
+.tt thead th:first-child { text-align: left; }
+.tt:not(.money) .cost-head { color: var(--off); }
+.tt:not(.money) td.cost > * { visibility: hidden; }
 .section th { padding-top: 1.75rem; color: var(--muted); border-bottom: 1px solid var(--rule); }
+.tt .section th { padding-top: 1.6rem; }
 .section span { position: sticky; left: 0; }
 tbody:first-of-type .section th { padding-top: 0; }
+.tt tbody:first-of-type .section th { padding-top: 1.1rem; }
+.tt .row > * { border-bottom: 1px solid var(--off); }
+.tt .row.can { cursor: pointer; }
+.tt .row.can:hover > *, .tt .row.open > * { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.tt .row th { white-space: normal; text-align: left; }
+.op { display: block; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.op:disabled { cursor: default; }
+.op:focus-visible { outline: none; text-decoration: underline; text-underline-offset: .25em; }
+.row.open .op { text-decoration: underline; text-underline-offset: .25em; }
+.tt .row.dim > * { color: var(--muted); }
+.badges { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .3rem; }
+.badge { font-size: .6875rem; line-height: 1.4; color: var(--muted); border: 1px solid var(--rule); padding: 0 .3rem; white-space: nowrap; }
+.num .per { display: block; font-size: .75rem; line-height: 1.3; color: var(--muted); white-space: normal; }
+.mult { margin-left: .4rem; font-size: .75rem; padding: 0 .25rem; border: 1px solid var(--rule); color: var(--muted); }
+.wide .mult { color: var(--bg); background: var(--fg); border-color: var(--fg); }
+.host { font-size: .875rem; }
+
+/* A row's drawer (home/Inspector.tsx). */
+.tt .drawer td { padding: 0 0 1.5rem; text-align: left; white-space: normal; vertical-align: top; }
+.inspector { border: 1px solid var(--rule); border-top: 0; padding: 1rem 1.25rem 1.1rem; font-size: .875rem; line-height: 1.45; }
+.inspector h3 { margin: 0 0 .5rem; font: inherit; color: var(--fg); }
+.ins-head { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; color: var(--muted); }
+.ins-wait { min-height: 16rem; display: flex; align-items: center; color: var(--muted); overflow-wrap: anywhere; }
+.ins-body { display: grid; grid-template-columns: minmax(0, 1fr) 20rem; gap: 1.5rem 2.5rem; margin-top: 1rem; }
+.ins-title { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .5rem 1rem; }
+.ins-facts, .hist-legend { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; margin-top: .5rem; color: var(--muted); }
+.hist-legend { color: var(--fg); }
+.hist-legend b { font-weight: normal; color: var(--muted); }
+.hist { margin: .25rem 0 0; }
+.hist-tools { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem; margin-bottom: .4rem; }
+.hist-plot { position: relative; height: 12rem; border-bottom: 1px solid var(--rule); }
+.hist-plot svg { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: calc(100% - 2.3rem); }
+.hist-bars { fill: var(--fg); }
+.hist-mark { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed var(--muted); pointer-events: none; }
+.hist-mark span { position: absolute; top: 0; left: .25rem; font-size: .6875rem; line-height: 1; color: var(--muted); white-space: nowrap; }
+.hist-mark.row1 span { top: .65rem; }
+.hist-mark.row2 span { top: 1.3rem; }
+.hist-axis { position: relative; height: 1.4rem; font-size: .6875rem; color: var(--muted); overflow: hidden; }
+.hist-axis span { position: absolute; top: .3rem; transform: translateX(-50%); white-space: nowrap; }
+.spread { position: relative; height: 4.25rem; margin-top: .75rem; }
+.spread-axis { position: absolute; left: 0; right: 0; top: 2.6rem; border-top: 1px solid var(--rule); }
+.spread-dot { position: absolute; top: 2.6rem; width: .45rem; height: .45rem; margin: -.225rem 0 0 -.225rem; border-radius: 50%; background: var(--fg); }
+@media (prefers-color-scheme: light) { .spread-dot { border-radius: 0; } }
+.spread-mark { position: absolute; top: .9rem; bottom: .6rem; border-left: 1px dashed var(--muted); }
+.spread-mark span { position: absolute; top: -.9rem; transform: translateX(-50%); font-size: .6875rem; color: var(--muted); }
+.phases, .runs, .econ { margin-bottom: 1.25rem; }
+.phase-bar { display: flex; gap: 2px; height: .85rem; margin-bottom: .6rem; }
+.ph { min-width: 3px; }
+.ph0 { background: var(--fg); }
+.ph1 { background: var(--muted); }
+.ph2 { background: var(--rule); }
+.ph3 { box-sizing: border-box; border: 1px solid var(--fg); }
+.phase-list li { display: grid; grid-template-columns: .7rem 1fr auto; gap: .5rem; align-items: center; }
+.sw { display: block; width: .6rem; height: .6rem; }
+.runs li { display: grid; grid-template-columns: auto 1fr auto; gap: .75rem; }
+.fail { text-decoration: underline dotted; text-underline-offset: .25em; cursor: help; }
+.cites { margin-top: .35rem; color: var(--muted); overflow-wrap: anywhere; }
+.prov { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem 1.5rem; margin-top: .5rem; padding-top: .75rem; border-top: 1px solid var(--rule); color: var(--muted); }
+.prov b { font-weight: normal; color: var(--fg); }
+.prov-url { display: inline-flex; flex-wrap: wrap; gap: .25rem .75rem; overflow-wrap: anywhere; }
+.link { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: .25em; }
+.link:hover, .link:focus-visible { color: var(--fg); text-decoration-color: var(--fg); outline: none; }
+@media (max-width: 60rem) { .ins-body { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---------------------------------------------------------------- the closing note
    Behind the flag `napkin` (pages.text.ts): hidden, and shown when the address has ?napkin, which
@@ -201,8 +303,7 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
 @media (max-width: 66rem) {
   .hero { grid-template-columns: minmax(0, 1fr); align-items: start; padding: 3.5rem 0 4rem; }
   .latest { max-width: 34rem; }
-  .graphs { grid-template-columns: minmax(0, 1fr); max-width: 34rem; }
-  .numbers { padding-top: 4.5rem; }
+  .numbers { padding-top: .5rem; }
 }
 /* A phone: the table scrolls sideways inside its own box, under the rows' names, which stay put
    and carry their unit on a line below. */
@@ -216,8 +317,13 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
   .closing p { font-size: 1.25rem; line-height: 1.75rem; }
   .closing span { display: inline; white-space: normal; }
   th, td { padding-left: 1.25rem; }
-  tbody th[scope="row"], thead td { position: sticky; left: 0; z-index: 1; background: var(--bg); }
-  .head { grid-template-columns: 9rem; white-space: normal; }
+  .tt { min-width: 52rem; }
+  .tt .c-op { width: 12rem; }
+  .tt .row th[scope="row"], .tt thead th:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); }
+  .tt .row.can:hover > *, .tt .row.open > * { background: var(--bg); }
+  .inspector { position: sticky; left: 0; width: calc(100vw - 2rem); box-sizing: border-box; padding: .9rem; }
+  .control { flex-wrap: wrap; }
+  .control-name, .control-row .control:first-child .control-name { width: 100%; }
   .prose { font-size: 1rem; line-height: 1.6; }
 }
-@media (prefers-reduced-motion: reduce) { a, .copy { transition: none; } }
+@media (prefers-reduced-motion: reduce) { a, .copy, .pill, .seg button { transition: none; } }

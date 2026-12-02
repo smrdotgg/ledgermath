@@ -34,6 +34,7 @@
  *    build wrote, figure for figure. Nothing else of the tree reaches the browser.
  */
 
+import { timetable as timetableOf, type TimetableRow } from "./timetable";
 import { benchmarkDocsUrl, DOCS_URL, HEADLINE_CHOICES, type HeadlineChoice } from "./headline";
 import { instanceTypeOf, regionOf, type PriceFile, type SeriesRow, type Tree } from "./tree";
 
@@ -41,6 +42,8 @@ export * from "./figures";
 export { benchmarkDocsUrl, DOCS_URL, GRAPH_BENCHMARKS, HEADLINE_CHOICES } from "./headline";
 export type { HeadlineChoice, Section } from "./headline";
 export type { Percentiles, SeriesRow, Tree } from "./tree";
+export { COST_UNITS, SUBSYSTEMS, TIMETABLE_ROWS } from "./timetable";
+export type { CostKey, MethodKey, Subsystem, TimetableCell, TimetableRow } from "./timetable";
 
 // ---------------------------------------------------------------- what siteData gives
 
@@ -129,6 +132,8 @@ export type SiteData = {
 	headline: readonly HeadlineRow[];
 	/** The latest rounds of boots, newest first; null when the tree's table of contents gives none. */
 	rounds: readonly Round[] | null;
+	/** The home page's timetable (./timetable): one row per operation, one cell per machine type. */
+	timetable: readonly TimetableRow[];
 	/** The region the price file was cut for, and the Series ran in. */
 	region: string;
 	/** When the tree's newest Run started (UTC, to the nanosecond); null when the tree has no Series. */
@@ -273,11 +278,19 @@ export function siteData(tree: Tree): SiteData {
 	else if (recent.rounds.length === 0) notes.push(`${tree.paths.index} lists no round in recent_rounds: the page is built without "Latest runs"`);
 	else rounds = recent.rounds.map((r) => ({ startedAt: r.started_at, boots: r.boots, runs: r.runs, failedRuns: r.failed_runs }));
 
+	const timetable = timetableOf(
+		series,
+		machines.map((m) => m.instanceType),
+		tree.prices.measured.region,
+		notes,
+	);
+
 	return {
 		series,
 		machines,
 		headline,
 		rounds,
+		timetable,
 		region: tree.prices.measured.region,
 		newestRunStartedAt: tree.index.newest_run_started_at,
 		priceDate: tree.index.prices.newest.date,
@@ -320,6 +333,10 @@ export type PageData = {
 	machines: PageMachine[];
 	headline: PageRow[];
 	rounds: Round[] | null;
+	timetable: TimetableRow[];
+	/** When the tree's newest Run started, and the newest price file's date. */
+	newestRunStartedAt: string | null;
+	priceDate: string;
 	region: string;
 	links: Pick<SiteLinks, "home" | "numbers" | "licences" | "docs" | "index" | "prices">;
 };
@@ -341,6 +358,9 @@ export function pageData(data: SiteData): PageData {
 			cells: row.cells.map((cell) => ({ machine: machine(cell.machine), seriesUrl: cell.series ? data.links.seriesFile(cell.series) : null, figure: cell.figure, absent: cell.absent })),
 		})),
 		rounds: data.rounds ? data.rounds.map((round) => ({ ...round })) : null,
+		timetable: data.timetable.map((row) => ({ ...row })),
+		newestRunStartedAt: data.newestRunStartedAt,
+		priceDate: data.priceDate,
 		region: data.region,
 		links: { home, numbers, licences, docs, index, prices },
 	};
