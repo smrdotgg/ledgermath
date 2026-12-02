@@ -14,10 +14,13 @@
  * routes and the VPC's endpoints. None of the six supports resource-level
  * permissions, so their resource is "*".
  *
- * For the s3_fixtures Service it may assume the fixtures reader role
- * (infra/runs/fixtures.ts) and do nothing else with the fixtures bucket: the
- * keys runner/run.py gets from that role, and gives http_get alone, read the
- * Fixtures and nothing more.
+ * For the Services it may assume each Service's role (infra/runs/fixtures.ts)
+ * and do nothing else with what the Service is: the fixtures reader role
+ * (s3_fixtures), the scratch role (s3_scratch), the S3 Express role, whose
+ * keys open sessions on the directory bucket (s3_express), and the EC2 probe
+ * role (ec2_api). The keys runner/run.py gets from a role go to the
+ * executions of that Service's entries alone. A peer box (net_peer_*) gets
+ * the same role and uses none of them.
  *
  * Plain data: no SST global is used.
  */
@@ -40,8 +43,19 @@ export const BOX_EC2_READS = [
 export interface BoxServices {
 	/** AWS-LC's source archive in the stage's bucket: blobs/sha256/<hash>. */
 	tlsArchiveKey: string;
-	/** The role whose keys read the Fixtures. */
+	/** The role whose keys read the Fixtures (s3_fixtures). */
 	fixturesRoleArn: string;
+	/** The role whose keys write, read and delete under the fixtures bucket's scratch/ (s3_scratch). */
+	fixturesScratchRoleArn: string;
+	/** The role whose keys open sessions on the directory bucket (s3_express). */
+	s3ExpressRoleArn: string;
+	/** The role whose keys read spot prices and instance type offerings (ec2_api). */
+	ec2ProbeRoleArn: string;
+}
+
+/** The Service roles a box may assume, in a fixed order. */
+export function serviceRoleArns(services: BoxServices): string[] {
+	return [services.fixturesRoleArn, services.fixturesScratchRoleArn, services.s3ExpressRoleArn, services.ec2ProbeRoleArn];
 }
 
 export function boxPolicy(bucketArn: string, sourceKey: string, services: BoxServices): PolicyDocument {
@@ -57,7 +71,7 @@ export function boxPolicy(bucketArn: string, sourceKey: string, services: BoxSer
 			},
 			{ Effect: "Allow", Action: ["s3:PutObject"], Resource: BOX_WRITES.map((prefix) => `${bucketArn}/${prefix}*`) },
 			{ Effect: "Allow", Action: [...BOX_EC2_READS], Resource: ["*"] },
-			{ Effect: "Allow", Action: ["sts:AssumeRole"], Resource: [services.fixturesRoleArn] },
+			{ Effect: "Allow", Action: ["sts:AssumeRole"], Resource: serviceRoleArns(services) },
 		],
 	};
 }

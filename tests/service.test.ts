@@ -4,8 +4,8 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { SERVICES } from "../infra/runs/schedule";
-import { S3_FIXTURES } from "../infra/runs/fixtures";
+import { PEER_PORT_FIRST, PEER_SERVICES, parseSchedule, peerPorts, SERVICES } from "../infra/runs/schedule";
+import { EC2_API, NET_PEER_CROSS_AZ, NET_PEER_SAME_AZ, S3_EXPRESS, S3_FIXTURES, S3_SCRATCH } from "../infra/runs/fixtures";
 import { readStream } from "../methods/run";
 import { checkBucketDirectory, describeErrors, loadValidators, type RunRecord } from "../scripts/check-runs";
 import { findSecrets, secretForms } from "../scripts/lib/secret-search";
@@ -270,6 +270,94 @@ describe("an entry that measures a Service, when the keys cannot be had", () => 
 	);
 });
 
+// The stand-in keys of an S3 Express session, which tests/service-runs.py's create-session answers with.
+const SESSION = {
+	aws_access_key_id: "ASIAQSTANDINSESSION9",
+	aws_secret_access_key: "stand+in/Session/Secret/Key/9876543210zyxwvu",
+	aws_session_token: "SessionTokenStandIn+For/S3/Express/SessionMode/ReadWrite/0123456789==",
+};
+const keyVariables = (keys: Record<string, string>) => Object.fromEntries(Object.entries(keys).map(([name, value]) => [`LM_SERVICE_${name.toUpperCase()}`, value]));
+
+describe("the other Services", () => {
+	test(
+		"each gives its entry's executions its own inputs: the scratch role's keys, an S3 Express session's (opened with that role's keys), the EC2 role's, a peer's address and port",
+		() => {
+			const o = outcome("services");
+			const port = readFileSync(join(o.directory, "peer-port"), "utf8").trim();
+			expect(o.runs.map(n)).toEqual([1, 2, 3, 4, 5]);
+			expect(o.received["1"]).toEqual({});
+			expect(o.received["2"]).toEqual({ LM_SERVICE_ENDPOINT: ENDPOINT, LM_SERVICE_REGION: "us-east-2", ...keyVariables(SECRETS) });
+			expect(o.received["3"]).toEqual({
+				LM_SERVICE_ENDPOINT: "https://lm-test-123456789012--use2-az2--x-s3.s3express-use2-az2.us-east-2.amazonaws.com",
+				LM_SERVICE_REGION: "us-east-2",
+				LM_SERVICE_ZONE_ID: "use2-az2",
+				...keyVariables(SESSION),
+			});
+			expect(o.received["4"]).toEqual({ LM_SERVICE_ENDPOINT: "https://ec2.us-east-2.amazonaws.com", LM_SERVICE_REGION: "us-east-2", ...keyVariables(SECRETS) });
+			expect(o.received["5"]).toEqual({ LM_SERVICE_PEER_HOST: "127.0.0.1", LM_SERVICE_PEER_PORT: port, LM_SERVICE_PEER_ZONE: "us-east-2c", LM_SERVICE_PEER_INSTANCE_TYPE: "m5.large" });
+			// Each Run says what it was given: the values not secret, the names of the rest.
+			const service = (value: number) => o.runs.find((run) => n(run) === value)?.service;
+			expect(service(2)).toEqual({ name: "s3_scratch", inputs: { endpoint: ENDPOINT, region: "us-east-2" }, secret_inputs: ["aws_access_key_id", "aws_secret_access_key", "aws_session_token"] });
+			expect(service(3)?.inputs).toEqual({ endpoint: "https://lm-test-123456789012--use2-az2--x-s3.s3express-use2-az2.us-east-2.amazonaws.com", region: "us-east-2", zone_id: "use2-az2" });
+			expect(service(5)).toEqual({ name: "net_peer_same_az", inputs: { peer_host: "127.0.0.1", peer_port: port, peer_zone: "us-east-2c", peer_instance_type: "m5.large" }, secret_inputs: [] });
+			// No cross-AZ peer was given: that entry is not run, and says why.
+			expect(o.boot.not_run).toEqual([
+				{ benchmark: "fake", build: "static", params: { n: 7 }, reason: "net_peer_cross_az: the launch gave this box no cross_az peer (LEDGERMATH_PEER_CROSS_AZ): it was not launched, or could not be" },
+			]);
+			expect(o.status).toBe(1);
+			// One AssumeRole per role, one session per execution, made with the role's keys in the CLI's environment alone.
+			const assumed = o.awsCalls.filter((call) => call.startsWith("sts assume-role")).map((call) => call.split(" ")[3]);
+			expect(assumed).toEqual(["arn:aws:iam::123456789012:role/ledgermath-test-scratch", "arn:aws:iam::123456789012:role/ledgermath-test-express", "arn:aws:iam::123456789012:role/ledgermath-test-ec2"]);
+			expect(o.awsCalls.filter((call) => call.startsWith("s3api create-session"))).toEqual([
+				"s3api create-session --bucket lm-test-123456789012--use2-az2--x-s3 --session-mode ReadWrite --region us-east-2 --output json",
+			]);
+			expect(o.awsCalls).toContain("create-session had the role keys");
+			expect(o.boot.services?.s3_express?.sessions_asked).toBe(1 as never);
+			expect(o.boot.services?.net_peer_same_az).toEqual({ host: "127.0.0.1", zone: "us-east-2c", ports: { [port]: { benchmark: "fake", answered: true, seconds_waited: expect.any(Number) } } } as never);
+			// Neither the roles' keys nor the session's are anywhere but those environments.
+			expect(findSecrets([join(o.directory, "out"), join(o.directory, "log"), join(o.directory, "aws-calls.log")], { ...SECRETS, ...Object.fromEntries(Object.entries(SESSION).map(([k, v]) => [`session_${k}`, v])) })).toEqual([]);
+			expect(o.environHoldsAKey).toBe(false);
+			expect(o.argvHoldsAKey).toBe(false);
+			for (const run of o.runs) expect(validators.run(run) ? "valid" : describeErrors(validators.run)).toBe("valid");
+		},
+		SLOW,
+	);
+
+	test(
+		"(peer-silent) a peer that never answers: its entry is not run, after a wait outside any Run, and the rest runs",
+		() => {
+			const o = outcome("peer-silent");
+			const port = readFileSync(join(o.directory, "peer-port"), "utf8").trim();
+			expect(o.runs.map(n)).toEqual([1, 2, 3, 4]);
+			const reasons = Object.fromEntries(o.boot.not_run.map((execution) => [execution.params.n, execution.reason]));
+			expect(reasons["5"]).toStartWith(`net_peer_same_az: nothing answered at 127.0.0.1:${port} within 2 seconds`);
+			expect(reasons["7"]).toStartWith("net_peer_cross_az: the launch gave this box no cross_az peer");
+			expect(o.boot.services?.net_peer_same_az).toMatchObject({ ports: { [port]: { answered: false } } } as never);
+		},
+		SLOW,
+	);
+
+	test("a peer box serves its type's peer benchmarks on their ports until idle, then ends them; it builds what it can", () => {
+		const directory = join(scratch, "peer-serve");
+		const done = spawnSync("python3", [join(import.meta.dir, "peer-serve.py"), directory], { encoding: "utf8", timeout: 120_000 });
+		expect(done.status).toBe(0);
+		const result = JSON.parse(readFileSync(join(directory, "result.json"), "utf8")) as Record<string, { status: number; seconds: number; answered: Record<string, boolean>; gone: boolean; log: string[] }>;
+		expect(result.served).toMatchObject({ status: 0, answered: { echoer: true, silent: true }, gone: true });
+		expect(result.served?.log).toContain("ledgermath-run: serve-peers: the first connection is open");
+		expect(result.served?.seconds).toBeLessThan(15);
+		expect(result.none).toMatchObject({ status: 0, gone: true, log: ["ledgermath-run: serve-peers: no entry of a peer Service is for m5.large; nothing to serve"] });
+		expect(result.unbuilt).toMatchObject({ status: 1, answered: { echoer: true, silent: false }, gone: true });
+	}, SLOW);
+
+	test("box.sh starts a peer's work before anything of the schedule, and records nothing for it", () => {
+		const box = readFileSync(join(import.meta.dir, "..", "runner", "box.sh"), "utf8");
+		const peer = box.indexOf('if [ "${LEDGERMATH_BOX_ROLE:-box}" = peer ]; then');
+		expect(peer).toBeGreaterThan(box.indexOf('COMMITTED="$(tail -n +2 "$SRC/runner/box.sh" | sha256sum)"'));
+		expect(peer).toBeLessThan(box.indexOf('python3 "$SRC/runner/provision.py"'));
+		expect(box).toContain('python3 -u "$SRC/runner/run.py" --serve-peers \\\n    --root "$SRC" --instance-type "$(imds instance-type)" --idle-seconds 600');
+	});
+});
+
 describe("the secret search", () => {
 	test("looks for each value as it is and encoded", () => {
 		const forms = secretForms("ab/c+d=xyz0123");
@@ -284,8 +372,38 @@ describe("the secret search", () => {
 
 describe("the Services", () => {
 	test("the schedule accepts are the ones run.py knows and the stage makes", () => {
-		expect(SERVICES).toEqual([S3_FIXTURES]);
-		expect(RUN_PY).toContain(`S3_FIXTURES = "${S3_FIXTURES}"`);
+		expect(SERVICES).toEqual([S3_FIXTURES, S3_SCRATCH, S3_EXPRESS, NET_PEER_SAME_AZ, NET_PEER_CROSS_AZ, EC2_API]);
+		for (const [constant, value] of [
+			["S3_FIXTURES", S3_FIXTURES],
+			["S3_SCRATCH", S3_SCRATCH],
+			["S3_EXPRESS", S3_EXPRESS],
+			["NET_PEER_SAME_AZ", NET_PEER_SAME_AZ],
+			["NET_PEER_CROSS_AZ", NET_PEER_CROSS_AZ],
+			["EC2_API", EC2_API],
+		]) {
+			expect(RUN_PY).toContain(`${constant} = "${value}"`);
+		}
+		expect(RUN_PY).toContain(`PEER_SERVICES = {NET_PEER_SAME_AZ: "${PEER_SERVICES.net_peer_same_az}", NET_PEER_CROSS_AZ: "${PEER_SERVICES.net_peer_cross_az}"}`);
+		expect(RUN_PY).toContain(`PEER_PORT_FIRST = ${PEER_PORT_FIRST}`);
+	});
+
+	test("run.py gives a peer's benchmarks the same ports as the stage's schedule check, for every target", () => {
+		const done = spawnSync(
+			"python3",
+			[
+				"-I",
+				"-c",
+				"import importlib.util, json, sys; s = importlib.util.spec_from_file_location('r', sys.argv[1]); r = importlib.util.module_from_spec(s); s.loader.exec_module(r); schedule = json.load(open(sys.argv[2])); print(json.dumps({t['instance_type']: r.peer_benchmarks(schedule, t['instance_type']) for t in schedule['targets']}))",
+				join(import.meta.dir, "..", "runner", "run.py"),
+				join(import.meta.dir, "..", "schedule.json"),
+			],
+			{ encoding: "utf8" },
+		);
+		expect(done.status).toBe(0);
+		const python = JSON.parse(done.stdout) as Record<string, string[]>;
+		const schedule = parseSchedule(JSON.parse(readFileSync(join(import.meta.dir, "..", "schedule.json"), "utf8")));
+		for (const target of schedule.targets) expect(python[target.instance_type]).toEqual(peerPorts(schedule, target.instance_type).map((port) => port.benchmark));
+		expect(python["c8g.2xlarge"]).toEqual(["net_rtt", "net_throughput"]);
 	});
 
 	test("s3_fixtures delivers exactly the Service inputs benchmarks/http_get/README.md says the binary reads", () => {

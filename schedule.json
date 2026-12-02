@@ -1,11 +1,23 @@
 {
   "vcpu_quota": { "limit": 64, "reserved_outside_schedule": 4 },
+  "peer_zone": "us-east-2b",
+  "s3_express_zone": "us-east-2b",
   "targets": [
     { "instance_type": "c6i.8xlarge", "vcpus": 32, "zone": "us-east-2c", "boots_utc": ["04:10", "10:10", "16:10", "22:10"] },
     { "instance_type": "m5.large", "vcpus": 2, "zone": "us-east-2c", "boots_utc": ["04:20", "10:20", "16:20", "22:20"] },
     { "instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2c", "boots_utc": ["04:30", "10:30", "16:30", "22:30"] },
     { "instance_type": "c8a.2xlarge", "vcpus": 8, "zone": "us-east-2c", "boots_utc": ["04:40", "10:40", "16:40", "22:40"] },
-    { "instance_type": "i4i.2xlarge", "vcpus": 8, "zone": "us-east-2c", "boots_utc": ["04:50", "10:50", "16:50", "22:50"] }
+    { "instance_type": "i4i.2xlarge", "vcpus": 8, "zone": "us-east-2c", "boots_utc": ["04:50", "10:50", "16:50", "22:50"] },
+    { "instance_type": "c8g.2xlarge", "vcpus": 8, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["01:10", "07:10", "13:10", "19:10"] },
+    { "instance_type": "i4g.2xlarge", "vcpus": 8, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["01:20", "07:20", "13:20", "19:20"] },
+    {
+      "instance_type": "m6id.2xlarge", "vcpus": 8, "zone": "us-east-2c", "arch": "x86_64", "boots_utc": ["01:30"],
+      "volumes": [
+        { "name": "gp3_16k", "device": "/dev/sdf", "type": "gp3", "size_gib": 32, "iops": 16000, "throughput_mib_s": 1000 },
+        { "name": "io2_16k", "device": "/dev/sdg", "type": "io2", "size_gib": 32, "iops": 16000 },
+        { "name": "io2_32k", "device": "/dev/sdh", "type": "io2", "size_gib": 64, "iops": 32000 }
+      ]
+    }
   ],
   "benchmarks": [
     {
@@ -13,11 +25,25 @@
       "builds": ["static", "dynamic"],
       "samples": 10,
       "timeout_seconds": 600,
+      "instance_types": ["c6i.8xlarge", "m5.large", "c8i.2xlarge", "c8a.2xlarge", "i4i.2xlarge", "m6id.2xlarge"],
       "params": [
         { "size_bytes": 1073741824, "threads": 1, "path": "scalar" },
         { "size_bytes": 1073741824, "threads": 1, "path": "avx2" },
         { "size_bytes": 1073741824, "threads": "all", "path": "scalar" },
         { "size_bytes": 1073741824, "threads": "all", "path": "avx2" }
+      ]
+    },
+    {
+      "name": "memory_read",
+      "builds": ["static", "dynamic"],
+      "samples": 10,
+      "timeout_seconds": 600,
+      "instance_types": ["c8g.2xlarge", "i4g.2xlarge"],
+      "params": [
+        { "size_bytes": 1073741824, "threads": 1, "path": "scalar" },
+        { "size_bytes": 1073741824, "threads": 1, "path": "neon" },
+        { "size_bytes": 1073741824, "threads": "all", "path": "scalar" },
+        { "size_bytes": 1073741824, "threads": "all", "path": "neon" }
       ]
     },
     {
@@ -104,7 +130,7 @@
       "builds": ["static"],
       "samples": 10,
       "timeout_seconds": 180,
-      "instance_types": ["c6i.8xlarge", "c8i.2xlarge", "c8a.2xlarge", "i4i.2xlarge"],
+      "instance_types": ["c6i.8xlarge", "c8i.2xlarge", "c8a.2xlarge", "i4i.2xlarge", "c8g.2xlarge", "i4g.2xlarge", "m6id.2xlarge"],
       "params": [
         { "threads": 2, "placement": "distinct_cores", "critical_section_lines": 1, "lock": "pthread_mutex_default", "idle_threads": 0 },
         { "threads": 2, "placement": "distinct_cores", "critical_section_lines": 8, "lock": "pthread_mutex_default", "idle_threads": 0 }
@@ -115,7 +141,7 @@
       "builds": ["static"],
       "samples": 10,
       "timeout_seconds": 180,
-      "instance_types": ["m5.large", "c6i.8xlarge", "c8i.2xlarge", "i4i.2xlarge"],
+      "instance_types": ["m5.large", "c6i.8xlarge", "c8i.2xlarge", "i4i.2xlarge", "m6id.2xlarge"],
       "params": [
         { "threads": 2, "placement": "smt_siblings", "critical_section_lines": 1, "lock": "pthread_mutex_default", "idle_threads": 0 }
       ]
@@ -134,7 +160,7 @@
       "builds": ["static"],
       "samples": 10,
       "timeout_seconds": 180,
-      "instance_types": ["i4i.2xlarge"],
+      "instance_types": ["i4i.2xlarge", "i4g.2xlarge", "m6id.2xlarge"],
       "params": [
         { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "request_bytes": 8192, "span_bytes": 34359738368 }
       ]
@@ -154,7 +180,7 @@
       "builds": ["static"],
       "samples": 10,
       "timeout_seconds": 180,
-      "instance_types": ["i4i.2xlarge"],
+      "instance_types": ["i4i.2xlarge", "i4g.2xlarge", "m6id.2xlarge"],
       "params": [
         { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "sequential", "request_bytes": 32768, "queue_depth": 64, "span_bytes": 34359738368 },
         { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 64, "span_bytes": 34359738368 }
@@ -174,7 +200,7 @@
       "builds": ["static"],
       "samples": 10,
       "timeout_seconds": 180,
-      "instance_types": ["i4i.2xlarge"],
+      "instance_types": ["i4i.2xlarge", "i4g.2xlarge", "m6id.2xlarge"],
       "params": [
         { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "request_bytes": 8192, "bytes_per_sample": 2147483648, "span_bytes": 34359738368 }
       ]
@@ -194,9 +220,314 @@
       "builds": ["static"],
       "samples": 10,
       "timeout_seconds": 180,
-      "instance_types": ["i4i.2xlarge"],
+      "instance_types": ["i4i.2xlarge", "i4g.2xlarge", "m6id.2xlarge"],
       "params": [
         { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "request_bytes": 8192, "sync": "fdatasync", "file_bytes": 1073741824 }
+      ]
+    },
+    {
+      "name": "disk_read_latency",
+      "builds": ["static"],
+      "samples": 500,
+      "timeout_seconds": 180,
+      "params": [
+        { "disk": "root_volume", "dir": "/var/tmp/ledgermath/disk", "request_bytes": 8192, "span_bytes": 1073741824 }
+      ]
+    },
+    {
+      "name": "disk_read_latency",
+      "builds": ["static"],
+      "samples": 500,
+      "timeout_seconds": 180,
+      "instance_types": ["i4i.2xlarge", "i4g.2xlarge", "m6id.2xlarge"],
+      "params": [
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "request_bytes": 8192, "span_bytes": 34359738368 }
+      ]
+    },
+    {
+      "name": "disk_read_latency",
+      "builds": ["static"],
+      "samples": 500,
+      "timeout_seconds": 180,
+      "instance_types": ["m6id.2xlarge"],
+      "params": [
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "request_bytes": 8192, "span_bytes": 1073741824 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "request_bytes": 8192, "span_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "request_bytes": 8192, "span_bytes": 1073741824 }
+      ]
+    },
+    {
+      "name": "disk_write_latency",
+      "builds": ["static"],
+      "samples": 500,
+      "timeout_seconds": 180,
+      "params": [
+        { "disk": "root_volume", "dir": "/var/tmp/ledgermath/disk", "request_bytes": 8192, "sync": "fdatasync", "file_bytes": 268435456 }
+      ]
+    },
+    {
+      "name": "disk_write_latency",
+      "builds": ["static"],
+      "samples": 500,
+      "timeout_seconds": 180,
+      "instance_types": ["i4i.2xlarge", "i4g.2xlarge", "m6id.2xlarge"],
+      "params": [
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "request_bytes": 8192, "sync": "fdatasync", "file_bytes": 268435456 }
+      ]
+    },
+    {
+      "name": "disk_write_latency",
+      "builds": ["static"],
+      "samples": 500,
+      "timeout_seconds": 180,
+      "instance_types": ["m6id.2xlarge"],
+      "params": [
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "request_bytes": 8192, "sync": "fdatasync", "file_bytes": 268435456 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "request_bytes": 8192, "sync": "fdatasync", "file_bytes": 268435456 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "request_bytes": 8192, "sync": "fdatasync", "file_bytes": 268435456 }
+      ]
+    },
+    {
+      "name": "disk_read_io_uring",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 180,
+      "instance_types": ["i4i.2xlarge", "m6id.2xlarge"],
+      "params": [
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 1, "span_bytes": 34359738368 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 4, "span_bytes": 34359738368 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 16, "span_bytes": 34359738368 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 128, "span_bytes": 34359738368 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 256, "span_bytes": 34359738368 }
+      ]
+    },
+    {
+      "name": "disk_read_io_uring",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 180,
+      "instance_types": ["m6id.2xlarge"],
+      "params": [
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "random", "request_bytes": 4096, "queue_depth": 1, "span_bytes": 1073741824 },
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "random", "request_bytes": 4096, "queue_depth": 4, "span_bytes": 1073741824 },
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "random", "request_bytes": 4096, "queue_depth": 16, "span_bytes": 1073741824 },
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "random", "request_bytes": 4096, "queue_depth": 64, "span_bytes": 1073741824 },
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "random", "request_bytes": 4096, "queue_depth": 128, "span_bytes": 1073741824 },
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "random", "request_bytes": 4096, "queue_depth": 256, "span_bytes": 1073741824 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "access": "random", "request_bytes": 4096, "queue_depth": 1, "span_bytes": 1073741824 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "access": "random", "request_bytes": 4096, "queue_depth": 4, "span_bytes": 1073741824 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "access": "random", "request_bytes": 4096, "queue_depth": 16, "span_bytes": 1073741824 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "access": "random", "request_bytes": 4096, "queue_depth": 64, "span_bytes": 1073741824 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "access": "random", "request_bytes": 4096, "queue_depth": 128, "span_bytes": 1073741824 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "access": "random", "request_bytes": 4096, "queue_depth": 256, "span_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 1, "span_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 4, "span_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 16, "span_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 64, "span_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 128, "span_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 256, "span_bytes": 1073741824 }
+      ]
+    },
+    {
+      "name": "disk_write_io_uring",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 180,
+      "params": [
+        { "disk": "root_volume", "dir": "/var/tmp/ledgermath/disk", "access": "random", "request_bytes": 4096, "queue_depth": 1, "sync": "dsync", "file_bytes": 268435456 },
+        { "disk": "root_volume", "dir": "/var/tmp/ledgermath/disk", "access": "random", "request_bytes": 4096, "queue_depth": 64, "sync": "dsync", "file_bytes": 268435456 }
+      ]
+    },
+    {
+      "name": "disk_write_io_uring",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 180,
+      "instance_types": ["i4i.2xlarge", "m6id.2xlarge"],
+      "params": [
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 1, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 4, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 16, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 64, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 128, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 256, "sync": "dsync", "file_bytes": 1073741824 }
+      ]
+    },
+    {
+      "name": "disk_write_io_uring",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 180,
+      "instance_types": ["m6id.2xlarge"],
+      "params": [
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "random", "request_bytes": 4096, "queue_depth": 1, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "random", "request_bytes": 4096, "queue_depth": 4, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "random", "request_bytes": 4096, "queue_depth": 16, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "random", "request_bytes": 4096, "queue_depth": 64, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "random", "request_bytes": 4096, "queue_depth": 128, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "random", "request_bytes": 4096, "queue_depth": 256, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "access": "random", "request_bytes": 4096, "queue_depth": 1, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "access": "random", "request_bytes": 4096, "queue_depth": 4, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "access": "random", "request_bytes": 4096, "queue_depth": 16, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "access": "random", "request_bytes": 4096, "queue_depth": 64, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "access": "random", "request_bytes": 4096, "queue_depth": 128, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "access": "random", "request_bytes": 4096, "queue_depth": 256, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 1, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 4, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 16, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 64, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 128, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 256, "sync": "dsync", "file_bytes": 1073741824 }
+      ]
+    },
+    {
+      "name": "http_head",
+      "builds": ["static"],
+      "samples": 100,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures",
+      "params": [
+        { "key": "http_get/v1/4096", "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "key": "http_get/v1/4096", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "http_head",
+      "builds": ["static"],
+      "samples": 100,
+      "timeout_seconds": 180,
+      "service": "s3_express",
+      "instance_types": ["c8i.2xlarge", "c8g.2xlarge"],
+      "params": [
+        { "key": "http_get/v1/4096", "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "key": "http_get/v1/4096", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
+      ]
+    },
+    {
+      "name": "http_put",
+      "builds": ["static"],
+      "samples": 50,
+      "timeout_seconds": 180,
+      "service": "s3_scratch",
+      "instance_types": ["c8i.2xlarge", "c8g.2xlarge"],
+      "params": [
+        { "object_bytes": 4096, "key_prefix": "scratch/http_put/v1", "condition": "none", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key_prefix": "scratch/http_put/v1", "condition": "if_none_match", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key_prefix": "scratch/http_put/v1", "condition": "if_match", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "http_put",
+      "builds": ["static"],
+      "samples": 50,
+      "timeout_seconds": 180,
+      "service": "s3_express",
+      "instance_types": ["c8i.2xlarge", "c8g.2xlarge"],
+      "params": [
+        { "object_bytes": 4096, "key_prefix": "scratch/http_put/v1", "condition": "none", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "object_bytes": 4096, "key_prefix": "scratch/http_put/v1", "condition": "if_none_match", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
+      ]
+    },
+    {
+      "name": "s3_throughput",
+      "builds": ["static"],
+      "samples": 5,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures",
+      "instance_types": ["c6i.8xlarge", "i4i.2xlarge", "c8g.2xlarge"],
+      "params": [
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 1, "duration_ms": 3000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 4, "duration_ms": 3000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 16, "duration_ms": 3000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 64, "duration_ms": 3000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "s3_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_express",
+      "instance_types": ["c6i.8xlarge", "c8g.2xlarge"],
+      "params": [
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 1, "duration_ms": 1500, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 4, "duration_ms": 1500, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 16, "duration_ms": 1500, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 64, "duration_ms": 1500, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
+      ]
+    },
+    {
+      "name": "net_rtt",
+      "builds": ["static"],
+      "samples": 200,
+      "timeout_seconds": 120,
+      "service": "net_peer_same_az",
+      "instance_types": ["c8g.2xlarge"],
+      "params": [
+        { "scope": "same_az", "protocol": "tcp_echo", "size_bytes": 64, "timeout_ms": 5000, "gap_ms": 5 }
+      ]
+    },
+    {
+      "name": "net_rtt",
+      "builds": ["static"],
+      "samples": 200,
+      "timeout_seconds": 120,
+      "service": "net_peer_cross_az",
+      "instance_types": ["c8g.2xlarge"],
+      "params": [
+        { "scope": "cross_az", "protocol": "tcp_echo", "size_bytes": 64, "timeout_ms": 5000, "gap_ms": 5 }
+      ]
+    },
+    {
+      "name": "net_throughput",
+      "builds": ["static"],
+      "samples": 5,
+      "timeout_seconds": 180,
+      "service": "net_peer_same_az",
+      "instance_types": ["c8g.2xlarge"],
+      "params": [
+        { "scope": "same_az", "streams": 1, "bytes_per_sample": 268435456, "max_total_bytes": 4294967296, "chunk_bytes": 131072, "timeout_ms": 10000 },
+        { "scope": "same_az", "streams": 4, "bytes_per_sample": 268435456, "max_total_bytes": 4294967296, "chunk_bytes": 131072, "timeout_ms": 10000 }
+      ]
+    },
+    {
+      "name": "net_throughput",
+      "builds": ["static"],
+      "samples": 5,
+      "timeout_seconds": 180,
+      "service": "net_peer_cross_az",
+      "instance_types": ["c8g.2xlarge"],
+      "params": [
+        { "scope": "cross_az", "streams": 4, "bytes_per_sample": 134217728, "max_total_bytes": 1073741824, "chunk_bytes": 131072, "timeout_ms": 10000 }
+      ]
+    },
+    {
+      "name": "net_region_mesh",
+      "builds": ["static"],
+      "samples": 50,
+      "timeout_seconds": 180,
+      "instance_types": ["m5.large", "c8g.2xlarge"],
+      "params": [
+        { "target_region": "us-east-1", "gap_mean_ms": 50, "budget_seconds": 120, "timeout_ms": 5000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf" },
+        { "target_region": "us-east-2", "gap_mean_ms": 50, "budget_seconds": 120, "timeout_ms": 5000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf" },
+        { "target_region": "us-west-2", "gap_mean_ms": 50, "budget_seconds": 120, "timeout_ms": 5000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf" },
+        { "target_region": "eu-west-1", "gap_mean_ms": 50, "budget_seconds": 120, "timeout_ms": 5000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf" },
+        { "target_region": "eu-central-1", "gap_mean_ms": 50, "budget_seconds": 120, "timeout_ms": 5000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf" },
+        { "target_region": "ap-northeast-1", "gap_mean_ms": 50, "budget_seconds": 120, "timeout_ms": 5000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf" },
+        { "target_region": "ap-southeast-1", "gap_mean_ms": 50, "budget_seconds": 120, "timeout_ms": 5000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf" }
+      ]
+    },
+    {
+      "name": "ec2_launch_probe",
+      "builds": ["static"],
+      "samples": 5,
+      "timeout_seconds": 180,
+      "service": "ec2_api",
+      "instance_types": ["m5.large"],
+      "params": [
+        { "mode": "spot_price", "target_instance_type": "c8g.2xlarge", "target_zone": "us-east-2c", "interval_ms": 2000, "launch_timeout_seconds": 300, "budget_seconds": 120, "timeout_ms": 5000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "spot_price", "target_instance_type": "i4i.2xlarge", "target_zone": "us-east-2c", "interval_ms": 2000, "launch_timeout_seconds": 300, "budget_seconds": 120, "timeout_ms": 5000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "spot_price", "target_instance_type": "c8i.2xlarge", "target_zone": "us-east-2c", "interval_ms": 2000, "launch_timeout_seconds": 300, "budget_seconds": 120, "timeout_ms": 5000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
       ]
     },
     {
@@ -220,6 +551,27 @@
       "service": "s3_fixtures",
       "params": [
         { "object_bytes": 16777216, "key": "http_get/v1/16777216", "connection": "new", "budget_seconds": 120, "gap_mean_ms": 200, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "http_get",
+      "builds": ["static"],
+      "samples": 100,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures",
+      "params": [
+        { "object_bytes": 4096, "key": "http_get/v1/pool/4096", "key_pool_size": 64, "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 200, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "http_get",
+      "builds": ["static"],
+      "samples": 100,
+      "timeout_seconds": 180,
+      "service": "s3_express",
+      "params": [
+        { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 200, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "object_bytes": 131072, "key": "http_get/v1/131072", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 200, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
       ]
     }
   ]

@@ -250,7 +250,7 @@ test("box.sh runs provisioning under the supervisor with a session file, then pr
 
 test("every record is the current schema and was always replaced whole", () => {
 	for (const c of Object.values(cases)) {
-		expect(c.record?.schema).toBe("ledgermath.provision/2");
+		expect(c.record?.schema).toBe("ledgermath.provision/3");
 		expect(c.record_temporary_left).toBe(false);
 	}
 });

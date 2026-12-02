@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { INSTANCE_TYPE } from "./schedule";
+import { ARCHES, type Arch, INSTANCE_TYPE } from "./schedule";
 
 /**
  * What the launch Lambda is invoked with, and what it makes of it. No AWS SDK
@@ -104,4 +104,28 @@ export function clientToken(stage: string, event: unknown): string | undefined {
 	const instanceType = requestedInstanceType(event);
 	// 64 hex characters, EC2's limit for a client token.
 	return createHash("sha256").update(`ledgermath-box ${stage} ${instanceType} ${scheduledTime}`).digest("hex");
+}
+
+/**
+ * The client token of one of a scheduled box's peers: from the same slot and
+ * the peer's scope, so a repeated invocation starts each peer at most once,
+ * and a peer's token is never its box's. Undefined for a launch by hand.
+ */
+export function peerClientToken(stage: string, event: unknown, scope: string): string | undefined {
+	const scheduledTime = scheduledTimeOf(event);
+	if (scheduledTime === undefined) return undefined;
+	const instanceType = requestedInstanceType(event);
+	return createHash("sha256").update(`ledgermath-peer ${scope} ${stage} ${instanceType} ${scheduledTime}`).digest("hex");
+}
+
+/**
+ * The architecture a launch by hand names for a type that is not a target,
+ * {"instanceType": "c7g.large", "arch": "arm64"}; undefined when it names
+ * none. A target's own arch (schedule.json) always wins (infra/runs/placement.ts).
+ */
+export function requestedArch(event: unknown): Arch | undefined {
+	const arch = field(event, "arch");
+	if (arch === undefined) return undefined;
+	if (!(ARCHES as readonly unknown[]).includes(arch)) throw new Error(`arch must be one of ${ARCHES.join(", ")}, got ${JSON.stringify(arch)}`);
+	return arch as Arch;
 }

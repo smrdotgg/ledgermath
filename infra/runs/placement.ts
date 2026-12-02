@@ -13,7 +13,7 @@
 import scheduleFile from "../../schedule.json";
 
 import { type ScheduledEvent, scheduledEvent } from "./launch-event";
-import { parseSchedule, type Schedule, type Target } from "./schedule";
+import { type Arch, parseSchedule, type PeerScope, peerScopes, type Schedule, type Target, type TargetVolume, targetArch } from "./schedule";
 import { isScheduledStage } from "./stages";
 
 /** schedule.json, checked. */
@@ -24,6 +24,33 @@ export const TARGETS: readonly Target[] = SCHEDULE.targets;
 
 /** The zone of every target; the schedule's check allows one. */
 export const ZONE: string = SCHEDULE.targets[0]?.zone as string;
+
+/** The zone of the cross-AZ peers, or null when the schedule names none (it then has no net_peer_cross_az entry). */
+export const PEER_ZONE: string | null = SCHEDULE.peer_zone ?? null;
+
+/** The zone of the S3 Express directory bucket, or null when the schedule names none (it then has no s3_express entry). */
+export const S3_EXPRESS_ZONE: string | null = SCHEDULE.s3_express_zone ?? null;
+
+/** What a launch of one instance type needs from the schedule: its image's architecture, its volumes and its peers. */
+export interface LaunchPlan {
+	arch: Arch;
+	volumes: TargetVolume[];
+	peers: PeerScope[];
+}
+
+/**
+ * The launch plan of a type: a target's own; for any other type, launched by
+ * hand, the architecture the payload names (x86_64 when it names none), no
+ * volumes, and the peers the entries for every type would need.
+ */
+export function launchPlan(instanceType: string, requestedArch?: Arch, schedule: Schedule = SCHEDULE): LaunchPlan {
+	const target = schedule.targets.find((candidate) => candidate.instance_type === instanceType);
+	return {
+		arch: target !== undefined ? targetArch(target) : (requestedArch ?? "x86_64"),
+		volumes: target?.volumes ?? [],
+		peers: peerScopes(schedule, instanceType),
+	};
+}
 
 /** One EventBridge schedule: the boots of one target that fall at the same minute past the hour. */
 export interface LaunchSchedule {

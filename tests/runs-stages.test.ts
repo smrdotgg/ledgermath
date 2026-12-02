@@ -153,7 +153,7 @@ describe("the one scheduled stage", () => {
 		for (const stage of UNSCHEDULED) expect(isScheduledStage(stage)).toBe(false);
 	});
 
-	test("gets every launch schedule, exactly those smr-runs had before the cutover, so the move changed none", () => {
+	test("gets every launch schedule: those smr-runs had before the cutover, so the move changed none, then the second wave's", () => {
 		expect(stageLaunchSchedules(SCHEDULED_STAGE)).toBe(LAUNCH_SCHEDULES);
 		expect(stageLaunchSchedules(SCHEDULED_STAGE).map((schedule) => [schedule.name, schedule.expression, schedule.event])).toEqual([
 			["BoxLaunchC6i8xlargeAt10", "cron(10 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c6i.8xlarge" }],
@@ -161,9 +161,12 @@ describe("the one scheduled stage", () => {
 			["BoxLaunchC8i2xlargeAt30", "cron(30 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge" }],
 			["BoxLaunchC8a2xlargeAt40", "cron(40 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8a.2xlarge" }],
 			["BoxLaunchI4i2xlargeAt50", "cron(50 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "i4i.2xlarge" }],
+			["BoxLaunchC8g2xlargeAt10", "cron(10 1,7,13,19 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8g.2xlarge" }],
+			["BoxLaunchI4g2xlargeAt20", "cron(20 1,7,13,19 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "i4g.2xlarge" }],
+			["BoxLaunchM6id2xlargeAt30", "cron(30 1 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "m6id.2xlarge" }],
 		]);
-		// The launch function's list of targets, as deployed to smr-runs before the cutover.
-		expect(scheduledTargetTypes(SCHEDULED_STAGE)).toBe("c6i.8xlarge,m5.large,c8i.2xlarge,c8a.2xlarge,i4i.2xlarge");
+		// The launch function's list of targets: those deployed to smr-runs before the cutover, then the second wave's.
+		expect(scheduledTargetTypes(SCHEDULED_STAGE)).toBe("c6i.8xlarge,m5.large,c8i.2xlarge,c8a.2xlarge,i4i.2xlarge,c8g.2xlarge,i4g.2xlarge,m6id.2xlarge");
 		expect(scheduledTargetTypes(SCHEDULED_STAGE)).toBe(TARGETS.map((target) => target.instance_type).join(","));
 	});
 
@@ -198,7 +201,7 @@ describe("the one scheduled stage", () => {
 	});
 
 	test("is what the stack builds from: its launch schedules, their outputs and the launch's list of targets are the stage's", () => {
-		expect(STACK).toContain('import { scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";');
+		expect(STACK).toContain('import { PEER_ZONE, S3_EXPRESS_ZONE, scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";');
 		expect(STACK).toContain("const launchSchedules = stageLaunchSchedules($app.stage);\n\tfor (const schedule of launchSchedules) {");
 		expect(STACK).toContain("schedules: launchSchedules.filter((schedule) => schedule.instanceType === target.instance_type)");
 		expect(STACK).toContain("LEDGERMATH_TARGET_INSTANCE_TYPES: scheduledTargetTypes($app.stage),");
