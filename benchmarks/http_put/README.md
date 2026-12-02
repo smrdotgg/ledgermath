@@ -52,7 +52,8 @@ Service inputs: `LM_SERVICE_ENDPOINT`, and for signed modes `LM_SERVICE_REGION`,
 
 Opening `observed`: `tls_library`, `tls_library_source_sha256`, `tls_offer`, `client_hello`,
 `ca_file_sha256`, `ca_certificates_loaded`, `ca_certificates_rejected`, `resolver`,
-`fixture_sha256`, `run_nonce`, `condition`, and `cpu_clock_read_ns`.
+`fixture_sha256`, `run_nonce`, `condition`, `payload_variation` (with `payload_varied_bytes`
+under `if_match`), and `cpu_clock_read_ns`.
 
 Closing `observed`: `requests_made`, `requests_not_made`, `ended_early`, `connections_opened`,
 `connection_setups_failed`, `responses`, `responses_2xx`, `requests_failed`, `bytes_sent_total`,
@@ -72,6 +73,14 @@ verifying S3 conditional write semantics end to end.
 2. Each Run draws a random 64-bit `run_nonce`. Plain and `if_none_match` writes target distinct
    keys `<key_prefix>/<run_nonce>/<sample>`; `if_match` writes `<key_prefix>/<run_nonce>/cas`
    after an untimed `seed_put` establishes the initial ETag.
+   Under `if_match` each `PUT` carries other bytes than the one before it, so each write is a
+   new version with its own content-derived ETag (under SSE-S3, the MD5 of the bytes) and a
+   stale ETag is refused with 412: the same bytes again would keep the same ETag, and the swap
+   would compare nothing. `PUT` k (0 the seed, sample s is s + 1) is the Fixture with its last
+   min(8, `object_bytes`) bytes XORed with k, little-endian, at the same length (opening
+   `observed`: `payload_variation` `tail_xor_put_number`, `payload_varied_bytes`; `none` for
+   the other conditions, whose keys differ instead). Its SHA-256 is finished from the Fixture's
+   hashed state before those bytes, outside the sample, and each `request_sent` names it.
 3. Requests are signed before `sample_started`, including any `If-None-Match` or `If-Match`
    header, `x-amz-content-sha256`, and `x-amz-checksum-sha256`.
 4. `verified` is the first 64 bits of SHA-256 over every 2xx response's `ETag` (or status plus

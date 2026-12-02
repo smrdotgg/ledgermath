@@ -4,6 +4,7 @@ import { createHash, createHmac } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connect as connectTls } from "node:tls";
 
 import { streamProblems } from "../methods/runs/v1/stream";
 import { describeErrors, loadValidators } from "../scripts/check-runs";
@@ -85,7 +86,26 @@ beforeAll(async () => {
 
 type Event = Record<string, unknown> & { event: string; t: number };
 type Run = { status: number | null; stdout: string; stderr: string; events: Event[]; label: string };
-type Logged = { method: string; target: string; headers: Array<[string, string]>; scenario: string; number: number; body_len: number; body_sha256?: string };
+type Logged = { method: string; target: string; headers: Array<[string, string]>; scenario: string; number: number; body_len: number; body_sha256?: string; body_md5?: string };
+
+/** A PUT of four bytes to the stand-in ("ok" scenario), with If-Match; its status. */
+function standinPut(target: string, ifMatch: string): Promise<number> {
+	return new Promise((resolve, reject) => {
+		const socket = connectTls({ host: "127.0.0.1", port: ports.https_port, servername: "ok.s3.lm.test", ca: readFileSync(ports.ca_file) }, () => {
+			socket.write(`PUT ${target} HTTP/1.1\r\nHost: ok.s3.lm.test:${ports.https_port}\r\nContent-Length: 4\r\nIf-Match: ${ifMatch}\r\n\r\nabcd`);
+		});
+		let text = "";
+		socket.on("data", (chunk: Buffer) => {
+			text += chunk.toString("latin1");
+			const status = /^HTTP\/1\.1 (\d{3}) /.exec(text);
+			if (status !== null) {
+				socket.destroy();
+				resolve(Number(status[1]));
+			}
+		});
+		socket.on("error", reject);
+	});
+}
 
 const standinLog = (): Logged[] =>
 	readFileSync(ports.requests, "utf8")
@@ -474,7 +494,7 @@ describe.if(AVAILABLE)("http_put", () => {
 		expect((op.error_fields as Record<string, unknown>).Code).toBe("PreconditionFailed");
 	});
 
-	test("condition=if_match seeds object outside samples and advances ETag across every CAS PUT", () => {
+	test("condition=if_match seeds object outside samples and advances ETag across every CAS PUT", async () => {
 		const before = standinLog().length;
 		const r = runBin("http_put", {
 			...baseServiceEnv("ok", "sigv4"),
@@ -506,14 +526,30 @@ describe.if(AVAILABLE)("http_put", () => {
 		expect(header(reqs[0] as Logged, "if-match")).toBeUndefined();
 		const ops = of(r, "http_op_ended");
 		expect(ops.length).toBe(4);
-		// Each timed request must send the previous response's ETag (advancing each time).
+		// The stand-in's ETags are S3's for a single-part PUT under SSE-S3: the MD5 of the bytes.
+		// The seed is the Fixture; every PUT after it carries other bytes, of the same length.
+		expect(seedEtag).toBe(`"${reqs[0]?.body_md5}"`);
+		expect(reqs[0]?.body_sha256).toBe(opening(r).fixture_sha256 as string);
+		expect(opening(r)).toMatchObject({ payload_variation: "tail_xor_put_number", payload_varied_bytes: 8 });
+		for (const req of reqs) expect(req.body_len).toBe(4096);
+		expect(new Set(reqs.map((req) => req.body_md5)).size).toBe(5);
+		// Each timed request must send the previous response's ETag, and get a new, content-derived one.
 		let expectedEtag = seedEtag;
 		for (let i = 0; i < ops.length; i++) {
-			expect(header(reqs[i + 1] as Logged, "if-match")).toBe(expectedEtag);
+			const req = reqs[i + 1] as Logged;
+			expect(header(req, "if-match")).toBe(expectedEtag);
 			const nextEtag = ops[i]?.etag as string;
+			expect(nextEtag).toBe(`"${req.body_md5}"`);
 			expect(nextEtag).not.toBe(expectedEtag);
+			// Its digests were the bytes it sent (else the stand-in answers 400 BadDigest).
+			expect(header(req, "x-amz-content-sha256")).toBe(req.body_sha256);
 			expectedEtag = nextEtag;
 		}
+		// The swap is real: the object's ETag moved on, so the seed's ETag is stale now, and refused.
+		const target = `/scratch/http_put/v1/${nonce}/cas`;
+		expect(await standinPut(target, seedEtag)).toBe(412);
+		expect(await standinPut(target, `"${reqs[1]?.body_md5}"`)).toBe(412);
+		expect(await standinPut(target, expectedEtag)).toBe(200);
 
 		// CAS conflict (412) exits 4 and records PreconditionFailed without leaking secrets.
 		const conflict = runBin("http_put", {
@@ -657,6 +693,34 @@ describe.if(AVAILABLE)("s3_throughput", () => {
 		expect(r.status).toBe(1);
 		checkStream(r, 1);
 		expect(closing(r).body_mismatch).toBe(true);
+	});
+
+	test("a response that trickles in is cut off at the sample's hard deadline (duration_ms + timeout_ms), not read to its end", () => {
+		// 64 KiB at 1 KiB every 200 ms would take 12.8 s; no read waits the 1000 ms timeout_ms.
+		const started = Date.now();
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("trickle", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: "65536",
+			LM_PARAM_KEY: "http_get/v1/65536",
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_DURATION_MS: "100",
+			LM_PARAM_TIMEOUT_MS: "1000",
+		});
+		const took = Date.now() - started;
+		expect(r.status).toBe(4);
+		checkStream(r, 1);
+		expect(opening(r)).toMatchObject({ duration_ms: 100, drain_limit_ms: 1000 });
+		const samples = of(r, "throughput_sample");
+		expect(samples.length).toBe(2);
+		for (const s of samples) {
+			expect(s).toMatchObject({ requests_ok: 0, requests_failed: 1, requests_cut: 1, bytes: 0 });
+			// Cut at about 1100 ms after the sample's start: never sooner, and well before the response's end.
+			expect(s.duration_ns as number).toBeGreaterThanOrEqual(1_090_000_000);
+			expect(s.duration_ns as number).toBeLessThan(2_500_000_000);
+		}
+		expect(closing(r)).toMatchObject({ requests_ok: 0, requests_failed: 2, requests_cut_at_deadline: 2, failures: { timeout: 2 } });
+		expect(took).toBeLessThan(10_000);
 	});
 
 	test("--quick caps duration_ms to 200 and defaults to 2 counted samples", () => {

@@ -20,6 +20,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 
 MASK = (1 << 64) - 1
 SEED = 0x8D6D2F9D5F9D1B37
@@ -246,6 +247,7 @@ def handle_request(conn, req, log_path):
     }
     if req_body:
         log_entry["body_sha256"] = hashlib.sha256(req_body).hexdigest()
+        log_entry["body_md5"] = hashlib.md5(req_body).hexdigest()
     log_request(log_path, log_entry)
 
     # Echo credentials back in an error body (tests secret-guard for sigv4 + s3express).
@@ -295,8 +297,9 @@ def handle_request(conn, req, log_path):
                                            "At least one of the pre-conditions you specified did not hold", request_id))
                     return True
             ver = (existing["version"] + 1) if existing is not None else 1
-            md5 = hashlib.md5(req_body + target.encode("utf-8") + str(ver).encode("ascii")).hexdigest()
-            etag = '"%s-%d"' % (md5, ver)
+            # As S3 makes the ETag of a single-part PUT under SSE-S3: the MD5 of
+            # the bytes, nothing else. The same bytes again keep the same ETag.
+            etag = '"%s"' % hashlib.md5(req_body).hexdigest()
             _objects[target] = {"etag": etag, "version": ver, "size": len(req_body)}
 
         conn_hdr = "Connection: close\r\n" if what == "close" else ""
@@ -331,6 +334,19 @@ def handle_request(conn, req, log_path):
         return what != "close"
 
     # GET
+    if what == "trickle":
+        # A whole response, framed by its length, sent 1024 bytes every 200 ms:
+        # no read waits long enough to time out, so only a deadline ends it.
+        head = (b"HTTP/1.1 200 OK\r\nx-amz-request-id: " + request_id.encode() +
+                b"\r\nETag: " + etag.encode() + b"\r\nx-amz-checksum-sha256: " + checksum +
+                b"\r\nContent-Type: application/octet-stream\r\n" +
+                b"Content-Length: %d\r\nServer: ledgermath-s3-standin\r\n\r\n" % len(body))
+        conn.sendall(head)
+        for start in range(0, len(body), 1024):
+            time.sleep(0.2)
+            conn.sendall(body[start:start + 1024])
+        return True
+
     if what == "chunked":
         head = (b"HTTP/1.1 200 OK\r\nx-amz-request-id: " + request_id.encode() +
                 b"\r\nx-amz-id-2: c3RhbmQtaW4=\r\nDate: " + http_date().encode() +

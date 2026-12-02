@@ -30,8 +30,12 @@
  * every sample edge, as disk_read_io_uring keeps its reads. Two writes in
  * flight never share a block: the blocks of queue_depth consecutive writes
  * are distinct. A sample's time over its repetitions is the time per
- * completion. Each write's time from submission to reap is timed too, and the
- * counted samples' make the op_histogram (io_uring_write_latency).
+ * completion. Each write's time from submission to reap is timed too, the
+ * clock read as soon as its completion is seen (before what is pending is
+ * submitted), and the counted samples' make the op_histogram
+ * (io_uring_write_latency). The samples are lm_measure()'s, taken by
+ * lm_deferred_measure() (lm_deferred.h): nothing is written to stdout while
+ * writes are in flight; every sample's events are written after the drain.
  *
  * The first word of every write is a tag of the write's index, the rest the
  * Fixture pattern of block 0. Exit status 2 when this kernel or its sandbox
@@ -45,6 +49,7 @@
 #endif
 
 #include "lm.h"
+#include "lm_deferred.h"
 #include "lm_disk.h"
 #include "lm_event.h"
 #include "lm_fixture.h"
@@ -72,8 +77,6 @@
 #define MAX_REQUEST_BYTES (16ULL << 20)
 #define MAX_QUEUE_DEPTH 4096
 #define READ_BACK_MIN 64
-#define LM_QUICK_SAMPLES 3 /* lm.c's counted samples under --quick when LM_SAMPLES is unset */
-#define EPOCHS 64
 
 typedef struct {
     int ring_fd;
@@ -108,9 +111,9 @@ typedef struct {
     uint64_t sum;            /* the tag of every write completed */
     uint64_t *submit_ns;     /* per slot: the clock before the io_uring_enter that submitted its write */
     unsigned *pending_slots; /* the slots of the SQEs prepared but not yet submitted */
-    bool timing;             /* while lm_measure runs */
-    uint64_t timed;          /* completions reaped while timing: the next one's index */
-    lm_hist *epochs;         /* EPOCHS histograms; see times_per_epoch */
+    bool timing;             /* while the samples are taken */
+    bool counted;            /* while the counted samples are taken */
+    lm_hist *times[2];       /* the warmup samples' completions, and the counted samples' */
 } ctx_t;
 
 static char g_scratch[4096];
@@ -136,11 +139,10 @@ static inline uint64_t tag(uint64_t i) {
     return lm_mix64(i ^ TAG_SEED);
 }
 
-/* As disk_read_io_uring's: the histogram a completion of index i is added to.
- * Epoch k >= 2 holds [2^(k-1), 2^k), epoch 1 holds 0 and 1; lm_measure's
- * counted samples start at index 2R, a power of two. */
-static inline unsigned times_per_epoch(uint64_t i) {
-    return 64u - (unsigned)__builtin_clzll(i | 1);
+/* As disk_read_io_uring's: between the warmup samples and the counted ones,
+ * the completions' times start going to the counted histogram. */
+static void on_phase(void *arg, bool counted) {
+    ((ctx_t *)arg)->counted = counted;
 }
 
 static int ring_setup(unsigned entries, struct io_uring_params *p) {
@@ -249,25 +251,21 @@ static inline void enter(ctx_t *c, bool wait) {
     }
 }
 
-/* Takes one completion, waiting for it if there is none yet; returns its slot. */
+/* Takes one completion, waiting for it if there is none yet (the wait submits
+ * what is pending), and returns its slot. The clock is read the moment the
+ * completion is seen, before anything else: when one was already waiting, what
+ * is pending is submitted after the clock is read, never inside its time. */
 static inline unsigned reap(ctx_t *c) {
     ring_t *r = &c->ring;
     unsigned head = atomic_load_explicit(r->cq_head, memory_order_relaxed);
-    if (head == atomic_load_explicit(r->cq_tail, memory_order_acquire)) {
-        enter(c, true);
-        while (head == atomic_load_explicit(r->cq_tail, memory_order_acquire)) enter(c, true);
-    } else if (c->pending) {
-        enter(c, false);
-    }
+    while (head == atomic_load_explicit(r->cq_tail, memory_order_acquire)) enter(c, true);
+    uint64_t now = c->timing ? lm_now_ns() : 0;
     const struct io_uring_cqe *cqe = &r->cqes[head & *r->cq_mask];
     unsigned slot = (unsigned)cqe->user_data;
     int res = cqe->res;
     atomic_store_explicit(r->cq_head, head + 1, memory_order_release);
-    if (c->timing) {
-        uint64_t now = lm_now_ns();
-        lm_hist_add(&c->epochs[times_per_epoch(c->timed)], now - c->submit_ns[slot]);
-        c->timed++;
-    }
+    if (c->timing) lm_hist_add(c->times[c->counted], now - c->submit_ns[slot]);
+    if (c->pending) enter(c, false);
     if (__builtin_expect(res < 0, 0)) lm_die("a write failed: %s", strerror(-res));
     if (__builtin_expect((uint64_t)res != c->request, 0)) lm_die("a write returned %d of %" PRIu64 " bytes", res, c->request);
     c->in_flight--;
@@ -330,19 +328,10 @@ static void preallocate(int fd, uint64_t file_bytes) {
     free(chunk);
 }
 
-/* The counted samples' completions, from the epochs: lm_measure took
- * (S + 2) R of them, R a power of two, S its counted samples. */
-static void counted_latency(lm_hist *out, const ctx_t *c) {
-    const char *text = getenv("LM_SAMPLES");
-    uint64_t samples = text != NULL ? strtoull(text, NULL, 10) : LM_QUICK_SAMPLES; /* lm_start() checked it */
-    uint64_t n = c->timed;
-    uint64_t r = n / (samples + 2);
-    lm_hist_init(out);
-    if (r == 0 || n != (samples + 2) * r || (r & (r - 1)) != 0)
-        lm_die("%" PRIu64 " completions while measuring are not lm_measure's (LM_SAMPLES + 2) x R for a power of two R", n);
-    for (unsigned k = times_per_epoch(2 * r); k < EPOCHS; k++) lm_hist_merge(out, &c->epochs[k]);
-    if (out->count != samples * r) lm_die("the counted samples' histogram holds %" PRIu64 " times, not %" PRIu64, out->count, samples * r);
-    out->interval = "counted_samples";
+/* The counted samples' completions: one per repetition of each counted sample. */
+static void check_counted(const ctx_t *c, const lm_deferred *m) {
+    uint64_t want = (uint64_t)m->counted * m->repetitions;
+    if (c->times[1]->count != want) lm_die("the counted samples' histogram holds %" PRIu64 " times, not %" PRIu64, c->times[1]->count, want);
 }
 
 int main(int argc, char **argv) {
@@ -399,8 +388,12 @@ int main(int argc, char **argv) {
     }
     c.submit_ns = lm_alloc(64, depth * sizeof(uint64_t));
     c.pending_slots = lm_alloc(64, depth * sizeof(unsigned));
-    c.epochs = lm_alloc(64, EPOCHS * sizeof(lm_hist));
-    for (unsigned k = 0; k < EPOCHS; k++) lm_hist_init(&c.epochs[k]); /* touches every page before measuring */
+    static lm_hist warmup_times, counted_times; /* lm_hist_init touches every page before measuring */
+    lm_hist_init(&warmup_times);
+    lm_hist_init(&counted_times);
+    counted_times.interval = "counted_samples";
+    c.times[0] = &warmup_times;
+    c.times[1] = &counted_times;
     if (random) c.order = permutation(blocks);
     ring_init(&c.ring, (unsigned)depth);
     if (c.ring.sq_entries < depth || c.ring.cq_entries < depth) lm_die("the ring has %u submission and %u completion entries, fewer than %" PRIu64, c.ring.sq_entries, c.ring.cq_entries, depth);
@@ -429,17 +422,20 @@ int main(int argc, char **argv) {
     uint64_t submitted_before = c.submitted, completed_before = c.completed, enters_before = c.enters, waits_before = c.waits;
     lm_disk_stat before, after;
     lm_disk_stat_read(&d, &before);
+    static lm_deferred samples;
     c.timing = true;
-    lm_measure(complete_one, &c);
+    lm_deferred_measure(&samples, complete_one, &c, on_phase);
     c.timing = false;
     lm_disk_stat_read(&d, &after);
     uint64_t measured_completions = c.completed - completed_before;
     uint64_t measured_enters = c.enters - enters_before, measured_waits = c.waits - waits_before;
     uint64_t in_flight_after = c.in_flight + c.pending;
 
-    /* Drain: submit what is pending and reap every write still in flight. */
+    /* Drain: submit what is pending and reap every write still in flight. Only
+     * then is anything written: every sample's events, and `verified`. */
     if (c.pending) enter(&c, false);
     while (c.in_flight > 0) (void)reap(&c);
+    lm_deferred_emit(&samples);
 
     lm_disk_counters_emit(&d, &before, &after, "lm_measure", file_bytes);
     lm_event_begin(&e, "work", lm_now_ns());
@@ -454,9 +450,8 @@ int main(int argc, char **argv) {
     lm_event_u64(&e, "file_passes", c.submitted / blocks);
     lm_event_emit(&e);
 
-    static lm_hist latency;
-    counted_latency(&latency, &c);
-    lm_hist_emit("io_uring_write_latency", &latency);
+    check_counted(&c, &samples);
+    lm_hist_emit("io_uring_write_latency", c.times[1]);
 
     /* The elision guard: every write submitted completed; the tags of the
      * writes completed add up to the tags of the indexes submitted; and the

@@ -70,10 +70,12 @@ exit 1 and touching nothing; written in full with `O_DIRECT` and `fdatasync`, ch
 deleted at exit only if its name is still the file the binary made. Two writes in flight never
 share a block.
 
-The histogram: `lm_measure`'s warmup samples take 1, 1, 2, 4, ... R repetitions, so its counted
-samples start at completion 2R, a power of two. Each time goes to a histogram for its
-completion's power-of-two range; after measuring, R follows from the completions and
-`LM_SAMPLES`, and the ranges from 2R on are merged, so `count` is `LM_SAMPLES` x R.
+The histogram holds every write reaped in the counted samples, timed from just before the
+`io_uring_enter` that submitted it to the moment its completion was seen (before anything is
+submitted in its place), so `count` is `LM_SAMPLES` x R. The samples are `lm_measure`'s, taken
+as `disk_read_io_uring` takes them (the harness's `lm_deferred.c`): nothing is written to
+stdout while writes are in flight, and every sample's events, then `verified`, come after the
+drain.
 
 Events of its own: `device_counters` (over `lm_measure`), `work` (as `disk_read_io_uring`'s,
 with `bytes_written` and `file_passes`) and `op_histogram`. The elision guard: each write's

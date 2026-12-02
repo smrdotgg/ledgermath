@@ -153,14 +153,19 @@ store's random set: 6,291,475 device reads of 4 KiB for 6,291,456 completions me
 them those that waited for a completion), `bytes_read`, `span_passes`.
 
 **`op_histogram`** (`metric` `io_uring_read_latency`): for every read reaped in the counted
-samples, the time from just before the `io_uring_enter` that submitted it to just after its
-completion was taken, binned as Method `requests` v1 bins times (64 bins per doubling), as
+samples, the time from just before the `io_uring_enter` that submitted it to the moment its
+completion was seen (the clock is read first, before the submission of the read that
+replaces it), binned as Method `requests` v1 bins times (64 bins per doubling), as
 `[lower_ns, upper_ns, count]` with `count`, `min_ns`, `max_ns` and `sum_ns`. Timing costs two
 clock reads per repetition inside the measured loop (`clock_read_ns` in `started` each),
-which the time per completion includes. `lm_measure`'s warmup samples take 1, 1, 2, 4, ... R
-repetitions, so its counted samples start at completion 2R, a power of two: each time goes to
-a histogram for its completion's power-of-two range, and after measuring the ranges from 2R
-on are merged, so `count` is `LM_SAMPLES` x R.
+which the time per completion includes. `count` is `LM_SAMPLES` x R.
+
+The samples are `lm_measure`'s (warmups of 1, 1, 2, 4, ... R repetitions, then `LM_SAMPLES`
+of R), taken by the harness's `lm_deferred.c`, which keeps each sample's two clock reads in
+memory and writes nothing while reads are in flight: a write to stdout between samples would
+otherwise land inside the times of the reads submitted. Every sample's `sample_started` and
+`sample_ended`, then `verified`, are written after the drain, the same lines `lm_measure`
+writes.
 
 ### Elision guard
 

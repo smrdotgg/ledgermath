@@ -26,15 +26,26 @@
  *
  * Service inputs: LM_SERVICE_ENDPOINT (https://ec2.us-east-2.amazonaws.com),
  * LM_SERVICE_REGION, LM_SERVICE_AWS_ACCESS_KEY_ID,
- * LM_SERVICE_AWS_SECRET_ACCESS_KEY, LM_SERVICE_AWS_SESSION_TOKEN. Every
+ * LM_SERVICE_AWS_SECRET_ACCESS_KEY, LM_SERVICE_AWS_SESSION_TOKEN, read only
+ * after core files are turned off and the process made non-dumpable. Every
  * credential and every signature is registered with lm_lines' guard, and every
- * event goes through it.
+ * event goes through it. Of an error response only its <Code>, request ID and
+ * element names are printed, each whole or withheld whole; never <Message>,
+ * which may echo a credential.
+ *
+ * launch_ready launches each instance with InstanceInitiatedShutdownBehavior
+ * terminate and user-data that shuts it down ten minutes after boot, so an
+ * instance ends even if this process is killed outright. A RunInstances whose
+ * outcome is unknown (a lost response, a server error, a 2xx without an
+ * instance ID) is followed by DescribeInstances by its client token, retried
+ * while EC2's reads lag, and whatever it finds is terminated.
  *
  * Exit: 0 when every call succeeded; 4 when the stream is complete but a call
  * failed (InsufficientInstanceCapacity included: ADR-0028, an error response
  * is evidence) or the budget ended the Run early; 1 on a fatal setup error, or
- * when an instance this Run launched could not be confirmed terminating; 2 on
- * a bad parameter; 3 when stdout cannot be written.
+ * when an instance this Run launched, or may have launched, could not be
+ * confirmed terminating (no other is launched after it); 2 on a bad
+ * parameter; 3 when stdout cannot be written.
  */
 
 #if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
@@ -57,7 +68,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/random.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -75,6 +88,19 @@
 #define MAX_HEAD (64 * 1024)
 #define BODY_CAP (1024 * 1024)
 #define TERMINATE_TRIES 3
+/* After a RunInstances whose outcome is unknown: DescribeInstances by its
+ * client token this many times, interval_ms apart and doubling, each pause at
+ * most RECONCILE_MAX_PAUSE_MS (EC2's reads lag its writes by seconds). */
+#define RECONCILE_TRIES 5
+#define RECONCILE_MAX_PAUSE_MS 8000
+#define RECONCILE_MAX_INSTANCES 8
+/* Of an error response, the element names kept (each up to 63 bytes). */
+#define MAX_ERROR_ELEMENTS 16
+#define ELEMENT_NAME_CAP 64
+/* What each probe instance runs at boot: its own end, ten minutes on, so an
+ * instance outlives a runner killed outright (SIGKILL) by ten minutes at most;
+ * InstanceInitiatedShutdownBehavior=terminate makes the shutdown a termination. */
+#define PROBE_USER_DATA "#!/bin/sh\nshutdown -h +10 || poweroff -f\n"
 
 enum { SECRET_KEY_ID = 0, SECRET_KEY = 1, SECRET_TOKEN = 2, SECRET_SIGNATURES = 3 };
 typedef enum { MODE_SPOT, MODE_LAUNCH } probe_mode;
@@ -285,10 +311,18 @@ typedef struct {
     char detail[256];
     unsigned char *body;
     size_t body_len;
+    /* Copied out of the body, which the next call overwrites. Each *_len is
+     * the whole length in the response: when it does not fit, the field is
+     * withheld whole, never cut (a cut secret is no longer the secret
+     * lm_lines' guard looks for). EC2's <Message> is never kept: it may echo
+     * what was sent, a session token included. */
     char request_id[128];
+    size_t request_id_len;
     char error_code[128];
-    char error_message[512];
-    size_t error_message_len;
+    size_t error_code_len;
+    char error_elements[MAX_ERROR_ELEMENTS][ELEMENT_NAME_CAP];
+    size_t error_element_len[MAX_ERROR_ELEMENTS];
+    unsigned error_element_count;  /* all of them, past MAX_ERROR_ELEMENTS too */
     char credential_scope[128];
     char signed_headers[1024];
 } api_result;
@@ -323,7 +357,9 @@ static const char *errno_failure_name(int e) {
     }
 }
 
-/* The text of the first <tag>...</tag> at or after `from`, raw; false when absent. */
+/* The text of the first <tag>...</tag> at or after `from`, raw, into `out`
+ * (cut to cap - 1 bytes); *len_out is its whole length, cut or not. False when
+ * absent. A caller that prints it checks the whole length first. */
 static bool xml_text(const unsigned char *b, size_t n, const char *tag, size_t from, char *out, size_t cap, size_t *len_out, size_t *at) {
     char open[80], close_[80];
     snprintf(open, sizeof(open), "<%s>", tag);
@@ -335,16 +371,39 @@ static bool xml_text(const unsigned char *b, size_t n, const char *tag, size_t f
         for (size_t j = s; j + cl <= n; j++) {
             if (memcmp(b + j, close_, cl) != 0) continue;
             size_t len = j - s;
+            if (len_out) *len_out = len;
             if (len >= cap) len = cap - 1;
             memcpy(out, b + s, len);
             out[len] = '\0';
-            if (len_out) *len_out = len;
             if (at) *at = j + cl;
             return true;
         }
         return false;
     }
     return false;
+}
+
+/* The name of every element of an error body, in order, without its value:
+ * the body's shape, which a reader may know (http_get's error_elements). */
+static void error_element_names(api_result *r) {
+    const unsigned char *b = r->body;
+    size_t n = r->body_len;
+    for (size_t i = 0; i + 1 < n; i++) {
+        if (b[i] != '<' || b[i + 1] == '/' || b[i + 1] == '?' || b[i + 1] == '!') continue;
+        size_t start = i + 1, end = start;
+        while (end < n && b[end] != '>' && b[end] != '/' && b[end] != ' ' && b[end] != '\t' && b[end] != '\r' && b[end] != '\n' && b[end] != '<') end++;
+        if (end == start || end == n || b[end] == '<') continue;
+        if (r->error_element_count < MAX_ERROR_ELEMENTS) {
+            unsigned k = r->error_element_count;
+            size_t len = end - start;
+            r->error_element_len[k] = len;
+            if (len >= ELEMENT_NAME_CAP) len = ELEMENT_NAME_CAP - 1;
+            memcpy(r->error_elements[k], b + start, len);
+            r->error_elements[k][len] = '\0';
+        }
+        r->error_element_count++;
+        i = end - 1;
+    }
 }
 
 static bool api_ok(const api_result *r) { return r->responded && r->status >= 200 && r->status < 300; }
@@ -490,13 +549,12 @@ done:
     close(fd);
     lm_tls_free(tls);
     if (r->responded) {
-        size_t len = 0;
-        if (!xml_text(r->body, r->body_len, "requestId", 0, r->request_id, sizeof(r->request_id), NULL, NULL)) {
-            xml_text(r->body, r->body_len, "RequestID", 0, r->request_id, sizeof(r->request_id), NULL, NULL);
+        if (!xml_text(r->body, r->body_len, "requestId", 0, r->request_id, sizeof(r->request_id), &r->request_id_len, NULL)) {
+            xml_text(r->body, r->body_len, "RequestID", 0, r->request_id, sizeof(r->request_id), &r->request_id_len, NULL);
         }
         if (r->status < 200 || r->status >= 300) {
-            xml_text(r->body, r->body_len, "Code", 0, r->error_code, sizeof(r->error_code), NULL, NULL);
-            if (xml_text(r->body, r->body_len, "Message", 0, r->error_message, sizeof(r->error_message), &len, NULL)) r->error_message_len = len;
+            xml_text(r->body, r->body_len, "Code", 0, r->error_code, sizeof(r->error_code), &r->error_code_len, NULL);
+            error_element_names(r);
         }
     }
     lm_http_free(&resp);
@@ -506,8 +564,28 @@ done:
 
 static void api_call(const form *f, const char *action, api_result *r) { api_call_into(f, action, r, g_body, sizeof(g_body)); }
 
+/* A field copied out of a response: under lm_lines' guard and filter whole,
+ * or, when its whole length did not fit the copy, {"withheld_bytes": n}. A
+ * field is never cut to fit: the guard finds a secret, not a piece of one. */
+static void received_field(const char *key, const char *copy, size_t whole_len, size_t cap) {
+    if (whole_len >= cap) {
+        lm_lines_object(&g_out, key);
+        lm_lines_u64(&g_out, "withheld_bytes", whole_len);
+        lm_lines_close(&g_out);
+        return;
+    }
+    lm_lines_bytes(&g_out, key, copy, whole_len);
+}
+
+/* The error code, when it is one whole (for comparisons and the checksum). */
+static const char *error_code_of(const api_result *r) {
+    return r->error_code_len < sizeof(r->error_code) ? r->error_code : "";
+}
+
 /* `api_call` as an event, outside any sample: what was sent (no credential)
- * and what came back (fields picked out, each under the guard). */
+ * and what came back (fields picked out, each under the guard). Of an error
+ * response, its <Code>, its request ID and the names of its elements; never
+ * its <Message>, which may echo what was sent. */
 static void api_call_line(const api_result *r, unsigned sample, const char *instance_id) {
     lm_lines_begin(&g_out, api_ok(r) ? "ec2_call" : "ec2_probe_failed", r->t_end);
     lm_lines_u64(&g_out, "sample", sample);
@@ -521,9 +599,23 @@ static void api_call_line(const api_result *r, unsigned sample, const char *inst
         lm_lines_str(&g_out, "failure", r->failure);
         lm_lines_bytes(&g_out, "detail", r->detail, strlen(r->detail));
     }
-    if (r->request_id[0]) lm_lines_bytes(&g_out, "request_id", r->request_id, strlen(r->request_id));
-    if (r->error_code[0]) lm_lines_bytes(&g_out, "error_code", r->error_code, strlen(r->error_code));
-    if (r->error_message_len > 0) lm_lines_bytes(&g_out, "error_message", r->error_message, r->error_message_len);
+    if (r->request_id_len > 0) received_field("request_id", r->request_id, r->request_id_len, sizeof(r->request_id));
+    if (r->error_code_len > 0) received_field("error_code", r->error_code, r->error_code_len, sizeof(r->error_code));
+    if (r->error_element_count > 0) {
+        lm_lines_array(&g_out, "error_elements");
+        unsigned kept = r->error_element_count < MAX_ERROR_ELEMENTS ? r->error_element_count : MAX_ERROR_ELEMENTS;
+        for (unsigned k = 0; k < kept; k++) {
+            if (r->error_element_len[k] >= ELEMENT_NAME_CAP) {
+                lm_lines_object(&g_out, NULL);
+                lm_lines_u64(&g_out, "withheld_bytes", r->error_element_len[k]);
+                lm_lines_close(&g_out);
+            } else {
+                lm_lines_bytes(&g_out, NULL, r->error_elements[k], r->error_element_len[k]);
+            }
+        }
+        lm_lines_close(&g_out);
+        if (r->error_element_count > MAX_ERROR_ELEMENTS) lm_lines_u64(&g_out, "error_elements_total", r->error_element_count);
+    }
     if (P.sign && r->credential_scope[0]) {
         lm_lines_object(&g_out, "signing");
         lm_lines_str(&g_out, "algorithm", "AWS4-HMAC-SHA256");
@@ -682,25 +774,76 @@ static void terminate(const char *id, unsigned sample) {
     else g_terminate_failed = true;
 }
 
-/* After a RunInstances that got no response: the instance may exist all the
- * same. Finds any instance launched with this client token and terminates it. */
-static void sweep_client_token(const char *token, unsigned sample) {
+/* Whether a RunInstances that gave no instance ID may have launched one all
+ * the same: a 2xx whose instance ID could not be read; a request sent whose
+ * response was lost or unreadable; a server error other than a capacity
+ * refusal. Not a request that never left (DNS, connect, TLS), nor one EC2
+ * refused (4xx, InsufficientInstanceCapacity). */
+static bool may_have_launched(const api_result *r) {
+    if (api_ok(r)) return true;
+    if (!r->responded) return r->phase != NULL && (strcmp(r->phase, "send") == 0 || strcmp(r->phase, "response") == 0);
+    return r->status >= 500 && strcmp(error_code_of(r), "InsufficientInstanceCapacity") != 0;
+}
+
+/* Sleeps `ms`, signals or not: a reconciliation is finished even on SIGTERM. */
+static void pause_always_ms(uint64_t ms) {
+    struct timespec ts = { (time_t)(ms / 1000), (long)((ms % 1000) * 1000000L) };
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+    }
+}
+
+/* After a RunInstances whose outcome is unknown (may_have_launched): finds
+ * every instance launched with its client token and terminates it. EC2's
+ * reads lag its writes, so an empty answer is asked again, RECONCILE_TRIES
+ * times in all, interval_ms apart and doubling (each pause at most
+ * RECONCILE_MAX_PAUSE_MS). When no instance was found, or one found was not
+ * confirmed terminating, the outcome stays unknown: g_terminate_failed, which
+ * stops the Run before any other launch and makes it exit 1. Writes
+ * `ec2_reconcile`. */
+static void reconcile_client_token(const char *token, unsigned sample) {
     form f;
     api_result r;
-    form_start(&f, "DescribeInstances");
-    form_add(&f, "Filter.1.Name", "client-token");
-    form_add(&f, "Filter.1.Value.1", token);
-    api_call(&f, "DescribeInstances", &r);
-    api_call_line(&r, sample, NULL);
-    if (!api_ok(&r)) {
-        g_terminate_failed = true; /* cannot tell: say so loudly */
-        return;
+    unsigned tries = 0, found = 0, confirmed_before = g_terminated;
+    bool answered = false;
+    uint64_t pause = P.interval_ms > 0 ? P.interval_ms : 1;
+    for (; tries < RECONCILE_TRIES && found == 0; tries++) {
+        if (tries > 0) {
+            pause_always_ms(pause);
+            pause = pause * 2 > RECONCILE_MAX_PAUSE_MS ? RECONCILE_MAX_PAUSE_MS : pause * 2;
+        }
+        form_start(&f, "DescribeInstances");
+        form_add(&f, "Filter.1.Name", "client-token");
+        form_add(&f, "Filter.1.Value.1", token);
+        api_call(&f, "DescribeInstances", &r);
+        api_call_line(&r, sample, NULL);
+        if (!api_ok(&r)) continue;
+        answered = true;
+        /* The IDs first: terminate() makes calls of its own, which overwrite the body. */
+        char ids[RECONCILE_MAX_INSTANCES][32];
+        size_t at = 0;
+        char id[64];
+        while (found < RECONCILE_MAX_INSTANCES && xml_text(r.body, r.body_len, "instanceId", at, id, sizeof(id), NULL, &at)) {
+            if (!valid_instance_id(id)) continue;
+            bool seen = false;
+            for (unsigned k = 0; k < found; k++) seen = seen || strcmp(ids[k], id) == 0;
+            if (!seen) snprintf(ids[found++], sizeof(ids[0]), "%s", id);
+        }
+        for (unsigned k = 0; k < found; k++) {
+            g_launched++;
+            terminate(ids[k], sample);
+        }
     }
-    size_t at = 0;
-    char id[64];
-    while (xml_text(r.body, r.body_len, "instanceId", at, id, sizeof(id), NULL, &at)) {
-        if (valid_instance_id(id)) terminate(id, sample);
-    }
+    bool confirmed = found > 0 && g_terminated - confirmed_before == found;
+    if (!confirmed) g_terminate_failed = true;
+    lm_lines_begin(&g_out, "ec2_reconcile", lm_now_ns());
+    lm_lines_u64(&g_out, "sample", sample);
+    lm_lines_str(&g_out, "client_token", token);
+    lm_lines_u64(&g_out, "lookups", tries);
+    lm_lines_bool(&g_out, "answered", answered);
+    lm_lines_u64(&g_out, "instances_found", found);
+    lm_lines_bool(&g_out, "confirmed", confirmed);
+    lm_lines_end(&g_out);
+    lm_lines_flush(&g_out);
 }
 
 static void launch_sample(unsigned sample, sample_result *s) {
@@ -718,7 +861,12 @@ static void launch_sample(unsigned sample, sample_result *s) {
     form_add(&f, "MinCount", "1");
     form_add(&f, "MaxCount", "1");
     form_add(&f, "ClientToken", token);
+    /* Its own end, if this process cannot end it: a shutdown at boot + 10
+     * minutes, which this behaviour makes a termination. */
     form_add(&f, "InstanceInitiatedShutdownBehavior", "terminate");
+    char user_data[4 * ((sizeof(PROBE_USER_DATA) - 1 + 2) / 3) + 1];
+    lm_base64(PROBE_USER_DATA, sizeof(PROBE_USER_DATA) - 1, user_data);
+    form_add(&f, "UserData", user_data);
     if (P.subnet_id != NULL) form_add(&f, "SubnetId", P.subnet_id);
     else form_add(&f, "Placement.AvailabilityZone", P.zone);
     form_add(&f, "TagSpecification.1.ResourceType", "instance");
@@ -736,7 +884,7 @@ static void launch_sample(unsigned sample, sample_result *s) {
         if (!have_id) s->instance_id[0] = '\0';
     }
     if (!api_ok(&run)) {
-        s->capacity_error = run.responded && strcmp(run.error_code, "InsufficientInstanceCapacity") == 0;
+        s->capacity_error = run.responded && strcmp(error_code_of(&run), "InsufficientInstanceCapacity") == 0;
         s->status = s->capacity_error ? "capacity_error" : "error";
         if (s->capacity_error) g_capacity_errors++;
     } else if (!have_id) {
@@ -806,8 +954,8 @@ static void launch_sample(unsigned sample, sample_result *s) {
     lm_lines_end(&g_out);
     api_call_line(&run, sample, NULL);
     lm_lines_flush(&g_out);
-    g_checksum = lm_fnv1a64(g_checksum, run.error_code, strlen(run.error_code));
-    if (!run.responded) sweep_client_token(token, sample);
+    g_checksum = lm_fnv1a64(g_checksum, error_code_of(&run), strlen(error_code_of(&run)));
+    if (may_have_launched(&run)) reconcile_client_token(token, sample);
 }
 
 static void probe_line(const sample_result *s, unsigned sample) {
@@ -848,7 +996,17 @@ static void sha256_file(const char *path, unsigned char out[32]) {
     SHA256_Final(out, &ctx);
 }
 
+/* Before anything reads the credentials: no core file, and no other process
+ * of this user may read this one's memory (ptrace, /proc/<pid>/mem), as
+ * http_get does. */
+static void protect_memory(void) {
+    struct rlimit none = { 0, 0 };
+    if (setrlimit(RLIMIT_CORE, &none) != 0) lm_die("setrlimit(RLIMIT_CORE): %s", strerror(errno));
+    if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) lm_die("prctl(PR_SET_DUMPABLE): %s", strerror(errno));
+}
+
 int main(int argc, char **argv) {
+    protect_memory();
     signal(SIGPIPE, SIG_IGN);
     lm_start(argc, argv);
     read_params();
@@ -903,6 +1061,12 @@ int main(int argc, char **argv) {
     unsigned sample = 0;
     bool any_failed = false;
     for (; sample < total; sample++) {
+        if (g_terminate_failed) {
+            /* An instance this Run launched, or may have, is not confirmed
+             * ending: no other is launched; the Run ends, and exits 1. */
+            ended_early = "instance_not_confirmed_terminating";
+            break;
+        }
         if (g_stop) {
             ended_early = "signal";
             break;
@@ -942,7 +1106,7 @@ int main(int argc, char **argv) {
     lm_net_verified(g_checksum);
     lm_finish();
     if (g_terminate_failed) {
-        fprintf(stderr, "error: an instance this Run launched was not confirmed terminating; check the account\n");
+        fprintf(stderr, "error: an instance this Run launched, or may have launched, was not confirmed terminating; no other was launched; check the account\n");
         return 1;
     }
     if (sample == 0) return 4; /* no sample at all: nothing was measured */

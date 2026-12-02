@@ -28,6 +28,10 @@ setDefaultTimeout(60_000);
 const ROOT = join(import.meta.dir, "..");
 const bench = (name: string) => join(ROOT, "benchmarks", name);
 const binary = (name: string) => join(bench(name), "build", "static", name);
+/** The harness's C files a benchmark's Makefile builds it with, lm.c included. */
+const harnessSources = (name: string): string[] => [
+	...new Set([...readFileSync(join(bench(name), "Makefile"), "utf8").matchAll(/\$\(HARNESS\)\/(lm[a-z0-9_]*\.c)/g)].map((match) => match[1] as string)),
+];
 const NAMES = ["net_rtt", "net_throughput", "net_region_mesh", "ec2_launch_probe"];
 
 const ARCHIVE = process.env.AWS_LC_ARCHIVE ?? "";
@@ -359,6 +363,30 @@ describe("net_throughput", () => {
 		});
 	}
 
+	test("a chunk_bytes that is not a multiple of 8 (4097): the chunk is filled to its last byte and no further, and the sink's hashes match", async () => {
+		const peer = await servePeer("net_throughput");
+		const bytes = 1024 * 1024 + 5;
+		const r = run("net_throughput", tpEnv(peer.port, { LM_PARAM_CHUNK_BYTES: "4097", LM_PARAM_STREAMS: "2", LM_PARAM_BYTES_PER_SAMPLE: String(bytes) }));
+		expectExit(r, 0);
+		checkStream(r, 3);
+		expect(observed(r)).toMatchObject({ chunk_bytes: 4097, bytes_per_repetition: bytes, streams: 2 });
+		expect(named(r, "work")[0]).toMatchObject({ total_bytes_sent: 4 * bytes, streams_completed: 8 });
+		// The same under AddressSanitizer: a write past the 4097-byte chunk is an error there, not luck.
+		const asan = join(scratch, "net_throughput-asan");
+		const harness = join(ROOT, "benchmarks", "harness", "c");
+		const built = spawnSync("cc", ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-std=c11", "-D_GNU_SOURCE", "-I", harness, "-o", asan, join(bench("net_throughput"), "net_throughput.c"), ...harnessSources("net_throughput").map((file) => join(harness, file)), "-pthread"], { encoding: "utf8" });
+		if (built.status !== 0) {
+			if (REQUIRED) throw new Error(`net_throughput did not build with -fsanitize=address,undefined:\n${built.stderr}`);
+			console.warn(`net_throughput under ASan not checked: this compiler cannot build it:\n${built.stderr}`);
+		} else {
+			const checked = spawnSync(asan, [], { encoding: "utf8", env: { ...tpEnv(peer.port, { LM_PARAM_CHUNK_BYTES: "4097", LM_SAMPLES: "1", LM_PARAM_BYTES_PER_SAMPLE: "65536" }), ASAN_OPTIONS: "detect_leaks=0" }, timeout: 60_000 });
+			expect(checked.stderr).not.toContain("ERROR: AddressSanitizer");
+			expect(checked.stderr).not.toContain("runtime error");
+			expect(checked.status).toBe(0);
+		}
+		await stop(peer.child);
+	});
+
 	test("max_total_bytes is a hard cap: a plan over it sends nothing, not even a connection", async () => {
 		const listener = await countingListener();
 		const bytes = 8 * 1024 * 1024;
@@ -589,11 +617,16 @@ describe.skipIf(!TLS_AVAILABLE)("ec2_launch_probe", () => {
 		expect(run0.get("Action")).toBe("RunInstances");
 		expect(run0.get("Placement.AvailabilityZone")).toBe("us-east-2c");
 		expect(run0.get("InstanceType")).toBe("c8g.2xlarge");
+		// Each probe instance ends itself ten minutes after boot if this process cannot end it.
+		expect(run0.get("InstanceInitiatedShutdownBehavior")).toBe("terminate");
+		expect(Buffer.from(run0.get("UserData") ?? "", "base64").toString("utf8")).toBe("#!/bin/sh\nshutdown -h +10 || poweroff -f\n");
+		expect(named(r, "ec2_reconcile")).toEqual([]); // every RunInstances answered with its instance: nothing to look for
 		expect(sent.every(signatureHolds)).toBe(true);
 		expect(observed(r)).toMatchObject({ instances_launched: 2, instances_terminated: 2, capacity_errors: 0 });
 	});
 
 	test("InsufficientInstanceCapacity is recorded as ec2_probe_failed, and the Run exits 4", () => {
+		const start = logged().length;
 		const r = run("ec2_launch_probe", launchEnv("capacity"));
 		expectExit(r, 4);
 		checkStream(r, 2);
@@ -603,7 +636,13 @@ describe.skipIf(!TLS_AVAILABLE)("ec2_launch_probe", () => {
 		expect(named(r, "ec2_probe").every((p) => p.capacity_error === true && p.status === "capacity_error")).toBe(true);
 		expect(observed(r)).toMatchObject({ instances_launched: 0, capacity_errors: 2 });
 		expect(secretsIn(r.stdout + r.stderr)).toEqual([]);
+		// A refusal launched nothing: no lookup by client token follows it.
+		expect(since(start).map((x) => form(x).get("Action"))).toEqual(["RunInstances", "RunInstances"]);
+		expect(named(r, "ec2_reconcile")).toEqual([]);
 	});
+
+	/** The client-token lookups a Run sent, and the tokens of its RunInstances. */
+	const lookups = (sent: Logged[]) => sent.filter((x) => form(x).get("Action") === "DescribeInstances" && form(x).get("Filter.1.Name") === "client-token");
 
 	test("a RunInstances with no response: the instance is found by its client token and terminated", () => {
 		const start = logged().length;
@@ -616,17 +655,140 @@ describe.skipIf(!TLS_AVAILABLE)("ec2_launch_probe", () => {
 		expect(sweep && form(sweep).get("Filter.1.Value.1")).toBe(token);
 		expect(sent.filter((x) => form(x).get("Action") === "TerminateInstances")).toHaveLength(1);
 		expect(named(r, "ec2_terminate")[0]?.confirmed).toBe(true);
+		expect(named(r, "ec2_reconcile")).toMatchObject([{ client_token: token, lookups: 1, answered: true, instances_found: 1, confirmed: true }]);
 	});
 
-	test("an error that echoes the credentials and signature: none of it reaches the stream", () => {
+	test("a RunInstances with no response, whose instance the first lookup does not list yet: it is looked up again, found and terminated", () => {
+		const start = logged().length;
+		const r = run("ec2_launch_probe", launchEnv("droplag", { LM_SAMPLES: "2" }));
+		expectExit(r, 4);
+		checkStream(r, 2);
+		const sent = since(start);
+		const runs = sent.filter((x) => form(x).get("Action") === "RunInstances");
+		expect(runs).toHaveLength(2);
+		for (const launched of runs) {
+			const token = form(launched).get("ClientToken");
+			// The first lookup finds nothing (EC2's reads lag its writes); the second finds the instance.
+			expect(lookups(sent).filter((x) => form(x).get("Filter.1.Value.1") === token)).toHaveLength(2);
+		}
+		const terminated = sent.filter((x) => form(x).get("Action") === "TerminateInstances").map((x) => form(x).get("InstanceId.1"));
+		expect(terminated).toHaveLength(2);
+		expect(new Set(terminated).size).toBe(2);
+		expect(named(r, "ec2_terminate").every((t) => t.confirmed === true)).toBe(true);
+		expect(named(r, "ec2_reconcile").map((e) => [e.lookups, e.instances_found, e.confirmed])).toEqual([
+			[2, 1, true],
+			[2, 1, true],
+		]);
+		expect(observed(r)).toMatchObject({ instances_launched: 2, instances_terminated: 2, ended_early: null });
+	});
+
+	test("a RunInstances answered 2xx with no instance ID, or 500 InternalError: its instance is found by its client token and terminated", () => {
+		for (const scenario of ["noid", "internal"]) {
+			const start = logged().length;
+			const r = run("ec2_launch_probe", launchEnv(scenario, { LM_SAMPLES: "1" }));
+			expectExit(r, 4);
+			checkStream(r, 1);
+			const sent = since(start);
+			expect(lookups(sent)).toHaveLength(1);
+			expect(sent.filter((x) => form(x).get("Action") === "TerminateInstances")).toHaveLength(1);
+			expect(named(r, "ec2_reconcile")).toMatchObject([{ instances_found: 1, confirmed: true }]);
+		}
+	});
+
+	test("a RunInstances whose outcome stays unknown: five lookups, then the Run stops, launches nothing more, and exits 1", () => {
+		const start = logged().length;
+		const r = run("ec2_launch_probe", launchEnv("ghost", { LM_SAMPLES: "3" }));
+		expectExit(r, 1);
+		checkStream(r, 1);
+		const sent = since(start);
+		expect(sent.filter((x) => form(x).get("Action") === "RunInstances")).toHaveLength(1);
+		expect(lookups(sent)).toHaveLength(5);
+		expect(named(r, "ec2_reconcile")).toMatchObject([{ lookups: 5, answered: true, instances_found: 0, confirmed: false }]);
+		expect(observed(r)).toMatchObject({ samples_not_made: 2, ended_early: "instance_not_confirmed_terminating" });
+		expect(r.stderr).toContain("was not confirmed terminating; no other was launched");
+	});
+
+	test("an error that echoes the credentials and signature: none of it reaches the stream, and no error message is printed at all", () => {
 		const r = run("ec2_launch_probe", ec2Env("leak", { LM_SAMPLES: "1" }));
 		expectExit(r, 4);
 		checkStream(r, 1);
 		expect(secretsIn(r.stdout + r.stderr)).toEqual([]);
 		const failed = named(r, "ec2_probe_failed");
 		expect(failed.length).toBe(4);
-		expect(failed.every((f) => f.error_code === "AuthFailure" && typeof f.error_message === "object")).toBe(true);
-		expect(observed(r).fields_withheld as number).toBeGreaterThan(0);
+		for (const f of failed) {
+			expect(f.error_code).toBe("AuthFailure");
+			expect("request_id" in f).toBe(true); // under the guard: this one ends in twelve digits, so the account-ID rule withholds it
+			expect(f.error_elements).toEqual(["Response", "Errors", "Error", "Code", "Message", "RequestID"]);
+			expect("error_message" in f).toBe(false);
+		}
+	});
+
+	// A session token as long as a real one is, of digests, so no part of it is in any other text.
+	const LONG_TOKEN = Array.from({ length: 12 }, (_, i) => createHash("sha512").update(`ledgermath long session token ${i}`).digest("base64")).join("").slice(0, 1024);
+
+	/** Every 32-byte piece of `secret` found in `text`: none may be. */
+	const piecesIn = (text: string, secret: string) => {
+		const found: number[] = [];
+		for (let i = 0; i + 32 <= secret.length; i++) if (text.includes(secret.slice(i, i + 32))) found.push(i);
+		return found;
+	};
+
+	test("a <Message> that echoes a 1024-byte session token: not one piece of it, nor its 511-byte prefix, reaches stdout or stderr", () => {
+		expect(LONG_TOKEN.length).toBe(1024);
+		const r = run("ec2_launch_probe", ec2Env("longleak", { LM_SAMPLES: "1", LM_SERVICE_AWS_SESSION_TOKEN: LONG_TOKEN }));
+		expectExit(r, 4);
+		checkStream(r, 1);
+		const out = r.stdout + r.stderr;
+		expect(out).not.toContain(LONG_TOKEN.slice(0, 511));
+		expect(piecesIn(out, LONG_TOKEN)).toEqual([]);
+		expect(piecesIn(out.toLowerCase(), LONG_TOKEN.toLowerCase())).toEqual([]);
+		const failed = named(r, "ec2_probe_failed");
+		expect(failed.length).toBe(4);
+		for (const f of failed) {
+			expect(f.error_code).toBe("AuthFailure");
+			expect("error_message" in f).toBe(false);
+		}
+		// The stand-in did receive it, so it had it to echo.
+		expect(logged().at(-1)?.headers.find(([n]) => n === "X-Amz-Security-Token")?.[1]).toBe(LONG_TOKEN);
+	});
+
+	test("a <Code> that is a 1024-byte session token: withheld whole, never cut to fit", () => {
+		const r = run("ec2_launch_probe", ec2Env("longcode", { LM_SAMPLES: "1", LM_SERVICE_AWS_SESSION_TOKEN: LONG_TOKEN }));
+		expectExit(r, 4);
+		checkStream(r, 1);
+		expect(piecesIn(r.stdout + r.stderr, LONG_TOKEN)).toEqual([]);
+		for (const f of named(r, "ec2_probe_failed")) expect(f.error_code).toEqual({ withheld_bytes: 1024 });
+	});
+
+	test("turns core files off and makes itself non-dumpable before it reads a credential", async () => {
+		const source = readFileSync(join(bench("ec2_launch_probe"), "ec2_launch_probe.c"), "utf8");
+		const main = source.slice(source.indexOf("int main("));
+		expect(main.indexOf("protect_memory();")).toBeGreaterThan(0);
+		expect(main.indexOf("protect_memory();")).toBeLessThan(main.indexOf("read_service();"));
+		expect(source).toContain("setrlimit(RLIMIT_CORE, &none)");
+		expect(source).toContain("prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)");
+		// A peer that takes the connection and never answers holds the probe in its TLS handshake.
+		const silent = await countingListener();
+		const child = spawn(binary("ec2_launch_probe"), [], { env: ec2Env("silent", { LM_SAMPLES: "1", LM_PARAM_TIMEOUT_MS: "3000", LM_SERVICE_ENDPOINT: `https://silent.lm.test:${silent.port}` }), stdio: ["ignore", "pipe", "pipe"] });
+		children.push(child);
+		const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
+		for (let i = 0; i < 100 && silent.connections() === 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(silent.connections()).toBeGreaterThan(0);
+		const limits = readFileSync(`/proc/${child.pid}/limits`, "utf8");
+		expect(limits).toMatch(/^Max core file size\s+0\s+0\s+bytes\s*$/m);
+		if (process.getuid?.() !== 0) {
+			// Non-dumpable: its environment, the credentials included, is root's alone to read.
+			let code = "";
+			try {
+				readFileSync(`/proc/${child.pid}/environ`);
+			} catch (error) {
+				code = (error as NodeJS.ErrnoException).code ?? "";
+			}
+			expect(code).toBe("EACCES");
+		}
+		child.kill("SIGKILL");
+		await exited;
+		silent.server.close();
 	});
 
 	test("bad inputs are usage errors after `started` alone", () => {

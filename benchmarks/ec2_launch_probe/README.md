@@ -50,8 +50,10 @@ credentials. Every credential and signature is kept off stdout by lm_lines' guar
 
 Each sample is followed by `ec2_probe` (`spot_price_usd` as EC2 wrote it,
 `offering_available`, `launch_to_running_ns`, `capacity_error`, `status`), each call by
-`ec2_call` or `ec2_probe_failed` (status, EC2's error code and message, request ID), and
-each launched instance by `ec2_terminate`.
+`ec2_call` or `ec2_probe_failed` (status, EC2's error code, request ID and the names of the
+error's elements; never its message, which may echo a credential; a field too long to keep
+is withheld whole, never cut), each launched instance by `ec2_terminate`, and each search by
+client token by `ec2_reconcile`.
 
 ## Findings
 
@@ -60,11 +62,18 @@ each launched instance by `ec2_terminate`.
 
 ## How it works
 
-`launch_ready` always terminates what it launched, after the sample, also on SIGTERM; a
-`RunInstances` with no response is followed by a search for its client token. An
-`InsufficientInstanceCapacity` is an `ec2_probe_failed` event and the Run goes on (ADR-0028).
-Exit codes: 0 every call succeeded; 4 a call failed or the Run ended early; 1 a fatal setup
-error, or an instance not confirmed terminating; 2 a bad parameter; 3 stdout failed.
+`launch_ready` always terminates what it launched, after the sample, also on SIGTERM. Each
+instance is launched with `InstanceInitiatedShutdownBehavior` `terminate` and user-data that
+shuts it down ten minutes after boot, so it ends even if the binary is killed outright. A
+`RunInstances` whose outcome is unknown (no response, a 5xx other than a capacity refusal, a
+2xx without an instance ID) is followed by `DescribeInstances` by its client token, up to five
+times, `interval_ms` apart and doubling, as EC2's reads lag its writes, and what it finds is
+terminated; if nothing is found, or a termination is not confirmed, no other instance is
+launched and the Run exits 1. An `InsufficientInstanceCapacity` is an `ec2_probe_failed`
+event and the Run goes on (ADR-0028). Core files are off and the process is not dumpable
+before a credential is read. Exit codes: 0 every call succeeded; 4 a call failed or the Run
+ended early; 1 a fatal setup error, or an instance not confirmed terminating; 2 a bad
+parameter; 3 stdout failed.
 
 ## Building and testing
 

@@ -10,6 +10,14 @@
  * object_bytes), sample_started/sample_ended (repetitions = verified requests
  * completed in the sample), throughput_sample per sample, and op_histogram for
  * counted per-request latencies, all secret-guarded via lm_lines.
+ *
+ * A worker starts no request after the sample's duration_ms, and a request in
+ * flight then has until the sample's hard deadline, duration_ms + timeout_ms
+ * after its start, to finish: each read of a response is bounded by it (its
+ * receive timeout cut to what is left), and a response still arriving at the
+ * deadline is cut off there, its connection closed, and counted as a failed
+ * request (failure "timeout", requests_cut in its throughput_sample). So a
+ * server that trickles a response cannot stretch a sample past the deadline.
  */
 #include "lm_s3_common.h"
 #include "lm_hist.h"
@@ -63,7 +71,8 @@ static pthread_barrier_t g_start_barrier;
 static pthread_barrier_t g_end_barrier;
 static bool g_shutdown;
 static bool g_sample_counted;
-static uint64_t g_sample_deadline_ns;
+static uint64_t g_sample_deadline_ns;      /* no request starts after it */
+static uint64_t g_sample_hard_deadline_ns; /* no response is read after it: duration_ms + timeout_ms from the start */
 static _Atomic uint64_t g_sample_completed;
 static _Atomic unsigned g_conn_seq;
 
@@ -74,11 +83,13 @@ typedef struct {
     unsigned char buf[STREAM_BUF_BYTES];
     SHA256_CTX digest_acc;
     lm_hist lat; /* counted requests' times: lm_hist_add allocates nothing */
+    uint64_t rcvtimeo_ms; /* the connection's receive timeout as last set */
 
     /* Per-sample counters (written by worker during sample, read by main after end_barrier). */
     uint64_t sample_bytes;
     uint64_t sample_ok;
     uint64_t sample_failed;
+    uint64_t sample_cut; /* of the failed, those cut off at the hard deadline */
     uint64_t sample_mismatch;
     uint64_t sample_conns_opened;
     unsigned sample_statuses[1000];
@@ -293,12 +304,46 @@ static bool worker_open_conn(worker_t *w, int *out_fail_kind) {
         worker_close_conn(w, false);
         return false;
     }
+    w->rcvtimeo_ms = P.timeout_ms; /* as lm_s3_prepare_connection set it */
     return true;
+}
+
+static void set_rcvtimeo(worker_t *w, uint64_t ms) {
+    struct timeval tv = { (time_t)(ms / 1000), (suseconds_t)((ms % 1000) * 1000) };
+    if (setsockopt(w->conn.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0) lm_die("SO_RCVTIMEO: %s", strerror(errno));
+    w->rcvtimeo_ms = ms;
+}
+
+/* One read of a response, bounded by the sample's hard deadline: what
+ * lm_tls_read returns, or -1 with *late set when the deadline has passed
+ * (before the read, or during it). Until the sample's duration ends at least
+ * timeout_ms is left, so the receive timeout is the connection's own and
+ * nothing is set; after, it is cut to what is left before each read. */
+static long bounded_read(worker_t *w, void *buf, size_t cap, bool *late) {
+    uint64_t now = lm_s3_monotonic_ns();
+    if (now >= g_sample_hard_deadline_ns) {
+        *late = true;
+        return -1;
+    }
+    uint64_t left_ms = (g_sample_hard_deadline_ns - now + 999999) / 1000000;
+    uint64_t want = left_ms < P.timeout_ms ? left_ms : P.timeout_ms;
+    if (want != w->rcvtimeo_ms) set_rcvtimeo(w, want);
+    long n = lm_tls_read(w->conn.tls, buf, cap);
+    if (n < 0 && lm_s3_monotonic_ns() >= g_sample_hard_deadline_ns) *late = true;
+    return n;
+}
+
+/* The failure of a read that returned n < 0 (bounded_read). */
+static int read_failure(const worker_t *w, long n, bool late) {
+    if (late) return LM_S3_F_TIMEOUT;
+    int e = (int)-n;
+    return lm_s3_failure_of_tls(e == LM_TLS_FAILED ? lm_tls_failure(w->conn.tls) : e);
 }
 
 /* Runs one GET over w->conn, streaming body through w->buf (64 KiB) with
  * incremental SHA-256 verification. Returns true if the request completed
- * (whether 2xx or non-2xx) and updates worker counters. */
+ * (whether 2xx or non-2xx) and updates worker counters. Every read is
+ * bounded by the sample's hard deadline (bounded_read). */
 static bool worker_one_request(worker_t *w, bool *server_answered) {
     *server_answered = false;
     if (w->conn.open) {
@@ -336,8 +381,9 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
     /* Phase 1: read and parse HTTP response headers via lm_http_feed. */
     size_t leftover_off = 0, leftover_len = 0;
     int fail_kind = -1;
+    bool late = false;
     while (resp.state == LM_HTTP_HEAD) {
-        long n = lm_tls_read(w->conn.tls, w->buf, sizeof(w->buf));
+        long n = bounded_read(w, w->buf, sizeof(w->buf), &late);
         if (n > 0) {
             size_t used = lm_http_feed(&resp, w->buf, (size_t)n);
             if (resp.state == LM_HTTP_ERROR) {
@@ -352,14 +398,14 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
             fail_kind = LM_S3_F_EOF;
             break;
         } else {
-            int e = (int)-n;
-            fail_kind = lm_s3_failure_of_tls(e == LM_TLS_FAILED ? lm_tls_failure(w->conn.tls) : e);
+            fail_kind = read_failure(w, n, late);
             break;
         }
     }
 
     if (fail_kind >= 0) {
         w->sample_failed++;
+        if (late) w->sample_cut++;
         w->sample_failures[fail_kind]++;
         worker_close_conn(w, false);
         lm_http_free(&resp);
@@ -387,7 +433,7 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
         }
         while (fail_kind < 0 && remaining > 0) {
             size_t want = remaining < sizeof(w->buf) ? (size_t)remaining : sizeof(w->buf);
-            long n = lm_tls_read(w->conn.tls, w->buf, want);
+            long n = bounded_read(w, w->buf, want, &late);
             if (n > 0) {
                 if (ok_status) SHA256_Update(&sha, w->buf, (size_t)n);
                 body_len += (uint64_t)n;
@@ -395,8 +441,7 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
             } else if (n == 0) {
                 fail_kind = LM_S3_F_EOF;
             } else {
-                int e = (int)-n;
-                fail_kind = lm_s3_failure_of_tls(e == LM_TLS_FAILED ? lm_tls_failure(w->conn.tls) : e);
+                fail_kind = read_failure(w, n, late);
             }
         }
         if (fail_kind < 0 && lm_tls_pending(w->conn.tls) > 0) fail_kind = LM_S3_F_PROTOCOL;
@@ -411,7 +456,7 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
             else if (sc.state == 4 && used < leftover_len) fail_kind = LM_S3_F_PROTOCOL;
         }
         while (fail_kind < 0 && sc.state < 4) {
-            long n = lm_tls_read(w->conn.tls, w->buf, sizeof(w->buf));
+            long n = bounded_read(w, w->buf, sizeof(w->buf), &late);
             if (n > 0) {
                 size_t used = stream_chunked_feed(&sc, w->buf, (size_t)n);
                 if (sc.state < 0) fail_kind = LM_S3_F_PROTOCOL;
@@ -419,8 +464,7 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
             } else if (n == 0) {
                 fail_kind = LM_S3_F_EOF;
             } else {
-                int e = (int)-n;
-                fail_kind = lm_s3_failure_of_tls(e == LM_TLS_FAILED ? lm_tls_failure(w->conn.tls) : e);
+                fail_kind = read_failure(w, n, late);
             }
         }
         body_len = sc.body_len;
@@ -431,15 +475,14 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
             body_len += leftover_len;
         }
         while (fail_kind < 0) {
-            long n = lm_tls_read(w->conn.tls, w->buf, sizeof(w->buf));
+            long n = bounded_read(w, w->buf, sizeof(w->buf), &late);
             if (n > 0) {
                 if (ok_status) SHA256_Update(&sha, w->buf, (size_t)n);
                 body_len += (uint64_t)n;
             } else if (n == 0) {
                 break;
             } else {
-                int e = (int)-n;
-                fail_kind = lm_s3_failure_of_tls(e == LM_TLS_FAILED ? lm_tls_failure(w->conn.tls) : e);
+                fail_kind = read_failure(w, n, late);
             }
         }
     }
@@ -449,6 +492,7 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
 
     if (fail_kind >= 0) {
         w->sample_failed++;
+        if (late) w->sample_cut++;
         w->sample_failures[fail_kind]++;
         worker_close_conn(w, false);
         lm_http_free(&resp);
@@ -488,12 +532,15 @@ static void *worker_main(void *arg) {
     (void)worker_open_conn(w, NULL);
 
     for (;;) {
+        /* Between samples: a receive timeout cut in the last one's drain is the connection's own again. */
+        if (w->conn.open && w->rcvtimeo_ms != P.timeout_ms) set_rcvtimeo(w, P.timeout_ms);
         pthread_barrier_wait(&g_start_barrier);
         if (g_shutdown) break;
 
         w->sample_bytes = 0;
         w->sample_ok = 0;
         w->sample_failed = 0;
+        w->sample_cut = 0;
         w->sample_mismatch = 0;
         w->sample_conns_opened = 0;
         memset(w->sample_statuses, 0, sizeof(w->sample_statuses));
@@ -547,6 +594,8 @@ int main(int argc, char **argv) {
     lm_lines_u64(&g_out, "bytes_per_repetition", P.object_bytes);
     lm_lines_u64(&g_out, "concurrency", P.concurrency);
     lm_lines_u64(&g_out, "duration_ms", P.duration_ms);
+    /* A request in flight at duration_ms has this long more, then it is cut off. */
+    lm_lines_u64(&g_out, "drain_limit_ms", P.timeout_ms);
     lm_lines_str(&g_out, "tls_library", lm_tls_library());
     lm_lines_str(&g_out, "tls_library_source_sha256", LM_AWS_LC_SHA256);
     if (!lm_tls_describe_offer(&g_out, S.host, err, sizeof(err))) lm_die("%s", err);
@@ -577,7 +626,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    uint64_t total_ok = 0, total_failed = 0, total_bytes = 0, total_conns = 0;
+    uint64_t total_ok = 0, total_failed = 0, total_cut = 0, total_bytes = 0, total_conns = 0;
     bool body_mismatch = false, any_error = false;
     unsigned statuses[1000] = { 0 };
     unsigned failures[LM_S3_F_COUNT] = { 0 };
@@ -588,17 +637,19 @@ int main(int argc, char **argv) {
         g_sample_counted = !warmup;
         atomic_store_explicit(&g_sample_completed, 0, memory_order_relaxed);
         g_sample_deadline_ns = lm_s3_monotonic_ns() + P.duration_ms * 1000000ULL;
+        g_sample_hard_deadline_ns = g_sample_deadline_ns + P.timeout_ms * 1000000ULL;
 
         uint64_t t_start = lm_now_ns();
         pthread_barrier_wait(&g_start_barrier);
         pthread_barrier_wait(&g_end_barrier);
         uint64_t t_end = lm_now_ns();
 
-        uint64_t s_bytes = 0, s_ok = 0, s_failed = 0, s_mismatch = 0, s_conns = 0;
+        uint64_t s_bytes = 0, s_ok = 0, s_failed = 0, s_cut = 0, s_mismatch = 0, s_conns = 0;
         for (unsigned i = 0; i < P.concurrency; i++) {
             s_bytes += workers[i].sample_bytes;
             s_ok += workers[i].sample_ok;
             s_failed += workers[i].sample_failed;
+            s_cut += workers[i].sample_cut;
             s_mismatch += workers[i].sample_mismatch;
             s_conns += workers[i].sample_conns_opened;
             for (unsigned c = 0; c < 1000; c++) statuses[c] += workers[i].sample_statuses[c];
@@ -606,6 +657,7 @@ int main(int argc, char **argv) {
         }
         total_ok += s_ok;
         total_failed += s_failed;
+        total_cut += s_cut;
         total_bytes += s_bytes;
         total_conns += s_conns;
         if (s_mismatch > 0) body_mismatch = true;
@@ -627,6 +679,7 @@ int main(int argc, char **argv) {
         lm_lines_u64(&g_out, "bytes", s_bytes);
         lm_lines_u64(&g_out, "requests_ok", s_ok);
         lm_lines_u64(&g_out, "requests_failed", s_failed);
+        lm_lines_u64(&g_out, "requests_cut", s_cut);
         lm_lines_u64(&g_out, "duration_ns", duration_ns);
         lm_lines_u64(&g_out, "throughput_bps", throughput_bps);
         lm_lines_end(&g_out);
@@ -668,6 +721,7 @@ int main(int argc, char **argv) {
     lm_lines_object(&g_out, "values");
     lm_lines_u64(&g_out, "requests_ok", total_ok);
     lm_lines_u64(&g_out, "requests_failed", total_failed);
+    lm_lines_u64(&g_out, "requests_cut_at_deadline", total_cut);
     lm_lines_u64(&g_out, "total_bytes", total_bytes);
     lm_lines_bool(&g_out, "body_mismatch", body_mismatch);
     lm_lines_u64(&g_out, "connections_opened", total_conns);

@@ -5,6 +5,15 @@
  * run-unique object outside timed samples, then sends If-Match: <current_etag>
  * on each timed sample and advances current_etag from each 200 response's ETag).
  *
+ * Under if_match every PUT of the one key carries other bytes than the PUT
+ * before it, so each write is a new version with its own content-derived ETag
+ * (SSE-S3's is the MD5 of the bytes) and the swap is real: the same bytes
+ * again would keep the same ETag, and a stale one would still match. PUT k
+ * (0 the seed, sample s is s + 1) is the Fixture with its last min(8,
+ * object_bytes) bytes XORed with k, little-endian, the same length; its
+ * SHA-256 (x-amz-content-sha256, x-amz-checksum-sha256) is finished from the
+ * Fixture's state before those bytes, before the sample starts.
+ *
  * Emits http_op_ended / http_op_failed (never response_ended / request_failed)
  * through lm_lines secret guards.
  */
@@ -64,9 +73,16 @@ static struct sockaddr_in g_resolver;
 static char g_resolver_text[160];
 static char g_run_nonce[17];
 static unsigned char *g_payload;
+/* The payload's digests, as the next PUT sends them. */
 static unsigned char g_payload_sha256[32];
 static char g_payload_sha256_hex[65];
 static char g_payload_sha256_b64[48];
+/* if_match: the Fixture's last bytes, and SHA-256 over the whole 64-byte
+ * blocks before them, from which each PUT's digest is finished. */
+static unsigned char g_tail[8];
+static size_t g_tail_len;
+static SHA256_CTX g_prefix_ctx;
+static size_t g_prefix_len;
 static unsigned char g_resp_body[RESP_BODY_CAP];
 static unsigned char g_scratch[16384 + 512];
 static unsigned char *g_combined;
@@ -147,6 +163,43 @@ static unsigned counted_samples(void) {
 
 static bool budget_spent(void) {
     return lm_s3_monotonic_ns() - g_run_start >= g_budget_ns;
+}
+
+/* ---- the payload of each PUT ---- */
+
+static void payload_digests_from(const unsigned char digest[32]) {
+    static const char hex[] = "0123456789abcdef";
+    memcpy(g_payload_sha256, digest, 32);
+    for (int i = 0; i < 32; i++) {
+        g_payload_sha256_hex[2 * i] = hex[digest[i] >> 4];
+        g_payload_sha256_hex[2 * i + 1] = hex[digest[i] & 15];
+    }
+    g_payload_sha256_hex[64] = '\0';
+    lm_base64(digest, 32, g_payload_sha256_b64);
+}
+
+/* Once, with g_payload the Fixture: what payload_for() starts from. */
+static void payload_variants_init(void) {
+    g_tail_len = P.object_bytes < sizeof(g_tail) ? (size_t)P.object_bytes : sizeof(g_tail);
+    memcpy(g_tail, g_payload + (size_t)P.object_bytes - g_tail_len, g_tail_len);
+    g_prefix_len = ((size_t)P.object_bytes - g_tail_len) / 64 * 64;
+    SHA256_Init(&g_prefix_ctx);
+    SHA256_Update(&g_prefix_ctx, g_payload, g_prefix_len);
+}
+
+/* PUT `op`'s bytes into g_payload and its digests into g_payload_sha256*:
+ * under if_match, the Fixture with its tail XORed with op (two consecutive
+ * PUTs always differ); otherwise the Fixture itself, every time. Outside any
+ * sample. */
+static void payload_for(uint64_t op) {
+    if (P.condition != COND_IF_MATCH) return;
+    unsigned char *tail = g_payload + (size_t)P.object_bytes - g_tail_len;
+    for (size_t i = 0; i < g_tail_len; i++) tail[i] = g_tail[i] ^ (unsigned char)(op >> (8 * i));
+    SHA256_CTX ctx = g_prefix_ctx;
+    SHA256_Update(&ctx, g_payload + g_prefix_len, (size_t)P.object_bytes - g_prefix_len);
+    unsigned char digest[32];
+    SHA256_Final(digest, &ctx);
+    payload_digests_from(digest);
 }
 
 /* ---- request building ---- */
@@ -650,6 +703,7 @@ static void reused_sample(lm_s3_conn *conn, const put_request *rq, put_exchange 
 /* Creates the initial CAS object outside any timed sample and captures its ETag. */
 static bool run_cas_seed(lm_s3_conn *conn) {
     put_request rq;
+    payload_for(0);
     build_put_request(&rq, 0, true);
     prepare_combined(&rq);
     put_exchange x;
@@ -713,9 +767,10 @@ int main(int argc, char **argv) {
     g_payload = malloc((size_t)P.object_bytes);
     if (g_payload == NULL) lm_die("cannot allocate %" PRIu64 " bytes for PUT payload", P.object_bytes);
     lm_s3_fixture_fill(g_payload, P.object_bytes);
-    SHA256(g_payload, (size_t)P.object_bytes, g_payload_sha256);
-    lm_sha256_hex(g_payload, (size_t)P.object_bytes, g_payload_sha256_hex);
-    lm_base64(g_payload_sha256, 32, g_payload_sha256_b64);
+    unsigned char fixture_sha256[32];
+    SHA256(g_payload, (size_t)P.object_bytes, fixture_sha256);
+    payload_digests_from(fixture_sha256);
+    payload_variants_init();
 
     if (P.object_bytes <= COMBINED_THRESHOLD) {
         g_combined_cap = 16384 + (size_t)P.object_bytes;
@@ -736,9 +791,13 @@ int main(int argc, char **argv) {
     lm_lines_u64(&g_out, "ca_certificates_loaded", lm_tls_ca_loaded());
     lm_lines_u64(&g_out, "ca_certificates_rejected", lm_tls_ca_rejected());
     lm_lines_str(&g_out, "resolver", g_resolver_text);
-    lm_lines_hex(&g_out, "fixture_sha256", g_payload_sha256, 32);
+    lm_lines_hex(&g_out, "fixture_sha256", fixture_sha256, 32);
     lm_lines_str(&g_out, "run_nonce", g_run_nonce);
     lm_lines_str(&g_out, "condition", condition_name(P.condition));
+    /* What each PUT sends: the Fixture, or (if_match) the Fixture with its
+     * last bytes XORed with the PUT's number; each request_sent names its digests. */
+    lm_lines_str(&g_out, "payload_variation", P.condition == COND_IF_MATCH ? "tail_xor_put_number" : "none");
+    if (P.condition == COND_IF_MATCH) lm_lines_u64(&g_out, "payload_varied_bytes", g_tail_len);
     lm_lines_u64(&g_out, "cpu_clock_read_ns", lm_s3_cpu_clock_read_cost_ns());
     lm_lines_end(&g_out);
     lm_lines_flush(&g_out);
@@ -772,6 +831,7 @@ int main(int argc, char **argv) {
         first = false;
 
         put_request rq;
+        payload_for((uint64_t)sample + 1); /* before the sample: its bytes and their digests */
         build_put_request(&rq, sample, false);
         prepare_combined(&rq);
         put_exchange x;

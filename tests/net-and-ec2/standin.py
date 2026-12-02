@@ -31,8 +31,19 @@ label of the Host chooses a behaviour:
   droprun   RunInstances launches the instance, then closes the connection
             without a response (the binary must find it by its client token
             and terminate it)
+  droplag   as droprun, but the first DescribeInstances by its client token
+            does not list it yet (EC2's reads lag its writes); the second does
+  ghost     RunInstances closes the connection without a response and
+            launches nothing: no lookup ever finds an instance
+  noid      RunInstances launches the instance and answers 200 with no
+            instanceId in the body
+  internal  RunInstances launches the instance and answers 500 InternalError
   leak      every action answers 403 AuthFailure whose message echoes the
             access key ID, the signature and an account ID
+  longleak  every action answers 403 AuthFailure whose <Message> echoes the
+            request's whole X-Amz-Security-Token
+  longcode  every action answers 403 whose <Code> is the request's whole
+            X-Amz-Security-Token
 """
 
 import json
@@ -50,7 +61,7 @@ SPOT_PRICE = "0.131500"
 ACCOUNT = "123456789012"
 
 state_lock = threading.Lock()
-instances = {}      # id -> {"polls": n, "state": name, "token": client token}
+instances = {}      # id -> {"polls": n, "state": name, "token": client token, "hidden": lookups by token that miss it}
 next_instance = [0x0abc0000]
 
 
@@ -136,6 +147,11 @@ def answer(scenario, form, headers):
         key = auth.split("Credential=")[1].split("/")[0] if "Credential=" in auth else ""
         sig = auth.split("Signature=")[1] if "Signature=" in auth else ""
         return 403, error_xml("AuthFailure", "Key %s with signature %s is not valid for account %s" % (key, sig, ACCOUNT))
+    if scenario == "longleak":
+        token = headers.get("x-amz-security-token", "")
+        return 403, error_xml("AuthFailure", "The security token included in the request is invalid: %s" % token)
+    if scenario == "longcode":
+        return 403, error_xml(headers.get("x-amz-security-token", ""), "Request refused.")
     if action == "DescribeSpotPriceHistory":
         itype = form.get("InstanceType.1", [""])[0]
         zone = form.get("AvailabilityZone", [""])[0]
@@ -154,12 +170,19 @@ def answer(scenario, form, headers):
         if scenario == "capacity":
             return 500, error_xml("InsufficientInstanceCapacity",
                                   "We currently do not have sufficient capacity in the Availability Zone you requested.")
+        if scenario == "ghost":
+            return None
         with state_lock:
             next_instance[0] += 1
             iid = "i-%017x" % next_instance[0]
-            instances[iid] = {"polls": 0, "state": "pending", "token": form.get("ClientToken", [""])[0]}
-        if scenario == "droprun":
+            instances[iid] = {"polls": 0, "state": "pending", "token": form.get("ClientToken", [""])[0],
+                              "hidden": 1 if scenario == "droplag" else 0}
+        if scenario in ("droprun", "droplag"):
             return None
+        if scenario == "noid":
+            return 200, xml(action, "    <reservationId>r-0123</reservationId><ownerId>%s</ownerId>\n    <instancesSet/>\n" % ACCOUNT)
+        if scenario == "internal":
+            return 500, error_xml("InternalError", "An internal error has occurred.")
         return 200, xml(action, "    <reservationId>r-0123</reservationId><ownerId>%s</ownerId>\n    <instancesSet>\n%s    </instancesSet>\n"
                         % (ACCOUNT, instance_item(iid, "pending", 0)))
     if action == "DescribeInstances":
@@ -167,7 +190,14 @@ def answer(scenario, form, headers):
         with state_lock:
             if form.get("Filter.1.Name", [""])[0] == "client-token":
                 token = form.get("Filter.1.Value.1", [""])[0]
-                ids = [i for i, v in instances.items() if v["token"] == token]
+                ids = []
+                for i, v in instances.items():
+                    if v["token"] != token:
+                        continue
+                    if v["hidden"] > 0:
+                        v["hidden"] -= 1  # not listed yet: EC2's reads lag its writes
+                        continue
+                    ids.append(i)
             else:
                 ids = [form.get("InstanceId.1", [""])[0]]
                 if ids[0] not in instances:

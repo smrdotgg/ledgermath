@@ -270,7 +270,9 @@ int main(int argc, char **argv) {
         uint64_t base = (uint64_t)(i + 1) << 40;
         for (size_t o = 0; o < P.chunk; o += 8) {
             uint64_t word = lm_fixture_word(base + o);
-            for (int k = 0; k < 8; k++) s->chunk[o + (size_t)k] = (unsigned char)(word >> (8 * k));
+            /* chunk_bytes need not be a multiple of 8: the last word is cut to fit. */
+            size_t n = P.chunk - o < 8 ? P.chunk - o : 8;
+            for (size_t k = 0; k < n; k++) s->chunk[o + k] = (unsigned char)(word >> (8 * k));
         }
         s->expected = expected_hash(s->chunk, P.chunk, s->bytes);
         s->fd = -1;

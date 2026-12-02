@@ -26,6 +26,7 @@ const REFUSED = "io_uring is not available here";
 
 const scratch = mkdtempSync(join(tmpdir(), "disk-latency-test-"));
 const fixtureDir = join(scratch, "fixture");
+const ringTrace = join(scratch, "ring-trace.so");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 beforeAll(() => {
@@ -33,6 +34,13 @@ beforeAll(() => {
 		const built = spawnSync("make", ["--no-print-directory", "-s", "-B", "-C", join(ROOT, "benchmarks", name), "BUILD=static"], { encoding: "utf8" });
 		if (built.status !== 0) throw new Error(`${name} did not build:\n${built.stdout}${built.stderr}`);
 	}
+	// The io_uring pair's dynamic builds, for tests/ring-trace.c (LD_PRELOAD does not reach a static binary).
+	for (const name of ["disk_read_io_uring", "disk_write_io_uring"]) {
+		const built = spawnSync("make", ["--no-print-directory", "-s", "-B", "-C", join(ROOT, "benchmarks", name), "BUILD=dynamic"], { encoding: "utf8" });
+		if (built.status !== 0) throw new Error(`${name} (dynamic) did not build:\n${built.stdout}${built.stderr}`);
+	}
+	const shim = spawnSync("cc", ["-shared", "-fPIC", "-O2", "-o", ringTrace, join(import.meta.dir, "ring-trace.c"), "-ldl"], { encoding: "utf8" });
+	if (shim.status !== 0) throw new Error(`tests/ring-trace.c did not build:\n${shim.stderr}`);
 	const tool = join(scratch, "fixture-tool");
 	const cc = spawnSync("cc", ["-O2", "-I", join(ROOT, "benchmarks", "harness", "c"), "-o", tool, join(ROOT, "runner", "fixture.c")], { encoding: "utf8" });
 	if (cc.status !== 0) throw new Error(`runner/fixture.c did not build:\n${cc.stderr}`);
@@ -269,6 +277,46 @@ describe("disk_write_io_uring", () => {
 		expect(done.status).toBe(2);
 		expect(done.stderr).toContain("file_bytes");
 	}, RUN_TIMEOUT_MS);
+});
+
+describe("the io_uring pair writes nothing to stdout while requests are in flight", () => {
+	// tests/ring-trace.c logs each io_uring_enter (E) and each write to stdout (W) in order.
+	// From the first E to the last the ring holds requests: a W there would be inside
+	// their times (lm_measure writes each sample's events between samples). The samples'
+	// events come after the drain, and are the same lines lm_measure writes.
+	for (const name of ["disk_read_io_uring", "disk_write_io_uring"] as const) {
+		test(`${name}: every sample's events, and verified, are written after the last io_uring_enter; the stream and histogram are whole`, () => {
+			const trace = join(scratch, `${name}.trace`);
+			const env: Record<string, string> = { LD_PRELOAD: ringTrace, RING_TRACE: trace, LM_PARAM_QUEUE_DEPTH: "8" };
+			if (name === "disk_read_io_uring") Object.assign(env, { LM_PARAM_DIR: fixtureDir, LM_PARAM_ACCESS: "random", LM_PARAM_REQUEST_BYTES: "4096" });
+			else Object.assign(env, { LM_PARAM_DIR: directory() });
+			const done = spawnSync(join(ROOT, "benchmarks", name, "build", "dynamic", name), ["--quick"], { encoding: "utf8", env, maxBuffer: 64 * 1024 * 1024 });
+			if (done.status === 2 && done.stderr.includes(REFUSED)) {
+				console.warn(`${name}: ${done.stderr.trim()}; not checked here`);
+				return;
+			}
+			expect(done.status).toBe(0);
+			checkEvents(done.stdout);
+			const letters = readFileSync(trace, "utf8");
+			const first = letters.indexOf("E");
+			const last = letters.lastIndexOf("E");
+			expect(first).toBeGreaterThan(0); // started and observed before the ring is filled
+			expect(letters.slice(first, last + 1).replaceAll("E", "")).toBe("");
+			expect(letters.slice(last + 1).length).toBeGreaterThan(0); // the samples, verified, and the rest, after
+			const stream = events(done.stdout);
+			const lastSampleEnd = stream.findLastIndex((e) => e.event === "sample_ended");
+			expect(stream[lastSampleEnd + 1]?.event).toBe("verified");
+			const counted = countedSamples(stream);
+			expect(counted.length).toBe(3);
+			const h = histogram(stream, name === "disk_read_io_uring" ? "io_uring_read_latency" : "io_uring_write_latency");
+			expect(h.count).toBe(counted.reduce((sum, s) => sum + s.repetitions, 0));
+			// lm_measure's samples: warmups of 1, 1, 2, 4, ... R, then the counted ones of R each.
+			const reps = stream.filter((e) => e.event === "sample_started").map((e) => e.repetitions as number);
+			const r = counted[0]?.repetitions as number;
+			expect(reps).toEqual([1, ...Array.from({ length: Math.log2(r) + 1 }, (_, k) => 2 ** k), r, r, r]);
+			expect(done.stderr).toContain(`repetitions per sample: ${r}\n`);
+		}, RUN_TIMEOUT_MS);
+	}
 });
 
 for (const writer of WRITERS) {

@@ -10,13 +10,18 @@ a fixed 64 KiB buffer per thread.
 Each sample runs all `concurrency` worker threads in parallel for at least `duration_ms` (and
 at least `concurrency` completed requests). Workers repeatedly issue signed (or unsigned)
 HTTP/1.1 `GET` requests for `key`, stream the body through a 64 KiB buffer into an incremental
-SHA-256 digest, and verify every 2xx body matches `object_bytes` of the Fixture pattern.
+SHA-256 digest, and verify every 2xx body matches `object_bytes` of the Fixture pattern. No
+request starts after `duration_ms`; one in flight then has until the sample's hard deadline,
+`duration_ms` + `timeout_ms` (`drain_limit_ms`) after its start, to finish: every read of a
+response is bounded by it, and a response still arriving at the deadline is cut off, its
+connection closed, and counted as a failed request (failure `timeout`, `requests_cut` in its
+`throughput_sample`). A server trickling a response cannot stretch a sample past the deadline.
 
 Because the opening `observed` event sets `bytes_per_repetition` to `object_bytes` and each
 `sample_started` sets `repetitions` to the number of verified requests completed in that
 sample, Method `runs` v1 directly derives aggregate throughput (`bytes_per_second`) across
 counted samples. Each sample also emits a `throughput_sample` event (`bytes`, `requests_ok`,
-`requests_failed`, `duration_ns`, `throughput_bps`), and the Run emits one `op_histogram`
+`requests_failed`, `requests_cut`, `duration_ns`, `throughput_bps`), and the Run emits one `op_histogram`
 (`metric` `get_latency`, in methods/requests v1's bins, the harness's `lm_hist.h`) of every
 verified request completed in a counted sample, from just before its request is written to
 its body's last byte.
@@ -53,13 +58,14 @@ and optional `LM_SERVICE_AWS_SESSION_TOKEN`.
 
 ## Observed values
 
-Opening `observed`: `bytes_per_repetition`, `concurrency`, `duration_ms`, `tls_library`,
-`tls_library_source_sha256`, `tls_offer`, `client_hello`, `ca_file_sha256`,
+Opening `observed`: `bytes_per_repetition`, `concurrency`, `duration_ms`, `drain_limit_ms`,
+`tls_library`, `tls_library_source_sha256`, `tls_offer`, `client_hello`, `ca_file_sha256`,
 `ca_certificates_loaded`, `ca_certificates_rejected`, `resolver`, `fixture_sha256`, and
 `stream_buffer_bytes`.
 
-Closing `observed`: `requests_ok`, `requests_failed`, `total_bytes`, `body_mismatch`,
-`connections_opened`, `statuses`, `failures`, `fields_withheld`, and `lines_withheld`.
+Closing `observed`: `requests_ok`, `requests_failed`, `requests_cut_at_deadline`, `total_bytes`,
+`body_mismatch`, `connections_opened`, `statuses`, `failures`, `fields_withheld`, and
+`lines_withheld`.
 
 ## Findings
 
