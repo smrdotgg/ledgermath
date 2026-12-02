@@ -609,7 +609,7 @@ describe("the build refuses Derivations that do not hold together", () => {
 		expect(() => buildApi(older)).toThrow("has no target and service");
 		const reading = sourcesOf(fixture);
 		reading.requests.runs_read += 1;
-		expect(() => buildApi(reading)).toThrow("the Methods are given the same Runs, and which can be read is decided before either runs");
+		expect(() => buildApi(reading)).toThrow("the Methods are given the same Runs, and which can be read is decided before any of them runs");
 		for (const docs of ["https://", "http://example.test/docs", "https://example.test/a b"]) expect(() => buildApi({ ...sourcesOf(fixture), docs })).toThrow("is not an address for the docs");
 	});
 });

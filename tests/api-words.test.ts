@@ -40,6 +40,7 @@ import { isDocsAddress } from "../scripts/lib/docs-addresses";
 import { RULE_SETS } from "../scripts/lib/price-rules";
 import { wordRules } from "../scripts/lib/published-words";
 import { makeApiFixture } from "./api-fixtures";
+import { makeMethodsFixture } from "./hand-made-methods";
 
 setDefaultTimeout(60_000);
 
@@ -63,7 +64,8 @@ const DATA: Readonly<Record<Kind, readonly string[]>> = {
 	// summaries recorded (each boot's start and instance type, its summary's address) and counts of what they and the points hold; and each
 	// summary left out of them, by its path and address. The words (about, and why each summary is left out) are scanned.
 	// And each benchmark's list: the benchmark's name, as the Runs give it, its address and counts.
-	index: ["/prices/newest", "/prices/files", "/recent_rounds/rounds", "/recent_rounds/left_out/summaries/*/path", "/recent_rounds/left_out/summaries/*/boot_summary", "/benchmarks/list"],
+	// And the first findings: each names its Series' benchmark and params, as the Runs give them, in its summary.
+	index: ["/prices/newest", "/prices/files", "/recent_rounds/rounds", "/recent_rounds/left_out/summaries/*/path", "/recent_rounds/left_out/summaries/*/boot_summary", "/benchmarks/list", "/findings/list"],
 	"series-list": [
 		// One row per Series: its identity and params; the rest of a row is counts, figures, links and the Methods' names.
 		"/series/*/id",
@@ -76,6 +78,8 @@ const DATA: Readonly<Record<Kind, readonly string[]>> = {
 		"/unreadable",
 		// The dump sections the Runs hold, by name, and how often each changed.
 		"/methods/*/sections",
+		// economics v1's prices of each Region its Series ran in, read from the Runs' zones: each figure's formula names the Region.
+		"/methods/*/regions",
 	],
 	benchmark: [
 		// The benchmark's name, as its Runs give it; and each row's identity and params, as in the list.
@@ -105,6 +109,14 @@ const DATA: Readonly<Record<Kind, readonly string[]>> = {
 		"/derivations/*/pool",
 		// Each Run's point: what the Method derived from that Run, its reasons for not counting it included.
 		"/derivations/*/newest_points",
+		// economics v1's figures of this Series: each formula and reason names its instance type, Region and volume, read from its Runs and params.
+		"/derivations/*/region",
+		"/derivations/*/profile",
+		"/derivations/*/volume",
+		"/derivations/*/reason",
+		"/derivations/*/ratios",
+		// findings v1's findings of this Series: each names the Series' benchmark and params, as its Runs give them.
+		"/derivations/*/findings",
 	],
 	"series-month": [
 		"/id",
@@ -205,8 +217,25 @@ function scanWords(tree: ReadonlyMap<string, Uint8Array>): { findings: Finding[]
 const describeFinding = (finding: Finding): string => `${finding.file} ${finding.pointer}: ${finding.kind}, ${JSON.stringify(finding.text)}`;
 
 let tree: Map<string, Uint8Array>;
+/** The tree cut from all six Methods (tests/hand-made-methods.ts): the four Methods' words, in the list, each Series file and the table of contents. */
+let methodsTree: Map<string, Uint8Array>;
 
 beforeAll(async () => {
+	const methods = await makeMethodsFixture();
+	methodsTree = buildApi({
+		base: DEFAULT_BASE,
+		docs: DEFAULT_DOCS,
+		runsV1: methods.runsV1,
+		requests: methods.requests,
+		ops: methods.ops,
+		requestsV2: methods.requestsV2,
+		economics: methods.economics,
+		findings: methods.findings,
+		prices: readPriceFiles(methods.runs),
+		boots: readBootSummaries(methods.runs),
+		bootFiles: readBootFiles(methods.runs),
+		schemas: readApiSchemas(),
+	});
 	const fixture = await makeApiFixture({ small: true });
 	tree = buildApi({
 		base: DEFAULT_BASE,
@@ -234,6 +263,30 @@ describe("the words the data API publishes", () => {
 		expect(unexplained.map(describeFinding)).toEqual([]);
 		// Every exception is still needed.
 		for (const entry of ALLOWED) expect([entry.file, entry.pointer, findings.some((finding) => allowed(finding) === entry)]).toEqual([entry.file, entry.pointer, true]);
+	});
+
+	test("of the four Methods of 2026-12-02 (ops v1, requests v2, economics v1, findings v1) name nothing a reader of the API alone cannot fetch, and are scanned where they are", () => {
+		const { findings, scanned } = scanWords(methodsTree);
+		expect(findings.map(describeFinding)).toEqual([]);
+		const at = (file: string): Set<string> => scanned.get(file) ?? new Set();
+		for (const pointer of [
+			"/methods/ops_v1/definitions/counted",
+			"/methods/ops_v1/histogram/definition",
+			"/methods/requests_v2/definitions/applies_to",
+			"/methods/requests_v2/phases/0/interval",
+			"/methods/economics_v1/definitions/prices",
+			"/methods/findings_v1/definitions/order",
+		]) {
+			expect([pointer, at("v1/series.json").has(pointer)]).toEqual([pointer, true]);
+		}
+		expect(at("v1/index.json").has("/findings/about")).toBe(true);
+		expect([...at("v1/index.json")].filter((pointer) => pointer.startsWith("/findings/list"))).toEqual([]);
+		const seriesFiles = [...scanned.keys()].filter((path) => writtenSchemaOf(path) === "series");
+		for (const key of ["ops_v1", "requests_v2", "economics_v1", "findings_v1"]) {
+			expect([key, seriesFiles.some((path) => at(path).has(`/derivations/${key}/definitions/applies_to`))]).toEqual([key, true]);
+		}
+		// A finding's summary and a figure's formula are data: they name the Series' benchmark, params and instance type.
+		for (const path of seriesFiles) expect([path, [...at(path)].filter((pointer) => /^\/derivations\/[^/]+\/(?:findings|ratios)\//.test(pointer))]).toEqual([path, []]);
 	});
 
 	test("include each price rule's words for what it selects, as the next price file will carry them", () => {

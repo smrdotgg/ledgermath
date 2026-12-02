@@ -126,6 +126,52 @@
           "pattern": "^https?://.*/blobs/sha256/\\{hex\\}$"
         }
       }
+    },
+    "methods": {
+      "description": "Each Method the files are cut from, by its key under derivations (<method name>_v<version>), with how many Series it derives. Written since 2026-12; a file written before lacks it.",
+      "type": "array",
+      "items": {
+        "description": "One Method.",
+        "type": "object",
+        "required": ["key", "method", "series"],
+        "properties": {
+          "key": { "description": "Its key under each file's derivations: runs_v1, requests_v1, ops_v1, requests_v2, economics_v1 or findings_v1.", "type": "string" },
+          "method": {
+            "description": "The Method, by name and version.",
+            "type": "object",
+            "required": ["name", "version"],
+            "properties": { "name": { "description": "The Method's name.", "type": "string" }, "version": { "description": "The Method's version.", "type": "integer" } }
+          },
+          "series": { "description": "How many Series it derives (prices, for economics; reads, for findings).", "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "findings": {
+      "description": "The first of Method findings v1's findings, in its rank order; absent when the files are not cut from it.",
+      "type": "object",
+      "required": ["about", "count", "unlisted", "list"],
+      "properties": {
+        "about": { "description": "What the list holds, and how many it can, in the API's own words.", "type": "string" },
+        "count": { "description": "How many findings Method findings v1 gives, listed or not.", "type": "integer", "minimum": 0 },
+        "unlisted": { "description": "How many of them list does not give.", "type": "integer", "minimum": 0 },
+        "list": {
+          "description": "The findings listed, in rank order: by severity, kind and size.",
+          "type": "array",
+          "items": {
+            "description": "One finding, in brief: its Series' file gives it in full.",
+            "type": "object",
+            "required": ["id", "kind", "severity", "series_id", "url", "summary"],
+            "properties": {
+              "id": { "description": "The finding's id: 12 lower-case hex digits.", "type": "string" },
+              "kind": { "description": "Which rule found it: code_or_kernel_shift, cloud_drift, multimodal_levels or best_value.", "type": "string" },
+              "severity": { "description": "How much a reader should mind it: high, medium or info.", "type": "string" },
+              "series_id": { "description": "The id of the Series it is of.", "type": "string" },
+              "url": { "description": "The address of that Series' file, which gives the finding in full.", "$ref": "#/$defs/url" },
+              "summary": { "description": "The finding in words, naming the Series' benchmark and params as its Runs give them.", "type": "string" }
+            }
+          }
+        }
+      }
     }
   },
   "$defs": {

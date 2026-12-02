@@ -2828,8 +2828,9 @@ address is `--base`, so a private or test address can stand in.
   `started_at`, a boot starts a new round when it started more than 40 minutes after the
   boot before it, so a round stays whole with two machine types in a row refused a boot or
   one boot as late as a scheduled launch may start, and a boot started by hand away from
-  the schedule's times is a round of its own. A Run is failed when Method requests v1 does
-  not count it, for a Run of a Series requests v1 derives, and when runs v1 does not,
+  the schedule's times is a round of its own. A Run is failed when the Method of requests
+  that derives its Series does not count it (requests v1 for `http_get`, requests v2 for
+  `http_head` and `http_put`; they derive no Series in common), and when runs v1 does not,
   for any other: an `http_get` Run that exited 4 because a request failed is counted by
   requests v1 and is not failed, as its Series file's `requests_v1.failed_runs` says. A Run
   the summaries list that no Method has a point of (no Run file, or one no Method could
@@ -3010,7 +3011,14 @@ address is `--base`, so a private or test address can stand in.
   change; if it does not, the Method or the tree is wrong.
 - **Each Method's part is labelled.** The 25 `http_get` Series carry both `runs_v1` and
   `requests_v1`, each with its `method`; the others carry `runs_v1` only. `derivations` holds a
-  key for each Method that derives the Series, and the schemas require neither.
+  key for each Method that derives the Series, and the schemas require neither. Since
+  2026-12-02 a Series file also carries `ops_v1` (a Series whose streams tally
+  `op_histogram`s), `requests_v2` (`http_head`, `http_put`), and, for every Series of runs v1,
+  `economics_v1` and `findings_v1`; a month file `ops_v1`'s and `requests_v2`'s points; each
+  row a summary of each; the list each Method's words; the table of contents `methods` and
+  the first `findings`. All inside the kinds of file the edge served, so the first tree cut
+  from them needed no deploy first, and every month file it changed, it changed by cause
+  (d).
 - **Words a reader of the API alone can follow.** Its first readers have the API and
   nothing else, so no word the tree publishes (its own texts, each Method's definitions
   and words, the price rules' words for what each selects, the schemas' descriptions)
@@ -3056,10 +3064,14 @@ address is `--base`, so a private or test address can stand in.
   the base, so a Series that gained no Run, and none of whose boot summaries arrived, keeps
   its file byte for byte. The data's own moment, the start of the
   newest Run, is in `v1/index.json` and `v1/series.json`; no file says when it was made.
-- **Every file has a ceiling of bytes**: the table of contents 120,000 bytes, the list
-  1,050,000, a Series file 1,470,000, a benchmark's list 256,000, a month file 5 MB, a price
+- **Every file has a ceiling of bytes**: the table of contents 150,000 bytes, the list
+  2,258,000, a Series file 1,470,000, a benchmark's list 256,000, a month file 5 MB, a price
   file 1 MB, a schema 256 KB (`CEILINGS` in `scripts/lib/api-check.ts`, each with what to do
-  when it is hit). The check fails a tree with a file over its ceiling. Layout 2 raised the
+  when it is hit). The check fails a tree with a file over its ceiling. Layout 3 raised the
+  table of contents to 123,000 and the list to 1,155,000; the four Methods of 2026-12-02
+  (ops v1, requests v2, economics v1, findings v1) raised them to 150,000 and 2,258,000, by
+  the most their summaries can add (to the list, for the 504 Series `schedule.json` made
+  then, which a test holds it to). Layout 2 raised the
   first three, from 100,000, 1,000,000 and 1,000,000, by the most its additions can add, so
   that no tree the layout-1 check accepted is refused for size by the change
   (`tests/api-ceilings.test.ts` derives each bound from the writer and builds the two trees

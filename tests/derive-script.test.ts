@@ -14,6 +14,10 @@ import { renderPage } from "../scripts/build-page";
 import { failurePath, type MethodFailure } from "../scripts/lib/method-failure";
 import { RUNS_REPOSITORY_BLOB_URL } from "../scripts/lib/runs-repository";
 import { HandMade, rampRequests, requestRun } from "./hand-made-requests";
+import { methodsRuns } from "./hand-made-methods";
+import { SAMPLE_FILE } from "./prices-fixtures";
+import { OPS_RECORD_KEY } from "../methods/ops/v1/record";
+import { REQUESTS_V2_RECORD_KEY } from "../methods/requests/v2/record";
 
 // Each test runs the scripts as the workflow does, as processes; a loaded machine can take a while.
 setDefaultTimeout(180_000);
@@ -128,6 +132,88 @@ describe("scripts/derive.ts", () => {
 		const result = run("build-page.ts", [join(dir, "absent.json"), join(dir, "index.html")]);
 		expect(result.code).not.toBe(0);
 		expect(result.stderr).toContain("neither");
+	});
+});
+
+describe("scripts/derive.ts with all six Methods, as the workflow runs it", () => {
+	/** The six outputs, in a directory of their own, as the workflow names them. */
+	const outputs = (dir: string, page: string): string[] => [
+		"--out",
+		join(dir, page, "derivations.json"),
+		"--requests-out",
+		join(dir, page, "requests-derivations.json"),
+		"--ops-out",
+		join(dir, page, "ops-derivations.json"),
+		"--requests-v2-out",
+		join(dir, page, "requests-v2-derivations.json"),
+		"--economics-out",
+		join(dir, page, "economics-derivations.json"),
+		"--findings-out",
+		join(dir, page, "findings-derivations.json"),
+	];
+	const names = ["derivations", "requests-derivations", "ops-derivations", "requests-v2-derivations", "economics-derivations", "findings-derivations"];
+
+	test("writes each Method's Derivations, the same bytes records kept or not; reads each stream once for the four that read streams; build-api and check-api take all six", () => {
+		const dir = join(scratch, "six");
+		methodsRuns().writeTo(dir);
+		mkdirSync(join(dir, "prices", "2026", "11", "11"), { recursive: true });
+		writeFileSync(join(dir, "prices", "2026", "11", "11", "aws.json"), readFileSync(SAMPLE_FILE));
+		const records = join(dir, "records");
+		const kept = run("derive.ts", ["--runs", dir, "--blobs", join(dir, "blobs"), "--records", records, ...outputs(dir, "kept")]);
+		expect([kept.code, kept.stderr]).toEqual([0, ""]);
+		expect(kept.stdout).toContain("method ops v1: ");
+		expect(kept.stdout).toContain("method requests v2: ");
+		expect(kept.stdout).toContain("1 price files read from");
+		expect(kept.stdout).toContain("method findings v1: 2 findings (2 high, 0 medium, 0 info)");
+		// One record directory per Method that reads streams, each its current key.
+		expect(readdirSync(records).sort()).toEqual([RUNS_RECORD_KEY, REQUESTS_RECORD_KEY, OPS_RECORD_KEY, REQUESTS_V2_RECORD_KEY].sort());
+		const again = run("derive.ts", ["--runs", dir, "--blobs", join(dir, "blobs"), "--records", records, ...outputs(dir, "again")]);
+		expect(again.code).toBe(0);
+		expect(again.stdout).toContain("streams: 0 fetched and reduced");
+		const none = run("derive.ts", ["--runs", dir, "--blobs", join(dir, "blobs"), ...outputs(dir, "none")]);
+		expect(none.code).toBe(0);
+		for (const name of names) {
+			const bytes = readFileSync(join(dir, "kept", `${name}.json`), "utf8");
+			expect([name, readFileSync(join(dir, "again", `${name}.json`), "utf8") === bytes, readFileSync(join(dir, "none", `${name}.json`), "utf8") === bytes]).toEqual([name, true, true]);
+		}
+		const economics = JSON.parse(readFileSync(join(dir, "kept", "economics-derivations.json"), "utf8"));
+		expect(economics.price_files.map((file: { path: string }) => file.path)).toEqual(["prices/2026/11/11/aws.json"]);
+		// economics v1 names the other Methods that derived each Series.
+		const head = economics.derivations.find((one: { series: { benchmark: string } }) => one.series.benchmark === "http_head");
+		expect(head.derived_by).toEqual([{ name: "requests", version: 2 }]);
+
+		const page = (name: string): string => join(dir, "kept", `${name}.json`);
+		const api = ["--ops", page("ops-derivations"), "--requests-v2", page("requests-v2-derivations"), "--economics", page("economics-derivations"), "--findings", page("findings-derivations")];
+		const built = run("build-api.ts", ["--derivations", page("derivations"), "--requests-derivations", page("requests-derivations"), "--runs", dir, "--out", join(dir, "api"), ...api]);
+		expect([built.code, built.stderr]).toEqual([0, ""]);
+		const checked = run("check-api.ts", ["--tree", join(dir, "api"), "--derivations", page("derivations"), "--requests-derivations", page("requests-derivations"), "--runs", dir, ...api]);
+		expect([checked.code, checked.stderr]).toEqual([0, ""]);
+		// The check given fewer Methods than the tree holds finds the parts it was not given.
+		const fewer = run("check-api.ts", ["--tree", join(dir, "api"), "--derivations", page("derivations"), "--requests-derivations", page("requests-derivations"), "--runs", dir]);
+		expect(fewer.code).toBe(1);
+		expect(fewer.stderr).toContain("holds ops_v1, which it should not");
+	});
+
+	test("economics v1 and findings v1 are made from runs v1's Derivations: asked for without --out, a usage error; when runs v1 fails, each fails too, with a note, and the others are written", () => {
+		const dir = join(scratch, "six-fail");
+		const made = methodsRuns();
+		made.writeTo(dir);
+		const usage = run("derive.ts", ["--runs", dir, "--blobs", join(dir, "blobs"), "--economics-out", join(dir, "e.json")]);
+		expect(usage.code).toBe(2);
+		expect(run("derive.ts", ["--runs", dir, "--blobs", join(dir, "blobs"), "--findings-out", join(dir, "f.json")]).code).toBe(2);
+		expect(run("derive.ts", ["--runs", dir, "--blobs", join(dir, "blobs"), "--out", join(dir, "d.json"), "--prices-dir", dir]).code).toBe(2);
+		// A dump section only runs v1 reads (packages) cannot be fetched: runs v1 fails, and with it economics v1 and findings v1.
+		const index = (made.files[0]?.record as Run).environment.before;
+		const before = JSON.parse(new TextDecoder().decode(made.blobs.get(index) as Uint8Array)) as { sections: Record<string, string> };
+		renameSync(join(dir, "blobs", "sha256", (before.sections.packages as string).slice("sha256:".length)), join(dir, "packages.away"));
+		const failed = run("derive.ts", ["--runs", dir, "--blobs", join(dir, "blobs"), ...outputs(dir, "page")]);
+		expect(failed.code).toBe(1);
+		for (const name of ["derivations", "economics-derivations", "findings-derivations"]) {
+			expect([name, existsSync(join(dir, "page", `${name}.json`)), existsSync(failurePath(join(dir, "page", `${name}.json`)))]).toEqual([name, false, true]);
+		}
+		const note = JSON.parse(readFileSync(failurePath(join(dir, "page", "economics-derivations.json")), "utf8")) as MethodFailure;
+		expect(note).toEqual({ schema: "ledgermath.method-failure/1", method: { name: "economics", version: 1 }, error: expect.stringContaining("made from Method runs v1's Derivations, which failed") });
+		for (const name of ["requests-derivations", "ops-derivations", "requests-v2-derivations"]) expect([name, existsSync(join(dir, "page", `${name}.json`))]).toEqual([name, true]);
 	});
 });
 
