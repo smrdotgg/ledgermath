@@ -208,7 +208,10 @@ export async function runsStack() {
 	// writes and a lifecycle rule empties after a day: never versioned,
 	// private, SSE-S3 by default, no CORS, no logging. Each Fixture's bytes are
 	// a blob in the Runs bucket; S3 copies the blob into the fixtures bucket
-	// with a SHA-256 checksum over the whole object, as one part.
+	// with a SHA-256 checksum over the whole object, as one part. The copy
+	// carries no tags, neither the blob's nor the provider's default ones
+	// (SST's sst:app and sst:stage), so that S3 Express, which takes no
+	// object tags at all, can copy it in turn (below).
 	const fixturesBucket = new sst.aws.Bucket("FixturesBucket", { cors: false });
 	new aws.s3.BucketLifecycleConfiguration("FixturesScratchExpiry", {
 		bucket: fixturesBucket.name,
@@ -216,6 +219,7 @@ export async function runsStack() {
 	});
 	const fixtureFiles = writeFixtureFiles(join($cli.paths.root, ".sst", "ledgermath-fixtures"));
 	const blobs = new Map<string, aws.s3.BucketObjectv2>();
+	const fixtureCopies = new Map<string, aws.s3.ObjectCopy>();
 	for (const fixture of fixtureFiles) {
 		// A blob too, kept for ever: see TlsArchive.
 		const blob = new aws.s3.BucketObjectv2(
@@ -229,7 +233,7 @@ export async function runsStack() {
 			{ retainOnDelete: true },
 		);
 		blobs.set(fixture.sha256, blob);
-		new aws.s3.ObjectCopy(`Fixture${fixture.bytes}`, {
+		const copy = new aws.s3.ObjectCopy(`Fixture${fixture.bytes}`, {
 			bucket: fixturesBucket.name,
 			key: fixture.key,
 			source: $interpolate`${bucket.name}/${blob.key}`,
@@ -237,7 +241,15 @@ export async function runsStack() {
 			storageClass: "STANDARD",
 			serverSideEncryption: "AES256",
 			metadataDirective: "COPY",
+			// No tags: REPLACE drops the blob's, and the override drops the
+			// provider's default tags, which would otherwise be sent with the copy.
+			// The provider stays the stage's own: a resource moved to another
+			// provider is replaced, and a replaced copy, made before the old one
+			// is deleted under the same key, would be deleted with it.
+			taggingDirective: "REPLACE",
+			overrideProvider: { defaultTags: { tags: {} } },
 		});
+		fixtureCopies.set(fixture.key, copy);
 	}
 	const blobOf = (sha256: string): aws.s3.BucketObjectv2 => {
 		const blob = blobs.get(sha256);
@@ -287,17 +299,28 @@ export async function runsStack() {
 			},
 			{ dependsOn: [expressLifecycleAccess] },
 		);
+		// A directory bucket takes no object tags: it refuses a copy that sends
+		// tags, a tagging directive, or a source that has tags. So each object
+		// is copied from the untagged Fixture in the fixtures bucket, not from
+		// the tagged blob, with the provider's default tags dropped and no
+		// tagging directive. The checksum stays the whole object's SHA-256.
 		for (const fixture of S3_EXPRESS_FIXTURES) {
-			const blob = blobOf(fixture.sha256);
-			new aws.s3.ObjectCopy(`S3ExpressFixture${fixture.bytes}`, {
-				bucket: expressBucket.bucket,
-				key: fixture.key,
-				source: $interpolate`${bucket.name}/${blob.key}`,
-				checksumAlgorithm: "SHA256",
-				storageClass: "EXPRESS_ONEZONE",
-				serverSideEncryption: "AES256",
-				metadataDirective: "COPY",
-			});
+			const fixtureCopy = fixtureCopies.get(fixture.key);
+			if (fixtureCopy === undefined) throw new Error(`no Fixture copy holds ${fixture.key} in the fixtures bucket`);
+			new aws.s3.ObjectCopy(
+				`S3ExpressFixture${fixture.bytes}`,
+				{
+					bucket: expressBucket.bucket,
+					key: fixture.key,
+					source: $interpolate`${fixtureCopy.bucket}/${fixtureCopy.key}`,
+					checksumAlgorithm: "SHA256",
+					storageClass: "EXPRESS_ONEZONE",
+					serverSideEncryption: "AES256",
+					metadataDirective: "COPY",
+					overrideProvider: { defaultTags: { tags: {} } },
+				},
+				{ dependsOn: [fixtureCopy] },
+			);
 		}
 	}
 

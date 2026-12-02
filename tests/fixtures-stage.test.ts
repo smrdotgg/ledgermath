@@ -142,9 +142,18 @@ describe("the Fixture objects", () => {
 			'checksumAlgorithm: "SHA256",',
 			'storageClass: "STANDARD",',
 			'serverSideEncryption: "AES256",',
+			// No tags, so S3 Express can copy it: the blob's are replaced by none,
+			// and the provider's default tags are dropped.
+			'taggingDirective: "REPLACE",',
+			"overrideProvider: { defaultTags: { tags: {} } },",
 		]) {
 			expect(copy).toContain(line);
 		}
+		// The stage's own provider: moving the copy to another would replace it,
+		// and the old copy's delete would take the new one's object, under the same key.
+		expect(copy).not.toContain("provider:");
+		expect(STACK).not.toContain("new aws.Provider(");
+		expect(STACK).toContain("fixtureCopies.set(fixture.key, copy);");
 		// Not versioned: no versioning argument at all, and nothing uploaded into it but by copy:
 		// the Fixtures, the key pool, and the lifecycle rule that empties scratch/.
 		expect(STACK).not.toMatch(/FixturesBucket", \{[^}]*versioning/);
@@ -154,13 +163,25 @@ describe("the Fixture objects", () => {
 		expect(STACK).toContain('rules: [{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } }],');
 	});
 
-	test("are copied into the S3 Express directory bucket from the same blobs, with the same checksum, in its one zone", () => {
-		const start = STACK.indexOf("new aws.s3.ObjectCopy(`S3ExpressFixture${fixture.bytes}`, {");
-		expect(start).toBeGreaterThan(0);
-		const copy = STACK.slice(start, STACK.indexOf("\t\t\t});", start));
-		for (const line of ["bucket: expressBucket.bucket,", "key: fixture.key,", "source: $interpolate`${bucket.name}/${blob.key}`,", 'checksumAlgorithm: "SHA256",', 'storageClass: "EXPRESS_ONEZONE",']) {
+	test("are copied into the S3 Express directory bucket from the untagged Fixtures, with the same checksum, in its one zone", () => {
+		const copy = declaration("ObjectCopy", "`S3ExpressFixture${fixture.bytes}`");
+		for (const line of [
+			"bucket: expressBucket.bucket,",
+			"key: fixture.key,",
+			// From the Fixture in the fixtures bucket, which has no tags, not from the tagged blob.
+			"source: $interpolate`${fixtureCopy.bucket}/${fixtureCopy.key}`,",
+			'checksumAlgorithm: "SHA256",',
+			'storageClass: "EXPRESS_ONEZONE",',
+			'serverSideEncryption: "AES256",',
+			"overrideProvider: { defaultTags: { tags: {} } },",
+			"{ dependsOn: [fixtureCopy] },",
+		]) {
 			expect(copy).toContain(line);
 		}
+		// A directory bucket refuses any tagging directive, and a source with tags.
+		expect(copy).not.toContain("taggingDirective");
+		expect(copy).not.toContain("blob.key");
+		expect(STACK).toContain("const fixtureCopy = fixtureCopies.get(fixture.key);");
 		expect(STACK).toContain('location: { name: expressZoneId, type: "AvailabilityZone" },');
 		expect(STACK).toContain("bucket: directoryBucketName($app.stage, accountId, expressZoneId),");
 	});
