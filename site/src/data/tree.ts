@@ -89,6 +89,47 @@ export function instanceTypeOf(row: Pick<SeriesRow, "target">): string | null {
 	return row.target.provider === "aws" ? (row.target.instance_type ?? null) : null;
 }
 
+const AWS_AZ_PREFIX_TO_REGION: Readonly<Record<string, string>> = {
+	use1: "us-east-1",
+	use2: "us-east-2",
+	usw1: "us-west-1",
+	usw2: "us-west-2",
+	euw1: "eu-west-1",
+	euw2: "eu-west-2",
+	euw3: "eu-west-3",
+	euc1: "eu-central-1",
+	euc2: "eu-central-2",
+	eun1: "eu-north-1",
+	eus1: "eu-south-1",
+	eus2: "eu-south-2",
+	apne1: "ap-northeast-1",
+	apne2: "ap-northeast-2",
+	apne3: "ap-northeast-3",
+	apse1: "ap-southeast-1",
+	apse2: "ap-southeast-2",
+	apse3: "ap-southeast-3",
+	apse4: "ap-southeast-4",
+	aps1: "ap-south-1",
+	aps2: "ap-south-2",
+	ape1: "ap-east-1",
+	cac1: "ca-central-1",
+	caw1: "ca-west-1",
+	sae1: "sa-east-1",
+	mes1: "me-south-1",
+	mec1: "me-central-1",
+	afs1: "af-south-1",
+	ilc1: "il-central-1",
+};
+
+/** The AWS Region inferred from an Availability Zone ID (e.g. "use2-az3" -> "us-east-2"), or null when unknown. */
+export function regionOf(row: Pick<SeriesRow, "target">): string | null {
+	if (row.target.provider !== "aws") return null;
+	const azId = row.target.availability_zone_id;
+	if (typeof azId !== "string") return null;
+	const prefix = azId.split("-", 1)[0];
+	return prefix ? (AWS_AZ_PREFIX_TO_REGION[prefix] ?? null) : null;
+}
+
 export type SeriesList = {
 	schema: string;
 	/** The address of the table of contents it belongs with, and its own. */

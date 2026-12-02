@@ -161,7 +161,7 @@ describe("schedule.json", () => {
 		}
 	});
 
-	test("runs http_get last, static only: the core eight sets on every target, then same-region aged and cross-region sets on c8a.2xlarge", () => {
+	test("runs http_get last, static only: the core eight sets on every target, then same-region aged and 7x7 S3 mesh sets on c8i.2xlarge", () => {
 		const entries = FILE.benchmarks.filter((entry) => entry.name === "http_get");
 		expect(FILE.benchmarks.slice(-entries.length)).toEqual(entries);
 		const common = {
@@ -177,17 +177,19 @@ describe("schedule.json", () => {
 			key_pool_size: AGED_POOL_SIZE,
 			aged_days: 2,
 		});
-		expect(entries.map(({ samples, timeout_seconds, service, instance_types, params }) => ({ samples, timeout_seconds, service, instance_types, params }))).toEqual([
-			{ samples: 200, timeout_seconds: 300, service: "s3_fixtures", instance_types: undefined, params: [set(4096, "new", 240), set(4096, "reused", 240), set(131072, "new", 240), set(131072, "reused", 240)] },
-			{ samples: 40, timeout_seconds: 180, service: "s3_fixtures", instance_types: undefined, params: [set(16777216, "new", 120)] },
-			{ samples: 100, timeout_seconds: 180, service: "s3_fixtures", instance_types: undefined, params: [{ ...set(4096, "reused", 120), key: "http_get/v1/pool/4096", key_pool_size: 64 }] },
-			{ samples: 100, timeout_seconds: 180, service: "s3_express", instance_types: undefined, params: [set(4096, "reused", 120, "s3express"), set(131072, "reused", 120, "s3express")] },
-			{ samples: 50, timeout_seconds: 180, service: "s3_fixtures", instance_types: ["c8a.2xlarge"], params: [agedSet("reused"), agedSet("new")] },
+		expect(entries.map(({ samples, timeout_seconds, service, scope, instance_types, params }) => ({ samples, timeout_seconds, service, scope, instance_types, params }))).toEqual([
+			{ samples: 200, timeout_seconds: 300, service: "s3_fixtures", scope: "primary", instance_types: undefined, params: [set(4096, "new", 240), set(4096, "reused", 240), set(131072, "new", 240), set(131072, "reused", 240)] },
+			{ samples: 40, timeout_seconds: 180, service: "s3_fixtures", scope: "primary", instance_types: undefined, params: [set(16777216, "new", 120)] },
+			{ samples: 100, timeout_seconds: 180, service: "s3_fixtures", scope: "primary", instance_types: undefined, params: [{ ...set(4096, "reused", 120), key: "http_get/v1/pool/4096", key_pool_size: 64 }] },
+			{ samples: 100, timeout_seconds: 180, service: "s3_express", scope: "primary", instance_types: undefined, params: [set(4096, "reused", 120, "s3express"), set(131072, "reused", 120, "s3express")] },
+			{ samples: 50, timeout_seconds: 180, service: "s3_fixtures", scope: "remote", instance_types: ["c8i.2xlarge"], params: [set(4096, "reused", 120, "sigv4", 100), set(4096, "new", 120, "sigv4", 100)] },
+			{ samples: 50, timeout_seconds: 180, service: "s3_fixtures", scope: undefined, instance_types: ["c8i.2xlarge"], params: [agedSet("reused"), agedSet("new")] },
 			...REMOTE_S3_SERVICES.map((service) => ({
 				samples: 50,
 				timeout_seconds: 180,
 				service,
-				instance_types: ["c8a.2xlarge"],
+				scope: undefined,
+				instance_types: ["c8i.2xlarge"],
 				params: [set(4096, "reused", 120, "sigv4", 100), set(4096, "new", 120, "sigv4", 100), agedSet("reused"), agedSet("new")],
 			})),
 		]);
@@ -264,8 +266,8 @@ describe("the container test's http-get schedule", () => {
 		expect(scheduleProblems(file)).toEqual([]);
 		expect(file.benchmarks.filter((entry) => entry.name !== "http_get").map((entry) => entry.name)).toEqual(["syscall"]);
 		const pointed = FILE.benchmarks
-			.filter((entry) => entry.name === "http_get" && entry.service === "s3_fixtures" && entry.params.every((params) => params.key_pool_size === undefined))
-			.map((entry) => ({
+			.filter((entry) => entry.name === "http_get" && entry.service === "s3_fixtures" && entry.scope !== "remote" && entry.params.every((params) => params.key_pool_size === undefined))
+			.map(({ scope: _scope, ...entry }) => ({
 				...entry,
 				params: entry.params.map((params) => ({ ...params, ca_file: "/lm-standin/ca.pem", resolv_conf: "/lm-standin/resolv.conf" })),
 			}));

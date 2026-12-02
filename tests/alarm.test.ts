@@ -113,7 +113,7 @@ describe("the watched Series", () => {
 			(sum, target) =>
 				sum +
 				REAL_SCHEDULE.benchmarks
-					.filter((b) => b.instance_types === undefined || b.instance_types.includes(target.instance_type))
+					.filter((b) => b.scope !== "remote" && (b.instance_types === undefined || b.instance_types.includes(target.instance_type)))
 					.reduce((inner, b) => inner + b.builds.length * b.params.length, 0),
 			0,
 		);
@@ -126,14 +126,14 @@ describe("the watched Series", () => {
 			expect(new Set(here.map((series) => series.benchmark))).toEqual(
 				new Set(
 					REAL_SCHEDULE.benchmarks
-						.filter((b) => b.instance_types === undefined || b.instance_types.includes(target.instance_type))
+						.filter((b) => b.scope !== "remote" && (b.instance_types === undefined || b.instance_types.includes(target.instance_type)))
 						.map((b) => b.name),
 				),
 			);
 		}
 	});
 
-	test("include http_get's core eight sets on each target plus same-region aged and 6-region cross-region sets on c8a.2xlarge", () => {
+	test("include http_get's core eight sets on each target plus same-region aged and 6-region cross-region sets on c8i.2xlarge", () => {
 		const httpGet = watchedSeries(REAL_SCHEDULE).filter((series) => series.benchmark === "http_get");
 		expect(httpGet.length).toBe(8 * TARGETS.length + 26);
 		for (const target of TARGETS) {
@@ -149,7 +149,7 @@ describe("the watched Series", () => {
 				[131072, "reused", "s3express", null, "static"],
 			];
 			const expected =
-				target.instance_type === "c8a.2xlarge"
+				target.instance_type === "c8i.2xlarge"
 					? [
 							...base,
 							// Same-region aged (reused + new)

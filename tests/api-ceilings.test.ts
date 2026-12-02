@@ -255,8 +255,8 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
  * requests end in http_op_ended (http_head, http_put). The list's ceiling is derived for these.
  */
 const SCHEDULED = {
-	series: 596,
-	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_throughput"], series: 229 },
+	series: 967,
+	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_throughput"], series: 432 },
 	requestsV2: { benchmarks: ["http_head", "http_put"], series: 30 },
 };
 
@@ -313,11 +313,11 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		const schedule = JSON.parse(readFileSync(join(import.meta.dir, "..", "schedule.json"), "utf8")) as {
 			targets: Array<{ instance_type: string }>;
 			remote_targets?: Array<{ instance_type: string; benchmarks: string[] }>;
-			benchmarks: Array<{ name: string; builds?: string[]; params?: unknown[]; instance_types?: string[] }>;
+			benchmarks: Array<{ name: string; builds?: string[]; params?: unknown[]; instance_types?: string[]; scope?: string }>;
 		};
 		const count = (which: (name: string) => boolean): number => {
 			const primary = schedule.benchmarks
-				.filter((entry) => which(entry.name))
+				.filter((entry) => entry.scope !== "remote" && which(entry.name))
 				.reduce((total, entry) => total + (entry.builds?.length ?? 1) * Math.max(entry.params?.length ?? 1, 1) * (entry.instance_types?.length ?? schedule.targets.length), 0);
 			const remote = (schedule.remote_targets ?? []).reduce(
 				(total, rt) =>
@@ -325,6 +325,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 					schedule.benchmarks
 						.filter(
 							(entry) =>
+								entry.scope !== "primary" &&
 								which(entry.name) &&
 								rt.benchmarks.includes(entry.name) &&
 								(entry.instance_types === undefined || entry.instance_types.includes(rt.instance_type)),
@@ -381,7 +382,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		expect(headers).toBe(48_315);
 		const perRow = adds({ economics_v1: summaries.economics_v1 }) + adds({ findings_v1: summaries.findings_v1 });
 		const bound = LAYOUT_3.list + SCHEDULED.series * perRow + SCHEDULED.ops.series * adds({ ops_v1: summaries.ops_v1 }) + SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) + headers;
-		expect(bound).toBe(2_584_100);
+		expect(bound).toBe(3_606_247);
 		expect([ceiling("the list of Series") >= bound, ceiling("the list of Series") - bound < 2_000]).toEqual([true, true]);
 	});
 

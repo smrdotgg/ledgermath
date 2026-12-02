@@ -38,7 +38,7 @@ export interface AwsCredentials {
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SOURCE_KEY = HTTP_GET_FIXTURES[0]!.key;
 const EMPTY_SHA256 = sha256Hex("");
-const CONCURRENCY = 16;
+const CONCURRENCY = 32;
 const MAX_ATTEMPTS = 3;
 
 /** Daily UTC schedule for seeding aged read-once S3 objects (00:05 UTC). */

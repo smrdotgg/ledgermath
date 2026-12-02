@@ -35,7 +35,7 @@
  */
 
 import { benchmarkDocsUrl, DOCS_URL, HEADLINE_CHOICES, type HeadlineChoice } from "./headline";
-import { instanceTypeOf, type PriceFile, type SeriesRow, type Tree } from "./tree";
+import { instanceTypeOf, regionOf, type PriceFile, type SeriesRow, type Tree } from "./tree";
 
 export * from "./figures";
 export { benchmarkDocsUrl, DOCS_URL, GRAPH_BENCHMARKS, HEADLINE_CHOICES } from "./headline";
@@ -219,7 +219,11 @@ function machine(prices: PriceFile, instanceType: string, series: readonly Serie
 			rateCode: dimension.rateCode,
 			effectiveDate: term.effectiveDate,
 		},
-		series: series.filter((row) => instanceTypeOf(row) === instanceType),
+		series: series.filter((row) => {
+			if (instanceTypeOf(row) !== instanceType) return false;
+			const rowRegion = regionOf(row);
+			return rowRegion === null || rowRegion === prices.measured.region;
+		}),
 	};
 }
 

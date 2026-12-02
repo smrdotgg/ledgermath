@@ -1243,13 +1243,22 @@ def main():
         check_instance_types(schedule)
         for benchmark in schedule["benchmarks"]:
             name = benchmark["name"]
-            if remote_allowed is not None and name not in remote_allowed:
+            scope = benchmark.get("scope")
+            if remote_allowed is not None:
+                if name not in remote_allowed or scope == "primary":
+                    for params in benchmark["params"]:
+                        for build_name in benchmark["builds"]:
+                            summary["left_out"].append({"benchmark": name, "build": build_name, "params": params,
+                                                        "remote_zone": availability_zone})
+                    log("left out %s: remote target in %s runs %s only (scope=%s)"
+                        % (name, availability_zone, ", ".join(sorted(remote_allowed)), scope or "all"))
+                    continue
+            elif scope == "remote":
                 for params in benchmark["params"]:
                     for build_name in benchmark["builds"]:
                         summary["left_out"].append({"benchmark": name, "build": build_name, "params": params,
-                                                    "remote_zone": availability_zone})
-                log("left out %s: remote target in %s runs %s only"
-                    % (name, availability_zone, ", ".join(sorted(remote_allowed))))
+                                                    "scope": "remote"})
+                log("left out %s: remote-only entry skipped on primary target" % name)
                 continue
             if not applies(benchmark, instance_type):
                 for params in benchmark["params"]:
@@ -1292,6 +1301,8 @@ def main():
                         continue
                     environment = {"LM_PARAM_" + key.upper(): param_text(value) for key, value in params.items()}
                     environment["LM_SAMPLES"] = str(benchmark["samples"])
+                    if provider.get("region"):
+                        environment["LM_SOURCE_REGION"] = provider["region"]
                     service = benchmark.get("service")
                     if service is not None:
                         # This execution's environment alone gets the Service's

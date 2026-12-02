@@ -263,11 +263,12 @@ describe.if(AVAILABLE)("http_get: key_pool_size & s3express", () => {
 		expect(sentTargets).toEqual(reqs.map((x) => x.target));
 	});
 
-	test("aged_days > 0 fetches distinct <key>/<YYYY-MM-DD>/<connection>-r<round>/%04llu keys without wrapping", () => {
+	test("aged_days > 0 fetches distinct <key>/<YYYY-MM-DD>/<source_region>-<connection>-r<round>/%04llu keys without wrapping", () => {
 		const before = standinLog().length;
 		const r = runBin("http_get", {
 			...baseServiceEnv("ok", "sigv4"),
 			LM_SAMPLES: "3",
+			LM_SOURCE_REGION: "eu-west-1",
 			LM_PARAM_OBJECT_BYTES: "4096",
 			LM_PARAM_KEY: "http_get/v1/aged/4096",
 			LM_PARAM_KEY_POOL_SIZE: "4",
@@ -282,7 +283,7 @@ describe.if(AVAILABLE)("http_get: key_pool_size & s3express", () => {
 		const obs = opening(r);
 		expect(obs.aged_days).toBe(2);
 		expect(String(obs.aged_date)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-		expect(String(obs.aged_slot)).toMatch(/^reused-r[0-3]$/);
+		expect(String(obs.aged_slot)).toMatch(/^eu-west-1-reused-r[0-3]$/);
 		const prefix = `/http_get/v1/aged/4096/${obs.aged_date}/${obs.aged_slot}`;
 		const reqs = standinLog().slice(before);
 		expect(reqs.map((x) => x.target)).toEqual([`${prefix}/0000`, `${prefix}/0001`, `${prefix}/0002`, `${prefix}/0003`]);

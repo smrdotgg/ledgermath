@@ -90,7 +90,12 @@ export interface BenchmarkEntry {
 	instance_types?: string[];
 	/** The Service the benchmark measures, whose inputs runner/run.py delivers. */
 	service?: (typeof SERVICES)[number];
+	/** Optional target scope: "primary" (targets only), "remote" (remote_targets only), or omitted (both). */
+	scope?: EntryScope;
 }
+
+export const ENTRY_SCOPES = ["primary", "remote"] as const;
+export type EntryScope = (typeof ENTRY_SCOPES)[number];
 
 /**
  * The Services runner/run.py can give a benchmark's executions
@@ -191,7 +196,7 @@ const DEVICE = /^\/dev\/sd[f-p]$/;
 const TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc", "arch", "volumes"]);
 const REMOTE_TARGET_KEYS = new Set(["instance_type", "zone", "boots_utc", "arch", "benchmarks"]);
 const VOLUME_KEYS = new Set(["name", "device", "type", "size_gib", "iops", "throughput_mib_s"]);
-const ENTRY_KEYS = new Set(["name", "builds", "samples", "timeout_seconds", "params", "instance_types", "service"]);
+const ENTRY_KEYS = new Set(["name", "builds", "samples", "timeout_seconds", "params", "instance_types", "service", "scope"]);
 const SCHEDULE_KEYS = new Set(["vcpu_quota", "peer_zone", "s3_express_zone", "targets", "remote_targets", "benchmarks"]);
 const QUOTA_KEYS = new Set(["limit", "reserved_outside_schedule"]);
 
@@ -463,6 +468,9 @@ function checkEntry(where: string, entry: unknown, targetTypes: Set<string> | nu
 	if (entry.service !== undefined && !(SERVICES as readonly unknown[]).includes(entry.service)) {
 		problems.push(`${where}: service must be one of ${SERVICES.join(", ")}, the Services runner/run.py can give, got ${show(entry.service)}`);
 	}
+	if (entry.scope !== undefined && !(ENTRY_SCOPES as readonly unknown[]).includes(entry.scope)) {
+		problems.push(`${where}: scope must be one of ${ENTRY_SCOPES.join(", ")} (omitted runs on both primary and remote targets), got ${show(entry.scope)}`);
+	}
 	return problems.length === before;
 }
 
@@ -606,13 +614,15 @@ export function scheduleProblems(value: unknown): string[] {
 	});
 
 	// A Series is one benchmark, parameter set, service and build on one instance type;
-	// a boot that ran one twice would hold two Runs of it.
+	// a boot that ran one twice would hold two Runs of it. Primary-scoped and
+	// remote-scoped entries never run on the same box.
 	const seen = new Map<string, number>();
 	const duplicates = new Map<string, { message: string; types: string[] }>();
 	for (const type of new Set(targets.map((target) => target.instance_type))) {
 		value.benchmarks.forEach((entry: unknown, index) => {
 			if (!entries.includes(entry as BenchmarkEntry)) return;
 			const valid = entry as BenchmarkEntry;
+			if (valid.scope === "remote") return;
 			if (!appliesTo(valid, type)) return;
 			for (const build of valid.builds) {
 				for (const params of valid.params) {
@@ -698,7 +708,9 @@ export function scheduleProblems(value: unknown): string[] {
 							continue;
 						}
 						seenBench.add(name);
-						const matching = entries.filter((e) => e.name === name && typeof candidate.instance_type === "string" && appliesTo(e, candidate.instance_type));
+						const matching = entries.filter(
+							(e) => e.name === name && e.scope !== "primary" && typeof candidate.instance_type === "string" && appliesTo(e, candidate.instance_type),
+						);
 						if (matching.length === 0) {
 							problems.push(`${where}: benchmark ${name} has no matching schedule entry for ${show(candidate.instance_type)}`);
 						}
