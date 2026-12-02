@@ -35,9 +35,11 @@
  */
 
 import { benchmarkDocsUrl, DOCS_URL, HEADLINE_CHOICES, type HeadlineChoice } from "./headline";
+import { buildTimetable, type TimetableData } from "./timetable";
 import { instanceTypeOf, regionOf, type PriceFile, type SeriesRow, type Tree } from "./tree";
 
 export * from "./figures";
+export * from "./timetable";
 export { benchmarkDocsUrl, DOCS_URL, GRAPH_BENCHMARKS, HEADLINE_CHOICES } from "./headline";
 export type { HeadlineChoice, Section } from "./headline";
 export type { Percentiles, SeriesRow, Tree } from "./tree";
@@ -127,6 +129,8 @@ export type SiteData = {
 	machines: readonly Machine[];
 	/** The home table: one row per headline choice, each with one cell per machine type. */
 	headline: readonly HeadlineRow[];
+	/** Operation-first Speed of Light timetable across all six subsystems. */
+	timetable: TimetableData;
 	/** The latest rounds of boots, newest first; null when the tree's table of contents gives none. */
 	rounds: readonly Round[] | null;
 	/** The region the price file was cut for, and the Series ran in. */
@@ -273,10 +277,13 @@ export function siteData(tree: Tree): SiteData {
 	else if (recent.rounds.length === 0) notes.push(`${tree.paths.index} lists no round in recent_rounds: the page is built without "Latest runs"`);
 	else rounds = recent.rounds.map((r) => ({ startedAt: r.started_at, boots: r.boots, runs: r.runs, failedRuns: r.failed_runs }));
 
+	const timetable = buildTimetable(tree);
+
 	return {
 		series,
 		machines,
 		headline,
+		timetable,
 		rounds,
 		region: tree.prices.measured.region,
 		newestRunStartedAt: tree.index.newest_run_started_at,
@@ -319,8 +326,10 @@ export type PageRow = { choice: HeadlineChoice; cells: PageCell[] };
 export type PageData = {
 	machines: PageMachine[];
 	headline: PageRow[];
+	timetable: TimetableData;
 	rounds: Round[] | null;
 	region: string;
+	newestRunStartedAt: string | null;
 	links: Pick<SiteLinks, "home" | "numbers" | "licences" | "docs" | "index" | "prices">;
 };
 
@@ -340,8 +349,10 @@ export function pageData(data: SiteData): PageData {
 			choice: row.choice,
 			cells: row.cells.map((cell) => ({ machine: machine(cell.machine), seriesUrl: cell.series ? data.links.seriesFile(cell.series) : null, figure: cell.figure, absent: cell.absent })),
 		})),
+		timetable: data.timetable,
 		rounds: data.rounds ? data.rounds.map((round) => ({ ...round })) : null,
 		region: data.region,
+		newestRunStartedAt: data.newestRunStartedAt,
 		links: { home, numbers, licences, docs, index, prices },
 	};
 }

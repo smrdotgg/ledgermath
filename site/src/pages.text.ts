@@ -15,7 +15,7 @@
 //
 // Plain TypeScript with no JSX, so the scripts can import it without the build.
 
-import { HEADLINE_CHOICES } from "./data/headline";
+import { TIMETABLE_SUBSYSTEMS } from "./data/timetable";
 
 export type SitePage = {
 	/** The address the page is served at. */
@@ -73,10 +73,8 @@ export const HOME: SitePage = {
 		"Math",
 		"Open-source benchmarks, run on real cloud machines every day.",
 		"Inspired by Simon Eskildsen's Napkin Math",
-		"All benchmarks",
-		"Each number is a median and links to the Runs behind it.",
-		...new Set(HEADLINE_CHOICES.map((choice) => choice.section)),
-		...HEADLINE_CHOICES.map((choice) => choice.label),
+		"Speed of light timetable",
+		...TIMETABLE_SUBSYSTEMS.map((s) => s.title),
 		"LedgerMath began as a port of Simon Eskildsen's Napkin Math",
 	],
 	// napkin: the closing note under the table, with a napkin drawn beside it (home/napkin.tsx).

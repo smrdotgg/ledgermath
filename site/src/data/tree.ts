@@ -44,12 +44,92 @@ export type Percentiles = { count: number; p5: number | null; p50: number | null
 export type SeriesDerivation = {
 	counted_runs: number;
 	failed_runs: number;
+	groups?: number;
 	percentiles: {
 		/** Nanoseconds of one repetition. What a repetition is depends on the benchmark. */
 		time_per_repetition_ns: Percentiles | null;
 		/** Bytes per second, where the benchmark observes bytes per repetition; null otherwise. */
 		bytes_per_second: Percentiles | null;
 	};
+	[more: string]: unknown;
+};
+
+/** One metric summary in `ops_v1.pool.metrics` from the Series list. */
+export type OpsMetricSummary = {
+	runs: number;
+	count: number;
+	overflow: number;
+	min_ns: number;
+	max_ns: number;
+	mean_ns: number;
+	p50_ns: number | null;
+	p90_ns: number | null;
+	p95_ns: number | null;
+	p99_ns: number | null;
+	p99_9_ns: number | null;
+};
+
+/** Method `ops` v1's summary of one Series, as the Series list gives it. */
+export type OpsSummaryDerivation = {
+	counted_runs: number;
+	failed_runs: number;
+	groups?: number;
+	pool: {
+		runs: number;
+		metrics: Record<string, OpsMetricSummary>;
+		metrics_left_out?: number;
+		bytes_per_second: { runs: number; min: number; p50: number; max: number } | null;
+	} | null;
+	[more: string]: unknown;
+};
+
+/** One phase summary in `requests_v1` / `requests_v2` `pool.phases` from the Series list. */
+export type RequestPhaseSummary = {
+	count: number;
+	min: number;
+	max: number;
+	p50: number | null;
+	p90: number | null;
+	p95: number | null;
+	p99: number | null;
+	"p99.9": number | null;
+	at_or_above?: Record<string, number>;
+};
+
+/** Method `requests` v1 or v2's summary of one Series, as the Series list gives it. */
+export type RequestsSummaryDerivation = {
+	counted_runs: number;
+	failed_runs: number;
+	groups?: number;
+	pool: {
+		runs: number;
+		requests: number;
+		failed: number;
+		phases: Record<string, RequestPhaseSummary>;
+	} | null;
+	[more: string]: unknown;
+};
+
+/** Method `economics` v1's summary of one Series, as the Series list gives it. */
+export type EconomicsSummaryDerivation = {
+	covered: boolean;
+	figures: {
+		usd_per_hour: number | null;
+		total_usd_per_hour: number | null;
+		usd_per_gb_s: number | null;
+		usd_per_10k_iops: number | null;
+		usd_per_1m_ops: number | null;
+		compute_usd_per_1m_ops: number | null;
+		transfer_usd_per_gb: number | null;
+	} | null;
+	[more: string]: unknown;
+};
+
+/** Method `findings` v1's summary of one Series, as the Series list gives it. */
+export type FindingsSummaryDerivation = {
+	count: number;
+	by_severity?: Record<string, number>;
+	by_kind?: Record<string, number>;
 	[more: string]: unknown;
 };
 
@@ -77,7 +157,15 @@ export type SeriesRow = {
 	 * today, but the API's layout 3 lets a Series be derived by requests v1 alone; such a row has
 	 * no runs v1 figures, and the site shows none for it.
 	 */
-	derivations: { runs_v1?: SeriesDerivation; [more: string]: unknown };
+	derivations: {
+		runs_v1?: SeriesDerivation;
+		ops_v1?: OpsSummaryDerivation;
+		requests_v1?: RequestsSummaryDerivation;
+		requests_v2?: RequestsSummaryDerivation;
+		economics_v1?: EconomicsSummaryDerivation;
+		findings_v1?: FindingsSummaryDerivation;
+		[more: string]: unknown;
+	};
 	[more: string]: unknown;
 };
 
