@@ -1,9 +1,11 @@
 /**
  * Method economics v1: every figure from runs v1's medians and the price
- * files, each citing the prices it used. Against the sample price file of
- * 2026-11-11 (rule set version 1) and a price file made here as a later rule
- * set would cut it (io2, S3 Express One Zone, transfer within the Region),
- * with AWS's own attribute names and prices for us-east-2.
+ * files, each citing the prices it used. Against the historical sample price
+ * file of 2026-11-10 (rule set version 1), a price file made here as a later
+ * rule set would cut it (io2, S3 Express One Zone, transfer within the
+ * Region), with AWS's own attribute names and prices for us-east-2, and the
+ * sample of 2026-11-11, cut with rule set version 2 from AWS's own excerpts,
+ * which prices what version 1 did not.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -19,8 +21,11 @@ import { type SeriesTarget, seriesIdentity } from "../methods/series";
 import { wordRules } from "../scripts/lib/published-words";
 
 const ROOT = join(import.meta.dir, "..");
-const V1_PATH = "prices/2026/11/11/aws.json";
+const V1_PATH = "prices/2026/11/10/aws.json";
 const V1: PriceFileLike = JSON.parse(readFileSync(join(import.meta.dir, "samples/prices/repository", V1_PATH), "utf8"));
+/** The current sample, cut with rule set version 2 (RULES_V2) from the same excerpts of AWS's offer files. */
+const SAMPLE_V2_PATH = "prices/2026/11/11/aws.json";
+const SAMPLE_V2: PriceFileLike = JSON.parse(readFileSync(join(import.meta.dir, "samples/prices/repository", SAMPLE_V2_PATH), "utf8"));
 
 // ---- runs v1 Derivations, made by hand ----
 
@@ -258,7 +263,7 @@ function numbers(value: unknown, at = ""): Array<{ at: string; value: number }> 
 	return [];
 }
 
-describe("prices from the sample file of 2026-11-11 (rule set version 1)", () => {
+describe("prices from the sample file of 2026-11-10 (rule set version 1)", () => {
 	const memorySeries = makeSeries({
 		benchmark: "memory_read",
 		params: { size_bytes: 1073741824, threads: 1, path: "scalar" },
@@ -382,6 +387,48 @@ describe("prices from the sample file of 2026-11-11 (rule set version 1)", () =>
 		expect(file.regions.map((region) => region.region)).toEqual(["us-east-2"]);
 		expect(covered(file.regions[0]?.internet_egress_usd_per_gb ?? null).value).toBe(0.09);
 		expect(notCovered(file.regions[0]?.cross_az_transfer_usd_per_gb ?? null)).toContain("between Availability Zones");
+	});
+});
+
+describe("prices from the sample file of 2026-11-11 (rule set version 2, cut from AWS's own excerpts)", () => {
+	const file = economics(
+		[
+			makeSeries({ benchmark: "disk_read_latency", params: { disk: "io2_16k", request_bytes: 8192 }, instanceType: "c6i.8xlarge", runs: steady(250000) }),
+			makeSeries({ benchmark: "net_rtt", params: { scope: "cross_az", protocol: "tcp_echo" }, instanceType: "c6i.8xlarge", service: "net_peer_cross_az", runs: steady(400000) }),
+			makeSeries({ benchmark: "http_get", params: { object_bytes: 4096, auth: "s3express" }, instanceType: "m5.large", service: "s3_express", runs: steady(2e6) }),
+			makeSeries({ benchmark: "memory_read", params: { size_bytes: 1073741824, threads: 1, path: "scalar" }, instanceType: "m5.large", runs: steady(90e6, 3, 11e9) }),
+		],
+		[
+			{ path: V1_PATH, file: V1 },
+			{ path: SAMPLE_V2_PATH, file: SAMPLE_V2 },
+		],
+	);
+
+	test("is read newest first: the instance's price cites it, of the same SKU and price as rule set version 1's file", () => {
+		expect(file.price_files.map((one) => [one.path, one.rules.version])).toEqual([
+			[SAMPLE_V2_PATH, 2],
+			[V1_PATH, 1],
+		]);
+		const hourly = covered(only(file, "memory_read", "m5.large").ratios.usd_per_hour);
+		expect(hourly.value).toBe(0.096);
+		expect(hourly.citations).toEqual([{ ...M5_HOURLY, price_file: SAMPLE_V2_PATH }]);
+	});
+
+	test("prices what rule set version 1 did not: an io2 volume, transfer between zones, S3 Express One Zone", () => {
+		const disk = only(file, "disk_read_latency");
+		const volume = covered(disk.ratios.volume_usd_per_month);
+		expect(volume.citations.every((citation) => citation.price_file === SAMPLE_V2_PATH)).toBe(true);
+		expect(volume.citations.map((citation) => citation.rule)).toEqual(["ebs-io2-storage", "ebs-io2-iops"]);
+		expect(covered(disk.ratios.total_usd_per_hour).value).toBeGreaterThan(covered(disk.ratios.usd_per_hour).value);
+		expect(covered(disk.ratios.usd_per_10k_iops).value).toBeGreaterThan(0);
+		const rtt = only(file, "net_rtt");
+		const transfer = covered(rtt.ratios.transfer_usd_per_gb);
+		expect([transfer.value, transfer.citations[0]?.rule, transfer.citations[0]?.price_file]).toEqual([0.02, "data-transfer-intra-region", SAMPLE_V2_PATH]);
+		const express = only(file, "http_get");
+		const perMillion = covered(express.ratios.usd_per_1m_ops);
+		expect([perMillion.citations[0]?.rule, perMillion.citations[0]?.price_file]).toEqual(["s3-express-requests", SAMPLE_V2_PATH]);
+		expect(covered(express.ratios.transfer_usd_per_gb).citations[0]?.price_file).toBe(SAMPLE_V2_PATH);
+		expect(file.regions.map((region) => covered(region.cross_az_transfer_usd_per_gb).value)).toEqual([0.02]);
 	});
 });
 
@@ -601,7 +648,7 @@ describe("the rest of the file", () => {
 	test("the file names the Method, the price files read, the volumes and AWS's fixed numbers", () => {
 		const file = economics([makeSeries({ benchmark: "hash", instanceType: "m5.large", runs: steady(10) })], [{ path: V1_PATH, file: V1 }]);
 		expect(file.method).toEqual({ name: "economics", version: 1 });
-		expect(file.price_files).toEqual([{ path: V1_PATH, fetched_at: "2026-11-11T03:17:42.123Z", rules: { name: "ledgermath.aws-price-rules", version: 1 }, region: "us-east-2", instance_types: ["c6i.8xlarge", "i4i.2xlarge", "m5.large"] }]);
+		expect(file.price_files).toEqual([{ path: V1_PATH, fetched_at: "2026-11-10T23:59:59.123Z", rules: { name: "ledgermath.aws-price-rules", version: 1 }, region: "us-east-2", instance_types: ["c6i.8xlarge", "i4i.2xlarge", "m5.large"] }]);
 		expect(file.volumes.map((volume) => volume.name)).toEqual(["gp3_16k", "io2_16k", "io2_32k", "io2_40k"]);
 		expect(file.constants.io2_tiers).toEqual([
 			{ group: "EBS IOPS", from: 0, to: 32000 },
