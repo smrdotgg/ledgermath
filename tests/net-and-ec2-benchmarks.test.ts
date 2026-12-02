@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { binLower, binOf, binWidth } from "../methods/requests/v1/numbers";
 import { streamProblems } from "../methods/runs/v1/stream";
 import { describeErrors, loadValidators } from "../scripts/check-runs";
+import { checkOpHistogram } from "./op-histogram";
 
 // The four network benchmarks end to end, offline: net_rtt and net_throughput
 // against their own --serve peers on 127.0.0.1 (and alone, under --quick);
@@ -162,6 +163,8 @@ type Histogram = Event & { metric: string; unit: string; count: number; min_ns: 
 
 /** An op_histogram is in methods/requests/v1's bins, and agrees with the durations it summarizes. */
 function checkHistogram(h: Histogram, durations: number[]): void {
+	// The harness's one op_histogram (lm_hist.c), as the disk and S3 benchmarks emit it.
+	checkOpHistogram(h as unknown as Record<string, unknown>);
 	expect(h.unit).toBe("ns");
 	expect(h.count).toBe(durations.length);
 	expect(h.bins.reduce((sum, [, , n]) => sum + n, 0)).toBe(h.count);
@@ -459,7 +462,9 @@ describe.skipIf(!TLS_AVAILABLE)("net_region_mesh", () => {
 		expectExit(r, 4);
 		checkStream(r, 3);
 		expect(named(r, "region_probe").every((p) => p.status === "failed" && p.phase === "dns")).toBe(true);
-		expect((named(r, "op_histogram") as Histogram[]).map((h) => h.count)).toEqual([0, 0]);
+		const empty = named(r, "op_histogram") as Histogram[];
+		expect(empty.map((h) => h.count)).toEqual([0, 0]);
+		for (const h of empty) checkOpHistogram(h as unknown as Record<string, unknown>);
 		expect(observed(r)).toMatchObject({ probes_succeeded: 0, probes_failed: 3 });
 	});
 

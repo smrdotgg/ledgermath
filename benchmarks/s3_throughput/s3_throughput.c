@@ -12,6 +12,7 @@
  * counted per-request latencies, all secret-guarded via lm_lines.
  */
 #include "lm_s3_common.h"
+#include "lm_hist.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -68,7 +69,7 @@ typedef struct {
     lm_s3_conn conn;
     unsigned char buf[STREAM_BUF_BYTES];
     SHA256_CTX digest_acc;
-    lm_s3_lat_hist lat;
+    lm_hist lat; /* counted requests' times: lm_hist_add allocates nothing */
 
     /* Per-sample counters (written by worker during sample, read by main after end_barrier). */
     uint64_t sample_bytes;
@@ -463,7 +464,7 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
             w->sample_ok++;
             w->sample_bytes += body_len;
             SHA256_Update(&w->digest_acc, digest, 32);
-            if (g_sample_counted) lm_s3_lat_hist_add(&w->lat, t1 >= t0 ? t1 - t0 : 0);
+            if (g_sample_counted) lm_hist_add(&w->lat, t1 >= t0 ? t1 - t0 : 0);
         } else {
             w->sample_mismatch++;
             w->sample_failed++;
@@ -566,7 +567,7 @@ int main(int argc, char **argv) {
         workers[i].id = i;
         workers[i].conn.fd = -1;
         SHA256_Init(&workers[i].digest_acc);
-        lm_s3_lat_hist_init(&workers[i].lat);
+        lm_hist_init(&workers[i].lat);
         if (pthread_create(&workers[i].thread, NULL, worker_main, &workers[i]) != 0) {
             lm_die("pthread_create failed for worker %u", i);
         }
@@ -642,20 +643,22 @@ int main(int argc, char **argv) {
     if (pre_conns > total_conns) total_conns = pre_conns;
 
     /* Merge per-worker latency histograms for counted requests and emit op_histogram. */
-    lm_s3_lat_hist merged;
-    lm_s3_lat_hist_init(&merged);
+    static lm_hist merged;
+    lm_hist_init(&merged);
+    merged.interval = "counted_samples";
     SHA256_CTX final_guard;
     SHA256_Init(&final_guard);
     for (unsigned i = 0; i < P.concurrency; i++) {
-        lm_s3_lat_hist_merge(&merged, &workers[i].lat);
-        lm_s3_lat_hist_free(&workers[i].lat);
+        lm_hist_merge(&merged, &workers[i].lat);
         unsigned char wd[32];
         SHA256_Final(wd, &workers[i].digest_acc);
         SHA256_Update(&final_guard, wd, 32);
     }
 
-    lm_s3_lat_hist_emit(&g_out, &merged, lm_now_ns(), "GET");
-    lm_s3_lat_hist_free(&merged);
+    /* lm_hist writes stdout itself; what g_out holds goes first. The event
+     * holds numbers and the metric's name, nothing the secret filter guards. */
+    lm_lines_flush(&g_out);
+    lm_hist_emit_any("get_latency", &merged);
 
     lm_lines_begin(&g_out, "observed", lm_now_ns());
     lm_lines_object(&g_out, "values");

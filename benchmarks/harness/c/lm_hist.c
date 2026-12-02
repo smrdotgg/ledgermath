@@ -37,6 +37,11 @@ uint64_t lm_hist_bin_lower(unsigned bin) {
 
 void lm_hist_emit(const char *metric, const lm_hist *h) {
     if (h->count == 0) lm_die("the histogram of %s holds no time", metric);
+    lm_hist_emit_any(metric, h);
+}
+
+void lm_hist_emit_any(const char *metric, const lm_hist *h) {
+    bool empty = h->count == 0;
     lm_event e;
     lm_event_begin(&e, "op_histogram", lm_now_ns());
     lm_event_str(&e, "metric", metric);
@@ -44,13 +49,11 @@ void lm_hist_emit(const char *metric, const lm_hist *h) {
     if (h->interval != NULL) lm_event_str(&e, "interval", h->interval);
     lm_event_u64(&e, "sub_bins", LM_HIST_SUB_BINS);
     lm_event_u64(&e, "count", h->count);
-    lm_event_u64(&e, "min_ns", h->min_ns);
-    lm_event_u64(&e, "max_ns", h->max_ns);
+    lm_event_u64(&e, "min_ns", empty ? 0 : h->min_ns);
+    lm_event_u64(&e, "max_ns", empty ? 0 : h->max_ns);
     lm_event_u64(&e, "sum_ns", h->sum_ns);
-    if (h->overflow) {
-        lm_event_u64(&e, "overflow", h->overflow);
-        lm_event_u64(&e, "overflow_from_ns", 1ULL << LM_HIST_MAX_LOG2);
-    }
+    lm_event_u64(&e, "overflow", h->overflow);
+    lm_event_u64(&e, "overflow_from_ns", 1ULL << LM_HIST_MAX_LOG2);
     lm_event_array(&e, "bins");
     for (unsigned b = 0; b < LM_HIST_BINS; b++) {
         if (h->bins[b] == 0) continue;

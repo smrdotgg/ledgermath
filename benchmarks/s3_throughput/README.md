@@ -17,7 +17,9 @@ Because the opening `observed` event sets `bytes_per_repetition` to `object_byte
 sample, Method `runs` v1 directly derives aggregate throughput (`bytes_per_second`) across
 counted samples. Each sample also emits a `throughput_sample` event (`bytes`, `requests_ok`,
 `requests_failed`, `duration_ns`, `throughput_bps`), and the Run emits one `op_histogram`
-summarizing per-request latency across all counted requests.
+(`metric` `get_latency`, in methods/requests v1's bins, the harness's `lm_hist.h`) of every
+verified request completed in a counted sample, from just before its request is written to
+its body's last byte.
 
 ## What a figure does not show
 
@@ -74,7 +76,7 @@ allocating gigabytes of RAM while still cryptographically verifying every byte r
 3. Each worker signs requests locally, parses response headers with `lm_http_feed`, streams
    `Content-Length`, `chunked`, or close-delimited bodies through its 64 KiB buffer with
    incremental `SHA256_Update`, and verifies the digest against `fixture_sha256`.
-4. After all samples complete, per-worker latency samples are merged into `op_histogram`, and
+4. After all samples complete, per-worker histograms are merged into `op_histogram`, and
    per-worker digest accumulators are hashed into `verified`.
 5. Exit codes: `0` all requests verified 2xx, `1` body mismatch or fatal setup error, `2` usage
    error, `3` stdout error, `4` any failed request or empty sample.

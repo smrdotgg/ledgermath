@@ -17,15 +17,21 @@
  *     lm_hist_add(&h, t1 - t0);             // allocates nothing, calls nothing
  *     lm_hist_emit("read_latency", &h);      // one `op_histogram` event
  *
+ * This is the one `op_histogram` of the C harness: every benchmark that emits
+ * one (disk, S3, network, EC2) does it here, so a Method reads them all alike.
  * lm_hist_emit writes
  *
  *     {"event":"op_histogram","t":...,"metric":"read_latency","unit":"ns",
- *      "sub_bins":64,"count":...,"min_ns":...,"max_ns":...,"sum_ns":...,
+ *      ["interval":"counted_samples",]"sub_bins":64,"count":...,"min_ns":...,
+ *      "max_ns":...,"sum_ns":...,"overflow":...,"overflow_from_ns":2^48,
  *      "bins":[[lower_ns,upper_ns,count],...]}
  *
  * with only the bins that hold a time, in rising order, `upper_ns` exclusive;
- * `overflow` when any time overflowed; and `interval` when the caller set one.
- * Emitting runs outside measured intervals (it allocates and writes stdout).
+ * `overflow` (0 when none) counts the times past the last bin, so `count` is
+ * the bins' counts plus `overflow`; `interval` is there when the caller set
+ * one. An empty histogram (lm_hist_emit_any only) has min_ns and max_ns 0 and
+ * no bins. Emitting runs outside measured intervals (it allocates and writes
+ * stdout).
  *
  * lm_hist_measure takes samples of one repetition each, as lm_measure_fixed
  * (lm_fixed.h) does with repetitions 1, and adds each counted sample's time,
@@ -86,6 +92,10 @@ uint64_t lm_hist_bin_lower(unsigned bin);
 /* Emits one `op_histogram` event naming `metric`. Exits 1 on an empty
  * histogram: a benchmark that says it timed operations timed some. */
 void lm_hist_emit(const char *metric, const lm_hist *h);
+
+/* The same event, empty or not: for operations that may all fail, such as
+ * probes of a network path, where an empty histogram is a result. */
+void lm_hist_emit_any(const char *metric, const lm_hist *h);
 
 /* Takes one warmup sample of `warmup_repetitions` calls of fn (none when 0),
  * then LM_SAMPLES counted samples of one call each (`quick_samples` under

@@ -33,6 +33,7 @@
 #endif
 
 #include "lm.h"
+#include "lm_hist.h"
 #include "lm_lines.h"
 #include "lm_net.h"
 #include "lm_tls.h"
@@ -398,9 +399,9 @@ int main(int argc, char **argv) {
     lm_lines_end(&g_out);
     lm_lines_flush(&g_out);
 
-    lm_net_hist tcp_hist, tls_hist;
-    lm_net_hist_init(&tcp_hist);
-    lm_net_hist_init(&tls_hist);
+    static lm_hist tcp_hist, tls_hist;
+    lm_hist_init(&tcp_hist);
+    lm_hist_init(&tls_hist);
     uint64_t checksum = LM_FNV64_OFFSET;
     unsigned succeeded = 0, failed = 0, sample = 0;
     const char *ended_early = NULL;
@@ -428,15 +429,16 @@ int main(int argc, char **argv) {
         if (warmup) continue;
         if (p.secured) {
             succeeded++;
-            lm_net_hist_add(&tcp_hist, p.t_tcp - p.t_dns);
-            lm_net_hist_add(&tls_hist, p.t_tls - p.t_tcp);
+            lm_hist_add(&tcp_hist, p.t_tcp - p.t_dns);
+            lm_hist_add(&tls_hist, p.t_tls - p.t_tcp);
         } else {
             failed++;
         }
     }
 
-    lm_net_hist_emit(&tcp_hist, "tcp_rtt", lm_now_ns());
-    lm_net_hist_emit(&tls_hist, "tls_rtt", lm_now_ns());
+    lm_lines_flush(&g_out);
+    lm_hist_emit_any("tcp_rtt", &tcp_hist);
+    lm_hist_emit_any("tls_rtt", &tls_hist);
     lm_lines_begin(&g_out, "observed", lm_now_ns());
     lm_lines_object(&g_out, "values");
     lm_lines_u64(&g_out, "probes_succeeded", succeeded);

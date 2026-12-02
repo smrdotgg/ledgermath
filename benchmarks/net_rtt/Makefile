@@ -21,8 +21,8 @@ LINK_dynamic :=
 
 OUT := build/$(BUILD)/$(NAME)
 
-SOURCES := $(NAME).c $(HARNESS)/lm.c $(HARNESS)/lm_event.c $(HARNESS)/lm_dns.c $(HARNESS)/lm_net.c
-HEADERS := $(HARNESS)/lm.h $(HARNESS)/lm_event.h $(HARNESS)/lm_dns.h $(HARNESS)/lm_net.h $(HARNESS)/lm_fixture.h
+SOURCES := $(NAME).c $(HARNESS)/lm.c $(HARNESS)/lm_event.c $(HARNESS)/lm_dns.c $(HARNESS)/lm_net.c $(HARNESS)/lm_hist.c
+HEADERS := $(HARNESS)/lm.h $(HARNESS)/lm_event.h $(HARNESS)/lm_dns.h $(HARNESS)/lm_net.h $(HARNESS)/lm_fixture.h $(HARNESS)/lm_hist.h
 
 build: $(OUT)
 

@@ -39,8 +39,8 @@ AWS_LC_INCLUDE := $(AWS_LC_DIR)/src/include
 AWS_LC_LIBS    := $(AWS_LC_DIR)/build/ssl/libssl.a $(AWS_LC_DIR)/build/crypto/libcrypto.a
 AWS_LC_DEFINES := -DLM_AWS_LC_VERSION='"$(AWS_LC_VERSION)"' -DLM_AWS_LC_SHA256='"$(AWS_LC_SHA256)"'
 
-PARTS   := $(HARNESS)/lm_event.c $(HARNESS)/lm_lines.c $(HARNESS)/lm_dns.c $(HARNESS)/lm_http.c $(HARNESS)/lm_sigv4.c $(HARNESS)/lm_tls.c $(HARNESS)/lm_net.c
-HEADERS := $(HARNESS)/lm.h $(HARNESS)/lm_event.h $(HARNESS)/lm_lines.h $(HARNESS)/lm_dns.h $(HARNESS)/lm_http.h $(HARNESS)/lm_sigv4.h $(HARNESS)/lm_tls.h $(HARNESS)/lm_net.h
+PARTS   := $(HARNESS)/lm_event.c $(HARNESS)/lm_lines.c $(HARNESS)/lm_dns.c $(HARNESS)/lm_http.c $(HARNESS)/lm_sigv4.c $(HARNESS)/lm_tls.c $(HARNESS)/lm_net.c $(HARNESS)/lm_hist.c
+HEADERS := $(HARNESS)/lm.h $(HARNESS)/lm_event.h $(HARNESS)/lm_lines.h $(HARNESS)/lm_dns.h $(HARNESS)/lm_http.h $(HARNESS)/lm_sigv4.h $(HARNESS)/lm_tls.h $(HARNESS)/lm_net.h $(HARNESS)/lm_hist.h
 SOURCES := $(NAME).c $(HARNESS)/lm.c $(PARTS)
 
 build: $(OUT)

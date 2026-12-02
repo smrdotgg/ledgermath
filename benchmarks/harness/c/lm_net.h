@@ -8,9 +8,9 @@
  *   - Sample lines of one repetition each, written by the benchmark itself
  *     (lm_measure() calibrates, and a network sample cannot be repeated that
  *     way: each round trip, connection or launch is its own sample).
- *   - An `op_histogram` of durations, in the bins of methods/requests/v1
- *     (numbers.ts, binOf): every nanosecond its own bin below 128 ns, then 64
- *     bins per doubling, so a time read from a bin is within 1/128 of it.
+ *   - (The `op_histogram` of durations is lm_hist.h's, the harness's one,
+ *     emitted with lm_hist_emit_any so that a Run whose probes all failed
+ *     still holds one.)
  *   - FNV-1a, and a four-lane word hash fast enough to run on a stream at
  *     tens of gigabits a second.
  *   - Address parsing and text, the resolver file, one A query (lm_dns.h).
@@ -45,27 +45,6 @@ void lm_net_verified(uint64_t checksum);
 /* LM_SAMPLES, or 3 under --quick when it is unset (lm_start() has already
  * refused a malformed one). */
 unsigned lm_net_counted_samples(void);
-
-/* ---- the histogram ---- */
-
-#define LM_NET_HIST_BINS 3776 /* bin 3775 is the last a 64-bit time can reach */
-
-typedef struct {
-    uint64_t count, min, max, sum;
-    uint64_t bins[LM_NET_HIST_BINS];
-} lm_net_hist;
-
-void lm_net_hist_init(lm_net_hist *h);
-void lm_net_hist_add(lm_net_hist *h, uint64_t ns);
-unsigned lm_net_hist_bin(uint64_t ns);
-uint64_t lm_net_hist_lower(unsigned bin);
-uint64_t lm_net_hist_width(unsigned bin);
-
-/* Emits {"event":"op_histogram","t":t,"metric":metric,"unit":"ns","count":n,
- * "min_ns":..,"max_ns":..,"sum_ns":..,"bins":[[lower_ns,upper_ns,count],...]},
- * each non-empty bin once, in order, upper exclusive. With no value, min_ns
- * and max_ns are 0 and bins is empty. */
-void lm_net_hist_emit(const lm_net_hist *h, const char *metric, uint64_t t);
 
 /* ---- hashes ---- */
 

@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 
@@ -912,6 +912,34 @@ describe("the stack's type check", () => {
 			expect(done.output).toContain(said);
 		}
 		for (const mode of ["sst", "clean"]) expect((await check(mode)).exitCode).toBe(0);
+	});
+
+	test("holds the stack files and sorts errors alike when the checkout is reached through a symbolic link, as the compiler lists real paths", async () => {
+		const { real, sortErrors } = await import("../scripts/check-stack-types");
+		const directory = mkdtempSync(join(tmpdir(), "stack-types-link-"));
+		const linked = join(directory, "checkout");
+		symlinkSync(real(ROOT), linked);
+		const realStack = join(real(ROOT), "infra/runs/stack.ts");
+		// The compiler names files by their real paths; the root was reached through the link.
+		expect(sortErrors(`${realStack}(1,1): error TS2304: Cannot find name 'x'.\n${real(ROOT)}/.sst/platform/src/missing.ts(1,1): error TS1000: SST's own.`, linked)).toEqual({
+			ours: [`${realStack}(1,1): error TS2304: Cannot find name 'x'.`],
+			sst: 1,
+			unread: [],
+		});
+		const fake = join(directory, "tsc");
+		writeFileSync(
+			fake,
+			[
+				"#!/usr/bin/env bun",
+				`if (process.argv.includes("--listFilesOnly")) { console.log(${JSON.stringify(["infra/runs/stack.ts", "infra/runs/public-blobs-stack.ts"].map((file) => join(real(ROOT), file)).join("\n"))}); }`,
+				"process.exit(0);",
+				"",
+			].join("\n"),
+		);
+		chmodSync(fake, 0o755);
+		const child = Bun.spawn(["bun", join(linked, "scripts", "check-stack-types.ts"), "--tsc", fake], { cwd: linked, stdout: "pipe", stderr: "pipe" });
+		const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+		expect({ exitCode, output: `${stdout}${stderr}` }).toEqual({ exitCode: 0, output: expect.stringContaining("type-checks") });
 	});
 
 	test("checks the stack files, which tsconfig.json leaves out, as strictly as the rest", () => {

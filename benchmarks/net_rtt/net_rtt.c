@@ -35,6 +35,7 @@
 #include "lm.h"
 #include "lm_event.h"
 #include "lm_fixture.h"
+#include "lm_hist.h"
 #include "lm_net.h"
 
 #include <errno.h>
@@ -214,8 +215,9 @@ int main(int argc, char **argv) {
         fd = -1;
     }
 
-    lm_net_hist hist;
-    lm_net_hist_init(&hist);
+    static lm_hist hist;
+    lm_hist_init(&hist);
+    hist.interval = "counted_samples";
     uint64_t checksum = LM_FNV64_OFFSET;
     unsigned total = warmup + counted;
     for (unsigned sample = 0; sample < total; sample++) {
@@ -246,7 +248,7 @@ int main(int argc, char **argv) {
             checksum = lm_fnv1a64(checksum, &seen, seen_len);
         }
         lm_net_sample(sample, is_warmup, 1, t0, t1);
-        if (!is_warmup) lm_net_hist_add(&hist, t1 - t0);
+        if (!is_warmup) lm_hist_add(&hist, t1 - t0);
         if (sample + 1 < total) pause_gap();
     }
 
@@ -255,7 +257,7 @@ int main(int argc, char **argv) {
     lm_event_str(&e, "connection", P.proto == PROTO_ECHO ? "the one connection" : "the last sample's connection");
     lm_net_tcp_info(&e, "tcp_info", fd);
     lm_event_emit(&e);
-    lm_net_hist_emit(&hist, "rtt", lm_now_ns());
+    lm_hist_emit_any("rtt", &hist);
     close(fd);
     lm_net_verified(checksum);
     lm_finish();

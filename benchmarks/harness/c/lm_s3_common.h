@@ -229,24 +229,7 @@ bool lm_s3_checksum_matches(const unsigned char *value, size_t len, const unsign
 /* True when the HTTP response is keep-alive assuming NO response body (HEAD). */
 bool lm_s3_head_keep_alive(const lm_http_response *resp);
 
-/* ---- compact per-request latency recorder & op_histogram emitter ---- */
-
-/* Exact sorted sample recorder (dynamically grown) + log2/4 sub-bucketed
- * histogram emitter for op_histogram events. */
-typedef struct {
-    uint64_t *values;
-    size_t count;
-    size_t cap;
-    uint64_t min_ns;
-    uint64_t max_ns;
-    __uint128_t sum_ns;
-} lm_s3_lat_hist;
-
-void lm_s3_lat_hist_init(lm_s3_lat_hist *h);
-void lm_s3_lat_hist_free(lm_s3_lat_hist *h);
-void lm_s3_lat_hist_add(lm_s3_lat_hist *h, uint64_t ns);
-void lm_s3_lat_hist_merge(lm_s3_lat_hist *dst, const lm_s3_lat_hist *src);
-/* Emits one `op_histogram` event to `out` at timestamp `t`. */
-void lm_s3_lat_hist_emit(lm_lines *out, lm_s3_lat_hist *h, uint64_t t, const char *op);
+/* Per-request times go in lm_hist.h's histogram, the harness's one
+ * `op_histogram`, in methods/requests v1's bins. */
 
 #endif /* LEDGERMATH_LM_S3_COMMON_H */

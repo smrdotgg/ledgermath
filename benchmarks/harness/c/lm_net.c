@@ -62,59 +62,6 @@ unsigned lm_net_counted_samples(void) {
     return (unsigned)n;
 }
 
-/* ---- the histogram ---- */
-
-#define SUB_BINS 64
-
-void lm_net_hist_init(lm_net_hist *h) { memset(h, 0, sizeof(*h)); }
-
-unsigned lm_net_hist_bin(uint64_t ns) {
-    if (ns < 2 * SUB_BINS) return (unsigned)ns;
-    unsigned e = 63 - (unsigned)__builtin_clzll(ns);
-    return SUB_BINS * (e - 5) + (unsigned)(ns >> (e - 6)) - SUB_BINS;
-}
-
-uint64_t lm_net_hist_width(unsigned bin) {
-    return bin < 2 * SUB_BINS ? 1 : 1ULL << (bin / SUB_BINS - 1);
-}
-
-uint64_t lm_net_hist_lower(unsigned bin) {
-    if (bin < 2 * SUB_BINS) return bin;
-    return (uint64_t)(SUB_BINS + bin % SUB_BINS) * lm_net_hist_width(bin);
-}
-
-void lm_net_hist_add(lm_net_hist *h, uint64_t ns) {
-    if (h->count == 0 || ns < h->min) h->min = ns;
-    if (h->count == 0 || ns > h->max) h->max = ns;
-    h->count++;
-    h->sum += ns;
-    h->bins[lm_net_hist_bin(ns)]++;
-}
-
-void lm_net_hist_emit(const lm_net_hist *h, const char *metric, uint64_t t) {
-    lm_event e;
-    lm_event_begin(&e, "op_histogram", t);
-    lm_event_str(&e, "metric", metric);
-    lm_event_str(&e, "unit", "ns");
-    lm_event_u64(&e, "count", h->count);
-    lm_event_u64(&e, "min_ns", h->min);
-    lm_event_u64(&e, "max_ns", h->max);
-    lm_event_u64(&e, "sum_ns", h->sum);
-    lm_event_array(&e, "bins");
-    for (unsigned b = 0; b < LM_NET_HIST_BINS; b++) {
-        if (h->bins[b] == 0) continue;
-        uint64_t lower = lm_net_hist_lower(b);
-        uint64_t width = lm_net_hist_width(b);
-        uint64_t upper = lower > UINT64_MAX - width ? UINT64_MAX : lower + width;
-        lm_event_array(&e, NULL);
-        lm_event_u64(&e, NULL, lower);
-        lm_event_u64(&e, NULL, upper);
-        lm_event_u64(&e, NULL, h->bins[b]);
-        lm_event_close(&e);
-    }
-    lm_event_emit(&e);
-}
-
 /* ---- the stream hash ---- */
 
 void lm_net_shash_init(lm_net_shash *s) {

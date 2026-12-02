@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { binLower, binOf, binWidth, SUB_BINS, tallyOf } from "../methods/requests/v1/numbers";
+import { checkOpHistogram } from "./op-histogram";
 
 // The disk latency benchmarks and the io_uring pair: each built static, run
 // under --quick against a 64 MiB Fixture runner/fixture.c makes, its stream
@@ -75,6 +76,8 @@ function histogram(stream: Event[], metric: string): Histogram {
 	const found = stream.filter((e) => e.event === "op_histogram") as Histogram[];
 	expect(found.length).toBe(1);
 	const h = found[0] as Histogram;
+	// The harness's one op_histogram (lm_hist.c), as the S3 and network benchmarks emit it.
+	checkOpHistogram(h as unknown as Record<string, unknown>);
 	expect(h.metric).toBe(metric);
 	expect(h.unit).toBe("ns");
 	expect(h.sub_bins).toBe(SUB_BINS);

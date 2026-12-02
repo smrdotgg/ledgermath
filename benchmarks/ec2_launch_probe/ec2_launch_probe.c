@@ -42,6 +42,7 @@
 #endif
 
 #include "lm.h"
+#include "lm_hist.h"
 #include "lm_http.h"
 #include "lm_lines.h"
 #include "lm_net.h"
@@ -894,8 +895,8 @@ int main(int argc, char **argv) {
     lm_lines_end(&g_out);
     lm_lines_flush(&g_out);
 
-    lm_net_hist hist;
-    lm_net_hist_init(&hist);
+    static lm_hist hist;
+    lm_hist_init(&hist);
     const char *ended_early = NULL;
     uint64_t start = lm_now_ns();
     uint64_t budget_ns = P.budget_seconds * 1000000000ULL;
@@ -918,11 +919,11 @@ int main(int argc, char **argv) {
         probe_line(&s, sample);
         bool ok = strcmp(s.status, "ok") == 0;
         if (!ok) any_failed = true;
-        if (sample >= warmup && ok) lm_net_hist_add(&hist, P.mode == MODE_SPOT ? s.api_latency_ns : s.launch_to_running_ns);
+        if (sample >= warmup && ok) lm_hist_add(&hist,P.mode == MODE_SPOT ? s.api_latency_ns : s.launch_to_running_ns);
     }
 
     lm_lines_flush(&g_out);
-    lm_net_hist_emit(&hist, "ec2_probe_latency", lm_now_ns());
+    lm_hist_emit_any("ec2_probe_latency", &hist);
     lm_lines_begin(&g_out, "observed", lm_now_ns());
     lm_lines_object(&g_out, "values");
     lm_lines_u64(&g_out, "calls_made", g_calls);

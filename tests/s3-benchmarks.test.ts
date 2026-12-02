@@ -7,6 +7,7 @@ import { join } from "node:path";
 
 import { streamProblems } from "../methods/runs/v1/stream";
 import { describeErrors, loadValidators } from "../scripts/check-runs";
+import { checkOpHistogram } from "./op-histogram";
 
 setDefaultTimeout(60_000);
 
@@ -581,12 +582,14 @@ describe.if(AVAILABLE)("s3_throughput", () => {
 		}
 		const hists = of(r, "op_histogram");
 		expect(hists.length).toBe(1);
-		const h = hists[0] as Event;
-		expect(h.op).toBe("GET");
-		expect((h.count as number)).toBeGreaterThanOrEqual(2);
-		expect((h.min_ns as number)).toBeLessThanOrEqual(h.p50_ns as number);
-		expect((h.p50_ns as number)).toBeLessThanOrEqual(h.p99_ns as number);
-		expect((h.p99_ns as number)).toBeLessThanOrEqual(h.max_ns as number);
+		// The harness's one op_histogram (lm_hist.c), in methods/requests v1's bins.
+		const h = checkOpHistogram(hists[0] as Record<string, unknown>);
+		expect(h.metric).toBe("get_latency");
+		expect(h.interval).toBe("counted_samples");
+		// Every verified request of a counted sample, and nothing else.
+		const counted = samples.slice(1).reduce((sum, s) => sum + (s.requests_ok as number), 0);
+		expect(h.count).toBe(counted);
+		expect(h.count).toBeGreaterThanOrEqual(2);
 	});
 
 	test("concurrency=4 with s3express & kept connections", () => {
