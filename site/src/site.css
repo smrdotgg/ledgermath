@@ -109,8 +109,8 @@ th, td { padding: .45rem 0 .45rem 2rem; font: inherit; text-align: right; vertic
 th:first-child, td:first-child { padding-left: 0; text-align: left; }
 thead th { padding-bottom: .9rem; }
 thead .price { display: block; }
-/* A row's name and, in a column of its own, the unit of its figures. */
-.head { display: grid; grid-template-columns: minmax(0, 1fr) 11rem; column-gap: 1.25rem; align-items: baseline; }
+/* A row's name and, in a column of its own, the unit of its figures. max-content keeps wider tables scrolling inside .scroll instead of crushing the row name. */
+.head { display: grid; grid-template-columns: minmax(max-content, 1fr) 11rem; column-gap: 1.25rem; align-items: baseline; }
 .section th { padding-top: 1.75rem; color: var(--muted); border-bottom: 1px solid var(--rule); }
 .section span { position: sticky; left: 0; }
 tbody:first-of-type .section th { padding-top: 0; }
