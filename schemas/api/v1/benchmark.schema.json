@@ -246,7 +246,7 @@
                   "required": ["usd_per_hour", "total_usd_per_hour", "usd_per_gb_s", "usd_per_10k_iops", "usd_per_1m_ops", "compute_usd_per_1m_ops", "transfer_usd_per_gb"],
                   "properties": {
                     "usd_per_hour": { "description": "The On-Demand price per hour of the instance type, in USD.", "$ref": "#/$defs/number_or_null" },
-                    "total_usd_per_hour": { "description": "What the box costs per hour while the benchmark runs, its attached volume included, in USD.", "$ref": "#/$defs/number_or_null" },
+                    "total_usd_per_hour": { "description": "What the box costs per hour while the benchmark runs, in USD: the instance, plus the EBS volume a disk benchmark measured (root or attached); the instance alone for the instance store and any benchmark on no disk.", "$ref": "#/$defs/number_or_null" },
                     "usd_per_gb_s": { "description": "The price per hour of one GB/s of the benchmark's sustained rate, in USD.", "$ref": "#/$defs/number_or_null" },
                     "usd_per_10k_iops": { "description": "The price per hour of 10,000 IOPS, in USD.", "$ref": "#/$defs/number_or_null" },
                     "usd_per_1m_ops": { "description": "The price of a million operations, in USD.", "$ref": "#/$defs/number_or_null" },

@@ -127,18 +127,18 @@
             "definitions": { "$ref": "#/$defs/definitions" },
             "constants": { "$ref": "#/$defs/economics_constants" },
             "volumes": {
-              "description": "The attached EBS volumes the schedule names, by name.",
+              "description": "Each distinct EBS volume the Series measured, as their Runs recorded it (each Series' volume), sorted by name, then type, size, IOPS and throughput: one name may appear with more than one spec, the root volume of one instance type and of another.",
               "type": "array",
               "items": {
-                "description": "One attached EBS volume.",
+                "description": "One EBS volume.",
                 "type": "object",
-                "required": ["name", "type", "size_gib", "iops"],
+                "required": ["name", "type", "size_gib"],
                 "properties": {
-                  "name": { "description": "The name a disk benchmark's disk param gives it.", "type": "string" },
-                  "type": { "description": "The EBS volume type.", "enum": ["gp3", "io2"] },
+                  "name": { "description": "The disk param that names it: root_volume, or an attached volume's name.", "type": "string" },
+                  "type": { "description": "The EBS volume type, AWS's VolumeType.", "type": "string", "pattern": "^[a-z0-9]+$" },
                   "size_gib": { "description": "Its size, in GiB.", "type": "number" },
-                  "iops": { "description": "Its provisioned IOPS.", "type": "number" },
-                  "throughput_mib_s": { "description": "Its provisioned throughput, in MiB/s: gp3 only.", "type": "number" }
+                  "iops": { "description": "Its provisioned IOPS, where AWS gives one (gp3, io2).", "type": "number" },
+                  "throughput_mib_s": { "description": "Its provisioned throughput, in MiB/s, where AWS gives one (gp3).", "type": "number" }
                 }
               }
             },
@@ -492,7 +492,7 @@
                   "required": ["usd_per_hour", "total_usd_per_hour", "usd_per_gb_s", "usd_per_10k_iops", "usd_per_1m_ops", "compute_usd_per_1m_ops", "transfer_usd_per_gb"],
                   "properties": {
                     "usd_per_hour": { "description": "The On-Demand price per hour of the instance type, in USD.", "$ref": "#/$defs/number_or_null" },
-                    "total_usd_per_hour": { "description": "What the box costs per hour while the benchmark runs, its attached volume included, in USD.", "$ref": "#/$defs/number_or_null" },
+                    "total_usd_per_hour": { "description": "What the box costs per hour while the benchmark runs, in USD: the instance, plus the EBS volume a disk benchmark measured (root or attached); the instance alone for the instance store and any benchmark on no disk.", "$ref": "#/$defs/number_or_null" },
                     "usd_per_gb_s": { "description": "The price per hour of one GB/s of the benchmark's sustained rate, in USD.", "$ref": "#/$defs/number_or_null" },
                     "usd_per_10k_iops": { "description": "The price per hour of 10,000 IOPS, in USD.", "$ref": "#/$defs/number_or_null" },
                     "usd_per_1m_ops": { "description": "The price of a million operations, in USD.", "$ref": "#/$defs/number_or_null" },

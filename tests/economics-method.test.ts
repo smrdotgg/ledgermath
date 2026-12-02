@@ -13,13 +13,32 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { DEFINITIONS, derive, type EconomicsFile, type EconomicsInput, type Figure, type LoadedPriceFile, loadPriceFile, type PriceFileLike, type SeriesEconomics, serialize, sha256Of, volumesFromSchedule } from "../methods/economics/v1";
+import {
+	DEFINITIONS,
+	derive,
+	type EconomicsFile,
+	gather,
+	type EconomicsInput,
+	type Figure,
+	type LoadedPriceFile,
+	loadPriceFile,
+	type ObservedVolume,
+	type PriceFileLike,
+	type RunVolume,
+	type SeriesEconomics,
+	serialize,
+	sha256Of,
+	type VolumeEvidence,
+	volumeOfRun,
+} from "../methods/economics/v1";
 import { regionOfZoneId } from "../methods/economics/v1/prices";
+import * as runsMethod from "../methods/runs/v1";
 import { percentile } from "../methods/runs/v1/numbers";
 import type { DerivationsFile, Group, Point, SeriesDerivation, Stat } from "../methods/runs/v1/output";
-import type { ParamValue } from "../methods/run";
-import { type SeriesTarget, seriesIdentity } from "../methods/series";
+import type { DumpIndex, ParamValue, Run, RunFile } from "../methods/run";
+import { type CitedRun, type SeriesTarget, seriesIdentity } from "../methods/series";
 import { wordRules } from "../scripts/lib/published-words";
+import { HandMade } from "./hand-made-runs";
 
 const ROOT = join(import.meta.dir, "..");
 const V1_PATH = "prices/2026/11/10/aws.json";
@@ -226,12 +245,33 @@ function v2File(overrides: { m5?: string } = {}): PriceFileLike {
 	return file;
 }
 
-const SCHEDULE = JSON.parse(readFileSync(join(ROOT, "schedule.json"), "utf8"));
-const VOLUMES = { ...volumesFromSchedule(SCHEDULE), io2_40k: { type: "io2" as const, size_gib: 64, iops: 40000 } };
+/** The EBS volume each disk param names in these tests, as every Run's ec2_volumes described it. */
+const RECORDED: Readonly<Record<string, ObservedVolume>> = {
+	root_volume: { type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" },
+	gp3_16k: { type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" },
+	io2_16k: { type: "io2", size_gib: 32, iops: 16000, source: "ec2_volumes" },
+	io2_32k: { type: "io2", size_gib: 64, iops: 32000, source: "ec2_volumes" },
+	io2_40k: { type: "io2", size_gib: 64, iops: 40000, source: "ec2_volumes" },
+};
+
+/** Evidence as gather() gives it: every Run of a Series on a disk the table names recorded that volume. */
+function recorded(series: readonly SeriesDerivation[], table: Readonly<Record<string, ObservedVolume>> = RECORDED): VolumeEvidence {
+	const runs: VolumeEvidence["runs"] = {};
+	for (const one of series) {
+		const disk = one.series.params.disk;
+		if (typeof disk !== "string" || !Object.hasOwn(table, disk)) continue;
+		for (const point of one.points) (runs as Record<string, unknown>)[point.run] = { volume: table[disk], reason: null };
+	}
+	return { runs };
+}
 
 function economics(series: SeriesDerivation[], prices: EconomicsInput["prices"], extra: Partial<EconomicsInput> = {}): EconomicsFile {
-	return derive({ runs: runsFile(series), prices, volumes: VOLUMES, ...extra });
+	return derive({ runs: runsFile(series), prices, evidence: recorded(series), ...extra });
 }
+
+/** The root volume's price in us-east-2 at 0.08 per GB-month: 8 GiB of gp3 at its included 3,000 IOPS and 125 MiB/s. */
+const ROOT_MONTHLY = 8 * 0.08;
+const ROOT_HOURLY = ROOT_MONTHLY / 730;
 
 function only(file: EconomicsFile, benchmark: string, instanceType?: string): SeriesEconomics {
 	const found = file.derivations.filter((d) => d.series.benchmark === benchmark && (instanceType === undefined || d.series.target.instance_type === instanceType));
@@ -341,26 +381,34 @@ describe("prices from the sample file of 2026-11-10 (rule set version 1)", () =>
 		const priced = economics([series("none", 1500), series("fdatasync", 125000)], [loaded(V1_PATH, V1)]);
 		const [buffered, synced] = ["none", "fdatasync"].map((sync) => priced.derivations.find((d) => d.series.params.sync === sync) as SeriesEconomics);
 		expect([buffered?.profile.iops, buffered?.basis.iops, buffered?.ratios.usd_per_10k_iops, buffered?.ratios.usd_per_10k_iops_month]).toEqual([false, null, null, null]);
-		expect(covered(buffered?.ratios.compute_usd_per_1m_ops ?? null).value).toBeCloseTo((0.686 / 3600) * (1500 / 1e9) * 1e6, 18);
+		expect(covered(buffered?.ratios.compute_usd_per_1m_ops ?? null).value).toBeCloseTo(((0.686 + ROOT_HOURLY) / 3600) * (1500 / 1e9) * 1e6, 18);
 		expect(buffered?.ratios.usd_per_1m_ops).toEqual(buffered?.ratios.compute_usd_per_1m_ops);
 		expect([synced?.profile.iops, synced?.basis.iops]).toEqual([true, 8000]);
-		expect(covered(synced?.ratios.usd_per_10k_iops ?? null).value).toBeCloseTo(0.686 / 0.8, 14);
+		expect(covered(synced?.ratios.usd_per_10k_iops ?? null).value).toBeCloseTo((0.686 + ROOT_HOURLY) / 0.8, 14);
 		expect(DEFINITIONS.usd_per_10k_iops).toContain("disk_write with sync none");
 	});
 
-	test("a price per 10,000 IOPS, per hour and per month", () => {
+	test("a price per 10,000 IOPS, per hour and per month, of the instance and the root volume it measured", () => {
 		const disk = only(file, "disk_read_random");
 		expect(disk.basis.iops).toBe(8000);
-		expect(covered(disk.ratios.usd_per_10k_iops).value).toBeCloseTo(0.686 / 0.8, 14);
-		expect(covered(disk.ratios.usd_per_10k_iops_month).value).toBeCloseTo((0.686 * 730) / 0.8, 11);
-		expect(disk.volume).toBeNull();
-		expect(covered(disk.ratios.compute_usd_per_1m_ops).value).toBeCloseTo((0.686 / 3600) * (125000 / 1e9) * 1e6, 15);
+		expect(disk.volume).toEqual({ name: "root_volume", type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" });
+		const month = covered(disk.ratios.volume_usd_per_month);
+		expect(month.value).toBe(ROOT_MONTHLY);
+		expect(month.formula).toBe("volume root_volume (gp3, 8 GiB, 3000 IOPS, 125 MiB/s): 8 GiB × 0.08 per GB-month");
+		expect(month.citations.map((citation) => citation.rule)).toEqual(["ebs-gp3-storage"]);
+		expect(covered(disk.ratios.volume_usd_per_hour).value).toBeCloseTo(ROOT_HOURLY, 18);
+		const total = covered(disk.ratios.total_usd_per_hour);
+		expect(total.value).toBeCloseTo(0.686 + ROOT_HOURLY, 15);
+		expect(total.formula).toBe("the instance's price per hour + the volume's price per hour");
+		expect(covered(disk.ratios.usd_per_10k_iops).value).toBeCloseTo((0.686 + ROOT_HOURLY) / 0.8, 14);
+		expect(covered(disk.ratios.usd_per_10k_iops_month).value).toBeCloseTo(((0.686 + ROOT_HOURLY) * 730) / 0.8, 11);
+		expect(covered(disk.ratios.compute_usd_per_1m_ops).value).toBeCloseTo(((0.686 + ROOT_HOURLY) / 3600) * (125000 / 1e9) * 1e6, 15);
 	});
 
 	test("an io2 volume a file of rule set version 1 does not price: not covered, the instance still is", () => {
 		const disk = only(file, "disk_read_latency");
 		expect(disk.covered).toBe(true);
-		expect(disk.volume).toEqual({ name: "io2_16k", type: "io2", size_gib: 32, iops: 16000, source: "schedule" });
+		expect(disk.volume).toEqual({ name: "io2_16k", type: "io2", size_gib: 32, iops: 16000, source: "ec2_volumes" });
 		expect(notCovered(disk.ratios.volume_usd_per_month)).toContain("EBS io2 storage per GB-month in us-east-2");
 		expect(notCovered(disk.ratios.total_usd_per_hour)).toContain("io2");
 		expect(notCovered(disk.ratios.usd_per_10k_iops)).toContain("io2");
@@ -502,7 +550,10 @@ describe("prices from a file of a later rule set", () => {
 	test("an instance store is in the instance's price; a sequential read has a price per GB/s, not per IOPS", () => {
 		const store = file.derivations.find((d) => d.series.params.disk === "instance_store") as SeriesEconomics;
 		expect(store.volume).toBeNull();
+		expect([store.ratios.volume_usd_per_month, store.ratios.volume_usd_per_hour]).toEqual([null, null]);
 		expect(covered(store.ratios.total_usd_per_hour).value).toBe(0.4746);
+		expect(covered(store.ratios.total_usd_per_hour).value).toBe(covered(store.ratios.usd_per_hour).value);
+		expect(covered(store.ratios.total_usd_per_hour).formula).toBe("the instance's price per hour");
 		expect(covered(store.ratios.usd_per_gb_s).value).toBeCloseTo(0.4746 / 3.2, 15);
 		expect(store.ratios.usd_per_10k_iops).toBeNull();
 	});
@@ -635,14 +686,6 @@ describe("the rest of the file", () => {
 		expect(regionOfZoneId(null)).toBeNull();
 	});
 
-	test("the schedule's attached volumes", () => {
-		expect(volumesFromSchedule(SCHEDULE)).toEqual({
-			gp3_16k: { type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000 },
-			io2_16k: { type: "io2", size_gib: 32, iops: 16000 },
-			io2_32k: { type: "io2", size_gib: 64, iops: 32000 },
-		});
-	});
-
 	test("which other Methods derived each Series", () => {
 		const one = makeSeries({ benchmark: "http_get", instanceType: "m5.large", service: "s3_fixtures", runs: steady(1e6) });
 		const two = makeSeries({ benchmark: "hash", instanceType: "m5.large", runs: steady(10) });
@@ -675,22 +718,24 @@ describe("the rest of the file", () => {
 		expect(() => loadPriceFile(V1_PATH, new TextEncoder().encode("{"))).toThrow(`the price file ${V1_PATH} is not JSON`);
 	});
 
-	test("an attached volume's spec is beside its figures, with where it was read: the schedule given, which the Runs do not record", () => {
+	test("an attached volume's spec is beside its figures, with where it was read: the Runs' own record, never a schedule", () => {
 		const series = makeSeries({ benchmark: "disk_read_latency", params: { disk: "gp3_16k", request_bytes: 8192 }, instanceType: "m6id.2xlarge", runs: steady(250000) });
 		const one = economics([series], [loaded(SAMPLE_V2_PATH, SAMPLE_V2)]).derivations[0] as SeriesEconomics;
-		expect(one.volume).toEqual({ name: "gp3_16k", type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "schedule" });
-		// Another schedule reprices the same Runs, and says which spec it used.
-		const resized = economics([series], [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], { volumes: { gp3_16k: { type: "gp3", size_gib: 64, iops: 3000 } } }).derivations[0] as SeriesEconomics;
-		expect(resized.volume).toEqual({ name: "gp3_16k", type: "gp3", size_gib: 64, iops: 3000, source: "schedule" });
-		expect(covered(resized.ratios.volume_usd_per_month).formula).toContain("volume gp3_16k (gp3, 64 GiB, 3000 IOPS)");
-		expect(DEFINITIONS.volume).toContain("source: schedule");
+		expect(one.volume).toEqual({ name: "gp3_16k", type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" });
+		// Runs that recorded another volume are priced as that volume, and say which spec they used.
+		const resized = economics([series], [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], { evidence: recorded([series], { gp3_16k: { type: "gp3", size_gib: 64, iops: 3000, throughput_mib_s: 125, source: "provision" } }) })
+			.derivations[0] as SeriesEconomics;
+		expect(resized.volume).toEqual({ name: "gp3_16k", type: "gp3", size_gib: 64, iops: 3000, throughput_mib_s: 125, source: "provision" });
+		expect(covered(resized.ratios.volume_usd_per_month).formula).toContain("volume gp3_16k (gp3, 64 GiB, 3000 IOPS, 125 MiB/s)");
+		expect(DEFINITIONS.volume).toContain("ec2_volumes");
+		expect(DEFINITIONS.volume).not.toContain("schedule");
 	});
 
 	test("the file names the Method, the price files read, the volumes and AWS's fixed numbers", () => {
 		const file = economics([makeSeries({ benchmark: "hash", instanceType: "m5.large", runs: steady(10) })], [loaded(V1_PATH, V1)]);
 		expect(file.method).toEqual({ name: "economics", version: 1 });
 		expect(file.price_files).toEqual([{ path: V1_PATH, sha256: loaded(V1_PATH, V1).sha256, fetched_at: "2026-11-10T23:59:59.123Z", rules: { name: "ledgermath.aws-price-rules", version: 1 }, region: "us-east-2", instance_types: ["c6i.8xlarge", "i4i.2xlarge", "m5.large"] }]);
-		expect(file.volumes.map((volume) => volume.name)).toEqual(["gp3_16k", "io2_16k", "io2_32k", "io2_40k"]);
+		expect(file.volumes).toEqual([]);
 		expect(file.constants.io2_tiers).toEqual([
 			{ group: "EBS IOPS", from: 0, to: 32000 },
 			{ group: "EBS IOPS Tier 2", from: 32000, to: 64000 },
@@ -703,5 +748,463 @@ describe("the rest of the file", () => {
 		const rules = wordRules(ROOT);
 		const problems = Object.entries(DEFINITIONS).flatMap(([name, text]) => rules.referencesIn(text).map((found) => `${name}: ${found.kind}: ${found.text}`));
 		expect(problems).toEqual([]);
+	});
+});
+
+// ---- the EBS volume each Run recorded: its dump's ec2_volumes, ec2_instance and provision sections ----
+
+const command = (stdout: unknown) => ({ exit: 0, stderr: "", stdout: `${JSON.stringify(stdout, null, 4)}\n` });
+const DESCRIBE_VOLUMES = "$ aws ec2 describe-volumes --filters Name=attachment.instance-id,Values=i-0abc --region us-east-2 --output json";
+const ec2Volumes = (volumes: unknown[]) => ({
+	[DESCRIBE_VOLUMES]: command({ Volumes: volumes }),
+	"$ aws ec2 describe-volume-status --volume-ids vol-0gp3 vol-0root --region us-east-2 --output json": command({ VolumeStatuses: [] }),
+});
+const ec2Instance = (root: string, mappings: unknown[]) => ({
+	"$ aws ec2 describe-instances --instance-ids i-0abc --region us-east-2 --output json": command({ Reservations: [{ Instances: [{ InstanceId: "i-0abc", RootDeviceName: root, BlockDeviceMappings: mappings }] }] }),
+});
+const provision = (volumes: unknown[]) => ({ "/var/tmp/ledgermath/provision.json": `${JSON.stringify({ schema: "ledgermath.provision/3", state: "done", ebs_volumes: volumes }, null, 1)}\n` });
+const ROOT_VOLUME = { VolumeId: "vol-0root", VolumeType: "gp3", Size: 8, Iops: 3000, Throughput: 125, Attachments: [{ Device: "/dev/xvda", InstanceId: "i-0abc", State: "attached" }] };
+const GP3_VOLUME = { VolumeId: "vol-0gp3", VolumeType: "gp3", Size: 32, Iops: 16000, Throughput: 1000, Attachments: [{ Device: "/dev/sdf", InstanceId: "i-0abc", State: "attached" }] };
+const IO2_VOLUME = { VolumeId: "vol-0io2", VolumeType: "io2", Size: 32, Iops: 16000, Attachments: [{ Device: "/dev/sdg", InstanceId: "i-0abc", State: "attached" }] };
+const GP3_ENTRY = { state: "ready", name: "gp3_16k", device_name: "/dev/sdf", mount_point: "/mnt/lm/gp3_16k", mounted_by_us: true, volume_id: "vol-0gp3", type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000 };
+const IO2_ENTRY = { state: "ready", name: "io2_16k", device_name: "/dev/sdg", mount_point: "/mnt/lm/io2_16k", mounted_by_us: true, volume_id: "vol-0io2", type: "io2", size_gib: 32, iops: 16000 };
+const MAPPINGS = [
+	{ DeviceName: "/dev/xvda", Ebs: { VolumeId: "vol-0root", Status: "attached" } },
+	{ DeviceName: "/dev/sdf", Ebs: { VolumeId: "vol-0gp3", Status: "attached" } },
+];
+
+describe("the root volume, as each Run's ec2_instance and ec2_volumes recorded it", () => {
+	test("the volume mapped at the instance's root device name, as describe-volumes gives it", () => {
+		expect(volumeOfRun("root_volume", { ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), ec2_volumes: ec2Volumes([GP3_VOLUME, ROOT_VOLUME]) })).toEqual({
+			volume: { type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" },
+			reason: null,
+		});
+	});
+
+	test("found by its attachment's device when the mapping names no volume", () => {
+		const found = volumeOfRun("root_volume", { ec2_instance: ec2Instance("/dev/xvda", []), ec2_volumes: ec2Volumes([GP3_VOLUME, { ...ROOT_VOLUME, VolumeId: "vol-0other" }]) });
+		expect(found.volume).toEqual({ type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" });
+	});
+
+	test("no ec2_instance, no ec2_volumes, a call not taken or failed: no evidence, with why", () => {
+		expect(volumeOfRun("root_volume", { ec2_volumes: ec2Volumes([ROOT_VOLUME]) })).toEqual({ volume: null, reason: "the dump names no section ec2_instance" });
+		expect(volumeOfRun("root_volume", { ec2_instance: ec2Instance("/dev/xvda", MAPPINGS) }).reason).toBe("the dump names no section ec2_volumes");
+		expect(volumeOfRun("root_volume", { ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), ec2_volumes: { "not taken": "IMDS gave no instance id, instance type or region" } }).reason).toBe(
+			"the section ec2_volumes was not taken: IMDS gave no instance id, instance type or region",
+		);
+		expect(volumeOfRun("root_volume", { ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), ec2_volumes: { [DESCRIBE_VOLUMES]: { exit: 255, stdout: "", stderr: "AccessDenied" } } }).reason).toContain("did not exit 0");
+		expect(volumeOfRun("root_volume", { ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), ec2_volumes: ec2Volumes([GP3_VOLUME]) }).reason).toBe(
+			"ec2_volumes describes no volume vol-0root, the one ec2_instance maps at the root device /dev/xvda",
+		);
+		expect(volumeOfRun("root_volume", { ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), ec2_volumes: ec2Volumes([{ ...ROOT_VOLUME, Iops: "3000" }]) }).reason).toContain("no Iops");
+	});
+
+	test("the volume of the ID ec2_instance maps, never another attached at the root device", () => {
+		const other = { ...ROOT_VOLUME, VolumeId: "vol-0other" };
+		expect(volumeOfRun("root_volume", { ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), ec2_volumes: ec2Volumes([GP3_VOLUME, other]) })).toEqual({
+			volume: null,
+			reason: "ec2_volumes describes no volume vol-0root, the one ec2_instance maps at the root device /dev/xvda",
+		});
+	});
+
+	test("a gp3 root volume without a Throughput above 0, or a size or IOPS of 0: no evidence, with why", () => {
+		const at = (volume: Record<string, unknown>) => volumeOfRun("root_volume", { ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), ec2_volumes: ec2Volumes([volume]) });
+		const { Throughput: _, ...unthroughput } = ROOT_VOLUME;
+		expect(at(unthroughput)).toEqual({ volume: null, reason: "ec2_volumes gives the root volume (/dev/xvda) no Throughput above 0, which every gp3 volume has" });
+		expect(at({ ...ROOT_VOLUME, Throughput: 0 }).reason).toBe("ec2_volumes gives the root volume (/dev/xvda) no Throughput above 0, which every gp3 volume has");
+		expect(at({ ...ROOT_VOLUME, Throughput: null }).reason).toBe("ec2_volumes gives the root volume (/dev/xvda) no Throughput above 0, which every gp3 volume has");
+		expect(at({ ...ROOT_VOLUME, Size: 0 }).reason).toBe("ec2_volumes gives the root volume (/dev/xvda) no Size above 0");
+		expect(at({ ...ROOT_VOLUME, Iops: 0 }).reason).toBe("ec2_volumes gives the root volume (/dev/xvda) no Iops above 0, which every gp3 volume has");
+		// A type this Method does not price is still recorded (with IOPS of 0 or omitted, as AWS returns for st1/sc1/standard), to be not covered by name.
+		expect(at({ ...ROOT_VOLUME, VolumeType: "standard", Iops: 0, Throughput: undefined }).volume).toEqual({ type: "standard", size_gib: 8, iops: 0, source: "ec2_volumes" });
+		const { Iops: _noIops, Throughput: _noTp, ...st1 } = { ...ROOT_VOLUME, VolumeType: "st1", Size: 500 };
+		expect(at(st1).volume).toEqual({ type: "st1", size_gib: 500, source: "ec2_volumes" });
+		expect(at({ ...st1, Iops: "bad" }).reason).toBe("ec2_volumes gives the root volume (/dev/xvda) an Iops that is not a number of at least 0");
+	});
+});
+
+describe("an attached volume, as each Run's provision record and ec2_volumes recorded it", () => {
+	test("the provision record's entry of its name, as describe-volumes gives it, what AWS bills, over what the record declares", () => {
+		const grown = { ...GP3_VOLUME, Size: 48 };
+		expect(volumeOfRun("gp3_16k", { provision: provision([IO2_ENTRY, GP3_ENTRY]), ec2_volumes: ec2Volumes([ROOT_VOLUME, grown]) })).toEqual({
+			volume: { type: "gp3", size_gib: 48, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" },
+			reason: null,
+		});
+		// io2: describe-volumes gives no Throughput, so the spec has none.
+		expect(volumeOfRun("io2_16k", { provision: provision([IO2_ENTRY]), ec2_volumes: ec2Volumes([IO2_VOLUME]) }).volume).toEqual({ type: "io2", size_gib: 32, iops: 16000, source: "ec2_volumes" });
+	});
+
+	test("found by its device name when the record has no volume ID", () => {
+		const { volume_id: _, ...unnamed } = GP3_ENTRY;
+		expect(volumeOfRun("gp3_16k", { provision: provision([unnamed]), ec2_volumes: ec2Volumes([ROOT_VOLUME, { ...GP3_VOLUME, VolumeId: "vol-0renamed" }]) }).volume?.source).toBe("ec2_volumes");
+	});
+
+	test("when ec2_volumes cannot be read at all, the spec the provision record declares", () => {
+		const declared = { volume: { type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "provision" }, reason: null } as const;
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]) })).toEqual(declared);
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: { "not taken": "IMDS gave no instance id, instance type or region" } })).toEqual(declared);
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: { [DESCRIBE_VOLUMES]: { exit: 255, stdout: "", stderr: "AccessDenied" } } })).toEqual(declared);
+		// io2 declares no throughput, and needs none.
+		expect(volumeOfRun("io2_16k", { provision: provision([IO2_ENTRY]) })).toEqual({ volume: { type: "io2", size_gib: 32, iops: 16000, source: "provision" }, reason: null });
+	});
+
+	test("when ec2_volumes was read but does not describe the volume ID the record gives: no evidence, never another volume at its device, nor the declared spec", () => {
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([ROOT_VOLUME]) })).toEqual({
+			volume: null,
+			reason: "ec2_volumes describes no volume vol-0gp3, the one the provision record gives gp3_16k",
+		});
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([ROOT_VOLUME, { ...GP3_VOLUME, VolumeId: "vol-0stranger" }]) })).toEqual({
+			volume: null,
+			reason: "ec2_volumes describes no volume vol-0gp3, the one the provision record gives gp3_16k",
+		});
+		const { volume_id: _, ...unnamed } = GP3_ENTRY;
+		expect(volumeOfRun("gp3_16k", { provision: provision([unnamed]), ec2_volumes: ec2Volumes([ROOT_VOLUME]) }).reason).toBe(
+			"ec2_volumes describes no volume attached at /dev/sdf, where the provision record gives gp3_16k and no volume ID",
+		);
+	});
+
+	test("gp3 described without a Throughput above 0: the declared spec only when it is complete and agrees on type, size and IOPS", () => {
+		const { Throughput: _, ...unthroughput } = GP3_VOLUME;
+		const declared = { volume: { type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "provision" }, reason: null } as const;
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([unthroughput]) })).toEqual(declared);
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([{ ...GP3_VOLUME, Throughput: 0 }]) })).toEqual(declared);
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([{ ...unthroughput, Size: 48 }]) })).toEqual({
+			volume: null,
+			reason:
+				"ec2_volumes gives volume gp3_16k no Throughput above 0, which every gp3 volume has, and the provision record contradicts it: ec2_volumes gives gp3, 48 GiB, 16000 IOPS, the provision record gp3, 32 GiB, 16000 IOPS, 1000 MiB/s",
+		});
+		expect(volumeOfRun("gp3_16k", { provision: provision([{ ...GP3_ENTRY, iops: 3000 }]), ec2_volumes: ec2Volumes([unthroughput]) }).reason).toContain("the provision record contradicts it");
+		expect(volumeOfRun("gp3_16k", { provision: provision([{ ...GP3_ENTRY, type: "io2" }]), ec2_volumes: ec2Volumes([unthroughput]) }).reason).toContain("the provision record contradicts it");
+		const { throughput_mib_s: __, ...entryUnthroughput } = GP3_ENTRY;
+		expect(volumeOfRun("gp3_16k", { provision: provision([entryUnthroughput]), ec2_volumes: ec2Volumes([unthroughput]) })).toEqual({
+			volume: null,
+			reason: "ec2_volumes gives volume gp3_16k no Throughput above 0, which every gp3 volume has, and the provision record gives volume gp3_16k no throughput_mib_s above 0, which every gp3 volume has",
+		});
+		// Described otherwise incompletely, or with a malformed Throughput (non-number string): never the declared spec.
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([{ ...GP3_VOLUME, Size: "32" }]) })).toEqual({ volume: null, reason: "ec2_volumes gives volume gp3_16k no Size above 0" });
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([{ ...GP3_VOLUME, Throughput: "500" }]) })).toEqual({
+			volume: null,
+			reason: "ec2_volumes gives volume gp3_16k no Throughput above 0, which every gp3 volume has",
+		});
+		// Nor a malformed Throughput on io2.
+		expect(volumeOfRun("io2_16k", { provision: provision([IO2_ENTRY]), ec2_volumes: ec2Volumes([{ ...IO2_VOLUME, Throughput: "500" }]) })).toEqual({
+			volume: null,
+			reason: "ec2_volumes gives volume io2_16k a Throughput that is not a number of at least 0",
+		});
+		// Nor a declared gp3 spec without throughput when ec2_volumes cannot be read.
+		expect(volumeOfRun("gp3_16k", { provision: provision([{ ...GP3_ENTRY, throughput_mib_s: 0 }]) }).reason).toBe(
+			"the provision record gives volume gp3_16k no throughput_mib_s above 0, which every gp3 volume has, and the dump names no section ec2_volumes",
+		);
+	});
+
+	test("io2 described without a Throughput: complete, and priced", () => {
+		const found = volumeOfRun("io2_16k", { provision: provision([IO2_ENTRY]), ec2_volumes: ec2Volumes([IO2_VOLUME]) });
+		expect(found).toEqual({ volume: { type: "io2", size_gib: 32, iops: 16000, source: "ec2_volumes" }, reason: null });
+		const series = makeSeries({ benchmark: "disk_read_random", params: { disk: "io2_16k", request_bytes: 4096 }, instanceType: "m5.large", runs: steady(62500) });
+		const evidence: VolumeEvidence = { runs: Object.fromEntries(series.points.map((point) => [point.run, found])) };
+		const one = derive({ runs: runsFile([series]), prices: [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], evidence }).derivations[0] as SeriesEconomics;
+		expect(one.volume).toEqual({ name: "io2_16k", type: "io2", size_gib: 32, iops: 16000, source: "ec2_volumes" });
+		expect(covered(one.ratios.volume_usd_per_month).value).toBeCloseTo(32 * 0.125 + 16000 * 0.065, 12);
+		expect(volumeOfRun("io2_16k", { provision: provision([IO2_ENTRY]), ec2_volumes: ec2Volumes([{ ...IO2_VOLUME, Iops: 0 }]) }).reason).toBe("ec2_volumes gives volume io2_16k no Iops above 0, which every io2 volume has");
+	});
+
+	test("a provision record of another schema, or an entry not in state ready: no evidence, with why", () => {
+		const record = (schema: string, volumes: unknown[]) => ({ "/var/tmp/ledgermath/provision.json": `${JSON.stringify({ schema, state: "done", ebs_volumes: volumes })}\n` });
+		expect(volumeOfRun("gp3_16k", { provision: record("ledgermath.provision/2", [GP3_ENTRY]), ec2_volumes: ec2Volumes([GP3_VOLUME]) })).toEqual({
+			volume: null,
+			reason: "the provision record is of schema ledgermath.provision/2, not ledgermath.provision/3, the one that records EBS volumes",
+		});
+		expect(volumeOfRun("gp3_16k", { provision: provision([{ ...GP3_ENTRY, state: "failed" }]), ec2_volumes: ec2Volumes([GP3_VOLUME]) })).toEqual({
+			volume: null,
+			reason: 'the provision record gives volume gp3_16k the state "failed", not ready: it was not prepared as the disk measured',
+		});
+		const { state: _, ...stateless } = GP3_ENTRY;
+		expect(volumeOfRun("gp3_16k", { provision: provision([stateless]), ec2_volumes: ec2Volumes([GP3_VOLUME]) }).reason).toBe(
+			"the provision record gives volume gp3_16k the state null, not ready: it was not prepared as the disk measured",
+		);
+	});
+
+	test("no provision record, none of its name, or one that declares nothing readable: no evidence, with why", () => {
+		expect(volumeOfRun("gp3_16k", { ec2_volumes: ec2Volumes([GP3_VOLUME]) })).toEqual({ volume: null, reason: "the dump names no section provision" });
+		expect(volumeOfRun("gp3_16k", { provision: provision([IO2_ENTRY]), ec2_volumes: ec2Volumes([GP3_VOLUME]) }).reason).toBe("the provision record lists no EBS volumes named gp3_16k");
+		expect(volumeOfRun("gp3_16k", { provision: { "/var/tmp/ledgermath/provision.json": "{" } }).reason).toBe("the provision record is not JSON");
+		const { type: _, ...untyped } = GP3_ENTRY;
+		expect(volumeOfRun("gp3_16k", { provision: provision([untyped]) }).reason).toBe("the provision record gives volume gp3_16k no type of lower-case letters and digits, and the dump names no section ec2_volumes");
+	});
+});
+
+describe("a Series' volume: what every counted Run of its newest group recorded", () => {
+	const prices = [loaded(SAMPLE_V2_PATH, SAMPLE_V2)];
+	const gp3 = (size: number, source: ObservedVolume["source"] = "ec2_volumes"): ObservedVolume => ({ type: "gp3", size_gib: size, iops: 16000, throughput_mib_s: 1000, source });
+	const disk = (runs: RunSpec[] = steady(62500)) => makeSeries({ benchmark: "disk_read_random", params: { disk: "gp3_16k", request_bytes: 4096 }, instanceType: "m5.large", runs });
+	const evidenceOf = (series: SeriesDerivation, volumes: Array<ObservedVolume | string>): VolumeEvidence => ({
+		runs: Object.fromEntries(
+			series.points.map((point, i): [string, RunVolume] => {
+				const one = volumes[i] as ObservedVolume | string;
+				return [point.run, typeof one === "string" ? { volume: null, reason: one } : { volume: one, reason: null }];
+			}),
+		),
+	});
+	const priced = (series: SeriesDerivation, evidence: VolumeEvidence | undefined) => derive({ runs: runsFile([series]), prices, ...(evidence === undefined ? {} : { evidence }) }).derivations[0] as SeriesEconomics;
+	const VOLUME_FIGURES = ["volume_usd_per_month", "volume_usd_per_hour", "total_usd_per_hour", "usd_per_10k_iops", "usd_per_10k_iops_month", "compute_usd_per_1m_ops"] as const;
+
+	test("two Runs that recorded different provisioning: no volume, and every figure that needs it not covered, naming each spec", () => {
+		const series = disk();
+		const one = priced(series, evidenceOf(series, [gp3(32), gp3(64), gp3(32, "provision")]));
+		expect(one.volume).toBeNull();
+		expect(one.covered).toBe(true);
+		expect(covered(one.ratios.usd_per_hour).value).toBe(0.096);
+		const reason = "the counted Runs of the newest group recorded volume gp3_16k provisioned differently: gp3, 32 GiB, 16000 IOPS, 1000 MiB/s (2 Runs); gp3, 64 GiB, 16000 IOPS, 1000 MiB/s (1 Run)";
+		for (const name of VOLUME_FIGURES) expect({ name, reason: notCovered(one.ratios[name]) }).toEqual({ name, reason });
+	});
+
+	test("Runs of an older group are not read: only the newest group's must agree", () => {
+		const series = makeSeries({
+			benchmark: "disk_read_random",
+			params: { disk: "gp3_16k", request_bytes: 4096 },
+			instanceType: "m5.large",
+			runs: [{ group: "A", ns: 70000 }, { group: "B", ns: 62500 }, { group: "B", ns: 62500 }],
+			facts: { A: FACTS, B: { ...FACTS, kernel: "k2" } },
+		});
+		const one = priced(series, evidenceOf(series, [gp3(64), gp3(32), gp3(32)]));
+		expect(one.volume).toEqual({ name: "gp3_16k", ...gp3(32) });
+		expect(covered(one.ratios.total_usd_per_hour).value).toBeCloseTo(0.096 + 102.56 / 730, 14);
+	});
+
+	test("no Run recorded it, or no evidence was gathered: not covered, with why, never read from a schedule", () => {
+		const series = disk();
+		const unread = priced(series, evidenceOf(series, ["the dump names no section provision", "the dump names no section provision", "the provision record is not JSON"]));
+		expect(unread.volume).toBeNull();
+		const reason = notCovered(unread.ratios.volume_usd_per_month);
+		const [a, b, c] = series.points.map((point) => point.run);
+		expect(reason).toBe(
+			`3 of the 3 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k (Runs ${a}, ${b}, ${c}: the dump names no section provision; the provision record is not JSON); every counted Run must, and no other source is read`,
+		);
+		expect(notCovered(unread.ratios.total_usd_per_hour)).toBe(reason);
+		expect(notCovered(unread.ratios.usd_per_10k_iops)).toBe(reason);
+		const none = priced(series, undefined);
+		expect(none.volume).toBeNull();
+		expect(notCovered(none.ratios.volume_usd_per_hour)).toContain("no evidence was gathered for it");
+		const noRun = priced(disk([{ ns: null }, { ns: null }]), undefined);
+		expect(notCovered(noRun.ratios.volume_usd_per_month)).toBe("the newest group has no counted Run to read volume gp3_16k's provisioning from");
+	});
+
+	test("one counted Run whose evidence cannot be read: no volume, the volume figures, the total and its ratios not covered, naming the Run; the instance's price still covered", () => {
+		const series = disk(steady(62500, 2));
+		const missing = (series.points[1] as Point).run;
+		const one = priced(series, evidenceOf(series, [gp3(32), "the dump names no section provision"]));
+		expect(one.volume).toBeNull();
+		expect(covered(one.ratios.usd_per_hour).value).toBe(0.096);
+		const reason = `1 of the 2 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k (Run ${missing}: the dump names no section provision); every counted Run must, and no other source is read`;
+		for (const name of VOLUME_FIGURES) expect({ name, reason: notCovered(one.ratios[name]) }).toEqual({ name, reason });
+		// More than five Runs without: five named, and how many more.
+		const many = disk(steady(62500, 8));
+		const ids = many.points.map((point) => point.run);
+		const manyReason = notCovered(priced(many, evidenceOf(many, [gp3(32), ...Array.from({ length: 7 }, (_, i) => `reason ${i % 4}`)])).ratios.volume_usd_per_month);
+		expect(manyReason).toBe(
+			`7 of the 8 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k (Runs ${ids.slice(1, 6).join(", ")}, and 2 more: reason 0; reason 1; reason 2; and 1 more); every counted Run must, and no other source is read`,
+		);
+	});
+
+	test("source is ec2_volumes only when every counted Run's spec was read from ec2_volumes; provision when any one's was the declared spec", () => {
+		const series = disk();
+		expect(priced(series, evidenceOf(series, [gp3(32), gp3(32), gp3(32)])).volume?.source).toBe("ec2_volumes");
+		expect(priced(series, evidenceOf(series, [gp3(32), gp3(32, "provision"), gp3(32)])).volume).toEqual({ name: "gp3_16k", ...gp3(32, "provision") });
+		expect(priced(series, evidenceOf(series, [gp3(32, "provision"), gp3(32, "provision"), gp3(32, "provision")])).volume?.source).toBe("provision");
+	});
+
+	test("a gp3 spec without a throughput above 0, or a size or IOPS of 0, is not priced, never priced at the included 125 MiB/s", () => {
+		const series = disk();
+		const unthroughput: ObservedVolume = { type: "gp3", size_gib: 32, iops: 16000, source: "provision" };
+		expect(notCovered(priced(series, evidenceOf(series, [unthroughput, unthroughput, unthroughput])).ratios.volume_usd_per_month)).toBe(
+			"volume gp3_16k (gp3, 32 GiB, 16000 IOPS): a gp3 volume's throughput_mib_s is not a finite number above 0",
+		);
+		const zero: ObservedVolume = { ...gp3(32), size_gib: 0 };
+		expect(notCovered(priced(series, evidenceOf(series, [zero, zero, zero])).ratios.volume_usd_per_month)).toContain("size_gib is not a finite number above 0");
+		const noIops: ObservedVolume = { type: "io2", size_gib: 32, iops: 0, source: "ec2_volumes" };
+		expect(notCovered(priced(series, evidenceOf(series, [noIops, noIops, noIops])).ratios.volume_usd_per_month)).toContain("iops is not a finite number above 0");
+	});
+
+	test("a volume type this Method does not price (gp2): the volume recorded, its figures not covered, naming the type", () => {
+		const series = disk();
+		const gp2: ObservedVolume = { type: "gp2", size_gib: 100, iops: 300, source: "ec2_volumes" };
+		const one = priced(series, evidenceOf(series, [gp2, gp2, gp2]));
+		expect(one.volume).toEqual({ name: "gp3_16k", type: "gp2", size_gib: 100, iops: 300, source: "ec2_volumes" });
+		expect(notCovered(one.ratios.volume_usd_per_month)).toBe("volume gp3_16k (gp2, 100 GiB, 300 IOPS): the EBS volume type gp2 is not one this Method prices (gp3 and io2 only)");
+		expect(notCovered(one.ratios.total_usd_per_hour)).toContain("gp2");
+		expect(covered(one.ratios.usd_per_hour).value).toBe(0.096);
+	});
+
+	test("every EBS disk is priced the same way, the root volume too; the instance store and a benchmark on no disk are the instance alone", () => {
+		const series = [
+			makeSeries({ benchmark: "disk_read_random", params: { disk: "root_volume", request_bytes: 4096 }, instanceType: "m5.large", runs: steady(125000) }),
+			makeSeries({ benchmark: "disk_read_random", params: { disk: "gp3_16k", request_bytes: 4096 }, instanceType: "m5.large", runs: steady(62500) }),
+			makeSeries({ benchmark: "disk_read_random", params: { disk: "instance_store", request_bytes: 4096 }, instanceType: "m6id.2xlarge", runs: steady(20000) }),
+			makeSeries({ benchmark: "syscall", params: { call: "getpid" }, instanceType: "m5.large", runs: steady(100) }),
+		];
+		const file = derive({ runs: runsFile(series), prices: [loaded(V1_PATH, V1), loaded(V2_PATH, v2File())], evidence: recorded(series) });
+		const [root, attached, store, syscall] = series.map((one) => file.derivations.find((d) => d.series.id === one.series.id) as SeriesEconomics);
+		for (const [one, monthly] of [
+			[root, ROOT_MONTHLY],
+			[attached, 102.56],
+		] as const) {
+			const hourly = covered(one?.ratios.usd_per_hour ?? null).value;
+			expect(covered(one?.ratios.volume_usd_per_month ?? null).value).toBeCloseTo(monthly, 12);
+			expect(covered(one?.ratios.total_usd_per_hour ?? null).value).toBeCloseTo(hourly + monthly / 730, 15);
+		}
+		for (const one of [store, syscall]) {
+			expect([one?.volume, one?.ratios.volume_usd_per_month, one?.ratios.volume_usd_per_hour]).toEqual([null, null, null]);
+			expect(covered(one?.ratios.total_usd_per_hour ?? null).value).toBe(covered(one?.ratios.usd_per_hour ?? null).value);
+		}
+	});
+
+	test("the file's volumes: each distinct volume the Series measured, sorted by name, then spec", () => {
+		const series = [
+			makeSeries({ benchmark: "disk_read_random", params: { disk: "root_volume" }, instanceType: "m5.large", runs: steady(125000) }),
+			makeSeries({ benchmark: "disk_read_random", params: { disk: "root_volume" }, instanceType: "c6i.8xlarge", runs: steady(125000) }),
+			makeSeries({ benchmark: "disk_write", params: { disk: "root_volume", sync: "fdatasync" }, instanceType: "c6i.8xlarge", runs: steady(125000) }),
+			makeSeries({ benchmark: "disk_read_random", params: { disk: "io2_16k" }, instanceType: "m5.large", runs: steady(62500) }),
+		];
+		const evidence = recorded(series);
+		const bigger = { type: "gp3", size_gib: 30, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" } as const;
+		for (const point of (series[1] as SeriesDerivation).points) (evidence.runs as Record<string, unknown>)[point.run] = { volume: bigger, reason: null };
+		const file = derive({ runs: runsFile([...series].reverse()), prices: [loaded(V1_PATH, V1)], evidence });
+		expect(file.volumes).toEqual([
+			{ name: "io2_16k", type: "io2", size_gib: 32, iops: 16000 },
+			{ name: "root_volume", type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125 },
+			{ name: "root_volume", type: "gp3", size_gib: 30, iops: 3000, throughput_mib_s: 125 },
+		]);
+		expect(serialize(derive({ runs: runsFile(series), prices: [loaded(V1_PATH, V1)], evidence }))).toBe(serialize(file));
+	});
+});
+
+describe("gather: the dumps of the newest group's Runs of each Series on an EBS disk, each blob once", () => {
+	const BOOT_A = "boot-a";
+	const BOOT_B = "boot-b";
+	const decode = (bytes: Uint8Array | undefined): unknown => JSON.parse(new TextDecoder().decode(bytes));
+
+	/** Hand-made Runs whose before-dumps hold the given sections for their boot, as runner/run.py names them once per boot. */
+	function runsWith(made: HandMade, perBoot: Record<string, Record<string, unknown>>): RunFile[] {
+		const shared = new Map<string, Record<string, string>>();
+		for (const [boot, sections] of Object.entries(perBoot)) shared.set(boot, Object.fromEntries(Object.entries(sections).map(([name, value]) => [name, made.put(`${JSON.stringify(value, null, 1)}\n`)])));
+		return made.files.map((file) => {
+			const run = structuredClone(file.record) as Run;
+			const sections = shared.get(run.boot);
+			if (sections === undefined) return file;
+			const index = decode(made.blobs.get(run.environment.before)) as DumpIndex;
+			run.environment.before = made.put(`${JSON.stringify({ ...index, sections: { ...index.sections, ...sections } }, null, 2)}\n`);
+			const text = `${JSON.stringify(run, null, 2)}\n`;
+			return { path: file.path, sha256: createHash("sha256").update(text).digest("hex"), record: run };
+		});
+	}
+
+	function fixture() {
+		const made = new HandMade();
+		const disk = (startedAt: string, boot: string, params: Record<string, ParamValue>, kernel?: string) =>
+			made.run({ startedAt, boot, benchmark: "disk_read_random", params, samplesNs: [100_000, 100_000, 100_000], bytesPerRepetition: null, diskSections: {}, ...(kernel === undefined ? {} : { kernel }) });
+		const gp3 = { disk: "gp3_16k", request_bytes: 4096 };
+		const root = { disk: "root_volume", request_bytes: 4096 };
+		// An older group (another kernel) on boot B, whose dumps are not read; then the newest group, three Runs on boot A.
+		disk("2026-11-20T04:00:00Z", BOOT_B, gp3, "6.1.100-1.amzn2023.x86_64");
+		for (const minute of ["01", "02", "03"]) disk(`2026-11-21T04:${minute}:00Z`, BOOT_A, gp3);
+		for (const minute of ["04", "05"]) disk(`2026-11-21T04:${minute}:00Z`, BOOT_A, root);
+		made.run({ startedAt: "2026-11-21T04:06:00Z", boot: BOOT_A, benchmark: "disk_read_random", params: { disk: "instance_store", request_bytes: 4096 }, samplesNs: [10_000, 10_000, 10_000], bytesPerRepetition: null, diskSections: {} });
+		made.run({ startedAt: "2026-11-21T04:07:00Z", boot: BOOT_A, samplesNs: [1e6, 1e6, 1e6] });
+		const files = runsWith(made, {
+			[BOOT_A]: { ec2_volumes: ec2Volumes([ROOT_VOLUME, GP3_VOLUME]), ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), provision: provision([GP3_ENTRY]) },
+			[BOOT_B]: { ec2_volumes: ec2Volumes([ROOT_VOLUME, { ...GP3_VOLUME, Size: 64 }]), ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), provision: provision([GP3_ENTRY]) },
+		});
+		return { made, files };
+	}
+
+	test("reads each blob it needs once, and no other: not the older group's dumps, nor any Run not on an EBS disk", async () => {
+		const { made, files } = fixture();
+		const runs = JSON.parse(runsMethod.serialize(runsMethod.derive(files, await runsMethod.gather(files, made.fetch)))) as DerivationsFile;
+		const fetched: string[] = [];
+		const counting = async (hash: string) => {
+			fetched.push(hash);
+			return made.fetch(hash);
+		};
+		const evidence = await gather(files, runs, counting);
+		const byId = new Map(files.map((file) => [(file.record as Run).id, file.record as Run]));
+		const wanted = Object.keys(evidence.runs).map((id) => byId.get(id) as Run);
+		expect(wanted.map((run) => [run.params.disk, run.boot])).toEqual([
+			["gp3_16k", BOOT_A],
+			["gp3_16k", BOOT_A],
+			["gp3_16k", BOOT_A],
+			["root_volume", BOOT_A],
+			["root_volume", BOOT_A],
+		]);
+		expect(new Set(fetched).size).toBe(fetched.length);
+		expect(evidence.blobs_read).toBe(fetched.length);
+		const sections = (decode(made.blobs.get(wanted[0]?.environment.before as string)) as DumpIndex).sections;
+		// Five dump indexes, and the boot's three sections, each once though five Runs name them.
+		expect(new Set(fetched)).toEqual(new Set([...wanted.map((run) => run.environment.before), sections.ec2_volumes, sections.ec2_instance, sections.provision] as string[]));
+		for (const run of wanted) {
+			const expected: ObservedVolume =
+				run.params.disk === "root_volume" ? { type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" } : { type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" };
+			expect(evidence.runs[run.id]).toEqual({ volume: expected, reason: null });
+		}
+		const file = derive({ runs, prices: [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], evidence });
+		const gp3 = file.derivations.find((d) => d.series.params.disk === "gp3_16k") as SeriesEconomics;
+		expect(gp3.volume).toEqual({ name: "gp3_16k", type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" });
+		const root = file.derivations.find((d) => d.series.params.disk === "root_volume") as SeriesEconomics;
+		expect(covered(root.ratios.volume_usd_per_month).value).toBe(ROOT_MONTHLY);
+	});
+
+	test("the same bytes whatever order the blobs arrive in and however many are read at once", async () => {
+		const { made, files } = fixture();
+		const runs = JSON.parse(runsMethod.serialize(runsMethod.derive(files, await runsMethod.gather(files, made.fetch)))) as DerivationsFile;
+		const slow = async (hash: string) => {
+			await new Promise((resolve) => setTimeout(resolve, Number.parseInt(hash.slice(-2), 16) % 7));
+			return made.fetch(hash);
+		};
+		const one = await gather(files, runs, made.fetch, { concurrency: 1 });
+		const other = await gather([...files].reverse(), runs, slow, { concurrency: 16 });
+		expect(JSON.stringify(other)).toBe(JSON.stringify(one));
+		const prices = [loaded(SAMPLE_V2_PATH, SAMPLE_V2)];
+		expect(serialize(derive({ runs, prices, evidence: other }))).toBe(serialize(derive({ runs, prices, evidence: one })));
+	});
+
+	test("Runs of one boot and another that recorded the volume differently, in one group: not covered, naming both", async () => {
+		const made = new HandMade();
+		for (const [startedAt, boot] of [
+			["2026-11-21T04:01:00Z", BOOT_A],
+			["2026-11-22T04:01:00Z", BOOT_B],
+		] as const) {
+			made.run({ startedAt, boot, benchmark: "disk_read_random", params: { disk: "gp3_16k", request_bytes: 4096 }, samplesNs: [100_000, 100_000, 100_000], bytesPerRepetition: null, diskSections: {} });
+		}
+		const files = runsWith(made, {
+			[BOOT_A]: { ec2_volumes: ec2Volumes([GP3_VOLUME]), provision: provision([GP3_ENTRY]) },
+			[BOOT_B]: { ec2_volumes: { "not taken": "IMDS gave no instance id, instance type or region" }, provision: provision([{ ...GP3_ENTRY, size_gib: 64 }]) },
+		});
+		const runs = JSON.parse(runsMethod.serialize(runsMethod.derive(files, await runsMethod.gather(files, made.fetch)))) as DerivationsFile;
+		const evidence = await gather(files, runs, made.fetch);
+		expect(Object.values(evidence.runs).map((one) => one.volume?.source)).toEqual(expect.arrayContaining(["ec2_volumes", "provision"]));
+		const file = derive({ runs, prices: [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], evidence });
+		const one = file.derivations[0] as SeriesEconomics;
+		expect(one.volume).toBeNull();
+		expect(notCovered(one.ratios.total_usd_per_hour)).toBe(
+			"the counted Runs of the newest group recorded volume gp3_16k provisioned differently: gp3, 32 GiB, 16000 IOPS, 1000 MiB/s (1 Run); gp3, 64 GiB, 16000 IOPS, 1000 MiB/s (1 Run)",
+		);
+	});
+
+	test("a Run file not given, or not the one runs v1 cited: no evidence for that Run, with why; a named blob that cannot be fetched throws", async () => {
+		const { made, files } = fixture();
+		const runs = JSON.parse(runsMethod.serialize(runsMethod.derive(files, await runsMethod.gather(files, made.fetch)))) as DerivationsFile;
+		const gp3 = runs.derivations.find((d) => d.series.params.disk === "gp3_16k") as SeriesDerivation;
+		const [first, second] = gp3.runs.slice(-3) as [CitedRun, CitedRun];
+		const others = files.filter((file) => file.path !== first.path).map((file) => (file.path === second.path ? { ...file, sha256: "f".repeat(64) } : file));
+		const evidence = await gather(others, runs, made.fetch);
+		expect(evidence.runs[first.id]).toEqual({ volume: null, reason: `the Run file ${first.path} was not given` });
+		expect(evidence.runs[second.id]).toEqual({ volume: null, reason: `the Run file ${second.path} given is not the one runs v1 cited` });
+		// Every counted Run must have recorded it: the two without leave the Series without a volume, naming both.
+		const priced = derive({ runs, prices: [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], evidence }).derivations.find((d) => d.series.id === gp3.series.id) as SeriesEconomics;
+		expect(priced.volume).toBeNull();
+		const reason = notCovered(priced.ratios.volume_usd_per_month);
+		expect(reason).toStartWith("2 of the 3 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k (Runs ");
+		for (const id of [first.id, second.id]) expect(reason).toContain(id);
+		const sections = (decode(made.blobs.get((files.find((file) => file.path === first.path)?.record as Run).environment.before)) as DumpIndex).sections;
+		await expect(gather(files, runs, async (hash) => (hash === sections.provision ? null : made.fetch(hash)))).rejects.toThrow(`blob ${sections.provision} cannot be fetched`);
 	});
 });

@@ -186,7 +186,8 @@ Its phases, histogram, support rule and percentiles are version 1's. What differ
 
 **Which Series**: every Series of `runs` v1, priced from its newest group's medians (`basis`) and the daily price files (`definitions.prices`).
 
-- `ratios.usd_per_hour` is the instance type's On-Demand price per hour; `total_usd_per_hour` adds an attached volume's. The ratios that apply to the benchmark follow, each null when it does not: `usd_per_gb_s`, `usd_per_tb_transferred`, `usd_per_10k_iops`, `compute_usd_per_1m_ops`, `usd_per_1m_ops`, `transfer_usd_per_gb`.
+- `ratios.usd_per_hour` is the instance type's On-Demand price per hour; `total_usd_per_hour` adds the price of the EBS volume a disk benchmark measured, the root volume or an attached one, so it is the instance and the medium measured. The instance store is in the instance's price: a benchmark on it, or on no disk, costs the instance alone.
+- `volume` is that EBS volume's type, size, IOPS and throughput as the newest group's counted Runs recorded it in their dumps (`source`: `ec2_volumes`, what the EC2 API described, or `provision`, the spec the box prepared). Every counted Run must have recorded the same complete spec; `source` is `ec2_volumes` only when every Run's was read there. When any counted Run recorded none, or two recorded different specs, `volume` is null and the volume figures, the total and the ratios made from it are not covered, with why (the instance's price still is). The ratios that apply to the benchmark follow, each null when it does not: `usd_per_gb_s`, `usd_per_tb_transferred`, `usd_per_10k_iops`, `compute_usd_per_1m_ops`, `usd_per_1m_ops`, `transfer_usd_per_gb`.
 - Each figure is `covered`, with its `value`, `unit`, `formula` and `citations` (price file, SKU, rate code, USD price, unit, rule), or not, with its `reason`: a price no file holds is never guessed.
 
 ## Method `findings`, version 1
