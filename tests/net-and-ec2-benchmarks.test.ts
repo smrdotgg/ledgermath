@@ -34,7 +34,9 @@ const ARCHIVE = process.env.AWS_LC_ARCHIVE ?? "";
 const REQUIRED = process.env.LM_HTTP_GET_REQUIRED === "1";
 const HAS_CMAKE = spawnSync("cmake", ["--version"]).status === 0;
 const SHARED_AWS_LC = join(bench("http_get"), "build", "aws-lc");
-const AWS_LC_DIR = [SHARED_AWS_LC, join(bench("net_region_mesh"), "build", "aws-lc")].find((dir) => existsSync(join(dir, "built"))) ?? SHARED_AWS_LC;
+// One build of AWS-LC for every TLS benchmark: AWS_LC_DIR when it is given, as tests/s3-benchmarks.test.ts reads it.
+const AWS_LC_DIR =
+	process.env.AWS_LC_DIR ?? [SHARED_AWS_LC, join(bench("net_region_mesh"), "build", "aws-lc")].find((dir) => existsSync(join(dir, "built"))) ?? SHARED_AWS_LC;
 const TLS_AVAILABLE = existsSync(join(AWS_LC_DIR, "built")) || (HAS_CMAKE && ARCHIVE !== "" && existsSync(ARCHIVE));
 if (!TLS_AVAILABLE) {
 	const why = !HAS_CMAKE ? "cmake is not on PATH" : "AWS_LC_ARCHIVE does not name AWS-LC's source archive";

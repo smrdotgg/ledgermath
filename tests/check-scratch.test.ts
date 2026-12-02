@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -13,7 +13,7 @@ const scratch = mkdtempSync(join(tmpdir(), "check-scratch-cases-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const done = spawnSync("python3", [join(import.meta.dir, "check-scratch-cases.py"), join(scratch, "out")], { encoding: "utf8" });
 if (done.status !== 0) throw new Error(`check-scratch-cases.py failed:\n${done.stdout}${done.stderr}`);
-const cases = JSON.parse(done.stdout) as Record<string, string | null>;
+const cases = JSON.parse(done.stdout) as Record<string, string | null> & { "sets for another architecture": Record<string, string[]>; "tls without a stand-in": string[] };
 
 const problem = (name: string): string | null => {
 	if (!(name in cases)) throw new Error(`no case ${name}`);
@@ -51,5 +51,34 @@ describe("a skip is refused, so the check fails", () => {
 	test("for any exit but 2, and for a benchmark that never refuses a set", () => {
 		expect(problem("the refusal, with exit 1")).toBe("it exited 1, not 2");
 		expect(problem("a benchmark that never refuses")).toBe("syscall never refuses a parameter set");
+	});
+});
+
+describe("a set the schedule runs only on another architecture", () => {
+	test("is run all the same, and skipped only when the binary refuses it in its own words", () => {
+		expect(problem("arch: memory_read refuses neon on x86_64")).toBeNull();
+		expect(problem("arch: a crash, not a refusal")).toBe("it exited 132, not 2; its stderr has no line starting 'usage error: '");
+		expect(problem("arch: a usage error after more events")).toBe("its stream is not `started` alone (2 lines)");
+		expect(problem("arch: exit 2 with nothing said")).toBe("its stderr has no line starting 'usage error: '");
+	});
+
+	test("is memory_read's neon sets on x86_64 and its avx2 sets on arm64, the two a binary refuses, and others that run on either and pass", () => {
+		expect(cases["sets for another architecture"]).toEqual({
+			x86_64: ["memory_read neon", "net_rtt ", "net_throughput "],
+			arm64: ["disk_read_io_uring ", "disk_read_latency ", "disk_write_io_uring ", "disk_write_latency ", "ec2_launch_probe ", "memory_read avx2", "mutex "],
+		});
+	});
+});
+
+describe("the TLS benchmarks", () => {
+	test("each scheduled one talks to a local stand-in in the check, and has sets of its own there for when it is not scheduled", () => {
+		expect(cases["tls without a stand-in"]).toEqual([]);
+	});
+
+	test("the check builds AWS-LC once for them all, and runs the io_uring writes as the reads, without Docker's seccomp filter", () => {
+		const script = readFileSync(join(import.meta.dir, "..", "scripts", "check-scratch.py"), "utf8");
+		expect(script).toContain('os.environ.setdefault("AWS_LC_DIR", os.path.join(ROOT, "benchmarks", "http_get", "build", "aws-lc"))');
+		expect(script).toContain('IO_URING = ("disk_read_io_uring", "disk_write_io_uring")');
+		expect(script).toContain('if name in IO_URING:\n                extra += ["--security-opt", "seccomp=unconfined"]');
 	});
 });

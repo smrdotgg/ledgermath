@@ -48,6 +48,16 @@ CASES = {
 }
 
 
+REFUSE_NEON = 'usage error: parameter path must be "scalar" or "avx2", got "neon"'
+# name: (stdout lines, stderr lines, exit code), for arch_refusal_problem().
+ARCH_CASES = {
+    "memory_read refuses neon on x86_64": ([STARTED], [REFUSE_NEON], 2),
+    "a crash, not a refusal": ([STARTED], ["Illegal instruction"], 132),
+    "a usage error after more events": ([STARTED, OBSERVED], [REFUSE_NEON], 2),
+    "exit 2 with nothing said": ([STARTED], [], 2),
+}
+
+
 def load():
     spec = importlib.util.spec_from_file_location("check_scratch", os.path.join(ROOT, "scripts", "check-scratch.py"))
     module = importlib.util.module_from_spec(spec)
@@ -76,6 +86,48 @@ def main():
         os.chmod(stub, 0o755)
         done = subprocess.run([stub, "--quick"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         results[case] = check.skip_problem(name, params, done.returncode, done.stdout, done.stderr)
+    # A set for another architecture: skipped only when the binary refuses it in its own words.
+    for index, (case, (stdout, stderr, code)) in enumerate(ARCH_CASES.items()):
+        stub = os.path.join(out, "arch-stub-%d" % index)
+        with open(stub, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\n")
+            for line in stdout:
+                handle.write("printf '%%s\\n' %s\n" % shell_quote(line))
+            for line in stderr:
+                handle.write("printf '%%s\\n' %s >&2\n" % shell_quote(line))
+            handle.write("exit %d\n" % code)
+        os.chmod(stub, 0o755)
+        done = subprocess.run([stub, "--quick"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        results["arch: " + case] = check.arch_refusal_problem(done.returncode, done.stdout, done.stderr)
+    # Which sets the schedule runs only on another architecture than each machine's.
+    with open(os.path.join(ROOT, "schedule.json"), encoding="utf-8") as handle:
+        schedule = json.load(handle)
+    # As main() gathers them: a set's architectures are those of every entry that holds it.
+    arches = {}
+    for entry in schedule["benchmarks"]:
+        for params in entry["params"]:
+            key = (entry["name"], json.dumps(params, sort_keys=True))
+            arches[key] = arches.get(key, set()) | check.entry_arches(entry, schedule["targets"])
+    other = {}
+    for machine in ("x86_64", "arm64"):
+        found = set()
+        for entry in schedule["benchmarks"]:
+            for params in entry["params"]:
+                if check.arch_skip(entry["name"], params, machine, arches):
+                    found.add("%s %s" % (entry["name"], params.get("path", "")))
+        other[machine] = sorted(found)
+    results["sets for another architecture"] = other
+    # Every scheduled benchmark that links AWS-LC talks to a stand-in in the check, and has sets of its own there.
+    tls = []
+    for entry in schedule["benchmarks"]:
+        with open(os.path.join(ROOT, "benchmarks", entry["name"], "Makefile"), encoding="utf-8") as handle:
+            links = "AWS_LC_LIBS" in handle.read()
+        for params in entry["params"]:
+            if links and check.standin_of(entry["name"], params) is None:
+                tls.append(entry["name"])
+            if links and entry["name"] not in check.SERVICE_SETS:
+                tls.append(entry["name"] + " (no SERVICE_SETS)")
+    results["tls without a stand-in"] = sorted(set(tls))
     print(json.dumps(results, indent=1))
 
 
