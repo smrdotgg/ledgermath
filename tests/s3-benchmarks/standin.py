@@ -230,6 +230,10 @@ def infer_object_size(target):
     parts = [p for p in target.split("/") if p]
     if not parts:
         return 4096
+    # Aged key: <prefix>/<size>/<YYYY-MM-DD>/<slot>/<index>
+    # (e.g. http_get/v1/aged/4096/2026-11-30/reused-r3/0000)
+    if len(parts) >= 4 and parts[-1].isdigit() and len(parts[-1]) == 4 and parts[-4].isdigit():
+        return int(parts[-4])
     # Pooled key: <prefix>/<size>/<index> (e.g. http_get/v1/4096/0003)
     if len(parts) >= 2 and parts[-1].isdigit() and len(parts[-1]) == 4 and parts[-2].isdigit():
         return int(parts[-2])
