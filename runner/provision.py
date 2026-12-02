@@ -1159,7 +1159,9 @@ def prepare_volumes(rec, args):
     for volume in volumes:
         name = volume["name"]
         mp = os.path.join(args.volume_root, name)
-        state = {"state": "none", "name": name, "device_name": volume["device"], "mount_point": mp}
+        # What the schedule declared of it, so a disk Run can be checked against what EC2 says it is.
+        state = {"state": "none", "name": name, "device_name": volume["device"], "mount_point": mp,
+                 **{key: volume[key] for key in ("type", "size_gib", "iops", "throughput_mib_s") if key in volume}}
         volumes_state.append(state)
 
         def finish(how, decision=None, state=state, name=name):

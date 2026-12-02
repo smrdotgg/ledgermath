@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { checkDiskRuns, EBS_MODEL, INSTANCE_STORE_MODEL } from "../scripts/check-disk-runs";
+import { checkDiskRuns, DIRECT_IO, EBS_MODEL, INSTANCE_STORE_MODEL } from "../scripts/check-disk-runs";
 
 // scripts/check-disk-runs.ts on hand-made Runs: two whose evidence adds up (an
 // instance-store read and a root-volume write, with their dumps), then each
@@ -41,9 +41,12 @@ const nvme = (reads: number, writes: number): Json => ({
 	read_io_latency_histogram: { num_bins: 0, bins: [] },
 });
 
+type MadeRun = { run: Json; observed: Json; counters: Json; work: Json };
 interface World {
-	store: { run: Json; observed: Json; counters: Json; work: Json };
-	root: { run: Json; observed: Json; counters: Json; work: Json };
+	store: MadeRun;
+	root: MadeRun;
+	/** More Runs, in the same dumps. */
+	extra?: MadeRun[];
 	sections: { before: Record<string, Json>; after: Record<string, Json> };
 }
 
@@ -149,7 +152,7 @@ function check(w: World, options = {}) {
 		put({ schema: "ledgermath.dump/1", taken_at: "2026-11-11T00:00:00.000000000Z", sections: Object.fromEntries(Object.entries(sections).map(([name, section]) => [name, put(section)])) });
 	const environment = { before: index(w.sections.before), after: index(w.sections.after) };
 	mkdirSync(join(dir, "runs", "2026", "11", "11"), { recursive: true });
-	for (const { run } of [w.store, w.root]) {
+	for (const { run } of [w.store, w.root, ...(w.extra ?? [])]) {
 		// The events go where a Run's events are: its stdout blob, one per line.
 		const { events, ...record } = run as Json & { events: Json[] };
 		const text = events.map((event) => `${JSON.stringify(event)}\n`).join("");
@@ -364,7 +367,15 @@ describe("the disk found must be the disk declared", () => {
 	}, IO_TIMEOUT_MS);
 
 	test("a name that means nothing", () => {
-		expect(problemsAfter((w) => ((w.root.run.params as Json).disk = "ebs"))).toContain('it declares disk "ebs", which is neither "instance_store" nor "root_volume"');
+		expect(problemsAfter((w) => ((w.root.run.params as Json).disk = "Root Volume"))).toContain(
+			'it declares disk "Root Volume", which is neither "instance_store", "root_volume" nor a target\'s EBS volume',
+		);
+	}, IO_TIMEOUT_MS);
+
+	test("a volume's name on the root volume: not a volume mounted at /mnt/lm/<name>", () => {
+		expect(problemsAfter((w) => ((w.root.run.params as Json).disk = "ebs"))).toContain(
+			`it declares disk "ebs", a target's EBS volume, but found "${EBS_MODEL}" mounted at / under dir ${ROOT_DIR}; a volume's set must find an "${EBS_MODEL}" device mounted at its dir, /mnt/lm/ebs`,
+		);
 	}, IO_TIMEOUT_MS);
 
 	test("no block device at all is no disk: a problem, unless the caller accepts it (the container test's tmpfs)", () => {
@@ -389,4 +400,207 @@ describe("an instance-store Run must be the device the provision record readied"
 		});
 		expect(problems).toEqual(['the provision record\'s instance store is "failed", not ready']);
 	}, IO_TIMEOUT_MS);
+});
+
+// ---- a target's EBS volume, and the disk benchmarks of wave 2 ----
+
+const VOLUME_DIR = "/mnt/lm/gp3_16k";
+
+/** A Run of `benchmark`: a warmup sample of `warmup` repetitions, then counted samples of the repetitions given. */
+function madeRun(id: number, benchmark: string, params: Json, observed: Json, counters: Json, work: Json, warmup: number, counted: number[]): MadeRun {
+	const events: Json[] = [
+		{ event: "started", t: 1, schema: "ledgermath.events/1", wall_utc: "2026-11-11T00:00:00.000000000Z", clock: "CLOCK_MONOTONIC_RAW", clock_read_ns: 20, quick: false },
+		{ event: "observed", t: 2, values: observed },
+		{ event: "sample_started", t: 10, sample: 0, warmup: true, repetitions: warmup },
+		{ event: "sample_ended", t: 110, sample: 0 },
+	];
+	counted.forEach((repetitions, index) => {
+		events.push({ event: "sample_started", t: 200 + index * 100, sample: index + 1, warmup: false, repetitions }, { event: "sample_ended", t: 250 + index * 100, sample: index + 1 });
+	});
+	events.push({ event: "verified", t: 5000, checksum: "0x0000000000000001" }, counters, work, { event: "finished", t: 6000 });
+	return { run: { id: `01a1c900-0000-7000-8000-0000000000${String(id).padStart(2, "0")}`, started_at: `2026-11-11T00:00:${String(id).padStart(2, "0")}.000000000Z`, benchmark, params, exit: { code: 0 }, events }, observed, counters, work };
+}
+
+/** Adds the EBS volume gp3_16k (vol-0bbbbbbbbbbbbbbbb, nvme2n1, 259:5) at /mnt/lm/gp3_16k to the dumps, and a /3 provision record that readied it. */
+function withVolume(w: World, before: number[], after: number[]): void {
+	for (const [which, counters] of [["before", before], ["after", after]] as const) {
+		const sections = w.sections[which];
+		const devices = sections.devices as Json;
+		devices["/sys/class/nvme/nvme2/model"] = `${EBS_MODEL}              `;
+		devices["/sys/class/nvme/nvme2/serial"] = "vol0bbbbbbbbbbbbbbbb";
+		const lsblk = JSON.parse(String((devices[LSBLK] as { stdout: string }).stdout));
+		lsblk.blockdevices.push({ name: "nvme2n1", "maj:min": "259:5", model: EBS_MODEL, serial: "vol0bbbbbbbbbbbbbbbb", mountpoint: VOLUME_DIR, mountpoints: [VOLUME_DIR] });
+		devices[LSBLK] = ran(lsblk);
+		(sections.block_stat as Json)["/sys/block/nvme2n1/stat"] = statText(counters);
+		(sections.nvme_stats as Json)["$ nvme amzn stats /dev/nvme2n1 -o json"] = ran(nvme(counters[0] as number, counters[4] as number));
+		const record = JSON.parse(String(Object.values(sections.provision as Json)[0]));
+		record.schema = "ledgermath.provision/3";
+		record.ebs_volumes = [
+			{ name: "gp3_16k", state: "ready", device_name: "/dev/sdf", volume_id: "vol-0bbbbbbbbbbbbbbbb", device: "259:5", serial: "vol0bbbbbbbbbbbbbbbb", disk: "nvme2n1",
+				mount_point: VOLUME_DIR, mounted_device: { stat: "259:5", mountinfo: "259:5" }, type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000 },
+		];
+		sections.provision = { "/var/tmp/ledgermath/provision.json": JSON.stringify(record) };
+		sections.ec2_volumes = {
+			"$ aws ec2 describe-volumes --filters x": ran({
+				Volumes: [
+					{ VolumeId: "vol-0aaaaaaaaaaaaaaaa", VolumeType: "gp3", Size: 8, Iops: 3000, Throughput: 125 },
+					{ VolumeId: "vol-0bbbbbbbbbbbbbbbb", VolumeType: "gp3", Size: 32, Iops: 16000, Throughput: 1000 },
+				],
+			}),
+		};
+	}
+}
+
+/** The world, with a disk_read_latency Run on gp3_16k: 4 warmup reads and two counted reads of 8 KiB. */
+function volumeWorld(): World & { latency: MadeRun } {
+	const w = world();
+	const before = stat(50, 400, 0, 0);
+	const after = stat(56, 496, 0, 0);
+	withVolume(w, before, after);
+	const latency = madeRun(
+		10,
+		"disk_read_latency",
+		{ disk: "gp3_16k", dir: VOLUME_DIR, request_bytes: 8192, span_bytes: 1073741824 },
+		{ file_path: `${VOLUME_DIR}/ledgermath-fixture-v1`, file_device: "259:5", device_found: true, block_device: "nvme2n1", disk_device: "nvme2n1", disk_controller: "nvme2",
+			disk_model: EBS_MODEL, disk_serial: "vol0bbbbbbbbbbbbbbbb", fs_type: "xfs", mount_point: VOLUME_DIR, o_direct: true, request_bytes: 8192,
+			queue_depth: 1, span_bytes: 1073741824, bytes_per_repetition: 8192 },
+		{ event: "device_counters", t: 5100, interval: "lm_hist_measure", device_found: true, disk_device: "nvme2n1", stat: "/sys/class/block/nvme2n1/stat",
+			change: change(before, after), in_flight_before: 0, in_flight_after: 0, before, after, file_resident_pages: 0 },
+		{ event: "work", t: 5200, reads: 6, reads_timed: 2, bytes_read: 6 * 8192, distinct_blocks: 6, permutation_passes: 0 },
+		4,
+		[1, 1],
+	);
+	w.extra = [latency];
+	return Object.assign(w, { latency });
+}
+
+function volumeProblems(change: (w: World & { latency: MadeRun }) => void): string[] {
+	const w = volumeWorld();
+	change(w);
+	return check(w).problems.map((problem) => problem.replace(/^.*?\(01a1c900-[^)]*\): /, ""));
+}
+
+describe("a Run on a target's EBS volume", () => {
+	test("passes when the provision record readied that volume as the device found, mounted at /mnt/lm/<name>, and EC2 gives it the type, size, IOPS and throughput declared", () => {
+		const { lines, problems } = check(volumeWorld());
+		expect(problems).toEqual([]);
+		const line = lines.find((candidate) => candidate.benchmark === "disk_read_latency")?.summary;
+		expect(line).toContain("vol-0bbbbbbbbbbbbbbbb: gp3 32 GiB 16000 IOPS 1000 MiB/s");
+		expect(line).toContain("the provision record prepared gp3_16k (vol-0bbbbbbbbbbbbbbbb) and mounted it here");
+	}, IO_TIMEOUT_MS);
+
+	test("a volume EC2 says is other than the one declared", () => {
+		const problems = volumeProblems((w) => {
+			for (const which of ["before", "after"] as const) {
+				w.sections[which].ec2_volumes = {
+					"$ aws ec2 describe-volumes --filters x": ran({
+						Volumes: [
+							{ VolumeId: "vol-0aaaaaaaaaaaaaaaa", VolumeType: "gp3", Size: 8, Iops: 3000, Throughput: 125 },
+							{ VolumeId: "vol-0bbbbbbbbbbbbbbbb", VolumeType: "io2", Size: 32, Iops: 3000 },
+						],
+					}),
+				};
+			}
+		});
+		expect(problems).toEqual([
+			'describe-volumes gives vol-0bbbbbbbbbbbbbbbb VolumeType "io2", but the schedule declared gp3_16k with "gp3"',
+			"describe-volumes gives vol-0bbbbbbbbbbbbbbbb Iops 3000, but the schedule declared gp3_16k with 16000",
+			"describe-volumes gives vol-0bbbbbbbbbbbbbbbb Throughput undefined, but the schedule declared gp3_16k with 1000",
+		]);
+	}, IO_TIMEOUT_MS);
+
+	test("no describe-volumes to show what the volume is", () => {
+		expect(volumeProblems((w) => delete w.sections.before.ec2_volumes)).toEqual([
+			"it measured the EBS volume vol-0bbbbbbbbbbbbbbbb, but the dump holds no describe-volumes to show its type, size, IOPS and throughput",
+		]);
+	}, IO_TIMEOUT_MS);
+
+	test("a record of an earlier schema, which prepares no EBS volume", () => {
+		const problems = volumeProblems((w) => {
+			const record = JSON.parse(String(Object.values(w.sections.before.provision as Json)[0]));
+			record.schema = "ledgermath.provision/2";
+			w.sections.before.provision = { "/var/tmp/ledgermath/provision.json": JSON.stringify(record) };
+		});
+		expect(problems).toContain("the provision record is ledgermath.provision/2, which prepares no EBS volume, so nothing shows gp3_16k was readied");
+	}, IO_TIMEOUT_MS);
+
+	test("a record that readied another volume, or did not ready this one", () => {
+		const edit = (change: (entry: Json) => void) => (w: World) => {
+			const record = JSON.parse(String(Object.values(w.sections.before.provision as Json)[0]));
+			change(record.ebs_volumes[0]);
+			w.sections.before.provision = { "/var/tmp/ledgermath/provision.json": JSON.stringify(record) };
+		};
+		expect(volumeProblems(edit((entry) => (entry.state = "refused")))).toEqual(['the provision record\'s EBS volume gp3_16k is "refused", not ready']);
+		expect(volumeProblems(edit((entry) => (entry.volume_id = "vol-0cccccccccccccccc")))[0]).toStartWith("the provision record readied gp3_16k as vol-0cccccccccccccccc");
+		expect(volumeProblems(edit((entry) => (entry.name = "io2_16k")))).toEqual(["the provision record lists no EBS volume gp3_16k"]);
+		expect(volumeProblems(edit((entry) => (entry.mounted_device = { stat: "259:9", mountinfo: "259:5" })))[0]).toStartWith('the provision record found {"stat":"259:9","mountinfo":"259:5"} mounted');
+	}, IO_TIMEOUT_MS);
+
+	test("a volume's set that found its device mounted somewhere other than /mnt/lm/<name>", () => {
+		const problems = volumeProblems((w) => {
+			w.latency.observed.mount_point = "/mnt/lm/elsewhere";
+		});
+		expect(problems).toContain(
+			`it declares disk "gp3_16k", a target's EBS volume, but found "${EBS_MODEL}" mounted at /mnt/lm/elsewhere under dir ${VOLUME_DIR}; a volume's set must find an "${EBS_MODEL}" device mounted at its dir, /mnt/lm/gp3_16k`,
+		);
+	}, IO_TIMEOUT_MS);
+});
+
+describe("the disk benchmarks of wave 2", () => {
+	test("disk_read_latency: one read a counted sample, with O_DIRECT, as its work says", () => {
+		expect(volumeProblems((w) => (w.latency.work.reads_timed = 3))).toEqual(["work reads_timed is 3, but its counted samples, one read each is 2"]);
+		expect(volumeProblems((w) => (w.latency.observed.o_direct = false))).toEqual(["observed o_direct is false, expected true"]);
+	}, IO_TIMEOUT_MS);
+
+	test("disk_write_latency and disk_write_io_uring: their writes, their sync, and the device's writes", () => {
+		const w = volumeWorld();
+		const rootBefore = stat(500, 4000, 3000, 24000);
+		const rootAfter = stat(500, 4000, 3006, 24096);
+		const latency = madeRun(
+			11,
+			"disk_write_latency",
+			{ disk: "root_volume", dir: ROOT_DIR, request_bytes: 8192, sync: "fdatasync", file_bytes: 268435456 },
+			{ ...w.root.observed, file_path: `${ROOT_DIR}/ledgermath-disk_write_latency.scratch`, o_direct: false, sync_call: "fdatasync" },
+			{ ...w.root.counters, change: change(rootBefore, rootAfter), before: rootBefore, after: rootAfter, partition: undefined },
+			{ event: "work", t: 5200, writes: 7, writes_checked_before_measuring: 1, fdatasyncs: 7, bytes_written: 7 * 8192, file_passes: 0, writes_timed: 2 },
+			4,
+			[1, 1],
+		);
+		const storeBefore = stat(1000, 8000, 100, 800);
+		const storeAfter = stat(1000, 8000, 116, 928);
+		const ring = madeRun(
+			12,
+			"disk_write_io_uring",
+			{ disk: "instance_store", dir: STORE_DIR, access: "random", request_bytes: 4096, queue_depth: 4, sync: "dsync", file_bytes: 1073741824 },
+			{ ...w.store.observed, file_path: `${STORE_DIR}/ledgermath-disk_write_io_uring.scratch`, o_direct: true, access: "random", sync_flag: "RWF_DSYNC", request_bytes: 4096, queue_depth: 4, bytes_per_repetition: 4096, span_bytes: undefined },
+			{ ...w.store.counters, change: change(storeBefore, storeAfter), before: storeBefore, after: storeAfter },
+			{ event: "work", t: 5200, submitted: 24, completed: 24, submitted_before_measuring: 4, completed_during_measuring: 20, in_flight_after_measuring: 4, bytes_written: 24 * 4096 },
+			4,
+			[8, 8],
+		);
+		// The dumps' counters bracket the Runs': each Run gets the dumps it lies between.
+		for (const which of ["before", "after"] as const) {
+			(w.sections[which].block_stat as Json)["/sys/block/nvme0n1/stat"] = statText(which === "before" ? rootBefore : rootAfter);
+			(w.sections[which].block_stat as Json)["/sys/block/nvme1n1/stat"] = statText(which === "before" ? storeBefore : storeAfter);
+			(w.sections[which].nvme_stats as Json)["$ nvme amzn stats /dev/nvme0n1 -o json"] = ran(nvme(500, which === "before" ? 3000 : 3006));
+			(w.sections[which].nvme_stats as Json)["$ nvme amzn stats /dev/nvme1n1 -o json"] = ran(nvme(1000, which === "before" ? 100 : 116));
+		}
+		w.extra = [latency, ring];
+		const own = (problems: string[]) => problems.filter((problem) => problem.includes("disk_write_latency") || problem.includes("disk_write_io_uring")).map((problem) => problem.replace(/^.*?\(01a1c900-[^)]*\): /, ""));
+		expect(own(check(w).problems)).toEqual([]);
+		ring.observed.sync_flag = "none";
+		latency.work.writes_timed = 5;
+		ring.counters.change = { ...(ring.counters.change as Json), writes: 1 };
+		expect(own(check(w).problems)).toEqual(
+			expect.arrayContaining([
+				'it declares sync "dsync", but observed sync_flag is "none"',
+				"work writes_timed is 5, but its counted samples, one write each is 2",
+				"1 device writes for 20 RWF_DSYNC writes completed, more than queue_depth 4 apart",
+			]),
+		);
+	}, IO_TIMEOUT_MS);
+
+	test("O_DIRECT is what each disk benchmark's descriptor must have", () => {
+		expect([...DIRECT_IO].sort()).toEqual(["disk_read_io_uring", "disk_read_latency", "disk_read_random", "disk_write_io_uring"]);
+	});
 });

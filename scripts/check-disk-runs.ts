@@ -9,7 +9,8 @@
  * For every Run of a benchmark named disk_* that exited 0:
  *   - `observed` names the file it opened, under the parameter set's `dir`,
  *     says whether it found a block device, and whether the descriptor has
- *     O_DIRECT (the random and io_uring reads must, the others must not);
+ *     O_DIRECT (DIRECT_IO's must: the random, latency and io_uring reads and
+ *     the io_uring writes; the others must not);
  *   - what was found is what the parameters declare. The binary never reads
  *     `disk`; this checker holds the knowledge of what each name means:
  *       `instance_store`: an "Amazon EC2 NVMe Instance Storage" device, mounted
@@ -17,6 +18,12 @@
  *       `root_volume`: an "Amazon Elastic Block Store" device holding the root
  *         file system (the file's mount is `/`, and lsblk lists `/` as a mount
  *         point of that device);
+ *       any other name, one of a target's EBS volumes (schedule.json's
+ *         `volumes`): an "Amazon Elastic Block Store" device mounted at its
+ *         `dir`, /mnt/lm/<name>, which the provision record
+ *         (ledgermath.provision/3, `ebs_volumes`) readied as that very device
+ *         and volume, and which describe-volumes gives the type, size, IOPS
+ *         and throughput the schedule declared (as the record holds them);
  *     a Run that found no block device at all measured no disk, which is a
  *     problem unless the caller accepts it (the container test, whose disk
  *     directory is a tmpfs: acceptNoDevice);
@@ -166,6 +173,13 @@ const DECLARED_OBSERVED: ReadonlyArray<[string, string]> = [
 	["bytes_per_sample", "bytes_per_sample"],
 	["sync", "sync_call"],
 ];
+/** disk_write_io_uring observes its sync as the flag each write carries. */
+const SYNC_FLAGS: Readonly<Record<string, string>> = { dsync: "RWF_DSYNC", none: "none" };
+/** The disk benchmarks whose measured descriptor has O_DIRECT; every other disk_* has none. */
+export const DIRECT_IO = new Set(["disk_read_random", "disk_read_io_uring", "disk_read_latency", "disk_write_io_uring"]);
+/** The disks every box has; any other `disk` names one of a target's EBS volumes, mounted at /mnt/lm/<name>. */
+const BUILT_IN_DISKS = new Set(["root_volume", "instance_store"]);
+const VOLUME_NAME = /^[a-z][a-z0-9_]*$/;
 const NVME_MODELS: ReadonlySet<string> = new Set([EBS_MODEL, INSTANCE_STORE_MODEL]);
 
 interface LsblkRow {
@@ -321,12 +335,16 @@ export function checkDiskRuns(dir: string, options: DiskCheckOptions = {}): Disk
 		const paramDir = trimSlash(String(run.params.dir ?? ""));
 
 		// What the binary observed of its own work must be what was declared.
-		for (const [param, key] of DECLARED_OBSERVED) {
+		for (const [param, plainKey] of DECLARED_OBSERVED) {
 			if (run.params[param] === undefined) continue;
-			if (observed[key] !== run.params[param]) {
+			const flag = param === "sync" && run.benchmark === "disk_write_io_uring";
+			const key = flag ? "sync_flag" : plainKey;
+			const want = flag ? SYNC_FLAGS[String(run.params[param])] : run.params[param];
+			if (observed[key] !== want) {
 				bad(`it declares ${param} ${JSON.stringify(run.params[param])}, but observed ${key} is ${JSON.stringify(observed[key])}`);
 			}
 		}
+		const countedSamples = samples.filter((s) => !s.warmup).length;
 		if (request !== undefined && observed.bytes_per_repetition !== request) {
 			bad(`observed bytes_per_repetition is ${JSON.stringify(observed.bytes_per_repetition)}, not its request_bytes ${request}`);
 		}
@@ -342,11 +360,19 @@ export function checkDiskRuns(dir: string, options: DiskCheckOptions = {}): Disk
 			if (run.benchmark === "disk_read_random" || run.benchmark === "disk_read_sequential") {
 				agree("reads", repetitions, "the samples' repetitions");
 				agree("bytes_read", repetitions * request, "the repetitions times request_bytes");
+			} else if (run.benchmark === "disk_read_latency") {
+				agree("reads", repetitions, "the samples' repetitions");
+				agree("reads_timed", countedSamples, "its counted samples, one read each");
+				agree("bytes_read", repetitions * request, "the repetitions times request_bytes");
 			} else if (run.benchmark === "disk_read_io_uring") {
 				agree("completed_during_measuring", repetitions, "the samples' repetitions");
 				const completed = counted("completed");
 				if (completed !== undefined) agree("bytes_read", completed * request, "its completed times request_bytes");
-			} else if (run.benchmark === "disk_write") {
+			} else if (run.benchmark === "disk_write_io_uring") {
+				agree("completed_during_measuring", repetitions, "the samples' repetitions");
+				const completed = counted("completed");
+				if (completed !== undefined) agree("bytes_written", completed * request, "its completed times request_bytes");
+			} else if (run.benchmark === "disk_write" || run.benchmark === "disk_write_latency") {
 				const checked = counted("writes_checked_before_measuring");
 				if (checked !== undefined) agree("writes", repetitions + checked, "the repetitions and the writes checked before measuring");
 				const writes = counted("writes");
@@ -354,13 +380,14 @@ export function checkDiskRuns(dir: string, options: DiskCheckOptions = {}): Disk
 					agree("bytes_written", writes * request, "its writes times request_bytes");
 					agree("fdatasyncs", run.params.sync === "fdatasync" ? writes : 0, `what sync ${JSON.stringify(run.params.sync)} calls for`);
 				}
+				if (run.benchmark === "disk_write_latency") agree("writes_timed", countedSamples, "its counted samples, one write each");
 			}
 		}
 
 		if (typeof observed.file_path !== "string" || !observed.file_path.startsWith(`${paramDir}/`)) {
 			bad(`observed file_path ${JSON.stringify(observed.file_path)} is not under dir ${paramDir}`);
 		}
-		const wantDirect = run.benchmark === "disk_read_random" || run.benchmark === "disk_read_io_uring";
+		const wantDirect = DIRECT_IO.has(run.benchmark);
 		if (observed.o_direct !== wantDirect) bad(`observed o_direct is ${String(observed.o_direct)}, expected ${wantDirect}`);
 		if (typeof observed.device_found !== "boolean") bad("observed has no device_found");
 		if (counters.length !== 1) bad(`${counters.length} device_counters events, expected 1`);
@@ -386,8 +413,13 @@ export function checkDiskRuns(dir: string, options: DiskCheckOptions = {}): Disk
 			if (observed.disk_model !== EBS_MODEL || mountPoint !== "/" || !holdsRoot) {
 				bad(`it declares disk "root_volume", but found "${String(observed.disk_model)}" with the file's mount at ${String(observed.mount_point)}${holdsRoot ? "" : `, and lsblk does not list / as a mount point of ${String(observed.block_device)}`}; a root-volume set must find an "${EBS_MODEL}" device holding the root file system`);
 			}
+		} else if (typeof declared === "string" && VOLUME_NAME.test(declared) && !BUILT_IN_DISKS.has(declared)) {
+			// One of a target's EBS volumes: an EBS device mounted at /mnt/lm/<name>, its dir.
+			if (paramDir !== `/mnt/lm/${declared}` || observed.disk_model !== EBS_MODEL || mountPoint !== paramDir) {
+				bad(`it declares disk ${JSON.stringify(declared)}, a target's EBS volume, but found "${String(observed.disk_model)}" mounted at ${String(observed.mount_point)} under dir ${paramDir}; a volume's set must find an "${EBS_MODEL}" device mounted at its dir, /mnt/lm/${declared}`);
+			}
 		} else {
-			bad(`it declares disk ${JSON.stringify(declared)}, which is neither "instance_store" nor "root_volume"`);
+			bad(`it declares disk ${JSON.stringify(declared)}, which is neither "instance_store", "root_volume" nor a target's EBS volume`);
 		}
 
 		if (dc) {
@@ -469,6 +501,11 @@ export function checkDiskRuns(dir: string, options: DiskCheckOptions = {}): Disk
 				const flushes = need(change.flushes ?? 0, "device_counters change.flushes");
 				if (writes !== undefined) {
 					if (run.params.sync === "fdatasync" && writes < repetitions) bad(`${writes} device writes for ${repetitions} fdatasync'd writes`);
+					// io_uring's window is from a full queue to a full queue: up to queue_depth of its completions were written before it.
+					if (run.params.sync === "dsync") {
+						const depth = need(observed.queue_depth, "observed queue_depth") ?? 0;
+						if (writes + depth < repetitions) bad(`${writes} device writes for ${repetitions} RWF_DSYNC writes completed, more than queue_depth ${depth} apart`);
+					}
 					summary += `; ${(writes / repetitions).toFixed(4)} device writes and ${((flushes ?? 0) / repetitions).toFixed(4)} flushes a write`;
 				}
 			}
@@ -503,13 +540,32 @@ export function checkDiskRuns(dir: string, options: DiskCheckOptions = {}): Disk
 			if (observed.disk_model === EBS_MODEL) {
 				const volumeId = `vol-${String(observed.disk_serial).replace(/^vol/, "")}`;
 				const listed = parseStdout(commandStartingWith(before.ec2_volumes, "$ aws ec2 describe-volumes")) as { Volumes?: Array<Record<string, unknown>> } | undefined;
+				const isVolumeSet = typeof declared === "string" && !BUILT_IN_DISKS.has(declared);
+				const entry = isVolumeSet ? volumeRecord(before, declared as string, observed, paramDir, bad) : undefined;
 				if (!listed) {
-					summary += "; describe-volumes not in the dump or failed";
+					// A target's volume must be shown to be the volume declared; the root volume is shown by its mount.
+					if (isVolumeSet) bad(`it measured the EBS volume ${volumeId}, but the dump holds no describe-volumes to show its type, size, IOPS and throughput`);
+					else summary += "; describe-volumes not in the dump or failed";
 				} else {
 					const volume = listed.Volumes?.find((v) => v.VolumeId === volumeId);
 					if (!volume) bad(`serial ${String(observed.disk_serial)} is ${volumeId}, which describe-volumes does not list`);
-					else summary += `; ${volumeId}: ${String(volume.VolumeType)} ${String(volume.Size)} GiB ${String(volume.Iops)} IOPS ${String(volume.Throughput)} MiB/s`;
+					else {
+						summary += `; ${volumeId}: ${String(volume.VolumeType)} ${String(volume.Size)} GiB ${String(volume.Iops)} IOPS ${String(volume.Throughput)} MiB/s`;
+						// What EC2 says the volume is, against what the provision record says the schedule declared.
+						if (entry) {
+							const want: Array<[string, unknown, unknown]> = [
+								["VolumeType", volume.VolumeType, entry.type],
+								["Size", volume.Size, entry.size_gib],
+								["Iops", volume.Iops, entry.iops],
+								...(entry.throughput_mib_s === undefined ? [] : [["Throughput", volume.Throughput, entry.throughput_mib_s] as [string, unknown, unknown]]),
+							];
+							for (const [key, got, declaredValue] of want) {
+								if (got !== declaredValue) bad(`describe-volumes gives ${volumeId} ${key} ${JSON.stringify(got)}, but the schedule declared ${declared} with ${JSON.stringify(declaredValue)}`);
+							}
+						}
+					}
 				}
+				if (entry) summary += `; the provision record prepared ${declared} (${volumeId}) and mounted it here`;
 			} else if (observed.disk_model === INSTANCE_STORE_MODEL) {
 				const problem = provisionProblem(before, observed);
 				if (problem) bad(problem);
@@ -533,24 +589,82 @@ export function checkDiskRuns(dir: string, options: DiskCheckOptions = {}): Disk
 	return { lines, problems };
 }
 
+function provisionRecord(sections: Record<string, Section>): Record<string, unknown> | string {
+	const text = Object.values(sections.provision ?? {})[0];
+	if (typeof text !== "string") return "the dump holds no provision record";
+	try {
+		const record = JSON.parse(text) as unknown;
+		return typeof record === "object" && record !== null && !Array.isArray(record) ? (record as Record<string, unknown>) : "the provision record is not a JSON object";
+	} catch {
+		return "the provision record is not JSON";
+	}
+}
+
+/** One target EBS volume as ledgermath.provision/3 records it. */
+interface VolumeEntry {
+	name?: string;
+	state?: string;
+	volume_id?: string;
+	device?: string;
+	serial?: string;
+	mount_point?: string;
+	mounted_device?: { stat?: string; mountinfo?: string };
+	type?: string;
+	size_gib?: number;
+	iops?: number;
+	throughput_mib_s?: number;
+}
+
+/**
+ * The provision record's entry for the EBS volume `name` (ledgermath.provision/3,
+ * `ebs_volumes`), when it shows that volume was readied as the device the Run
+ * found, by device number, serial and volume, and mounted where the Run found
+ * it; otherwise each reason is a problem and the result is undefined. A record
+ * of /1 or /2 prepared no EBS volume.
+ */
+function volumeRecord(sections: Record<string, Section>, name: string, observed: Record<string, unknown>, paramDir: string, bad: (message: string) => void): VolumeEntry | undefined {
+	const record = provisionRecord(sections);
+	if (typeof record === "string") {
+		bad(record);
+		return undefined;
+	}
+	if (record.schema === "ledgermath.provision/1" || record.schema === "ledgermath.provision/2") {
+		bad(`the provision record is ${String(record.schema)}, which prepares no EBS volume, so nothing shows ${name} was readied`);
+		return undefined;
+	}
+	const entry = ((record.ebs_volumes ?? []) as VolumeEntry[]).find((volume) => volume?.name === name);
+	if (!entry) {
+		bad(`the provision record lists no EBS volume ${name}`);
+		return undefined;
+	}
+	const volumeId = `vol-${String(observed.disk_serial).replace(/^vol/, "")}`;
+	const problems: string[] = [];
+	if (entry.state !== "ready") problems.push(`the provision record's EBS volume ${name} is ${JSON.stringify(entry.state)}, not ready`);
+	if (entry.volume_id !== volumeId || entry.serial !== observed.disk_serial || entry.device !== observed.file_device) {
+		problems.push(`the provision record readied ${name} as ${String(entry.volume_id)}, device ${String(entry.device)} (${String(entry.serial)}), not the Run's ${volumeId}, device ${String(observed.file_device)} (${String(observed.disk_serial)})`);
+	}
+	if (trimSlash(String(entry.mount_point)) !== paramDir || trimSlash(String(observed.mount_point)) !== paramDir) {
+		problems.push(`the provision record mounted ${name} at ${String(entry.mount_point)}, and the Run found it at ${String(observed.mount_point)}; both must be ${paramDir}`);
+	}
+	if (entry.mounted_device?.stat !== observed.file_device || entry.mounted_device?.mountinfo !== observed.file_device) {
+		problems.push(`the provision record found ${JSON.stringify(entry.mounted_device)} mounted at ${name}'s mount point, not ${String(observed.file_device)}`);
+	}
+	for (const problem of problems) bad(problem);
+	return problems.length === 0 ? entry : undefined;
+}
+
 /**
  * Why the provision record in a dump does not show that it prepared the
  * instance-store device the Run found, by device number and serial, and
- * mounted it where the Run found it; null when it does. Reads both the
- * current record (ledgermath.provision/2: instance_store.state "ready", its
+ * mounted it where the Run found it; null when it does. Reads the current
+ * records (ledgermath.provision/3 and /2: instance_store.state "ready", its
  * device, serial, mount point and the mounted device's number) and the first
  * one (ledgermath.provision/1: a prepare decision and successful mkfs.xfs and
  * mount steps naming /dev/<disk>).
  */
 function provisionProblem(sections: Record<string, Section>, observed: Record<string, unknown>): string | null {
-	const text = Object.values(sections.provision ?? {})[0];
-	if (typeof text !== "string") return "the dump holds no provision record";
-	let record: Record<string, unknown>;
-	try {
-		record = JSON.parse(text) as Record<string, unknown>;
-	} catch {
-		return "the provision record is not JSON";
-	}
+	const record = provisionRecord(sections);
+	if (typeof record === "string") return record;
 	const decisions = (record.decisions ?? []) as Array<{ what?: string; action?: string; disk?: { name?: string; serial?: string; dev?: string } }>;
 	const prepared = decisions.find((d) => d.what === "instance_store" && d.action === "prepare");
 	if (!prepared || prepared.disk?.dev !== observed.file_device || prepared.disk?.serial !== observed.disk_serial) {
