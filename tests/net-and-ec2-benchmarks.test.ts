@@ -1,0 +1,679 @@
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { createHash, createHmac } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { binLower, binOf, binWidth } from "../methods/requests/v1/numbers";
+import { streamProblems } from "../methods/runs/v1/stream";
+import { describeErrors, loadValidators } from "../scripts/check-runs";
+
+// The four network benchmarks end to end, offline: net_rtt and net_throughput
+// against their own --serve peers on 127.0.0.1 (and alone, under --quick);
+// net_region_mesh and ec2_launch_probe against tests/net-and-ec2/standin.py,
+// a local stand-in for an AWS endpoint and the resolver, with a throwaway CA.
+// Every stream must pass scripts/check-events.py, methods/runs/v1/stream.ts
+// and the event schema, and none may hold a request (a response_ended or
+// request_failed carrying an integer `request`), which methods/requests v1
+// would take for http_get's. The two TLS benchmarks link AWS-LC, built from
+// its source archive (AWS_LC_ARCHIVE) into http_get's build directory, or
+// reused from there or from net_region_mesh's; without CMake or the archive
+// their tests are skipped with a message, unless LM_HTTP_GET_REQUIRED=1 (CI).
+
+setDefaultTimeout(60_000);
+
+const ROOT = join(import.meta.dir, "..");
+const bench = (name: string) => join(ROOT, "benchmarks", name);
+const binary = (name: string) => join(bench(name), "build", "static", name);
+const NAMES = ["net_rtt", "net_throughput", "net_region_mesh", "ec2_launch_probe"];
+
+const ARCHIVE = process.env.AWS_LC_ARCHIVE ?? "";
+const REQUIRED = process.env.LM_HTTP_GET_REQUIRED === "1";
+const HAS_CMAKE = spawnSync("cmake", ["--version"]).status === 0;
+const SHARED_AWS_LC = join(bench("http_get"), "build", "aws-lc");
+const AWS_LC_DIR = [SHARED_AWS_LC, join(bench("net_region_mesh"), "build", "aws-lc")].find((dir) => existsSync(join(dir, "built"))) ?? SHARED_AWS_LC;
+const TLS_AVAILABLE = existsSync(join(AWS_LC_DIR, "built")) || (HAS_CMAKE && ARCHIVE !== "" && existsSync(ARCHIVE));
+if (!TLS_AVAILABLE) {
+	const why = !HAS_CMAKE ? "cmake is not on PATH" : "AWS_LC_ARCHIVE does not name AWS-LC's source archive";
+	if (REQUIRED) throw new Error(`net_region_mesh's and ec2_launch_probe's tests cannot run: ${why}`);
+	console.warn(`skipping net_region_mesh's and ec2_launch_probe's tests: ${why} (see benchmarks/harness/c/vendor/aws-lc.lock)`);
+}
+const BUILD_TIMEOUT_MS = 30 * 60_000;
+
+// Test credentials: none is real, and none may reach a stream or stderr.
+const KEY_ID = "ASIAQLEDGERMATHTEST1";
+const SECRET = "lmTestSecret/abcdefghijklmnopqrstuvwxyz+0123";
+const TOKEN = "IQoJb3JpZ2luX2VjEPT//////////wEaCXVzLWVhc3QtMiJHMEUCIQLEDGERMATHTESTTOKEN+abc/def==";
+
+const scratch = mkdtempSync(join(tmpdir(), "net-and-ec2-test-"));
+const validators = loadValidators();
+const children: ChildProcess[] = [];
+let standin: ChildProcess | null = null;
+let ports = { dns_port: 0, https_port: 0, ca_file: "", requests: "" };
+const resolvConf = join(scratch, "resolv.conf");
+
+afterAll(() => {
+	for (const child of children) child.kill("SIGKILL");
+	standin?.kill("SIGTERM");
+	rmSync(scratch, { recursive: true, force: true });
+});
+
+function make(name: string, ...args: string[]) {
+	const built = spawnSync("make", ["--no-print-directory", "-C", bench(name), ...args], {
+		encoding: "utf8",
+		env: { ...process.env, AWS_LC_ARCHIVE: ARCHIVE, AWS_LC_DIR },
+	});
+	if (built.status !== 0) throw new Error(`make -C benchmarks/${name} ${args.join(" ")} failed:\n${built.stdout}${built.stderr}`);
+}
+
+/** The first line a child prints on stdout. */
+function firstLine(child: ChildProcess): Promise<string> {
+	return new Promise<string>((resolve, reject) => {
+		let text = "";
+		let errors = "";
+		child.stderr?.on("data", (chunk: Buffer) => {
+			errors += chunk.toString();
+		});
+		child.stdout?.on("data", (chunk: Buffer) => {
+			text += chunk.toString();
+			if (text.includes("\n")) resolve(text.split("\n")[0] as string);
+		});
+		child.on("exit", (code) => reject(new Error(`exited ${code} before its first line:\n${errors}`)));
+	});
+}
+
+beforeAll(async () => {
+	make("net_rtt", "BUILD=static");
+	make("net_throughput", "BUILD=static");
+	if (!TLS_AVAILABLE) return;
+	make("net_region_mesh", "BUILD=static");
+	make("ec2_launch_probe", "BUILD=static");
+	standin = spawn("python3", ["-I", join(import.meta.dir, "net-and-ec2", "standin.py"), join(scratch, "standin")], { stdio: ["pipe", "pipe", "pipe"] });
+	ports = JSON.parse(await firstLine(standin));
+	writeFileSync(resolvConf, `nameserver 127.0.0.1:${ports.dns_port}\n`);
+}, BUILD_TIMEOUT_MS);
+
+// ---- running a binary ----
+
+type Event = Record<string, unknown> & { event: string; t: number };
+type Run = { status: number | null; stdout: string; stderr: string; events: Event[] };
+
+function run(name: string, env: Record<string, string>, args: string[] = []): Run {
+	const done = spawnSync(binary(name), args, { encoding: "utf8", env, timeout: 60_000 });
+	const events = done.stdout
+		.split("\n")
+		.filter((line) => line !== "")
+		.map((line) => JSON.parse(line) as Event);
+	return { status: done.status, stdout: done.stdout, stderr: done.stderr, events };
+}
+
+/** run(), without blocking the event loop: for tests whose peer lives in this process. */
+function runAsync(name: string, env: Record<string, string>): Promise<Run> {
+	return new Promise((resolve) => {
+		const child = spawn(binary(name), [], { env, stdio: ["ignore", "pipe", "pipe"] });
+		children.push(child);
+		let stdout = "";
+		let stderr = "";
+		child.stdout?.on("data", (chunk: Buffer) => {
+			stdout += chunk.toString();
+		});
+		child.stderr?.on("data", (chunk: Buffer) => {
+			stderr += chunk.toString();
+		});
+		child.on("close", (status) => {
+			const events = stdout
+				.split("\n")
+				.filter((line) => line !== "")
+				.map((line) => JSON.parse(line) as Event);
+			resolve({ status, stdout, stderr, events });
+		});
+	});
+}
+
+function expectExit(r: Run, code: number): void {
+	if (r.status !== code) throw new Error(`exit ${r.status}, not ${code}\n${r.stderr}\n${r.stdout.slice(-3000)}`);
+}
+
+/** The checks every complete stream must pass. */
+function checkStream(r: Run, expectSamples: number | null, quick = false): void {
+	expect(r.stdout.endsWith("\n")).toBe(true);
+	const args = [join(ROOT, "scripts", "check-events.py")];
+	if (expectSamples !== null) args.push("--samples", String(expectSamples));
+	if (quick) args.push("--quick");
+	const checked = spawnSync("python3", args, { input: r.stdout, encoding: "utf8" });
+	expect(`${checked.stdout}${checked.stderr}`).toStartWith("ok:");
+	expect(streamProblems(r.events, expectSamples, quick)).toEqual([]);
+	for (const event of r.events) {
+		if (!validators.event(event)) throw new Error(`${event.event} breaks the schema: ${describeErrors(validators.event)}`);
+		// methods/requests v1 takes any Series holding one of these for http_get's.
+		const holdsRequest = (event.event === "response_ended" || event.event === "request_failed") && Number.isInteger(event.request);
+		expect(holdsRequest).toBe(false);
+	}
+	const verified = r.events.find((event) => event.event === "verified");
+	expect(verified?.checksum).not.toBe("0x0000000000000000");
+}
+
+const named = (r: Run, name: string) => r.events.filter((event) => event.event === name);
+const observed = (r: Run) => Object.assign({}, ...named(r, "observed").map((event) => event.values as object)) as Record<string, unknown>;
+
+type Histogram = Event & { metric: string; unit: string; count: number; min_ns: number; max_ns: number; sum_ns: number; bins: Array<[number, number, number]> };
+
+/** An op_histogram is in methods/requests/v1's bins, and agrees with the durations it summarizes. */
+function checkHistogram(h: Histogram, durations: number[]): void {
+	expect(h.unit).toBe("ns");
+	expect(h.count).toBe(durations.length);
+	expect(h.bins.reduce((sum, [, , n]) => sum + n, 0)).toBe(h.count);
+	if (durations.length > 0) {
+		expect(h.min_ns).toBe(Math.min(...durations));
+		expect(h.max_ns).toBe(Math.max(...durations));
+		expect(h.sum_ns).toBe(durations.reduce((a, b) => a + b, 0));
+	}
+	let previous = -1;
+	for (const [lower, upper] of h.bins) {
+		const bin = binOf(lower);
+		expect(binLower(bin)).toBe(lower);
+		expect(upper).toBe(lower + binWidth(bin));
+		expect(bin).toBeGreaterThan(previous);
+		previous = bin;
+	}
+	const counts = new Map<number, number>();
+	for (const d of durations) counts.set(binLower(binOf(d)), (counts.get(binLower(binOf(d))) ?? 0) + 1);
+	expect(h.bins.map(([lower, , n]) => [lower, n])).toEqual([...counts].sort((a, b) => a[0] - b[0]));
+}
+
+/** Counted samples' durations, from the stream's own sample lines. */
+function countedDurations(r: Run): number[] {
+	const out: number[] = [];
+	let start: Event | null = null;
+	for (const event of r.events) {
+		if (event.event === "sample_started") start = event;
+		if (event.event === "sample_ended" && start !== null) {
+			if (start.warmup === false) out.push(event.t - start.t);
+			start = null;
+		}
+	}
+	return out;
+}
+
+/** A --serve peer on 127.0.0.1 and the port it listens on. */
+async function servePeer(name: string): Promise<{ child: ChildProcess; port: string }> {
+	const child = spawn(binary(name), ["--serve", "0", "127.0.0.1"], { stdio: ["ignore", "pipe", "pipe"] });
+	children.push(child);
+	const line = await firstLine(child);
+	const match = /^listening 127\.0\.0\.1 (\d+)$/.exec(line);
+	if (match === null) throw new Error(`unexpected first line: ${line}`);
+	return { child, port: match[1] as string };
+}
+
+function stop(child: ChildProcess): Promise<number | null> {
+	return new Promise((resolve) => {
+		child.on("exit", (code) => resolve(code));
+		child.kill("SIGTERM");
+	});
+}
+
+// ---- net_rtt ----
+
+describe("net_rtt", () => {
+	const rttEnv = (port: string, extra: Record<string, string> = {}) => ({
+		LM_SAMPLES: "20",
+		LM_PARAM_SCOPE: "loopback",
+		LM_PARAM_PROTOCOL: "tcp_echo",
+		LM_PARAM_SIZE_BYTES: "1024",
+		LM_PARAM_TIMEOUT_MS: "5000",
+		LM_PARAM_GAP_MS: "1",
+		LM_SERVICE_PEER_HOST: "127.0.0.1",
+		LM_SERVICE_PEER_PORT: port,
+		...extra,
+	});
+
+	test("alone under --quick: it serves itself, and the stream is valid", () => {
+		const r = run("net_rtt", {}, ["--quick"]);
+		expectExit(r, 0);
+		checkStream(r, 3, true);
+		const [h] = named(r, "op_histogram") as Histogram[];
+		expect(h?.metric).toBe("rtt");
+		checkHistogram(h as Histogram, countedDurations(r));
+		expect(named(r, "tcp_info")).toHaveLength(1);
+		expect(observed(r)).toMatchObject({ protocol: "tcp_echo", size_bytes: 64, peer_address: "127.0.0.1", nodelay: true, bytes_per_repetition: 136 });
+	});
+
+	test("against a --serve peer: one round trip per sample, every echo checked, and the peer stops on SIGTERM", async () => {
+		const peer = await servePeer("net_rtt");
+		const r = run("net_rtt", rttEnv(peer.port));
+		expectExit(r, 0);
+		checkStream(r, 20);
+		const samples = named(r, "sample_started");
+		expect(samples.every((event) => event.repetitions === 1)).toBe(true);
+		expect(samples.filter((event) => event.warmup === true).length).toBe(observed(r).warmup_samples as number);
+		const [h] = named(r, "op_histogram") as Histogram[];
+		checkHistogram(h as Histogram, countedDurations(r));
+		expect(observed(r)).toMatchObject({ protocol: "tcp_echo", size_bytes: 1024, peer_port: Number(peer.port), bytes_per_repetition: 2 * 1028 });
+		const info = named(r, "tcp_info")[0]?.tcp_info as Record<string, number>;
+		expect(info.rtt_us).toBeGreaterThan(0);
+		expect(info.pmtu).toBeGreaterThan(0);
+		// A second client, on the same peer: it serves clients one after another.
+		const again = run("net_rtt", rttEnv(peer.port, { LM_SAMPLES: "5", LM_PARAM_SIZE_BYTES: "65536" }));
+		expectExit(again, 0);
+		checkStream(again, 5);
+		expect(await stop(peer.child)).toBe(0);
+	});
+
+	test("tcp_connect: a new connection per sample, timed at connect()", async () => {
+		const peer = await servePeer("net_rtt");
+		const r = run("net_rtt", rttEnv(peer.port, { LM_PARAM_PROTOCOL: "tcp_connect", LM_SAMPLES: "10" }));
+		expectExit(r, 0);
+		checkStream(r, 10);
+		expect(observed(r)).toMatchObject({ protocol: "tcp_connect", bytes_per_repetition: 0 });
+		checkHistogram(named(r, "op_histogram")[0] as Histogram, countedDurations(r));
+		await stop(peer.child);
+	});
+
+	test("a peer that is not a net_rtt server is refused before any sample", async () => {
+		const peer = await servePeer("net_throughput");
+		const r = run("net_rtt", rttEnv(peer.port, { LM_PARAM_TIMEOUT_MS: "500" }));
+		expectExit(r, 1);
+		expect(named(r, "sample_started")).toHaveLength(0);
+		await stop(peer.child);
+	});
+
+	test("bad inputs are usage errors after `started` alone", () => {
+		for (const env of [
+			rttEnv("1", { LM_SERVICE_PEER_HOST: "" }),
+			rttEnv("1", { LM_PARAM_PROTOCOL: "udp" }),
+			rttEnv("1", { LM_PARAM_SIZE_BYTES: "65537" }),
+			rttEnv("0"),
+			rttEnv("1", { LM_PARAM_SCOPE: "Same AZ" }),
+		]) {
+			const r = run("net_rtt", env);
+			expectExit(r, 2);
+			expect(r.events.map((event) => event.event)).toEqual(["started"]);
+		}
+	});
+});
+
+// ---- net_throughput ----
+
+/** A plain TCP listener that counts the connections it is offered. */
+function countingListener(onData?: (socket: Socket, data: Buffer) => void): Promise<{ server: Server; port: number; connections: () => number }> {
+	return new Promise((resolve) => {
+		let connections = 0;
+		const server = createServer((socket) => {
+			connections++;
+			socket.on("data", (data) => onData?.(socket, data));
+			socket.on("error", () => {});
+		});
+		server.listen(0, "127.0.0.1", () => {
+			const address = server.address();
+			resolve({ server, port: typeof address === "object" && address !== null ? address.port : 0, connections: () => connections });
+		});
+	});
+}
+
+describe("net_throughput", () => {
+	const tpEnv = (port: string | number, extra: Record<string, string> = {}) => ({
+		LM_SAMPLES: "3",
+		LM_PARAM_SCOPE: "loopback",
+		LM_PARAM_STREAMS: "1",
+		LM_PARAM_BYTES_PER_SAMPLE: String(8 * 1024 * 1024),
+		LM_PARAM_MAX_TOTAL_BYTES: String(64 * 1024 * 1024),
+		LM_PARAM_CHUNK_BYTES: "131072",
+		LM_PARAM_TIMEOUT_MS: "10000",
+		LM_SERVICE_PEER_HOST: "127.0.0.1",
+		LM_SERVICE_PEER_PORT: String(port),
+		...extra,
+	});
+
+	test("alone under --quick: it sinks to itself, and the stream is valid", () => {
+		const r = run("net_throughput", { LM_PARAM_BYTES_PER_SAMPLE: String(1 << 30) }, ["--quick"]);
+		expectExit(r, 0);
+		checkStream(r, 3, true);
+		expect(observed(r).bytes_per_repetition).toBe(4194304); // capped under --quick
+	});
+
+	for (const streams of [1, 4]) {
+		test(`streams=${streams} against a --serve sink: every stream's bytes are hashed by the sink and match`, async () => {
+			const peer = await servePeer("net_throughput");
+			const bytes = 8 * 1024 * 1024 + 3; // a split that is not even
+			const r = run("net_throughput", tpEnv(peer.port, { LM_PARAM_STREAMS: String(streams), LM_PARAM_BYTES_PER_SAMPLE: String(bytes) }));
+			expectExit(r, 0);
+			checkStream(r, 3);
+			expect(observed(r)).toMatchObject({ bytes_per_repetition: bytes, streams, planned_total_bytes: 4 * bytes, peer_address: "127.0.0.1", local_address: "127.0.0.1" });
+			expect(named(r, "sample_started").every((event) => event.repetitions === 1)).toBe(true);
+			const infos = named(r, "tcp_info");
+			expect(infos).toHaveLength(4);
+			for (const info of infos) {
+				const perStream = info.streams as Array<Record<string, number>>;
+				expect(perStream).toHaveLength(streams);
+				for (const s of perStream) for (const key of ["retransmits", "snd_cwnd", "pmtu", "rtt_us"]) expect(typeof s[key]).toBe("number");
+			}
+			expect(named(r, "work")[0]).toMatchObject({ total_bytes_sent: 4 * bytes, streams_completed: 4 * streams });
+			expect(await stop(peer.child)).toBe(0);
+		});
+	}
+
+	test("max_total_bytes is a hard cap: a plan over it sends nothing, not even a connection", async () => {
+		const listener = await countingListener();
+		const bytes = 8 * 1024 * 1024;
+		const over = run("net_throughput", tpEnv(listener.port, { LM_PARAM_MAX_TOTAL_BYTES: String(4 * bytes - 1) }));
+		expectExit(over, 2);
+		expect(over.events.map((event) => event.event)).toEqual(["started"]);
+		expect(over.stderr).toContain("max_total_bytes");
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(listener.connections()).toBe(0);
+		listener.server.close();
+	});
+
+	test("a plan of exactly max_total_bytes runs, and sends exactly that", async () => {
+		const peer = await servePeer("net_throughput");
+		const bytes = 8 * 1024 * 1024;
+		const r = run("net_throughput", tpEnv(peer.port, { LM_PARAM_MAX_TOTAL_BYTES: String(4 * bytes) }));
+		expectExit(r, 0);
+		checkStream(r, 3);
+		expect(named(r, "work")[0]?.total_bytes_sent).toBe(4 * bytes);
+		await stop(peer.child);
+	});
+
+	test("a sink whose reply does not match what was sent ends the Run with exit 1", async () => {
+		const pending = new Map<Socket, { header: Buffer; left: bigint | null }>();
+		const listener = await countingListener((socket, data) => {
+			const st = pending.get(socket) ?? { header: Buffer.alloc(0), left: null };
+			pending.set(socket, st);
+			let rest = data;
+			if (st.left === null) {
+				st.header = Buffer.concat([st.header, rest]);
+				if (st.header.length < 16) return;
+				st.left = st.header.readBigUInt64LE(8);
+				rest = st.header.subarray(16);
+			}
+			st.left -= BigInt(rest.length);
+			if (st.left <= 0n) {
+				const reply = Buffer.alloc(16);
+				reply.writeBigUInt64LE(st.header.readBigUInt64LE(8), 0);
+				reply.writeBigUInt64LE(0x1234n, 8); // the right count, a wrong hash
+				socket.write(reply);
+			}
+		});
+		const r = await runAsync("net_throughput", tpEnv(listener.port, { LM_PARAM_BYTES_PER_SAMPLE: "65536" }));
+		expectExit(r, 1);
+		expect(r.stderr).toContain("hashing to");
+		expect(named(r, "sample_started")).toHaveLength(0); // the warmup sample's lines are never written
+		listener.server.close();
+	});
+});
+
+// ---- net_region_mesh ----
+
+describe.skipIf(!TLS_AVAILABLE)("net_region_mesh", () => {
+	const meshEnv = (extra: Record<string, string> = {}) => ({
+		LM_SAMPLES: "5",
+		LM_PARAM_TARGET_REGION: "eu-west-1",
+		LM_PARAM_GAP_MEAN_MS: "2",
+		LM_PARAM_BUDGET_SECONDS: "60",
+		LM_PARAM_TIMEOUT_MS: "5000",
+		LM_PARAM_CA_FILE: ports.ca_file,
+		LM_PARAM_RESOLV_CONF: resolvConf,
+		LM_SERVICE_ENDPOINT: `https://region.lm.test:${ports.https_port}`,
+		...extra,
+	});
+
+	test("each sample: DNS, the TCP handshake and the TLS handshake, two histograms, no payload", () => {
+		const before = readFileSync(ports.requests, "utf8");
+		const r = run("net_region_mesh", meshEnv());
+		expectExit(r, 0);
+		checkStream(r, 5);
+		expect(readFileSync(ports.requests, "utf8")).toBe(before); // not one HTTP request reached the server
+		const probes = named(r, "region_probe");
+		expect(probes).toHaveLength(6);
+		const opened = named(r, "connection_opened");
+		const resolved = named(r, "name_resolved");
+		const secured = named(r, "connection_secured");
+		for (const [i, probe] of probes.entries()) {
+			expect(probe).toMatchObject({ status: "ok", address: "127.0.0.1", target_region: "eu-west-1" });
+			expect(probe.tcp_rtt_ns).toBe((opened[i]?.t as number) - (resolved[i]?.t as number));
+			expect(probe.tls_rtt_ns).toBe((secured[i]?.t as number) - (opened[i]?.t as number));
+			expect((probe.peer_chain_sha256 as string[]).length).toBeGreaterThan(0);
+			expect((probe.tcp_info as Record<string, number>).pmtu).toBeGreaterThan(0);
+		}
+		const hist = named(r, "op_histogram") as Histogram[];
+		expect(hist.map((h) => h.metric)).toEqual(["tcp_rtt", "tls_rtt"]);
+		const counted = probes.slice(1);
+		checkHistogram(hist[0] as Histogram, counted.map((p) => p.tcp_rtt_ns as number));
+		checkHistogram(hist[1] as Histogram, counted.map((p) => p.tls_rtt_ns as number));
+		expect(observed(r)).toMatchObject({ target_region: "eu-west-1", host: "region.lm.test", port: ports.https_port, endpoint_source: "service", probes_succeeded: 5, probes_failed: 0, ended_early: null });
+		expect(observed(r).ca_file_sha256).toBe(createHash("sha256").update(readFileSync(ports.ca_file)).digest("hex"));
+		expect(String(observed(r).tls_library)).toContain("AWS-LC");
+	});
+
+	test("LM_PARAM_ENDPOINT wins over LM_SERVICE_ENDPOINT", () => {
+		const r = run("net_region_mesh", meshEnv({ LM_PARAM_ENDPOINT: `https://other.lm.test:${ports.https_port}`, LM_SAMPLES: "2" }));
+		expectExit(r, 0);
+		checkStream(r, 2);
+		expect(observed(r)).toMatchObject({ host: "other.lm.test", endpoint_source: "parameter" });
+	});
+
+	test("a name that does not resolve: every probe fails, recorded, and the stream is still whole (exit 4)", () => {
+		const r = run("net_region_mesh", meshEnv({ LM_SERVICE_ENDPOINT: `https://nxdomain.lm.test:${ports.https_port}`, LM_SAMPLES: "3" }));
+		expectExit(r, 4);
+		checkStream(r, 3);
+		expect(named(r, "region_probe").every((p) => p.status === "failed" && p.phase === "dns")).toBe(true);
+		expect((named(r, "op_histogram") as Histogram[]).map((h) => h.count)).toEqual([0, 0]);
+		expect(observed(r)).toMatchObject({ probes_succeeded: 0, probes_failed: 3 });
+	});
+
+	test("a CA that did not sign the server's certificate: verify failures", () => {
+		const other = join(scratch, "other-ca.pem");
+		spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", join(scratch, "other-ca.key"), "-out", other, "-days", "1", "-subj", "/CN=another CA"]);
+		const r = run("net_region_mesh", meshEnv({ LM_PARAM_CA_FILE: other, LM_SAMPLES: "1" }));
+		expectExit(r, 4);
+		checkStream(r, 1);
+		expect(named(r, "region_probe").every((p) => p.phase === "tls" && p.failure === "verify")).toBe(true);
+	});
+});
+
+// ---- ec2_launch_probe ----
+
+type Logged = { request_line: string; headers: Array<[string, string]>; body: string };
+const logged = (): Logged[] =>
+	readFileSync(ports.requests, "utf8")
+		.split("\n")
+		.filter((line) => line !== "")
+		.map((line) => JSON.parse(line) as Logged);
+const form = (r: Logged) => new URLSearchParams(r.body);
+
+/** SigV4 recomputed here from the request as the stand-in received it: the binary signed what it sent. */
+function signatureHolds(r: Logged): boolean {
+	const header = (name: string) => r.headers.find(([n]) => n.toLowerCase() === name)?.[1] ?? "";
+	const auth = header("authorization");
+	const match = /^AWS4-HMAC-SHA256 Credential=([^/]+)\/(\d{8})\/([^/]+)\/([^/]+)\/aws4_request, SignedHeaders=([^,]+), Signature=([0-9a-f]{64})$/.exec(auth);
+	if (match === null) return false;
+	const [, keyId, date, region, service, signedHeaders, signature] = match as unknown as string[];
+	const names = (signedHeaders as string).split(";");
+	const canonical = [
+		"POST",
+		"/",
+		"",
+		...names.map((name) => `${name}:${header(name).trim().replace(/\s+/g, " ")}`),
+		"",
+		signedHeaders,
+		createHash("sha256").update(r.body).digest("hex"),
+	].join("\n");
+	const amzDate = header("x-amz-date");
+	const scope = `${date}/${region}/${service}/aws4_request`;
+	const toSign = ["AWS4-HMAC-SHA256", amzDate, scope, createHash("sha256").update(canonical).digest("hex")].join("\n");
+	let key: Buffer = createHmac("sha256", `AWS4${SECRET}`).update(date as string).digest();
+	for (const part of [region, service, "aws4_request"]) key = createHmac("sha256", key).update(part as string).digest();
+	return keyId === KEY_ID && service === "ec2" && region === "us-east-2" && createHmac("sha256", key).update(toSign).digest("hex") === signature;
+}
+
+/** Nothing secret in what the binary printed: credentials, and every signature it sent. */
+function secretsIn(text: string): string[] {
+	const signatures = logged()
+		.map((r) => /Signature=([0-9a-f]{64})/.exec(r.headers.find(([n]) => n.toLowerCase() === "authorization")?.[1] ?? "")?.[1])
+		.filter((s): s is string => s !== undefined);
+	return [KEY_ID, SECRET, TOKEN, "123456789012", ...signatures].filter((secret) => text.toLowerCase().includes(secret.toLowerCase()));
+}
+
+describe.skipIf(!TLS_AVAILABLE)("ec2_launch_probe", () => {
+	const ec2Env = (scenario: string, extra: Record<string, string> = {}) => ({
+		LM_SAMPLES: "3",
+		LM_PARAM_MODE: "spot_price",
+		LM_PARAM_TARGET_INSTANCE_TYPE: "c8g.2xlarge",
+		LM_PARAM_TARGET_ZONE: "us-east-2c",
+		LM_PARAM_INTERVAL_MS: "10",
+		LM_PARAM_LAUNCH_TIMEOUT_SECONDS: "20",
+		LM_PARAM_TIMEOUT_MS: "5000",
+		LM_PARAM_BUDGET_SECONDS: "60",
+		LM_PARAM_CA_FILE: ports.ca_file,
+		LM_PARAM_RESOLV_CONF: resolvConf,
+		LM_PARAM_AUTH: "sigv4",
+		LM_SERVICE_ENDPOINT: `https://${scenario}.lm.test:${ports.https_port}`,
+		LM_SERVICE_REGION: "us-east-2",
+		LM_SERVICE_AWS_ACCESS_KEY_ID: KEY_ID,
+		LM_SERVICE_AWS_SECRET_ACCESS_KEY: SECRET,
+		LM_SERVICE_AWS_SESSION_TOKEN: TOKEN,
+		...extra,
+	});
+	const launchEnv = (scenario: string, extra: Record<string, string> = {}) =>
+		ec2Env(scenario, { LM_SAMPLES: "2", LM_PARAM_MODE: "launch_ready", LM_PARAM_IMAGE_ID: "ami-0123456789abcdef0", ...extra });
+	const since = (n: number) => logged().slice(n);
+
+	test("spot_price: DescribeSpotPriceHistory and DescribeInstanceTypeOfferings, signed, read-only", () => {
+		const start = logged().length;
+		const r = run("ec2_launch_probe", ec2Env("ec2"));
+		expectExit(r, 0);
+		checkStream(r, 3);
+		expect(secretsIn(r.stdout + r.stderr)).toEqual([]);
+		const probes = named(r, "ec2_probe");
+		expect(probes).toHaveLength(4);
+		for (const p of probes) {
+			expect(p).toMatchObject({ mode: "spot_price", spot_price_usd: "0.131500", offering_available: true, capacity_error: false, status: "ok", launch_to_running_ns: null });
+		}
+		const sent = since(start);
+		expect(sent.map((x) => form(x).get("Action"))).toEqual(Array(4).fill(["DescribeSpotPriceHistory", "DescribeInstanceTypeOfferings"]).flat());
+		expect(sent.every(signatureHolds)).toBe(true);
+		expect(sent.every((x) => x.headers.some(([n, v]) => n === "X-Amz-Security-Token" && v === TOKEN))).toBe(true);
+		const [h] = named(r, "op_histogram") as Histogram[];
+		expect(h?.metric).toBe("ec2_probe_latency");
+		checkHistogram(h as Histogram, probes.slice(1).map((p) => p.api_latency_ns as number));
+		expect(observed(r)).toMatchObject({ calls_made: 8, calls_failed: 0, instances_launched: 0 });
+	});
+
+	test("launch_ready: RunInstances, polls to running, and always TerminateInstances", () => {
+		const start = logged().length;
+		const r = run("ec2_launch_probe", launchEnv("ec2"));
+		expectExit(r, 0);
+		checkStream(r, 2);
+		expect(secretsIn(r.stdout + r.stderr)).toEqual([]);
+		const probes = named(r, "ec2_probe");
+		expect(probes).toHaveLength(2);
+		for (const p of probes) {
+			expect(p).toMatchObject({ mode: "launch_ready", status: "ok", capacity_error: false, last_state: "running" });
+			expect(p.launch_to_running_ns as number).toBeGreaterThan(p.api_latency_ns as number);
+		}
+		const sent = since(start);
+		const launched = probes.map((p) => p.instance_id);
+		const terminated = sent.filter((x) => form(x).get("Action") === "TerminateInstances").map((x) => form(x).get("InstanceId.1"));
+		expect(terminated).toEqual(launched);
+		expect(named(r, "ec2_terminate").every((t) => t.confirmed === true)).toBe(true);
+		const run0 = form(sent[0] as Logged);
+		expect(run0.get("Action")).toBe("RunInstances");
+		expect(run0.get("Placement.AvailabilityZone")).toBe("us-east-2c");
+		expect(run0.get("InstanceType")).toBe("c8g.2xlarge");
+		expect(sent.every(signatureHolds)).toBe(true);
+		expect(observed(r)).toMatchObject({ instances_launched: 2, instances_terminated: 2, capacity_errors: 0 });
+	});
+
+	test("InsufficientInstanceCapacity is recorded as ec2_probe_failed, and the Run exits 4", () => {
+		const r = run("ec2_launch_probe", launchEnv("capacity"));
+		expectExit(r, 4);
+		checkStream(r, 2);
+		const failed = named(r, "ec2_probe_failed");
+		expect(failed.length).toBe(2);
+		for (const f of failed) expect(f).toMatchObject({ action: "RunInstances", status: 500, error_code: "InsufficientInstanceCapacity" });
+		expect(named(r, "ec2_probe").every((p) => p.capacity_error === true && p.status === "capacity_error")).toBe(true);
+		expect(observed(r)).toMatchObject({ instances_launched: 0, capacity_errors: 2 });
+		expect(secretsIn(r.stdout + r.stderr)).toEqual([]);
+	});
+
+	test("a RunInstances with no response: the instance is found by its client token and terminated", () => {
+		const start = logged().length;
+		const r = run("ec2_launch_probe", launchEnv("droprun", { LM_SAMPLES: "1" }));
+		expectExit(r, 4);
+		checkStream(r, 1);
+		const sent = since(start);
+		const token = form(sent[0] as Logged).get("ClientToken");
+		const sweep = sent.find((x) => form(x).get("Action") === "DescribeInstances");
+		expect(sweep && form(sweep).get("Filter.1.Value.1")).toBe(token);
+		expect(sent.filter((x) => form(x).get("Action") === "TerminateInstances")).toHaveLength(1);
+		expect(named(r, "ec2_terminate")[0]?.confirmed).toBe(true);
+	});
+
+	test("an error that echoes the credentials and signature: none of it reaches the stream", () => {
+		const r = run("ec2_launch_probe", ec2Env("leak", { LM_SAMPLES: "1" }));
+		expectExit(r, 4);
+		checkStream(r, 1);
+		expect(secretsIn(r.stdout + r.stderr)).toEqual([]);
+		const failed = named(r, "ec2_probe_failed");
+		expect(failed.length).toBe(4);
+		expect(failed.every((f) => f.error_code === "AuthFailure" && typeof f.error_message === "object")).toBe(true);
+		expect(observed(r).fields_withheld as number).toBeGreaterThan(0);
+	});
+
+	test("bad inputs are usage errors after `started` alone", () => {
+		for (const env of [launchEnv("ec2", { LM_PARAM_IMAGE_ID: "" }), ec2Env("ec2", { LM_PARAM_MODE: "launch" }), ec2Env("ec2", { LM_SERVICE_AWS_ACCESS_KEY_ID: "short" })]) {
+			const r = run("ec2_launch_probe", env);
+			expectExit(r, 2);
+			expect(r.events.map((event) => event.event)).toEqual(["started"]);
+		}
+	});
+});
+
+// ---- the four pages ----
+
+const PAGE_HEADINGS = ["What a figure means", "What a figure does not show", "Parameters", "Observed values", "Findings", "How it works", "Building and testing"];
+
+/** The README's lines outside fenced code blocks. */
+function prose(text: string): string[] {
+	let fenced = false;
+	return text.split("\n").filter((line) => {
+		if (line.trimStart().startsWith("```")) {
+			fenced = !fenced;
+			return false;
+		}
+		return !fenced;
+	});
+}
+
+describe("each README, as its page (tests/benchmark-pages.test.ts's rules, for benchmarks schedule.json does not run yet)", () => {
+	for (const name of NAMES) {
+		const text = readFileSync(join(bench(name), "README.md"), "utf8");
+		test(`${name}: title, one opening paragraph, the seven headings in order, the Series link, no machine path, no HTML`, () => {
+			const lines = text.split("\n");
+			expect(lines[0]).toBe(`# ${name}`);
+			let i = 1;
+			while (lines[i]?.trim() === "") i++;
+			const start = i;
+			while (lines[i] !== undefined && lines[i]?.trim() !== "") {
+				expect(lines[i]).not.toMatch(/^ {0,3}([-+*]\s|\d+[.)]\s|>|#|```|<)/);
+				i++;
+			}
+			expect(i).toBeGreaterThan(start);
+			while (lines[i]?.trim() === "") i++;
+			expect(lines[i]).toBe(`## ${PAGE_HEADINGS[0]}`);
+			const p = prose(text);
+			expect(p.filter((line) => line.startsWith("## ")).map((line) => line.slice(3))).toEqual(PAGE_HEADINGS);
+			expect(p.filter((line) => line.startsWith("# "))).toEqual([`# ${name}`]);
+			const from = p.indexOf("## Parameters");
+			const to = p.findIndex((line, k) => k > from && line.startsWith("## "));
+			expect(p.slice(from, to).join("\n")).toContain(`](https://api.ledgermath.com/v1/benchmarks/${name}.json)`);
+			expect(text).not.toContain("/mnt/local/");
+			const outside = p.map((line) => line.replace(/`[^`]*`/g, "")).join("\n");
+			const tags = [...outside.matchAll(/<\/?([A-Za-z][A-Za-z0-9-]*)[^>]*>/g)].map((m) => (m[1] as string).toLowerCase());
+			expect(tags.filter((tag) => tag !== "details" && tag !== "summary")).toEqual([]);
+			expect(text.length).toBeLessThan(6000);
+		});
+	}
+});
