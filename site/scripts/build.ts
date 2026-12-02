@@ -286,7 +286,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		} else {
 			renameSync(built, out);
 		}
-		return { out, files: filesUnder(out).map((file) => relative(out, file)), notes: data.notes, newestRunStartedAt: tree.index.newest_run_started_at };
+		return { out, files: filesUnder(out).map((file) => relative(out, file)), notes: [...data.notes, ...data.timetableNotes], newestRunStartedAt: tree.index.newest_run_started_at };
 	} finally {
 		if (nodeEnv === undefined) delete process.env.NODE_ENV;
 		else process.env.NODE_ENV = nodeEnv;

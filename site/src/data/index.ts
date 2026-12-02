@@ -134,6 +134,8 @@ export type SiteData = {
 	rounds: readonly Round[] | null;
 	/** The home page's timetable (./timetable): one row per operation, one cell per machine type. */
 	timetable: readonly TimetableRow[];
+	/** What the build should say about the timetable: rows whose Reference stack has no figure. One line each. */
+	timetableNotes: readonly string[];
 	/** The region the price file was cut for, and the Series ran in. */
 	region: string;
 	/** When the tree's newest Run started (UTC, to the nanosecond); null when the tree has no Series. */
@@ -278,11 +280,12 @@ export function siteData(tree: Tree): SiteData {
 	else if (recent.rounds.length === 0) notes.push(`${tree.paths.index} lists no round in recent_rounds: the page is built without "Latest runs"`);
 	else rounds = recent.rounds.map((r) => ({ startedAt: r.started_at, boots: r.boots, runs: r.runs, failedRuns: r.failed_runs }));
 
+	const timetableNotes: string[] = [];
 	const timetable = timetableOf(
 		series,
 		machines.map((m) => m.instanceType),
 		tree.prices.measured.region,
-		notes,
+		timetableNotes,
 	);
 
 	return {
@@ -291,6 +294,7 @@ export function siteData(tree: Tree): SiteData {
 		headline,
 		rounds,
 		timetable,
+		timetableNotes,
 		region: tree.prices.measured.region,
 		newestRunStartedAt: tree.index.newest_run_started_at,
 		priceDate: tree.index.prices.newest.date,
