@@ -755,8 +755,8 @@ describe("the check keeps up with the months", () => {
 
 	test("when a file is over its kind's ceiling, saying what to do", () => {
 		expect(CEILINGS.map((ceiling) => [ceiling.kind, ceiling.bytes])).toEqual([
-			["the table of contents", 123_000],
-			["the list of Series", 1_155_000],
+			["the table of contents", 150_000],
+			["the list of Series", 2_259_000],
 			["a benchmark's list of Series", 256_000],
 			["a Series file", 1_470_000],
 			["a month file", 5_000_000],
@@ -766,9 +766,9 @@ describe("the check keeps up with the months", () => {
 		// White space after the value: still the same JSON, and as many bytes as wanted; and no longer what the build writes for it.
 		const pad = (path: string, bytes: number) => (copy: string) => writeFileSync(join(copy, path), Buffer.concat([readFileSync(join(copy, path)), Buffer.alloc(bytes, 0x20)]));
 		const notWritten = (path: string) => expect.stringMatching(new RegExp(`^${path.replaceAll(".", "\\.")} is not what the build writes for its own values`));
-		const index = check(pad("v1/index.json", 123_000));
-		const size = (tree.get("v1/index.json") as Uint8Array).length + 123_000;
-		expect(index).toEqual([`v1/index.json is ${size} bytes, over the ceiling of 123000 for the table of contents: ${CEILINGS[0]?.whenHit}`, notWritten("v1/index.json")]);
+		const index = check(pad("v1/index.json", 150_000));
+		const size = (tree.get("v1/index.json") as Uint8Array).length + 150_000;
+		expect(index).toEqual([`v1/index.json is ${size} bytes, over the ceiling of 150000 for the table of contents: ${CEILINGS[0]?.whenHit}`, notWritten("v1/index.json")]);
 		const series = check(pad(seriesPath(fixture.memory), 1_470_000));
 		expect(series).toEqual([
 			expect.stringMatching(new RegExp(`^${seriesPath(fixture.memory)} is [0-9]+ bytes, over the ceiling of 1470000 for a Series file: 1,000,000 at layout 1, raised by the 47% at most`)),
@@ -902,7 +902,26 @@ describe("the schemas of the split", () => {
 	test("a benchmark's list and the list of every Series define a row word for word, and everything a row refers to, so each writes a row in the same bytes", () => {
 		const benchmark = read("benchmark").$defs as Json;
 		const list = read("series-list").$defs as Json;
-		expect(Object.keys(benchmark).sort()).toEqual(["bytes_per_second_summary", "method_requests", "method_runs", "number_or_null", "params", "phase_stats", "request_stats", "row", "service", "stat_summary", "target", "time", "url"]);
+		expect(Object.keys(benchmark).sort()).toEqual([
+			"bytes_per_second_summary",
+			"method_economics",
+			"method_findings",
+			"method_ops",
+			"method_requests",
+			"method_requests_v2",
+			"method_runs",
+			"number_or_null",
+			"params",
+			"phase_stats",
+			"request_stats",
+			"row",
+			"row_ops_metric",
+			"service",
+			"stat_summary",
+			"target",
+			"time",
+			"url",
+		]);
 		for (const name of Object.keys(benchmark)) expect([name, benchmark[name]]).toEqual([name, list[name]]);
 		expect(read("benchmark").properties.series.items).toEqual(read("series-list").properties.series.items);
 	});

@@ -28,6 +28,7 @@ import {
 import { CEILINGS, checkApi, closeSchema, difference } from "../scripts/lib/api-check";
 import { isServedKey } from "../infra/runs/public-blobs";
 import { ADDRESS_PARAM, type ApiFixture, EMPTY_BOOT, FIRST_BOOT, makeApiFixture, OVERFLOW_X } from "./api-fixtures";
+import { makeMethodsFixture } from "./hand-made-methods";
 
 // Deriving the hand-made Runs, and reading a whole tree back, can take longer than bun's five-second default on a loaded machine.
 setDefaultTimeout(60_000);
@@ -609,7 +610,7 @@ describe("the build refuses Derivations that do not hold together", () => {
 		expect(() => buildApi(older)).toThrow("has no target and service");
 		const reading = sourcesOf(fixture);
 		reading.requests.runs_read += 1;
-		expect(() => buildApi(reading)).toThrow("the Methods are given the same Runs, and which can be read is decided before either runs");
+		expect(() => buildApi(reading)).toThrow("the Methods are given the same Runs, and which can be read is decided before any of them runs");
 		for (const docs of ["https://", "http://example.test/docs", "https://example.test/a b"]) expect(() => buildApi({ ...sourcesOf(fixture), docs })).toThrow("is not an address for the docs");
 	});
 });
@@ -798,6 +799,43 @@ describe("the check fails loudly", () => {
 		const base = check(() => {}, { base: "https://staging.example.test" });
 		expect(base).toEqual([`v1/index.json says its address is ${DEFAULT_BASE}/v1/index.json, not https://staging.example.test/v1/index.json: the tree was built for another base`, ...base.slice(1)]);
 		expect(base.length).toBeGreaterThan(1);
+	});
+
+	test("when economics v1's price_files entry omits sha256, checkApi refuses it", async () => {
+		const methods = await makeMethodsFixture();
+		const built = writeTree(
+			buildApi({
+				base: DEFAULT_BASE,
+				docs: "https://example.test/docs",
+				runsV1: methods.runsV1,
+				requests: methods.requests,
+				ops: methods.ops,
+				requestsV2: methods.requestsV2,
+				economics: methods.economics,
+				findings: methods.findings,
+				prices: readPriceFiles(methods.runs),
+				boots: readBootSummaries(methods.runs),
+				bootFiles: readBootFiles(methods.runs),
+				schemas: readApiSchemas(),
+			}),
+		);
+		const missingHash = structuredClone(methods.economics);
+		const first = missingHash.price_files[0] as Json;
+		delete first.sha256;
+		const problems = checkApi({
+			tree: built,
+			runs: methods.runs,
+			base: DEFAULT_BASE,
+			runsV1: methods.runsV1,
+			requests: methods.requests,
+			ops: methods.ops,
+			requestsV2: methods.requestsV2,
+			economics: missingHash,
+			findings: methods.findings,
+		}).problems;
+		expect(problems).toEqual([
+			expect.stringMatching(/^v1\/prices\/2026-11-11\.json has sha256 sha256:[0-9a-f]{64}, but economics v1 read prices\/2026\/11\/11\/aws\.json as absent: the prices its figures cite may not be the prices the tree serves$/),
+		]);
 	});
 
 	test("when a point cites another Run's evidence: the Run file at its path is another Run's, of another boot", () => {
@@ -1097,6 +1135,10 @@ describe("the schemas", () => {
 		expect(closed.properties.a.additionalProperties).toBe(false);
 		expect(closed.properties.a.properties.b).toEqual({ const: { properties: 1 } });
 		expect(closed.properties.c.additionalProperties).toEqual({ type: "string" });
+		// A predicate is left open, so that it can hold of an object with other members; what it then requires is closed.
+		const conditional = closeSchema({ type: "object", properties: { kind: { type: "string" } }, allOf: [{ if: { properties: { kind: { const: "a" } }, required: ["kind"] }, then: { required: ["x"], properties: { kind: true, x: { type: "number" } } } }] }) as Json;
+		expect(conditional.allOf[0].if).toEqual({ properties: { kind: { const: "a" } }, required: ["kind"] });
+		expect(conditional.allOf[0].then.additionalProperties).toBe(false);
 	});
 
 	test("are the files the tree serves", () => {

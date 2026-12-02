@@ -1,11 +1,15 @@
 /**
  * The publish job's question to the public edge, before anything is uploaded
  * (scripts/lib/api-edge.ts, scripts/check-api-edge.ts): one file of each kind
- * the tree holds, and every schema, asked for at the tree's own address; only
- * the edge's own 404 stops the upload, and the edge being down, slow or
- * unreachable never does. The stand-ins for the edge run the request
+ * the tree holds, every schema, and one Run file, boot summary and blob the
+ * tree links, asked for at the tree's own address with Origin:
+ * https://ledgermath.com; the edge's own 404 stops the upload, and so does a
+ * file served without Access-Control-Allow-Origin, and the edge being down,
+ * slow or unreachable never does. The stand-ins for the edge run the request
  * function's own code (infra/runs/public-blobs.ts) and, behind it, answer as
- * S3 does: the file, or a 403 for a key it does not hold.
+ * S3 does: the file, or a 403 for a key it does not hold; a file served to a
+ * question with an Origin carries Access-Control-Allow-Origin: *, as the
+ * deployed edge's response-headers policy and evidence function give it.
  */
 
 import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -16,7 +20,7 @@ import { dirname, join } from "node:path";
 import { TREE_KINDS } from "../infra/runs/api-bucket";
 import { API_DOMAIN, EDGE_NOT_FOUND_OPENING, REQUEST_FUNCTION_CODE } from "../infra/runs/public-blobs";
 import { buildApi, DEFAULT_BASE, readApiSchemas, readBootFiles, readBootSummaries, readPriceFiles } from "../scripts/lib/api";
-import { isEdgeRefusal, probeEdge } from "../scripts/lib/api-edge";
+import { CORS_PREFIXES, evidenceLinked, isEdgeRefusal, PROBE_ORIGIN, probeEdge } from "../scripts/lib/api-edge";
 import { makeApiFixture } from "./api-fixtures";
 
 setDefaultTimeout(60_000);
@@ -42,24 +46,33 @@ const refusal = (): Response => functionAnswer("/v1/notes.md") as Response;
 const accessDenied = (): Response => new Response('<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>', { status: 403, headers: { "content-type": "application/xml" } });
 
 /**
- * A stand-in for the edge in front of a bucket holding `held`: the request function's own answer where it gives one, else the file or S3's 403.
- * `refuses` makes it refuse more paths with the function's own 404, as an edge deployed before a shape was added does.
+ * A stand-in for the edge in front of buckets holding `held`: the request function's own answer where it gives one, else the file or S3's 403.
+ * `refuses` makes it refuse more paths with the function's own 404, as an edge deployed before a shape was added does; a file served to a
+ * question with an Origin carries Access-Control-Allow-Origin: *, but where `noCors` says otherwise.
  */
-function edge(held: ReadonlySet<string>, refuses: (path: string) => boolean = () => false) {
+function edge(held: ReadonlySet<string>, refuses: (path: string) => boolean = () => false, noCors: (path: string) => boolean = () => false) {
 	const asked: string[] = [];
-	const get = async (url: string): Promise<Response> => {
+	const origins: Array<string | null> = [];
+	const get = async (url: string, init?: RequestInit): Promise<Response> => {
 		const path = new URL(url).pathname;
+		const origin = new Headers(init?.headers).get("origin");
 		asked.push(path.slice(1));
+		origins.push(origin);
 		if (refuses(path.slice(1))) return refusal();
 		const own = functionAnswer(path);
 		if (own !== null) return own;
-		return held.has(path.slice(1)) ? new Response("{}", { status: 200, headers: { "content-type": "application/json" } }) : accessDenied();
+		if (!held.has(path.slice(1))) return accessDenied();
+		const cors = origin !== null && !noCors(path.slice(1)) ? { "access-control-allow-origin": "*" } : {};
+		return new Response("{}", { status: 200, headers: { "content-type": "application/json", ...cors } });
 	};
-	return { get, asked };
+	return { get, asked, origins };
 }
 
 let tree: Map<string, Uint8Array>;
 let directory: string;
+/** The Run file, boot summary and blob the tree links, by path: what the Runs bucket behind the stand-in holds. */
+let evidence: string[];
+const served = (): Set<string> => new Set([...tree.keys(), ...evidence]);
 
 function writeTree(files: ReadonlyMap<string, Uint8Array>): string {
 	const out = mkdtempSync(join(tmpdir(), "api-edge-tree-"));
@@ -83,6 +96,7 @@ beforeAll(async () => {
 		schemas: readApiSchemas(),
 	});
 	directory = writeTree(tree);
+	evidence = evidenceLinked(directory, [...tree.keys()].sort(), DEFAULT_BASE).map((one) => one.path);
 });
 
 /** Each kind of file the fixture's tree holds, in TREE_KINDS' order. */
@@ -103,25 +117,65 @@ describe("the edge's own refusal", () => {
 });
 
 describe("asking the edge before an upload", () => {
-	test("an edge that serves every kind: one file of each kind and every schema asked, at the tree's own address, none refused", async () => {
-		const stand = edge(new Set(tree.keys()));
+	test("an edge that serves every kind: one file of each kind, every schema and one of each kind of evidence asked, at the tree's own address, none refused, each with CORS", async () => {
+		const stand = edge(served());
 		const probe = await probeEdge(directory, { fetch: stand.get });
 		expect(probe.asked).toBe(true);
 		expect(probe.refused).toEqual([]);
-		expect([...new Set(probe.answers.map((answer) => answer.kind))]).toEqual(kindsHeld());
+		expect([...new Set(probe.answers.map((answer) => answer.kind))]).toEqual([...kindsHeld(), "a Run file", "a boot summary", "a blob"]);
 		expect(kindsHeld()).toEqual(TREE_KINDS.map((kind) => kind.kind));
 		for (const path of schemas()) expect(stand.asked).toContain(path);
-		expect(stand.asked.length).toBe(TREE_KINDS.length - 1 + schemas().length);
-		for (const answer of probe.answers) expect([answer.url.startsWith(`${DEFAULT_BASE}/v1/`), answer.verdict, answer.detail]).toEqual([true, "answered", "200"]);
-		// The first publish of a kind: the bucket does not hold its files yet, and S3's 403 is no refusal.
+		expect(stand.asked.length).toBe(TREE_KINDS.length - 1 + schemas().length + 3);
+		for (const answer of probe.answers) expect([answer.url.startsWith(`${DEFAULT_BASE}/`), answer.verdict, answer.detail, answer.cors, answer.allowOrigin]).toEqual([true, "answered", "200", "allowed", "*"]);
+		// The evidence asked for is what the tree links: a point's Run file and boot summary, a group's binary.
+		expect(evidence.map((path) => CORS_PREFIXES.find((prefix) => path.startsWith(prefix)))).toEqual(["runs/", "boots/", "blobs/sha256/"]);
+		expect([probe.corsMissing, probe.corsSeen]).toEqual([[], [...CORS_PREFIXES]]);
+		// Every question says it comes from the site.
+		expect(new Set(stand.origins)).toEqual(new Set([PROBE_ORIGIN]));
+		// The first publish of a kind: the bucket does not hold its files yet, and S3's 403 is no refusal, and serves nothing to hold to CORS.
 		const empty = await probeEdge(directory, { fetch: edge(new Set()).get });
-		expect(empty.refused).toEqual([]);
-		for (const answer of empty.answers) expect([answer.verdict, answer.detail]).toEqual(["answered", "403"]);
+		expect([empty.refused, empty.corsMissing, empty.corsSeen]).toEqual([[], [], []]);
+		for (const answer of empty.answers) expect([answer.verdict, answer.detail, answer.cors]).toEqual(["answered", "403", "not checked"]);
+	});
+
+	test("a file served without Access-Control-Allow-Origin stops the upload, under any of the four prefixes, and names it; one served with the site's own origin passes", async () => {
+		for (const prefix of CORS_PREFIXES) {
+			const probe = await probeEdge(directory, { fetch: edge(served(), () => false, (path) => path.startsWith(prefix)).get });
+			expect([prefix, probe.refused]).toEqual([prefix, []]);
+			expect([prefix, probe.corsMissing.length > 0, probe.corsMissing.every((answer) => answer.path.startsWith(prefix) && answer.allowOrigin === null)]).toEqual([prefix, true, true]);
+			expect([prefix, probe.corsSeen]).toEqual([prefix, CORS_PREFIXES.filter((one) => one !== prefix)]);
+		}
+		// Runs and blobs, the two the Runs bucket's own CORS configuration answered for on a miss at the edge, missing together: both named.
+		const both = await probeEdge(directory, { fetch: edge(served(), () => false, (path) => path.startsWith("runs/") || path.startsWith("blobs/sha256/")).get });
+		expect(both.corsMissing.map((answer) => answer.kind)).toEqual(["a Run file", "a blob"]);
+		// Access-Control-Allow-Origin naming the origin asked from is as good as *; another origin is not.
+		const echo = (allow: string) => async (url: string, init?: RequestInit): Promise<Response> => {
+			const response = await edge(served()).get(url, init);
+			const headers = new Headers(response.headers);
+			if (headers.has("access-control-allow-origin")) headers.set("access-control-allow-origin", allow);
+			return new Response(await response.text(), { status: response.status, headers });
+		};
+		expect((await probeEdge(directory, { fetch: echo(PROBE_ORIGIN) })).corsMissing).toEqual([]);
+		expect((await probeEdge(directory, { fetch: echo("https://example.test") })).corsMissing.length).toBe(TREE_KINDS.length - 1 + schemas().length + 3);
+	});
+
+	test("asks only for evidence of a shape the edge serves: a Run file of an id it was never to serve is not asked for, and stops nothing", async () => {
+		const legacy = new Map(tree);
+		for (const [path, bytes] of tree) {
+			if (!/^v1\/series\/[0-9a-f]{12}\/.+\.json$/.test(path)) continue;
+			const month = JSON.parse(new TextDecoder().decode(bytes));
+			for (const block of Object.values(month.derivations) as Array<{ points: Array<{ evidence: string }> }>) for (const point of block.points) point.evidence = `${DEFAULT_BASE}/runs/2026/11/12/legacy.json`;
+			legacy.set(path, new TextEncoder().encode(JSON.stringify(month)));
+		}
+		const legacyTree = writeTree(legacy);
+		expect(evidenceLinked(legacyTree, [...legacy.keys()].sort(), DEFAULT_BASE).map((one) => one.kind)).toEqual(["a boot summary", "a blob"]);
+		const probe = await probeEdge(legacyTree, { fetch: edge(served()).get });
+		expect([probe.refused, probe.corsMissing, probe.answers.some((answer) => answer.path.includes("legacy"))]).toEqual([[], [], false]);
 	});
 
 	test("an edge deployed before each benchmark's list was served refuses both new shapes, the list and its schema, and the upload stops", async () => {
 		const before = (path: string): boolean => path.startsWith("v1/benchmarks/") || path === "v1/schemas/benchmark.schema.json";
-		const probe = await probeEdge(directory, { fetch: edge(new Set(tree.keys()), before).get });
+		const probe = await probeEdge(directory, { fetch: edge(served(), before).get });
 		expect(probe.refused.map((answer) => [answer.kind, answer.path])).toEqual([
 			["a schema", "v1/schemas/benchmark.schema.json"],
 			["a benchmark's list of Series", probe.refused[1]?.path as string],
@@ -131,12 +185,12 @@ describe("asking the edge before an upload", () => {
 
 	test("each kind refused alone is found, and only it", async () => {
 		for (const kind of TREE_KINDS) {
-			const probe = await probeEdge(directory, { fetch: edge(new Set(tree.keys()), (path) => kind.path.test(path)).get });
+			const probe = await probeEdge(directory, { fetch: edge(served(), (path) => kind.path.test(path)).get });
 			expect([kind.kind, [...new Set(probe.refused.map((answer) => answer.kind))]]).toEqual([kind.kind, [kind.kind]]);
 		}
 		// A new schema among the others is asked for, wherever its name sorts.
 		for (const path of schemas()) {
-			const probe = await probeEdge(directory, { fetch: edge(new Set(tree.keys()), (asked) => asked === path).get });
+			const probe = await probeEdge(directory, { fetch: edge(served(), (asked) => asked === path).get });
 			expect(probe.refused.map((answer) => answer.path)).toEqual([path]);
 		}
 	});
@@ -155,8 +209,8 @@ describe("asking the edge before an upload", () => {
 		];
 		for (const [what, get] of cases) {
 			const probe = await probeEdge(directory, { fetch: get, timeoutMs: 50 });
-			expect([what, probe.asked, probe.refused]).toEqual([what, true, []]);
-			expect(probe.answers.length).toBe(TREE_KINDS.length - 1 + schemas().length);
+			expect([what, probe.asked, probe.refused, probe.corsMissing]).toEqual([what, true, [], []]);
+			expect(probe.answers.length).toBe(TREE_KINDS.length - 1 + schemas().length + 3);
 		}
 		const timedOut = await probeEdge(directory, { fetch: cases[1]?.[1], timeoutMs: 50 });
 		expect(timedOut.answers.every((answer) => answer.verdict === "unknown" && answer.detail === "no answer within 50 ms")).toBe(true);
@@ -169,7 +223,7 @@ describe("asking the edge before an upload", () => {
 		const first = [...tree.keys()].filter((path) => path.startsWith("v1/benchmarks/")).sort()[0] as string;
 		const other = [...tree.keys()].filter((path) => path.startsWith("v1/benchmarks/")).find((path) => path !== first) as string;
 		expect(other).toBeDefined();
-		const unasked = await probeEdge(directory, { fetch: edge(new Set(tree.keys()), (path) => path === other).get });
+		const unasked = await probeEdge(directory, { fetch: edge(served(), (path) => path === other).get });
 		expect(unasked.refused).toEqual([]);
 		// An edge that refuses every address, a closed or undeployed one, stops it, though this checkout's switch is on.
 		const closed = await probeEdge(directory, { fetch: async () => refusal() });
@@ -198,9 +252,9 @@ describe("asking the edge before an upload", () => {
 
 describe("the command", () => {
 	/** A stand-in for the edge on this machine, as `edge` above. */
-	function serve(refuses: (path: string) => boolean): { url: string; stop: () => void } {
-		const stand = edge(new Set(tree.keys()), refuses);
-		const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => stand.get(request.url) });
+	function serve(refuses: (path: string) => boolean, noCors: (path: string) => boolean = () => false): { url: string; stop: () => void } {
+		const stand = edge(served(), refuses, noCors);
+		const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => stand.get(request.url, { headers: request.headers }) });
 		return { url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
 	}
 	/** The command, run while this process's stand-in answers it. */
@@ -224,9 +278,20 @@ describe("the command", () => {
 		const served = await run(serving.url, join(out, "served.md"));
 		serving.stop();
 		expect([served.exitCode, served.stderr]).toEqual([0, ""]);
-		expect(served.stdout).toContain(`Asked the public edge for ${TREE_KINDS.length - 1 + schemas().length} addresses (one file of each kind in the tree, and every schema): the edge itself refused none of them`);
+		expect(served.stdout).toContain(
+			`Asked the public edge for ${TREE_KINDS.length - 1 + schemas().length + 3} addresses (one file of each kind in the tree, every schema, and one Run file, boot summary and blob the tree links): the edge itself refused none of them, and each it served carried Access-Control-Allow-Origin`,
+		);
+		expect(served.stdout).toContain(`Every question said Origin: ${PROBE_ORIGIN}; Access-Control-Allow-Origin was seen on a file served under v1/, runs/, boots/, blobs/sha256/.`);
 		expect(served.stdout).toContain("it does not show that every address is served, nor that every edge location has the deploy");
 		expect(served.stdout).not.toContain("serves every kind");
+
+		// A Run file served without CORS: not uploaded, the address named.
+		const bare = serve(() => false, (path) => path.startsWith("runs/"));
+		const noCors = await run(bare.url, join(out, "cors.md"));
+		bare.stop();
+		expect(noCors.exitCode).toBe(1);
+		expect(noCors.stderr).toContain(`Not uploaded: the public edge served ${bare.url}/${evidence[0]} without Access-Control-Allow-Origin`);
+		expect(readFileSync(join(out, "cors.md"), "utf8")).toContain("without Access-Control-Allow-Origin");
 
 		// Nothing listens there any more: no answer, and the upload goes on.
 		const gone = await run(serving.url, join(out, "gone.md"));

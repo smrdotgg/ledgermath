@@ -24,16 +24,37 @@ which Series it derives (its definition `applies_to`) and what it makes of them,
 its own groups (`split_on`, `left_out`, what differed), which are a judgement about
 comparability and versioned with it.
 
-Two Methods exist, each with a name and a version:
+Six Methods exist, each with a name and a version:
 
 - **`runs`**, version 1, in `runs/v1/`: every Series, one number per Run, percentiles across
   Runs. It was named `series` until 2026-11-30, when the Series stopped being its own.
-- **`requests`**, version 1, in `requests/v1/`: the Series whose samples are requests, a
-  distribution of each phase across the requests, within each Run and pooled.
+- **`requests`**, version 1, in `requests/v1/`: the Series whose requests end in
+  `response_ended` or `request_failed` (`http_get`'s), a distribution of each phase across
+  the requests, within each Run and pooled.
+- **`ops`**, version 1, in `ops/v1/`: the Series whose streams tally their operations' times
+  in `op_histogram` events (the disk latency and io_uring benchmarks, `s3_throughput`,
+  `net_rtt`, `net_region_mesh`, `ec2_launch_probe`, and any later one that does), each
+  metric's distribution per Run and pooled.
+- **`requests`**, version 2, in `requests/v2/`: the Series whose requests end in
+  `http_op_ended` or `http_op_failed` (`http_head`, `http_put`), the same phases and
+  arithmetic as version 1, with each response's status and the bytes sent.
+- **`economics`**, version 1, in `economics/v1/`: every Series of `runs` v1, priced: the
+  instance's (and an attached volume's) On-Demand price, and the ratios that apply to its
+  benchmark, each figure citing the prices it was made from in the daily price files.
+- **`findings`**, version 1, in `findings/v1/`: what the figures show that a reader should
+  know, as a ranked list of findings by fixed rules (a shift with a binary or kernel, drift
+  with nothing recorded changing, levels no fact tells apart, the best value per unit of
+  work).
 
 `requests` is a Method of its own, not version 2 of `runs`: a version replaces the one
 before it, and `runs` v1 goes on giving every Series, the Series of requests included, its
-one number per Run. Each Method goes in `<name>/v<n>/`.
+one number per Run. `requests` v2 does not replace v1 either, and the two run side by side
+on disjoint Series: each claims the Series whose requests end in its own events, so
+`http_get`'s are v1's and `http_head`'s and `http_put`'s are v2's, and no Series' requests
+are given twice (the data API's build refuses a Series both derive). v1's definitions were
+published before `http_head` and `http_put` existed, and say which events end a request;
+deriving their Series under v1 would have changed what v1 outputs, which a published version
+never does. Each Method goes in `<name>/v<n>/`.
 
 | Path | What it is |
 |------|------------|
@@ -51,8 +72,20 @@ one number per Run. Each Method goes in `<name>/v<n>/`.
 | `requests/v1/numbers.ts` | Percentiles per mille, the support rule, the histogram's bins, percentiles read from a histogram |
 | `requests/v1/record.ts` | Its reduced record of a stream |
 | `requests/v1/output.ts` | The shape of its Derivations file |
+| `ops/v1/index.ts` | Method `ops` v1: `gather()`, `derive()`, `serialize()` |
+| `ops/v1/ops.ts` | An `op_histogram` read and checked, its figures, histograms summed |
+| `ops/v1/record.ts` | Its reduced record of a stream |
+| `requests/v2/index.ts` | Method `requests` v2: `gather()`, `derive()`, `serialize()` |
+| `requests/v2/requests.ts` | A stream read request by request, ending in `http_op_ended` or `http_op_failed` |
+| `requests/v2/record.ts` | Its reduced record of a stream |
+| `economics/v1/index.ts` | Method `economics` v1: `derive()` from `runs` v1's file and the price files, `serialize()` |
+| `economics/v1/prices.ts` | The price files read into rows, each price found by AWS's own attributes |
+| `economics/v1/ratios.ts` | Which figures apply to a benchmark, and the volumes' prices |
+| `findings/v1/index.ts` | Method `findings` v1: `derive()` from `runs` v1's and `economics` v1's files, `serialize()` |
+| `findings/v1/detect.ts` | Each rule's detection, its thresholds |
 
-`scripts/derive.ts` runs the Methods; `scripts/build-page.ts` turns their files into the page.
+`scripts/derive.ts` runs the Methods; `scripts/build-page.ts` turns their files into the page;
+`scripts/build-api.ts` cuts the data API from them.
 
 ## Versions
 
@@ -458,3 +491,101 @@ pooled figures with histograms, breakdowns and the facts' values, and each group
 are all primitives or arrays of them (one phase's statistics, a histogram) is written on one
 line. The same Runs give the same bytes, records kept or not, whatever order the files come
 in.
+
+## Method `ops`, version 1
+
+**Which Series.** A Series any of whose Runs' streams holds an `op_histogram` carrying a
+string `metric`; every Run of it is then shown, counted or not. No benchmark is named.
+
+**Per Run, per metric** (a Run may give several, one `op_histogram` each, as
+`net_region_mesh` gives `tcp_rtt` and `tls_rtt`): the count (overflow included), the
+overflow, the least, greatest and mean time exactly, and each percentile the count supports
+(`p50_ns` … `p99_9_ns`, by the same support rule as `requests` v1) read from the Run's own
+histogram, within 0.78%. **Pooled**, across the counted Runs of the Series and of each
+group (`runs` v1's split facts, the same letters): the histograms summed bin by bin, the same
+figures read from the sum, and the sum's bins, on a pool only. When the Runs' overflows start
+at different times, the sum is coarsened at the lowest start among those that overflowed:
+every time in a bin reaching past it is counted in overflow, so no binned time ranks above an
+overflowed one it may be below. Each Run's bytes per second: the median of its counted
+samples' `throughput_sample.throughput_bps` when its stream holds that event (`s3_throughput`;
+0 for a sample in which nothing completed, whatever placeholder repetitions it wrote), else,
+where the benchmark observed `bytes_per_repetition`, as `runs` v1 gives it; and the least,
+median and greatest across a pool. The bins are `requests` v1's (64 per doubling), so
+histograms add across Runs and across benchmarks alike.
+
+**Which Runs count**: exit 0, or 4 with at least one operation timed; every check of `runs`
+v1's stream rules; every `op_histogram` read whole (its bins in order, of the shared bins,
+their counts and overflow adding up to its count, its least and greatest within them); no two
+naming one metric.
+
+**Memory and the record.** Each stream is read once into a record of its histograms and
+problems (`ops/v1/record.ts`, keyed `ops-v1-<digest>`), kept between runs like every other
+Method's.
+
+## Method `requests`, version 2
+
+**Which Series.** A Series any of whose Runs' streams holds a request that ends in
+`http_op_ended` or `http_op_failed` carrying an integer `request` (`http_head`, `http_put`).
+A Series whose requests end in `response_ended` or `request_failed` stays version 1's.
+
+**What changes from version 1**, everything else being version 1's (its phases, histogram,
+support rule and percentiles, `requests/v1/numbers.ts`, unchanged): a request ends in
+`http_op_ended` or `http_op_failed`; a response with no body (a `HEAD`'s) has no `body`
+phase; a request succeeded when its response is complete and 2xx, so a conditional write
+refused with `412` is a failure of phase `response`, kind `status_412`; a complete response
+must end at or after its headers, held by name since a `HEAD` has no `body` phase; each counted complete
+response is counted by status (`statuses`), the bytes the succeeded requests sent are summed
+(`bytes_sent`), and each Run gives how many distinct targets its requests went to. Its
+request facts add the service a request was signed for (`signing_service`) and a write's
+`condition`, and leave out its `target`.
+
+## Method `economics`, version 1
+
+**Its input** is `runs` v1's Derivations, the daily price files
+(`prices/<yyyy>/<mm>/<dd>/aws.json`, each with the SHA-256 of its bytes, which its file records
+in `price_files`; the data API's build and check refuse a tree whose copy of a price file has
+another), the EBS volumes `schedule.json` names (each Series' spec written beside its figures,
+`source: "schedule"`: the Runs do not record it, so a schedule that changes a volume reprices
+its Series), and,
+optionally, the files of `ops` v1 and both versions of `requests`, read only to say which of
+them derived each Series (`derived_by`). No clock, no network.
+
+**Per Series**: the newest group (the group of its newest counted Run) and that group's
+median time per repetition and bytes per second (`basis`, the Runs behind it the group's
+counted Runs); the On-Demand price per hour of its instance type in its Region, from the
+newest price file holding it; for a disk benchmark on an attached volume, the volume's price
+too; and the ratios that apply to the benchmark: a price per GB/s and per 10^12 bytes moved
+for a sustained rate, per 10,000 IOPS for one I/O to the device a repetition (not
+`disk_write` with `sync` `none`, whose writes the page cache absorbs), per million operations for a
+fixed number of operations a repetition (and AWS's own price for a million S3 requests), per
+GB transferred for bytes a benchmark moves between zones or to S3 Express One Zone. Every
+figure cites each price it used (the price file, SKU, rate code, USD price, unit, rule). A
+price no file holds is not covered, with why, never guessed.
+
+## Method `findings`, version 1
+
+**Its input** is `runs` v1's Derivations and `economics` v1's. Four kinds of finding, each by
+a fixed rule, nothing random (`findings/v1/detect.ts`, `THRESHOLDS`):
+`code_or_kernel_shift` (the median moved when the binary or kernel changed, by at least 5%
+and by more than twice the larger of the two groups' median absolute deviations),
+`cloud_drift` (within one group, nothing recorded changing, the newest Runs moved away from
+those before them by at least 5% and by more than 2 standard deviations, robust and plain,
+never against a baseline whose standard deviation is 0, which Welford's algorithm gives
+exactly for equal times), `multimodal_levels` (one group's Runs sit at two or three levels no fact tells
+apart) and `best_value` (of the Series sharing a benchmark, params, build and Service, the
+instance type whose price per unit of work is lowest). Each finding has a 12-hex-digit id, a
+severity (`high`, `medium`, `info`), a summary in words a reader of the data alone can
+follow (a param, Service, instance type or zone that would name an option, an issue, a file
+or the like is left out of it), and the figures it was read from, which the data API's
+schema requires by kind; the list is ranked by severity, kind and size.
+
+## In the data API
+
+All four are published inside the kinds of file the data API already served, so their first
+tree needed no deploy of the edge first: under `derivations` in each Series file a block per
+Method (`ops_v1`, `requests_v2`, `economics_v1`, `findings_v1`), `ops_v1`'s and
+`requests_v2`'s points in the month files (first published by cause (d), a Method first
+applying), a summary of each in every row of the lists, each Method's words once in
+`v1/series.json`, and in `v1/index.json` the Methods and the first findings
+(`scripts/lib/api.ts`). A dedicated `v1/findings.json` is served ahead of the build
+(`SERVED_AHEAD`) for a later change to write.

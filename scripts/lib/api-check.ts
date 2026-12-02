@@ -139,7 +139,9 @@
  *   checkout. Only the blob address template is not a file; it is checked to
  *   be exactly the base and /blobs/sha256/{hex}. Strings elsewhere, such as a
  *   Run's parameters, are data and are not read as links.
- * - Each price file is byte for byte the checkout's.
+ * - Each price file is byte for byte the checkout's, and, for a tree cut from
+ *   economics v1, has the sha256 economics v1 records of the file it read at
+ *   that path: every price a figure cites is the price the tree serves.
  *
  * checkStability() holds a tree, besides, to what its month files promise
  * against the tree before it: that a month file's bytes change only for the
@@ -153,7 +155,11 @@ import { join, relative, resolve, sep } from "node:path";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020";
 
 import { isServedKey } from "../../infra/runs/public-blobs";
+import type { EconomicsFile } from "../../methods/economics/v1";
+import type { FindingsFile } from "../../methods/findings/v1";
+import type { DerivationsFile as OpsFile } from "../../methods/ops/v1";
 import type { DerivationsFile as RequestsFile } from "../../methods/requests/v1/output";
+import type { DerivationsFile as RequestsV2File } from "../../methods/requests/v2";
 import type { DerivationsFile as RunsFile } from "../../methods/runs/v1/output";
 import { SERIES_DEFINITION, TARGET_FIELDS } from "../../methods/series";
 import { CORE_SERIES_SINCE_LAYOUT, LAYOUT, MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT, writerForm, writtenSchemaOf } from "./api";
@@ -168,8 +174,16 @@ export interface CheckSources {
 	base: string;
 	/** Method runs v1's Derivations: every Series. */
 	runsV1: RunsFile;
-	/** Method requests v1's: the Series of requests. */
+	/** Method requests v1's: the Series of requests that end in response_ended. */
 	requests: RequestsFile;
+	/** Method ops v1's, when the tree was cut from it: the tree must then hold its part, and must not otherwise. */
+	ops?: OpsFile | null;
+	/** Method requests v2's, likewise. */
+	requestsV2?: RequestsV2File | null;
+	/** Method economics v1's, likewise. */
+	economics?: EconomicsFile | null;
+	/** Method findings v1's, likewise. */
+	findings?: FindingsFile | null;
 }
 
 export interface CheckResult {
@@ -300,21 +314,41 @@ const POINTS_SHOWN = 10;
  * Method, which only shrinks the list. Those bounds are of aws and of
  * s3_fixtures: a longer provider's name, or a longer Service's, adds its
  * extra length to each of its rows, the Runs' strings again, #81's.
+ *
+ * The four Methods of 2026-12-02 (ops v1, requests v2, economics v1,
+ * findings v1), published inside the kinds of file that existed, raised two
+ * (tests/api-ceilings.test.ts derives each bound from the writer, every
+ * count at 16 digits and every figure at 24 characters, the longest a double
+ * is written). The table of contents gains the Methods (six at most) and the
+ * first findings (at most FINDINGS_LISTED_BYTES of entries, whatever the
+ * Runs hold) and longer words: at most 25,768 bytes (123,000 to 150,000). A
+ * row of the list gains a summary of economics v1 (396 bytes at most) and of
+ * findings v1 (322) for every Series, of ops v1 (3,723, at most ROW_METRICS
+ * metrics) for a Series of operations and of requests v2 (3,343) for one of
+ * requests v2; the list each Method's words once (34,507). For the 504
+ * Series schedule.json made that day, 163 of operations and 30 of requests
+ * v2 (a test holds schedule.json to those counts), that is 1,103,518 bytes
+ * (1,155,000 to 2,259,000). A benchmark's list keeps its budget: its
+ * largest, http_get's 64 rows, takes about 208 KB with the summaries, and
+ * what does not fit is left out and counted, never refused. A Series file
+ * gains each Method's part, with its pooled histograms, and a month file ops
+ * v1's and requests v2's points: both stay far under their ceilings (a
+ * month of four Runs a day of http_head's points takes about 0.55 MB).
  */
 export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number; whenHit: string }> = [
 	{
 		kind: "the table of contents",
 		path: /^v1\/index\.json$/,
-		bytes: 123_000,
+		bytes: 150_000,
 		whenHit:
-			"it was 6.3 KB with 9 price files on 2026-11-19, and 23.6 KB with 14 on 2026-11-24, once it gave the newest rounds of boots (13.3 KB for 8 rounds of five boots, about 300 bytes a boot: it grows with the boots a round holds, not with time; the summaries left out are at most 8 listed, each with one of a fixed few sentences); 30.7 KB with 15 on 2026-11-25, once it listed each benchmark's list (2.5 KB for 14 benchmarks, held to at most 16,000 bytes whatever the Runs hold, and 3.6 KB of words), when this ceiling rose from 100,000 by the 19,851 bytes layout 2 can add at most, and on 2026-11-30 to 123,000 by the 2,028 layout 3 can add (what a Series is, and longer words); each day's price file adds 124 bytes to its list, which brings it here about two years on; listing the price files by month, as the Series are, changes v1's shape (v2), so decide that with the maintainer; if the rounds grew, ask why a round holds so many boots before giving fewer",
+			"it was 6.3 KB with 9 price files on 2026-11-19, and 23.6 KB with 14 on 2026-11-24, once it gave the newest rounds of boots (13.3 KB for 8 rounds of five boots, about 300 bytes a boot: it grows with the boots a round holds, not with time; the summaries left out are at most 8 listed, each with one of a fixed few sentences); 30.7 KB with 15 on 2026-11-25, once it listed each benchmark's list (2.5 KB for 14 benchmarks, held to at most 16,000 bytes whatever the Runs hold, and 3.6 KB of words), when this ceiling rose from 100,000 by the 19,851 bytes layout 2 can add at most, on 2026-11-30 to 123,000 by the 2,028 layout 3 can add (what a Series is, and longer words), and on 2026-12-02 to 150,000 by the 25,768 the four Methods can add (the Methods, the first findings, held to at most 24,000 bytes of entries whatever the Runs hold, and longer words); each day's price file adds 124 bytes to its list, which brings it here about two years on; listing the price files by month, as the Series are, changes v1's shape (v2), so decide that with the maintainer; if the rounds grew, ask why a round holds so many boots before giving fewer",
 	},
 	{
 		kind: "the list of Series",
 		path: /^v1\/series\.json$/,
-		bytes: 1_155_000,
+		bytes: 2_259_000,
 		whenHit:
-			"a row is about 1 KB, so this is about 1,000 Series (1,000,000 at layout 1, raised by the 4.9% at most a row's boots add, and by the 9.8% a row's target and service add, for aws and s3_fixtures, and what a Series is, once, at layout 3; a longer provider's or Service's name adds its extra length to each of its rows); one Run's long params can bring it here sooner, which #81 is to bound; splitting the list (by benchmark, say) changes what v1/series.json holds, a v2 change, so decide it with the maintainer; each benchmark's list already holds its rows, so a reader seldom needs this one",
+			"a row is about 1 KB, so this is about 1,000 Series (1,000,000 at layout 1, raised by the 4.9% at most a row's boots add, and by the 9.8% a row's target and service add, for aws and s3_fixtures, and what a Series is, once, at layout 3; a longer provider's or Service's name adds its extra length to each of its rows); on 2026-12-02 raised by the 1,103,518 bytes the four Methods' summaries can add at most to the 504 Series schedule.json made then, and their words, once; a schedule that makes more Series fails tests/api-ceilings.test.ts before it brings the list here; one Run's long params can bring it here sooner, which #81 is to bound; splitting the list (by benchmark, say) changes what v1/series.json holds, a v2 change, so decide it with the maintainer; each benchmark's list already holds its rows, so a reader seldom needs this one",
 	},
 	{
 		kind: "a benchmark's list of Series",
@@ -354,13 +388,16 @@ export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number
 /**
  * A schema with every object that lists its properties, and says nothing of
  * others, closed to others: what the check validates the API's own files
- * against, so that every field they hold is one the schema describes.
+ * against, so that every field they hold is one the schema describes. A
+ * predicate (if, not) is left as written: it tests a value, and closed it
+ * would never hold of an object with any other member (a finding's kind
+ * beside its id), so its then would never apply.
  */
 export function closeSchema(schema: unknown): unknown {
 	if (Array.isArray(schema)) return schema.map(closeSchema);
 	if (typeof schema !== "object" || schema === null) return schema;
 	const out: Json = {};
-	for (const [key, value] of Object.entries(schema as Json)) out[key] = key === "const" || key === "enum" ? value : closeSchema(value);
+	for (const [key, value] of Object.entries(schema as Json)) out[key] = key === "const" || key === "enum" || key === "if" || key === "not" ? value : closeSchema(value);
 	if (isObject(out.properties) && !("additionalProperties" in out) && !("patternProperties" in out) && !("unevaluatedProperties" in out)) out.additionalProperties = false;
 	return out;
 }
@@ -464,8 +501,36 @@ interface RunFileRead {
 
 type RunsDerivation = RunsFile["derivations"][number];
 type RequestsDerivation = RequestsFile["derivations"][number];
+type OpsDerivation = OpsFile["derivations"][number];
+type RequestsV2Derivation = RequestsV2File["derivations"][number];
+type SeriesEconomics = EconomicsFile["derivations"][number];
+type Finding = FindingsFile["findings"][number];
+type PointDerivation = RunsDerivation | RequestsDerivation | OpsDerivation | RequestsV2Derivation;
 type CitedRun = RunsDerivation["runs"][number];
-type AnyPoint = RunsDerivation["points"][number] | RequestsDerivation["points"][number];
+type AnyPoint = PointDerivation["points"][number];
+/** The Methods whose Derivations hold a point per Run, by key, in the order the files give them, with their names in words. */
+const POINT_KEYS = ["runs_v1", "requests_v1", "ops_v1", "requests_v2"] as const;
+type PointKey = (typeof POINT_KEYS)[number];
+const WORDS: Readonly<Record<PointKey | "economics_v1" | "findings_v1", string>> = {
+	runs_v1: "runs v1",
+	requests_v1: "requests v1",
+	ops_v1: "ops v1",
+	requests_v2: "requests v2",
+	economics_v1: "economics v1",
+	findings_v1: "findings v1",
+};
+/** By the design: the most metrics of ops v1 a row gives, of names of at most this many characters, in name order; the rest counted. */
+const ROW_METRICS = 8;
+const METRIC_NAME_CHARACTERS = 64;
+/** By the design: the figures of economics v1 a row gives, each a covered figure's value or null. */
+const ROW_ECONOMICS = ["usd_per_hour", "total_usd_per_hour", "usd_per_gb_s", "usd_per_10k_iops", "usd_per_1m_ops", "compute_usd_per_1m_ops", "transfer_usd_per_gb"] as const;
+/** By the design: what a row counts a Series' findings by. */
+const FINDING_SEVERITIES = ["high", "medium", "info"] as const;
+const FINDING_KINDS = ["code_or_kernel_shift", "cloud_drift", "multimodal_levels", "best_value"] as const;
+/** By the design: the table of contents lists, of the findings whose entry takes at most FINDING_BYTES, in rank order, as many as fit in FINDINGS_LISTED_BYTES (each counted as its bytes and 6 more), FINDINGS_LISTED at most. */
+const FINDINGS_LISTED = 50;
+const FINDINGS_LISTED_BYTES = 24_000;
+const FINDING_BYTES = 2_048;
 
 /**
  * A Series' id by the design (ADR-0038): the first 12 lower-case hex digits
@@ -543,38 +608,86 @@ export function checkApi(sources: CheckSources): CheckResult {
 	// boots, and its id must be its key's.
 	const runsV1 = new Map<string, RunsDerivation>();
 	const requestsV1 = new Map<string, RequestsDerivation>();
-	const idOk = (name: string, derivation: RunsDerivation | RequestsDerivation): void => {
+	const opsV1 = new Map<string, OpsDerivation>();
+	const requestsV2 = new Map<string, RequestsV2Derivation>();
+	const byKey: Record<PointKey, Map<string, PointDerivation>> = { runs_v1: runsV1, requests_v1: requestsV1, ops_v1: opsV1, requests_v2: requestsV2 };
+	/** Each point-bearing Method's file the check was given, by key, in POINT_KEYS' order. */
+	const pointFiles: Array<{ key: PointKey; file: { method: { name: string; version: number }; runs_read: number; unreadable: RunsFile["unreadable"]; derivations: readonly PointDerivation[] } }> = [
+		{ key: "runs_v1", file: sources.runsV1 },
+		{ key: "requests_v1", file: sources.requests },
+		...(sources.ops ? [{ key: "ops_v1" as const, file: sources.ops }] : []),
+		...(sources.requestsV2 ? [{ key: "requests_v2" as const, file: sources.requestsV2 }] : []),
+	];
+	const methodOf = new Map(pointFiles.map(({ key, file }) => [key, file.method] as const));
+	const idOk = (name: string, derivation: PointDerivation): void => {
 		const { id } = derivation.series;
 		if (idOfKey(derivation.series) !== id) problems.push(`${name}'s Series ${id} is not the id of its key (benchmark, params, build, target, service): that is ${idOfKey(derivation.series)}`);
 	};
-	for (const derivation of sources.runsV1.derivations) {
-		if (runsV1.has(derivation.series.id)) problems.push(`runs v1's Derivations have Series ${derivation.series.id} twice`);
-		runsV1.set(derivation.series.id, derivation);
-		idOk("runs v1", derivation);
-	}
-	for (const derivation of sources.requests.derivations) {
-		const id = derivation.series.id;
-		if (requestsV1.has(id)) problems.push(`requests v1's Derivations have Series ${id} twice`);
-		requestsV1.set(id, derivation);
-		idOk("requests v1", derivation);
-		const other = runsV1.get(id);
-		if (other !== undefined) {
-			if (canonical(other.runs) !== canonical(derivation.runs)) problems.push(`runs v1 and requests v1 cite different Runs for Series ${id}`);
-			if (canonical(other.series) !== canonical(derivation.series)) problems.push(`runs v1 and requests v1 describe Series ${id} differently`);
+	for (const { key, file } of pointFiles) {
+		const name = WORDS[key];
+		const map = byKey[key];
+		for (const derivation of file.derivations) {
+			const id = derivation.series.id;
+			if (map.has(id)) problems.push(`${name}'s Derivations have Series ${id} twice`);
+			map.set(id, derivation);
+			idOk(name, derivation);
+			const firstKey = POINT_KEYS.slice(0, POINT_KEYS.indexOf(key)).find((one) => byKey[one].has(id));
+			const other = firstKey === undefined ? undefined : byKey[firstKey].get(id);
+			if (firstKey === undefined || other === undefined) continue;
+			const pair = `${WORDS[firstKey]} and ${name}`;
+			if (canonical(other.runs) !== canonical(derivation.runs)) problems.push(`${pair} cite different Runs for Series ${id}`);
+			if (canonical(other.series) !== canonical(derivation.series)) problems.push(`${pair} describe Series ${id} differently`);
 			const points = derivation.points as ReadonlyArray<{ started_at: string; boot: string }>;
-			if (points.length !== other.points.length || points.some((point, i) => point.started_at !== other.points[i]?.started_at || point.boot !== other.points[i]?.boot)) {
-				problems.push(`runs v1 and requests v1 give Series ${id} points of other starts or boots`);
+			const otherPoints = other.points as ReadonlyArray<{ started_at: string; boot: string }>;
+			if (points.length !== otherPoints.length || points.some((point, i) => point.started_at !== otherPoints[i]?.started_at || point.boot !== otherPoints[i]?.boot)) {
+				problems.push(`${pair} give Series ${id} points of other starts or boots`);
 			}
 		}
 	}
+	// Each version of requests derives the Series whose requests end in its own events: none is derived by both.
+	for (const id of requestsV2.keys()) if (requestsV1.has(id)) problems.push(`requests v1 and requests v2 both derive Series ${id}: no Series' requests are given twice`);
 	// Which Run files can be read is decided before any Method runs: every Method given the same Runs reports the same.
 	const byPath = (list: RunsFile["unreadable"]) => [...list].sort((a, b) => byText(a.path, b.path));
-	if (sources.runsV1.runs_read !== sources.requests.runs_read || canonical(byPath(sources.runsV1.unreadable)) !== canonical(byPath(sources.requests.unreadable))) {
-		problems.push("runs v1 and requests v1 read different Run files, or could not read different ones: both are given the same Runs, and which can be read is decided before either runs");
+	for (const { key, file } of pointFiles.slice(1)) {
+		if (sources.runsV1.runs_read !== file.runs_read || canonical(byPath(sources.runsV1.unreadable)) !== canonical(byPath(file.unreadable))) {
+			problems.push(`runs v1 and ${WORDS[key]} read different Run files, or could not read different ones: every Method is given the same Runs, and which can be read is decided before any of them runs`);
+		}
 	}
-	const ids = [...new Set([...runsV1.keys(), ...requestsV1.keys()])].sort(byText);
-	/** Each Series' Derivation that gives its identity and its Runs: runs v1's, which derives every Series, else requests v1's (the two agree, above). */
-	const lead = (id: string): RunsDerivation | RequestsDerivation => (runsV1.get(id) ?? requestsV1.get(id)) as RunsDerivation | RequestsDerivation;
+	const ids = [...new Set(pointFiles.flatMap(({ key }) => [...byKey[key].keys()]))].sort(byText);
+	/** Each Series' Derivation that gives its identity and its Runs: the first Method's that derives it, runs v1's for every Series it derives (the Methods agree, above). */
+	const lead = (id: string): PointDerivation => byKey[POINT_KEYS.find((key) => byKey[key].has(id)) as PointKey].get(id) as PointDerivation;
+	// Economics v1 prices every Series of runs v1, and findings v1 reads every one; each is checked against runs v1's.
+	const economicsV1 = new Map<string, SeriesEconomics>();
+	for (const derivation of sources.economics?.derivations ?? []) {
+		const id = derivation.series.id;
+		if (economicsV1.has(id)) problems.push(`economics v1's Derivations have Series ${id} twice`);
+		economicsV1.set(id, derivation);
+		const of = runsV1.get(id);
+		if (of === undefined) problems.push(`economics v1 prices Series ${id}, which runs v1 does not derive`);
+		else if (canonical(of.series) !== canonical(derivation.series)) problems.push(`runs v1 and economics v1 describe Series ${id} differently`);
+	}
+	if (sources.economics) for (const id of runsV1.keys()) if (!economicsV1.has(id)) problems.push(`economics v1 does not price Series ${id} of runs v1: it prices every one, covered or not`);
+	/** Each Series' findings, as findings v1 lists them under it, in its rank order; every Series of runs v1 has a list, empty or not. */
+	const findingsV1 = new Map<string, Finding[]>();
+	if (sources.findings) {
+		const byId = new Map<string, Finding>();
+		for (const finding of sources.findings.findings) {
+			if (byId.has(finding.id)) problems.push(`findings v1 holds the finding ${finding.id} twice`);
+			byId.set(finding.id, finding);
+		}
+		for (const id of runsV1.keys()) findingsV1.set(id, []);
+		for (const [id, listed] of Object.entries(sources.findings.by_series)) {
+			if (!runsV1.has(id)) problems.push(`findings v1 lists findings of Series ${id}, which runs v1 does not derive`);
+			findingsV1.set(
+				id,
+				listed.flatMap((one) => {
+					const finding = byId.get(one);
+					if (finding === undefined) problems.push(`findings v1 lists the finding ${one} under Series ${id}, and holds no such finding`);
+					return finding === undefined ? [] : [finding];
+				}),
+			);
+		}
+	}
 	const span = new Map<string, { oldest: string; newest: string }>();
 	/** Each Series' months, in order: each the indexes of the Derivation's points whose Run started that month, in the Derivation's order. */
 	const monthsOf = new Map<string, Map<string, number[]>>();
@@ -607,7 +720,13 @@ export function checkApi(sources: CheckSources): CheckResult {
 		.map((path) => `prices/${path}`)
 		.filter((path) => PRICE_FILE_PATH.test(path));
 	const dateOf = (path: string): string => path.replace(PRICE_FILE_PATH, "$1-$2-$3");
-	const ofWhich = (id: string): string => (runsV1.has(id) ? "runs v1" : "requests v1");
+	// The price files economics v1 read are the ones the tree copies: the list of every Series leaves its list of them out.
+	if (sources.economics) {
+		const read = sources.economics.price_files.map((file) => file.path).sort(byText);
+		const copied = [...checkoutPrices].sort(byText);
+		if (canonical(read) !== canonical(copied)) problems.push(`economics v1 read the price files ${show(read)}, but the checkout holds ${show(copied)}: the list of every Series leaves out the files it read, which must be those the table of contents lists`);
+	}
+	const ofWhich = (id: string): string => WORDS[POINT_KEYS.find((key) => byKey[key].has(id)) as PointKey];
 	/** Each benchmark that has a list of its own, by the design: its name is one the address takes. Its Series, in the Derivations' id order. */
 	const byBenchmark = new Map<string, string[]>();
 	/** Series of a benchmark whose name the address does not take: in no benchmark's list. */
@@ -838,7 +957,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 			// The newest rounds of boots and the summaries left out of them: as the checkout's boot summaries and the Derivations make them, and each
 			// address given a file of the checkout, and one the API serves.
 			const ofRounds = ofIndex("recent_rounds");
-			const expectedOfRounds = expectedRounds(checkoutBoots, runsV1, requestsV1, address);
+			const expectedOfRounds = expectedRounds(checkoutBoots, runsV1, new Map<string, RequestsDerivation | RequestsV2Derivation>([...requestsV1, ...requestsV2]), address);
 			for (const key of ["rounds", "left_out"] as const) {
 				const found = difference(ofRounds[key], expectedOfRounds[key], `/recent_rounds/${key}`);
 				if (found !== null) problems.push(`${INDEX}: ${found}, as the boot summaries of the checkout and the Derivations make it`);
@@ -862,6 +981,33 @@ export function checkApi(sources: CheckSources): CheckResult {
 			for (const entry of Array.isArray(ofPrices.files) ? ofPrices.files : []) if (isObject(entry)) link(INDEX, entry.url);
 			listedSchemas = (Array.isArray(value.schemas) ? value.schemas : []).filter(isObject);
 			for (const entry of listedSchemas) link(INDEX, entry.url);
+			// The Methods the tree is cut from, each with how many Series it derives; and findings v1's findings, as many as the design lets it list.
+			const seriesOf = (map: ReadonlyMap<string, unknown>): number => map.size;
+			const expectedMethods: Json[] = [
+				...pointFiles.map(({ key, file }) => ({ key, method: file.method, series: seriesOf(byKey[key]) })),
+				...(sources.economics ? [{ key: "economics_v1", method: sources.economics.method, series: economicsV1.size }] : []),
+				...(sources.findings ? [{ key: "findings_v1", method: sources.findings.method, series: runsV1.size }] : []),
+			];
+			compare(INDEX, value, { methods: expectedMethods }, "the files of Derivations make it");
+			if (sources.findings) {
+				const list: Json[] = [];
+				let used = 0;
+				let full = false;
+				for (const finding of sources.findings.findings) {
+					const entry = { id: finding.id, kind: finding.kind, severity: finding.severity, series_id: finding.series_id, url: address(seriesFile(finding.series_id)), summary: finding.summary };
+					if (new TextEncoder().encode(JSON.stringify(entry)).length > FINDING_BYTES) continue;
+					if (full || list.length >= FINDINGS_LISTED || used + budgeted(entry) > FINDINGS_LISTED_BYTES) {
+						full = true;
+						continue;
+					}
+					used += budgeted(entry);
+					list.push(entry);
+				}
+				const ofFindings = ofIndex("findings");
+				compare(`${INDEX}: findings`, ofFindings, { count: sources.findings.findings.length, unlisted: sources.findings.findings.length - list.length, list }, "findings v1's file of Derivations makes it");
+				if (typeof ofFindings.about !== "string") problems.push(`${INDEX}: findings.about is ${show(ofFindings.about)}, not the words of what the findings listed are`);
+				for (const entry of Array.isArray(ofFindings.list) ? ofFindings.list : []) if (isObject(entry)) link(INDEX, entry.url);
+			} else if (value.findings !== undefined) problems.push(`${INDEX} holds findings, but the check was given no file of findings v1's Derivations`);
 			// The schema's pattern says what an address for the docs is written as; WHATWG's URL parser must read it as https with a host too.
 			if (!isHttpsAddress(value.docs)) problems.push(`${INDEX}: docs is ${show(value.docs)}, not an absolute https address with a host`);
 			link(INDEX, value.docs, { mustBeUnderBase: false });
@@ -892,7 +1038,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 	 * more than one group: the Derivation's is that point's through there, and
 	 * the tree's null. Everywhere else they are the same, null included.
 	 */
-	const expectedPoints = (id: string, name: string, method: RunsDerivation | RequestsDerivation): Array<Json | undefined> => {
+	const expectedPoints = (id: string, name: string, method: PointDerivation): Array<Json | undefined> => {
 		const first = method.points.findIndex((point) => point.group !== method.points[0]?.group);
 		return method.points.map((derived: AnyPoint, i) => {
 			const cited: CitedRun | undefined = method.runs[i];
@@ -948,11 +1094,15 @@ export function checkApi(sources: CheckSources): CheckResult {
 		const derivation = lead(id);
 		const ofRuns = runsV1.get(id);
 		const ofRequests = requestsV1.get(id);
+		const ofOps = opsV1.get(id);
+		const ofRequestsV2 = requestsV2.get(id);
+		const ofEconomics = economicsV1.get(id);
+		const ofFindings = findingsV1.get(id);
 		const months = monthsOf.get(id) ?? new Map<string, number[]>();
-		const methods: Array<{ key: string; name: string; method: RunsDerivation | RequestsDerivation }> = [
-			...(ofRuns === undefined ? [] : [{ key: "runs_v1", name: "runs v1", method: ofRuns }]),
-			...(ofRequests === undefined ? [] : [{ key: "requests_v1", name: "requests v1", method: ofRequests }]),
-		];
+		const methods: Array<{ key: PointKey; name: string; method: PointDerivation }> = POINT_KEYS.flatMap((key) => {
+			const method = byKey[key].get(id);
+			return method === undefined ? [] : [{ key, name: WORDS[key], method }];
+		});
 		const identity = {
 			benchmark: derivation.series.benchmark,
 			params: derivation.series.params,
@@ -1024,7 +1174,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 				}
 				const where = `${path}: ${key}`;
 				members(where, block, key === "runs_v1" ? ["method", "points", "differed"] : ["method", "points"]);
-				compare(where, block, { method: key === "runs_v1" ? sources.runsV1.method : sources.requests.method }, `${name}'s file of Derivations holds it`);
+				compare(where, block, { method: methodOf.get(key) }, `${name}'s file of Derivations holds it`);
 				const points = Array.isArray(block.points) ? block.points : [];
 				const want = wanted.get(key) as Array<Json | undefined>;
 				comparePoints(where, path, points, indexes.map((i) => want[i]), `${name}'s Derivation of Series ${id} holds it for ${month}`);
@@ -1088,9 +1238,22 @@ export function checkApi(sources: CheckSources): CheckResult {
 					stats(`group ${group.id}'s `, group.percentiles, ofGroup);
 				}
 			}
-			if (ofRequests !== undefined) {
-				const points = pointsInOrder.get("requests_v1") as Json[];
-				for (const group of ofRequests.groups) recovered(`requests v1's group ${group.id}`, group.runs, points.filter((point) => point.group === group.id), `the points of group ${group.id}`);
+			for (const [key, of] of [
+				["requests_v1", ofRequests],
+				["ops_v1", ofOps],
+				["requests_v2", ofRequestsV2],
+			] as const) {
+				if (of === undefined) continue;
+				const points = pointsInOrder.get(key) as Json[];
+				for (const group of of.groups) recovered(`${WORDS[key]}'s group ${group.id}`, group.runs, points.filter((point) => point.group === group.id), `the points of group ${group.id}`);
+			}
+			// The Runs behind economics v1's basis: runs v1's counted points of the group it names, as runs v1 cites them.
+			if (ofEconomics !== undefined && ofRuns !== undefined) {
+				const points = pointsInOrder.get("runs_v1") as Json[];
+				const behind = ofEconomics.group_id === null ? [] : points.filter((point) => point.counted === true && point.group === ofEconomics.group_id);
+				recovered(`economics v1's basis`, ofEconomics.runs.map((run) => run.id), behind, `the counted points of runs v1's group ${String(ofEconomics.group_id)}`);
+				const cited = new Map(ofRuns.runs.map((run) => [run.id, run] as const));
+				for (const run of ofEconomics.runs) if (canonical(cited.get(run.id)) !== canonical(run)) problems.push(`${seriesFile(id)}: economics v1 cites Run ${run.id} otherwise than runs v1 does`);
 			}
 		}
 
@@ -1139,7 +1302,11 @@ export function checkApi(sources: CheckSources): CheckResult {
 		const listedPaths = new Set(listed.map((entry) => (typeof entry.url === "string" && entry.url.startsWith(`${base}/`) ? entry.url.slice(base.length + 1) : String(entry.url))));
 		for (const month of heldMonths) if (!listedPaths.has(monthFile(id, month))) problems.push(`${path} does not list its month file ${monthFile(id, month)} among its months`);
 		const derivations = isObject(file.derivations) ? file.derivations : {};
-		members(`${path}: derivations`, derivations, methods.map(({ key }) => key));
+		members(`${path}: derivations`, derivations, [
+			...methods.map(({ key }) => key),
+			...(ofEconomics !== undefined && sources.economics ? ["economics_v1"] : []),
+			...(ofFindings !== undefined && sources.findings ? ["findings_v1"] : []),
+		]);
 		/** What a group's figures rest on, from the Method's points of its letter: its Runs counted and not, and the starts of its oldest and newest. */
 		const restsOn = (name: string, points: readonly AnyPoint[], letter: string): Json => {
 			const ofGroup = points.filter((point) => point.group === letter);
@@ -1181,6 +1348,39 @@ export function checkApi(sources: CheckSources): CheckResult {
 							groups: ofRequests.groups.map((group) => ({ id: group.id, facts: group.facts, ...restsOn("requests v1", ofRequests.points, group.id), pool: group.pool })),
 						},
 					}),
+			...(ofOps === undefined || !sources.ops
+				? {}
+				: {
+						ops_v1: {
+							method: sources.ops.method,
+							definitions: sources.ops.definitions,
+							percentiles: sources.ops.percentiles,
+							histogram: sources.ops.histogram,
+							split_on: sources.ops.split_on,
+							left_out: sources.ops.left_out,
+							...counts(ofOps.points),
+							pool: ofOps.pool,
+							groups: ofOps.groups.map((group) => ({ id: group.id, facts: group.facts, ...restsOn("ops v1", ofOps.points, group.id), pool: group.pool })),
+						},
+					}),
+			...(ofRequestsV2 === undefined || !sources.requestsV2
+				? {}
+				: {
+						requests_v2: {
+							method: sources.requestsV2.method,
+							definitions: sources.requestsV2.definitions,
+							phases: sources.requestsV2.phases,
+							percentiles: sources.requestsV2.percentiles,
+							histogram: sources.requestsV2.histogram,
+							request_facts: sources.requestsV2.request_facts,
+							split_on: sources.requestsV2.split_on,
+							left_out: sources.requestsV2.left_out,
+							...counts(ofRequestsV2.points),
+							recorded: ofRequestsV2.recorded,
+							pool: ofRequestsV2.pool,
+							groups: ofRequestsV2.groups.map((group) => ({ id: group.id, facts: group.facts, ...restsOn("requests v2", ofRequestsV2.points, group.id), pool: group.pool })),
+						},
+					}),
 		};
 		for (const { key, name } of methods) {
 			const block = derivations[key];
@@ -1202,6 +1402,44 @@ export function checkApi(sources: CheckSources): CheckResult {
 				const found = difference(point, inMonth.point);
 				if (found !== null) problems.push(`${where}: newest_points/${i}, Run ${point.run}, is not its point in the month file of ${inMonth.months[0]}: ${found}`);
 			});
+		}
+		// economics v1's and findings v1's parts, which hold no point: each the Derivation's, with the Method's words.
+		const judged: Array<[string, Json | undefined, string]> = [
+			[
+				"economics_v1",
+				ofEconomics === undefined || !sources.economics
+					? undefined
+					: {
+							method: sources.economics.method,
+							definitions: sources.economics.definitions,
+							constants: sources.economics.constants,
+							region: ofEconomics.region,
+							group_id: ofEconomics.group_id,
+							series_run_count: ofEconomics.series_run_count,
+							group_run_count: ofEconomics.group_run_count,
+							derived_by: ofEconomics.derived_by,
+							profile: ofEconomics.profile,
+							volume: ofEconomics.volume,
+							basis: ofEconomics.basis,
+							covered: ofEconomics.covered,
+							reason: ofEconomics.reason,
+							ratios: ofEconomics.ratios,
+						},
+				"economics v1's Derivation of the Series holds it",
+			],
+			[
+				"findings_v1",
+				ofFindings === undefined || !sources.findings
+					? undefined
+					: { method: sources.findings.method, definitions: sources.findings.definitions, thresholds: sources.findings.thresholds, inputs: sources.findings.inputs, findings: ofFindings },
+				"findings v1's file lists them under the Series",
+			],
+		];
+		for (const [key, expectedBlock, against] of judged) {
+			const block = derivations[key];
+			if (expectedBlock === undefined || !isObject(block)) continue;
+			members(`${path}: ${key}`, block, Object.keys(expectedBlock));
+			compare(`${path}: ${key}`, block, expectedBlock, against);
 		}
 		try {
 			rowsOfFiles.set(id, rowOf(file));
@@ -1253,7 +1491,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 				link(LIST, run.evidence);
 			}
 			const methods = isObject(value.methods) ? value.methods : {};
-			members(`${LIST}: methods`, methods, ["runs_v1", "requests_v1"]);
+			members(`${LIST}: methods`, methods, ["runs_v1", "requests_v1", ...(sources.ops ? ["ops_v1"] : []), ...(sources.requestsV2 ? ["requests_v2"] : []), ...(sources.economics ? ["economics_v1"] : []), ...(sources.findings ? ["findings_v1"] : [])]);
 			const words: Array<[string, Json, string]> = [
 				[
 					"runs_v1",
@@ -1281,6 +1519,34 @@ export function checkApi(sources: CheckSources): CheckResult {
 					},
 					"requests v1's file of Derivations",
 				],
+				...(sources.ops
+					? ([["ops_v1", { method: sources.ops.method, definitions: sources.ops.definitions, percentiles: sources.ops.percentiles, histogram: sources.ops.histogram, split_on: sources.ops.split_on, left_out: sources.ops.left_out }, "ops v1's file of Derivations"]] as Array<[string, Json, string]>)
+					: []),
+				...(sources.requestsV2
+					? ([
+							[
+								"requests_v2",
+								{
+									method: sources.requestsV2.method,
+									definitions: sources.requestsV2.definitions,
+									phases: sources.requestsV2.phases,
+									percentiles: sources.requestsV2.percentiles,
+									histogram: sources.requestsV2.histogram,
+									request_facts: sources.requestsV2.request_facts,
+									split_on: sources.requestsV2.split_on,
+									left_out: sources.requestsV2.left_out,
+								},
+								"requests v2's file of Derivations",
+							],
+						] as Array<[string, Json, string]>)
+					: []),
+				// The price files economics v1 read are left out: they are the ones the table of contents lists (the build refuses others).
+				...(sources.economics
+					? ([["economics_v1", { method: sources.economics.method, definitions: sources.economics.definitions, constants: sources.economics.constants, volumes: sources.economics.volumes, regions: sources.economics.regions }, "economics v1's file of Derivations"]] as Array<[string, Json, string]>)
+					: []),
+				...(sources.findings
+					? ([["findings_v1", { method: sources.findings.method, definitions: sources.findings.definitions, thresholds: sources.findings.thresholds, inputs: sources.findings.inputs }, "findings v1's file of Derivations"]] as Array<[string, Json, string]>)
+					: []),
 			];
 			for (const [key, expectedWords, against] of words) {
 				const header = methods[key];
@@ -1411,10 +1677,18 @@ export function checkApi(sources: CheckSources): CheckResult {
 		}
 	}
 
+	const readByEconomics = sources.economics ? new Map(sources.economics.price_files.map((file) => [file.path, file.sha256])) : null;
 	for (const path of checkoutPrices) {
 		const at = priceFile(dateOf(path));
 		if (!held.has(at)) continue;
 		if (!read(at).equals(readFileSync(join(sources.runs, ...path.split("/"))))) problems.push(`${at} is not byte for byte ${path} of the checkout`);
+		if (readByEconomics !== null && readByEconomics.has(path)) {
+			const recorded = readByEconomics.get(path);
+			const served = `sha256:${createHash("sha256").update(read(at)).digest("hex")}`;
+			if (recorded !== served) {
+				problems.push(`${at} has sha256 ${served}, but economics v1 read ${path} as ${show(recorded)}: the prices its figures cite may not be the prices the tree serves`);
+			}
+		}
 		const value = parse(at);
 		if (value !== undefined) validate(at, value, "prices");
 	}
@@ -1463,16 +1737,18 @@ function nanosSince1970(time: unknown): bigint | null {
  * boot starting a new round when it started more than 40 minutes after the
  * boot before it; the newest RECENT_ROUNDS, newest first. A boot's figures are
  * its summary's (its Runs, failed builds and executions not run) and, for
- * each Run it lists, its point's: failed when Method requests v1 does not
- * count it, if requests v1 derives its Series, else when runs v1 does not;
+ * each Run it lists, its point's: failed when the Method of requests that
+ * derives its Series (requests v1 or requests v2) does not count it, if one
+ * does, else when runs v1 does not;
  * in no Series when no Method has a point of it. A round's figures are its
  * boots' summed. Those left out: how many, and the newest LEFT_OUT_LISTED by
  * path, newest first, each with its path, its address when served, and why.
  */
-function expectedRounds(checkout: CheckoutBoots, runsV1: ReadonlyMap<string, RunsDerivation>, requestsV1: ReadonlyMap<string, RequestsDerivation>, address: (path: string) => string): { rounds: Json[]; left_out: Json } {
+function expectedRounds(checkout: CheckoutBoots, runsV1: ReadonlyMap<string, RunsDerivation>, requestsV1: ReadonlyMap<string, RequestsDerivation | RequestsV2Derivation>, address: (path: string) => string): { rounds: Json[]; left_out: Json } {
 	let boots = [...checkout.readable];
 	const because = new Map(checkout.because);
-	// Each Run's point: every Method that derives its Series gives its boot; requests v1, where it derives the Series, says whether the Run counts, else runs v1.
+	// Each Run's point: every Method that derives its Series gives its boot; the Method of requests that derives the Series (requests v1 or requests v2,
+	// which derive no Series in common), where one does, says whether the Run counts, else runs v1.
 	const pointOf = new Map<string, { boot: string; counted: boolean }>();
 	for (const derivations of [requestsV1, runsV1]) for (const derivation of derivations.values()) for (const point of derivation.points) pointOf.set(point.run, { boot: point.boot, counted: point.counted });
 	// Then what the summaries say together, each test over every summary still in: a later summary of one boot, a Run of another boot, a Run listed twice.
@@ -1616,7 +1892,7 @@ function roundsOf(
 	inRounds: readonly CheckoutBoot[],
 	because: ReadonlyMap<string, string>,
 	pointOf: ReadonlyMap<string, { boot: string; counted: boolean }>,
-	requestsV1: ReadonlyMap<string, RequestsDerivation>,
+	requestsV1: ReadonlyMap<string, RequestsDerivation | RequestsV2Derivation>,
 	address: (path: string) => string,
 ): { rounds: Json[]; left_out: Json } {
 	const boots = [...inRounds].sort((a, b) => (a.nanos < b.nanos ? -1 : a.nanos > b.nanos ? 1 : byText(a.path, b.path)));
@@ -1679,7 +1955,11 @@ function roundsOf(
  * with the file, with the file's value, and each Method's summary made from
  * the file's own: its counts of counted and failed Runs, how many groups it
  * has, and its percentiles or pooled figures without the histograms behind
- * them.
+ * them (for ops v1, at most ROW_METRICS metrics, those of names of at most
+ * METRIC_NAME_CHARACTERS, in name order, and how many it leaves out); for
+ * economics v1, whether the instance is priced and the values of the
+ * figures ROW_ECONOMICS names; for findings v1, how many findings, by
+ * severity and by kind.
  */
 function rowOf(file: Json): Json {
 	const derivations = file.derivations as Json;
@@ -1707,26 +1987,53 @@ function rowOf(file: Json): Json {
 			percentiles: runs.percentiles,
 		};
 	}
-	const requests = derivations.requests_v1 as Json | undefined;
-	if (requests !== undefined) {
+	const withoutHistograms = (of: Json): Json =>
+		Object.fromEntries(
+			Object.entries(of).map(([name, pooled]) => {
+				const { histogram: _histogram, ...stats } = pooled as Json;
+				return [name, stats];
+			}),
+		);
+	for (const key of ["requests_v1", "requests_v2"] as const) {
+		const requests = derivations[key] as Json | undefined;
+		if (requests === undefined) continue;
 		const pool = requests.pool as Json;
-		(row.derivations as Json).requests_v1 = {
+		(row.derivations as Json)[key] = {
 			method: requests.method,
 			counted_runs: requests.counted_runs,
 			failed_runs: requests.failed_runs,
 			groups: (requests.groups as unknown[]).length,
-			pool: {
-				runs: pool.runs,
-				requests: pool.requests,
-				failed: pool.failed,
-				phases: Object.fromEntries(
-					Object.entries(pool.phases as Json).map(([phase, pooled]) => {
-						const { histogram: _histogram, ...stats } = pooled as Json;
-						return [phase, stats];
-					}),
-				),
-			},
+			pool: { runs: pool.runs, requests: pool.requests, failed: pool.failed, phases: withoutHistograms(pool.phases as Json) },
 		};
+	}
+	// ops v1: at most ROW_METRICS metrics, of names of at most METRIC_NAME_CHARACTERS, in name order, without their histograms; the rest counted.
+	const ops = derivations.ops_v1 as Json | undefined;
+	if (ops !== undefined) {
+		const pool = ops.pool as Json;
+		const metrics = pool.metrics as Json;
+		const names = Object.keys(metrics);
+		const listed = names.filter((name) => name.length <= METRIC_NAME_CHARACTERS).sort(byText).slice(0, ROW_METRICS);
+		(row.derivations as Json).ops_v1 = {
+			method: ops.method,
+			counted_runs: ops.counted_runs,
+			failed_runs: ops.failed_runs,
+			groups: (ops.groups as unknown[]).length,
+			pool: { runs: pool.runs, metrics: withoutHistograms(Object.fromEntries(listed.map((name) => [name, metrics[name]]))), metrics_left_out: names.length - listed.length, bytes_per_second: pool.bytes_per_second },
+		};
+	}
+	// economics v1: whether the instance is priced, and each of ROW_ECONOMICS' figures' values, null where not covered or not applying.
+	const economics = derivations.economics_v1 as Json | undefined;
+	if (economics !== undefined) {
+		const ratios = economics.ratios as Json;
+		const value = (figure: unknown): unknown => (isObject(figure) && figure.covered === true ? figure.value : null);
+		(row.derivations as Json).economics_v1 = { method: economics.method, covered: economics.covered, figures: Object.fromEntries(ROW_ECONOMICS.map((name) => [name, value(ratios[name])])) };
+	}
+	// findings v1: how many, by severity and by kind.
+	const findings = derivations.findings_v1 as Json | undefined;
+	if (findings !== undefined) {
+		const list = (findings.findings as Json[]).filter(isObject);
+		const counted = (keys: readonly string[], member: string): Json => Object.fromEntries(keys.map((key) => [key, list.filter((finding) => finding[member] === key).length]));
+		(row.derivations as Json).findings_v1 = { method: findings.method, count: list.length, by_severity: counted(FINDING_SEVERITIES, "severity"), by_kind: counted(FINDING_KINDS, "kind") };
 	}
 	return row;
 }
@@ -1944,14 +2251,19 @@ export interface StabilityResult {
  * else.
  *
  * - group: a group's letter is given in the order each group first appears,
- *   so a late Run of a group not seen before it moves every later letter on;
- * - requests v1's through: the Series' pooled figures through the point,
- *   pooling every counted Run that started at or before it. Its counts are
- *   checked besides (throughProblem()): unchanged when no late Run before
- *   the point is counted, else risen by exactly what the counted ones add;
- * - requests v1's group_through_as_of_run: its group's pooled figures as they
- *   stood through the point, the same way, for a group the late Run may join,
- *   split or start.
+ *   so a late Run of a group not seen before it moves every later letter on
+ *   (runs v1, requests v1, ops v1 and requests v2 letter their groups alike);
+ * - requests v1's and requests v2's through: the Series' pooled figures
+ *   through the point, pooling every counted Run that started at or before
+ *   it. Its counts are checked besides (throughProblem()): unchanged when no
+ *   late Run before the point is counted, else risen by exactly what the
+ *   counted ones add;
+ * - requests v1's and requests v2's group_through_as_of_run: its group's
+ *   pooled figures as they stood through the point, the same way, for a
+ *   group the late Run may join, split or start.
+ *
+ * Nothing else of an ops v1 point depends on another Run: its figures are
+ * its own Run's.
  *
  * Any other change to such a point fails, as does any change to a point
  * placed before every Run added late.
@@ -1959,7 +2271,12 @@ export interface StabilityResult {
 export const LATE_RUN_MAY_CHANGE: Readonly<Record<string, readonly string[]>> = {
 	runs_v1: ["group"],
 	requests_v1: ["group", "through", "group_through_as_of_run"],
+	ops_v1: ["group"],
+	requests_v2: ["group", "through", "group_through_as_of_run"],
 };
+
+/** The Methods whose points carry through, the Series' pooled figures through each Run, whose counts a late Run is checked against (throughProblem()). */
+const POOLED_THROUGH: readonly string[] = ["requests_v1", "requests_v2"];
 
 /**
  * What a Run that arrives late may change in runs v1's pair entry of the
@@ -2230,18 +2547,20 @@ export function checkStability(previous: string, tree: string, options: { newBas
 			.forEach((point, i, sorted) => {
 				if (i > 0) predecessor.set(String(point.run), String((sorted[i - 1] as Json).run));
 			});
-		/** requests v1's points as this tree holds them, by Run id. */
-		const isRequests = new Map<string, Json>();
-		for (const file of is.values()) for (const point of pointsOf(blocksOf(file?.value).requests_v1)) isRequests.set(String(point.run), point);
+		/** Each Method of requests' points as this tree holds them, by its key, then by Run id. */
+		const isRequestsOf = new Map<string, Map<string, Json>>(POOLED_THROUGH.map((key) => [key, new Map()] as const));
+		for (const file of is.values()) for (const key of POOLED_THROUGH) for (const point of pointsOf(blocksOf(file?.value)[key])) isRequestsOf.get(key)?.set(String(point.run), point);
 		/**
-		 * Why requests v1's through on a published point (`was` before, `point`
-		 * now) is not what the Runs added late before it make it; null when it
-		 * is, or when no Run was added before it. Unchanged when none of them is
-		 * counted; else its runs, requests, failed and failures risen by exactly
-		 * what the counted ones add, as their points in this tree state it
-		 * (counted, succeeded, failed, failures: what requests v1 pools).
+		 * Why the through of a Method of requests (`key`: requests v1 or v2) on a
+		 * published point (`was` before, `point` now) is not what the Runs added
+		 * late before it make it; null when it is, or when no Run was added
+		 * before it. Unchanged when none of them is counted; else its runs,
+		 * requests, failed and failures risen by exactly what the counted ones
+		 * add, as their points in this tree state it (counted, succeeded,
+		 * failed, failures: what the Method pools).
 		 */
-		const throughProblem = (was: Json, point: Json): string | null => {
+		const throughProblem = (key: string, was: Json, point: Json): string | null => {
+			const isRequests = isRequestsOf.get(key) ?? new Map<string, Json>();
 			const place = placeOf(point);
 			const late = [...added].map((run) => isRequests.get(run)).filter((one): one is Json => one !== undefined && byText(placeOf(one), place) < 0);
 			if (late.length === 0) return null;
@@ -2293,9 +2612,11 @@ export function checkStability(previous: string, tree: string, options: { newBas
 				result.unchanged++;
 				// Unchanged, it must not have had to change: no counted Run was added late before any of its points, and none right before a Run of its pair entries.
 				const should = `${path} did not change since the previous tree, but a Run added late before it should have changed it`;
-				for (const point of pointsOf(blocksOf(current.value).requests_v1)) {
-					const wrong = throughProblem(point, point);
-					if (wrong !== null) problems.push(`${should}: /derivations/requests_v1: the point of Run ${String(point.run)}: ${wrong}`);
+				for (const key of POOLED_THROUGH) {
+					for (const point of pointsOf(blocksOf(current.value)[key])) {
+						const wrong = throughProblem(key, point, point);
+						if (wrong !== null) problems.push(`${should}: /derivations/${key}: the point of Run ${String(point.run)}: ${wrong}`);
+					}
 				}
 				const ofSeries = blocksOf(current.value).runs_v1;
 				for (const entry of (isObject(ofSeries) && Array.isArray(ofSeries.differed) ? ofSeries.differed : []).filter(isObject)) {
@@ -2372,8 +2693,8 @@ export function checkStability(previous: string, tree: string, options: { newBas
 					const run = String(was.run);
 					const point = isById.get(run);
 					if (point === undefined) continue;
-					// requests v1's through, changed or not: what the Runs added late before it make it.
-					const wrongThrough = key === "requests_v1" ? throughProblem(was, point) : null;
+					// A Method of requests' through, changed or not: what the Runs added late before it make it.
+					const wrongThrough = POOLED_THROUGH.includes(key) ? throughProblem(key, was, point) : null;
 					if (wrongThrough !== null) unexplained(`${at}: the point of Run ${run}, after a Run added late: ${wrongThrough}`);
 					if (same(was, point)) continue;
 					if (!order(was, point)) {

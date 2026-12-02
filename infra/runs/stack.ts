@@ -158,10 +158,12 @@ export async function runsStack() {
 	const publicApi = preparePublicApi(PUBLIC_API, $cli.command);
 
 	// Runs are added and never edited: versioning keeps every earlier object
-	// even if a key is written twice. With the public API "on", the bucket
-	// policy also lets the distribution read runs/*, boots/* and
-	// blobs/sha256/*; otherwise the arguments are { versioning: true }, as
-	// they always were.
+	// even if a key is written twice. No CORS configuration, as the API bucket
+	// has none: the distribution's evidence function gives the evidence its
+	// own (infra/runs/public-blobs.ts, runsBucketArgs). With the public API
+	// "on", the bucket policy also lets the distribution read runs/*, boots/*
+	// and blobs/sha256/*; otherwise the arguments are { versioning: true,
+	// cors: false }.
 	const bucket = new sst.aws.Bucket("RunsBucket", runsBucketArgs(publicApi?.runsBucketPolicy ?? null));
 	// The data API's tree, under v1/, uploaded by the workflow after every run
 	// that checked it: private, not versioned, no CORS (infra/runs/api-bucket.ts).

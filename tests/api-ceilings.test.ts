@@ -17,6 +17,21 @@
  * in place of an instance type and a zone ID. The table of contents' and the
  * list's ceilings rose by the most that can add; a Series file's ceiling
  * already held it.
+ *
+ * Method ops v1, Method requests v2, Method economics v1 and Method findings
+ * v1 (2026-12-02) add, inside the kinds of file that existed: to every row of
+ * the list a summary of economics v1's and of findings v1's Derivation, to a
+ * row of operations ops v1's (at most ROW_METRICS metrics) and to a row of
+ * requests v2 its pool's phases; to the list each Method's words, once; to the
+ * table of contents the Methods and the first findings (at most
+ * FINDINGS_LISTED_BYTES), and longer words. Each summary's most is derived
+ * from the writer, every count at 16 digits and every figure at 24
+ * characters, the longest a double is written; the list's ceiling rose by
+ * what that adds to the Series schedule.json made that day (SCHEDULED, which
+ * a test holds schedule.json to, so that a schedule that makes more Series
+ * fails here first), the table of contents' by the most its additions can
+ * add, whatever the Runs hold. A Series file and a month file stay under
+ * their ceilings.
  */
 
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -24,10 +39,40 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { readFileSync } from "node:fs";
+
 import { SERIES_DEFINITION } from "../methods/series";
-import { ABOUT, apiJson, apiShapes, BENCHMARKS, BENCHMARKS_LISTED_BYTES, buildApi, DEFAULT_BASE, FIGURES, LIST_PATH, readApiSchemas, SERIES_FILES, seriesPath, VERSIONING, writerForm } from "../scripts/lib/api";
+import {
+	ABOUT,
+	apiJson,
+	apiShapes,
+	BENCHMARKS,
+	BENCHMARKS_LISTED_BYTES,
+	buildApi,
+	DEFAULT_BASE,
+	FIGURES,
+	FINDINGS,
+	FINDINGS_LISTED,
+	FINDINGS_LISTED_BYTES,
+	LIST_PATH,
+	METRIC_NAME_CHARACTERS,
+	MONTHS,
+	monthPath,
+	readApiSchemas,
+	readBootFiles,
+	readBootSummaries,
+	readPriceFiles,
+	ROUNDS,
+	ROW_ECONOMICS,
+	ROW_METRICS,
+	SERIES_FILES,
+	seriesPath,
+	VERSIONING,
+	writerForm,
+} from "../scripts/lib/api";
 import { CEILINGS, checkApi } from "../scripts/lib/api-check";
 import { makeManyFixture } from "./api-fixtures";
+import { makeMethodsFixture } from "./hand-made-methods";
 
 setDefaultTimeout(300_000);
 
@@ -63,6 +108,13 @@ const LAYOUT_2_ABOUT =
 	"every Run's point is in the file of the month it started in, and months says when such a file changes.";
 /** The layout-2 ceilings: what the check refused at layout 2. */
 const LAYOUT_2 = { index: 120_000, list: 1_050_000, series: 1_470_000 };
+/** The table of contents' figures as layouts 2 and 3 wrote them: the four Methods of 2026-12-02 made them longer. */
+const FIGURES_BEFORE_METHODS = FIGURES.replace(
+	"; a row of a list and the table of contents give some of a Method's figures and words again, chosen (a few metrics, a few prices, the first findings), never changed, and count a Series' findings. ",
+	". ",
+);
+/** The layout-3 ceilings: what the check refused before the four Methods of 2026-12-02. */
+const LAYOUT_3 = { index: 123_000, list: 1_155_000, series: 1_470_000 };
 
 describe("each ceiling layout 2 raised rose by the most layout 2 can add, derived from the writer", () => {
 	test("the list of Series: a row gains at most its boots, against the least a layout-1 row takes", () => {
@@ -119,7 +171,7 @@ describe("each ceiling layout 2 raised rose by the most layout 2 can add, derive
 			benchmarks: { about: BENCHMARKS, schema_url: `${DEFAULT_BASE}/v1/schemas/benchmark.schema.json`, benchmark_file_url_template: `${DEFAULT_BASE}/v1/benchmarks/{benchmark}.json`, count: MAX, unlisted: MAX, left_out: MAX, list },
 		};
 		const schema = `    {"name":"benchmark","describes":"v1/benchmarks/<benchmark>.json","url":"${DEFAULT_BASE}/v1/schemas/benchmark.schema.json"},\n`.length;
-		const words = bytes(VERSIONING) + bytes(FIGURES) - LAYOUT_1_WORDS;
+		const words = bytes(VERSIONING) + bytes(FIGURES_BEFORE_METHODS) - LAYOUT_1_WORDS;
 		const added = apiJson(after, shapes.index).length - apiJson(before, shapes.index).length + schema + words;
 		expect(added).toBe(19_851);
 		const bound = LAYOUT_1.index + added;
@@ -164,7 +216,7 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
 		const added = written(after, shapes.index) - written(before, shapes.index);
 		expect(added).toBe(2_028);
 		const bound = LAYOUT_2.index + added;
-		expect([ceiling("the table of contents") >= bound, ceiling("the table of contents") - bound < 2_000]).toEqual([true, true]);
+		expect([LAYOUT_3.index >= bound, LAYOUT_3.index - bound < 2_000]).toEqual([true, true]);
 	});
 
 	test("the list of Series: a row gains a target of aws and a service, of none or s3_fixtures, against the least a layout-2 row takes, and the list what a Series is, once", () => {
@@ -183,7 +235,7 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
 		// The Run files no Method could read are listed once now, and how many were read once: the list loses one copy of each, which only shrinks it.
 		const bound = Math.ceil(LAYOUT_2.list * (1 + growth / line) + definition);
 		expect(bound).toBe(1_153_874);
-		expect([ceiling("the list of Series") >= bound, ceiling("the list of Series") - bound < 2_000]).toEqual([true, true]);
+		expect([LAYOUT_3.list >= bound, LAYOUT_3.list - bound < 2_000]).toEqual([true, true]);
 	});
 
 	test("a Series file: its target and service, once, which its ceiling already held", () => {
@@ -194,6 +246,161 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
 		// Layout 2's bound for a Series file, derived above, and what layout 3 adds to it.
 		expect(ceiling("a Series file")).toBe(LAYOUT_2.series);
 		expect(1_469_526 + added).toBeLessThanOrEqual(ceiling("a Series file"));
+	});
+});
+
+/**
+ * The Series schedule.json made on 2026-12-02, when the four Methods were first published: in all, those of a benchmark whose stream tallies
+ * op_histograms (the disk latency and io_uring benchmarks, s3_throughput, net_rtt, net_region_mesh, ec2_launch_probe), and those whose
+ * requests end in http_op_ended (http_head, http_put). The list's ceiling is derived for these.
+ */
+const SCHEDULED = {
+	series: 504,
+	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_throughput"], series: 163 },
+	requestsV2: { benchmarks: ["http_head", "http_put"], series: 30 },
+};
+
+describe("each ceiling the four Methods raised rose by the most they can add, derived from the writer", () => {
+	const shapes = apiShapes(readApiSchemas());
+	const written = (value: unknown, shape: unknown): number => new TextEncoder().encode(apiJson(value, shape)).length;
+	/** The longest a figure is written: a double of 17 significant digits and a three-digit exponent, negative. */
+	const FIGURE = -1.7976931348623157e308;
+	expect(JSON.stringify(FIGURE).length).toBe(24);
+	/** What a summary adds to a row, as the list writes it (one line, no white space). */
+	const base = { id: "000000000000", derivations: { runs_v1: {} } };
+	const adds = (extra: Json): number => bytes({ ...base, derivations: { ...base.derivations, ...extra } }) - bytes(base);
+	const metric = { runs: MAX, count: MAX, overflow: MAX, min_ns: FIGURE, max_ns: FIGURE, mean_ns: FIGURE, p50_ns: FIGURE, p90_ns: FIGURE, p95_ns: FIGURE, p99_ns: FIGURE, p99_9_ns: FIGURE };
+	const stats = { count: MAX, min: FIGURE, max: FIGURE, p50: FIGURE, p90: FIGURE, p95: FIGURE, p99: FIGURE, "p99.9": FIGURE, at_or_above: { p50: MAX, p90: MAX, p95: MAX, p99: MAX, "p99.9": MAX } };
+	const summaries = {
+		// At most ROW_METRICS metrics, each of a name of METRIC_NAME_CHARACTERS: the rest are counted.
+		ops_v1: {
+			method: { name: "ops", version: 1 },
+			counted_runs: MAX,
+			failed_runs: MAX,
+			groups: MAX,
+			pool: {
+				runs: MAX,
+				metrics: Object.fromEntries(Array.from({ length: ROW_METRICS }, (_, i) => [`m${String(i).padStart(METRIC_NAME_CHARACTERS - 1, "0")}`, metric])),
+				metrics_left_out: MAX,
+				bytes_per_second: { runs: MAX, min: FIGURE, p50: FIGURE, max: FIGURE },
+			},
+		},
+		// Every phase a request has.
+		requests_v2: {
+			method: { name: "requests", version: 2 },
+			counted_runs: MAX,
+			failed_runs: MAX,
+			groups: MAX,
+			pool: { runs: MAX, requests: MAX, failed: MAX, phases: Object.fromEntries(["dns", "connect", "tls", "send", "first_byte", "headers", "body", "total"].map((phase) => [phase, stats])) },
+		},
+		economics_v1: { method: { name: "economics", version: 1 }, covered: false, figures: Object.fromEntries(ROW_ECONOMICS.map((name) => [name, FIGURE])) },
+		findings_v1: {
+			method: { name: "findings", version: 1 },
+			count: MAX,
+			by_severity: { high: MAX, medium: MAX, info: MAX },
+			by_kind: { code_or_kernel_shift: MAX, cloud_drift: MAX, multimodal_levels: MAX, best_value: MAX },
+		},
+	};
+
+	test("a row gains at most what each Method's summary takes at its longest", () => {
+		expect(adds({ economics_v1: summaries.economics_v1 })).toBe(396);
+		expect(adds({ findings_v1: summaries.findings_v1 })).toBe(322);
+		expect(adds({ ops_v1: summaries.ops_v1 })).toBe(3_723);
+		expect(adds({ requests_v2: summaries.requests_v2 })).toBe(3_343);
+	});
+
+	test("schedule.json makes no more Series than the list's ceiling was derived for, of each kind", () => {
+		const schedule = JSON.parse(readFileSync(join(import.meta.dir, "..", "schedule.json"), "utf8")) as { targets: Array<{ instance_type: string }>; benchmarks: Array<{ name: string; builds?: string[]; params?: unknown[]; instance_types?: string[] }> };
+		const count = (which: (name: string) => boolean): number =>
+			schedule.benchmarks
+				.filter((entry) => which(entry.name))
+				.reduce((total, entry) => total + (entry.builds?.length ?? 1) * Math.max(entry.params?.length ?? 1, 1) * (entry.instance_types?.length ?? schedule.targets.length), 0);
+		expect({ series: count(() => true) <= SCHEDULED.series, ops: count((name) => SCHEDULED.ops.benchmarks.includes(name)) <= SCHEDULED.ops.series, requestsV2: count((name) => SCHEDULED.requestsV2.benchmarks.includes(name)) <= SCHEDULED.requestsV2.series }).toEqual({
+			series: true,
+			ops: true,
+			requestsV2: true,
+		});
+	});
+
+	test("the list of Series: every row an economics v1 and a findings v1 summary, a row of operations an ops v1 one, a row of requests v2 its one, for the Series of schedule.json, and each Method's words once", async () => {
+		const fixture = await makeMethodsFixture();
+		// Each Method's words, as the list writes them: fixed by its version, but for economics v1's volumes (the schedule's) and Regions (one: every target is in us-east-2).
+		const words = {
+			ops_v1: { method: fixture.ops.method, definitions: fixture.ops.definitions, percentiles: fixture.ops.percentiles, histogram: fixture.ops.histogram, split_on: fixture.ops.split_on, left_out: fixture.ops.left_out },
+			requests_v2: {
+				method: fixture.requestsV2.method,
+				definitions: fixture.requestsV2.definitions,
+				phases: fixture.requestsV2.phases,
+				percentiles: fixture.requestsV2.percentiles,
+				histogram: fixture.requestsV2.histogram,
+				request_facts: fixture.requestsV2.request_facts,
+				split_on: fixture.requestsV2.split_on,
+				left_out: fixture.requestsV2.left_out,
+			},
+			economics_v1: { method: fixture.economics.method, definitions: fixture.economics.definitions, constants: fixture.economics.constants, volumes: fixture.economics.volumes, regions: fixture.economics.regions },
+			findings_v1: { method: fixture.findings.method, definitions: fixture.findings.definitions, thresholds: fixture.findings.thresholds, inputs: fixture.findings.inputs },
+		};
+		expect(fixture.economics.regions.map((region) => region.region)).toEqual(["us-east-2"]);
+		const headers = written({ methods: { runs_v1: {}, ...words } }, shapes["series-list"]) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
+		expect(headers).toBe(34_507);
+		const perRow = adds({ economics_v1: summaries.economics_v1 }) + adds({ findings_v1: summaries.findings_v1 });
+		const bound = LAYOUT_3.list + SCHEDULED.series * perRow + SCHEDULED.ops.series * adds({ ops_v1: summaries.ops_v1 }) + SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) + headers;
+		expect(bound).toBe(2_258_518);
+		expect([ceiling("the list of Series") >= bound, ceiling("the list of Series") - bound < 2_000]).toEqual([true, true]);
+	});
+
+	test("the table of contents: the Methods, the first findings at their budget, and the longer words", () => {
+		// The words as they were before: the rounds' failed Runs by requests v1 alone, the months' late Runs by requests v1's through alone, the figures without the summaries.
+		const before = {
+			figures: FIGURES_BEFORE_METHODS,
+			months: MONTHS.replace("the through and group_through_as_of_run of requests v1 and requests v2", "requests v1's through and group_through_as_of_run"),
+			recent_rounds: {
+				about: ROUNDS.replace(
+					"by the Method of requests that derives its Series (Method requests v1 or Method requests v2, which derive no Series in common), for a Run of a Series of requests,",
+					"by Method requests v1, for a Run of a Series that Method derives (a Series of requests),",
+				).replace("is failed only when that Method does not count it", "is failed only when requests v1 does not count it"),
+			},
+		};
+		expect([before.figures !== FIGURES, before.months !== MONTHS, before.recent_rounds.about !== ROUNDS]).toEqual([true, true, true]);
+		// Six Methods at most, each with a count of 16 digits.
+		const methods = ["runs_v1", "requests_v1", "ops_v1", "requests_v2", "economics_v1", "findings_v1"].map((key) => ({ key, method: { name: key.replace(/_v[0-9]+$/, ""), version: 1 }, series: MAX }));
+		// The most entries the budget lets the list give, each written on a line of its own with 8 bytes more than its JSON (6 of indentation, a comma and a line break),
+		// where the budget counts 6: so FINDINGS_LISTED entries that fill FINDINGS_LISTED_BYTES write the most.
+		const entry = (i: number) => ({ id: String(i).padStart(12, "0"), kind: "code_or_kernel_shift", severity: "medium", series_id: "000000000000", url: `${DEFAULT_BASE}/v1/series/000000000000.json`, summary: "" });
+		const room = FINDINGS_LISTED_BYTES / FINDINGS_LISTED - 6 - bytes(entry(0));
+		const list = Array.from({ length: FINDINGS_LISTED }, (_, i) => ({ ...entry(i), summary: "s".repeat(room) }));
+		expect(list.reduce((total, one) => total + bytes(one) + 6, 0)).toBe(FINDINGS_LISTED_BYTES);
+		const after = { ...before, figures: FIGURES, months: MONTHS, recent_rounds: { about: ROUNDS }, methods, findings: { about: FINDINGS, count: MAX, unlisted: MAX, list } };
+		const added = written(after, shapes.index) - written(before, shapes.index);
+		expect(added).toBe(25_768);
+		const bound = LAYOUT_3.index + added;
+		expect([ceiling("the table of contents") >= bound, ceiling("the table of contents") - bound < 2_000]).toEqual([true, true]);
+	});
+
+	test("a Series file and a month file of the four Methods stay far under their ceilings: a month of four Runs a day of the largest points is under a fifth of its ceiling", async () => {
+		const fixture = await makeMethodsFixture();
+		const tree = buildApi({
+			base: DEFAULT_BASE,
+			docs: "https://example.test/docs",
+			runsV1: fixture.runsV1,
+			requests: fixture.requests,
+			ops: fixture.ops,
+			requestsV2: fixture.requestsV2,
+			economics: fixture.economics,
+			findings: fixture.findings,
+			prices: readPriceFiles(fixture.runs),
+			boots: readBootSummaries(fixture.runs),
+			bootFiles: readBootFiles(fixture.runs),
+			schemas: readApiSchemas(),
+		});
+		const size = (path: string): number => (tree.get(path) as Uint8Array).length;
+		for (const id of [fixture.head, fixture.netRtt, fixture.syscall]) expect(size(seriesPath(id))).toBeLessThan(ceiling("a Series file") / 10);
+		// A month of 31 days at four Runs a day, each Run's points as large as the largest the fixture gives of its Series.
+		for (const id of [fixture.head, fixture.netRtt]) {
+			const month = JSON.parse(new TextDecoder().decode(tree.get(monthPath(id, "2026-11")))) as Json;
+			const perRun = (Object.values(month.derivations) as Json[]).reduce((total, block) => total + Math.max(...(block.points as Json[]).map((point) => bytes(point) + 10)), 0);
+			expect(perRun * 31 * 4).toBeLessThan(ceiling("a month file") / 5);
+		}
 	});
 });
 

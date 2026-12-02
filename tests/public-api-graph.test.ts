@@ -26,10 +26,12 @@ import {
 	publicApiNames,
 	publicApiPlan,
 	REQUEST_FUNCTION_CODE,
+	runsBucketArgs,
 	servedPrefixes,
 	TOTAL_RULE,
 	webAclRules,
 } from "../infra/runs/public-blobs";
+import { apiBucketArgs } from "../infra/runs/api-bucket";
 import { DISTRIBUTION_NAME } from "../infra/runs/public-blobs-guard";
 import { watchPermissions } from "../infra/runs/plan-watch";
 import { freePlanMessage, freePlanRefusals } from "./free-plan-waf";
@@ -223,6 +225,18 @@ run("the public API's resources, built for each state under Pulumi's mocks", () 
 		expect(b.byName("PublicApiRequestFunction").inputs).toMatchObject({ code: REQUEST_FUNCTION_CODE, runtime: "cloudfront-js-2.0", publish: true, name: "ledgermath-production-runs-request" });
 		expect(b.byName("PublicApiEvidenceResponseFunction").inputs).toMatchObject({ code: EVIDENCE_RESPONSE_FUNCTION_CODE });
 		expect(b.byName("PublicApiNoRouteFunction").inputs).toMatchObject({ code: NO_ROUTE_FUNCTION_CODE });
+	});
+
+	test("in every state: the Runs bucket, as the API bucket, has no CORS configuration of its own; the evidence's responses allow every origin and expose the ETag", () => {
+		for (const transform of [null, () => undefined]) {
+			expect(runsBucketArgs(transform)).toMatchObject({ versioning: true, cors: false });
+			expect(apiBucketArgs(transform)).toMatchObject({ cors: false });
+		}
+		for (const b of built.values()) {
+			const code = String(b.byName("PublicApiEvidenceResponseFunction").inputs.code);
+			expect(code).toContain("response.headers['access-control-allow-origin'] = { value: '*' };");
+			expect(code).toContain("response.headers['access-control-expose-headers'] = { value: 'ETag' };");
+		}
 	});
 
 	test("in every state: two private origins through one access control, api.ledgermath.com with the validated certificate", () => {

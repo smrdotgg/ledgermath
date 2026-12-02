@@ -1,12 +1,17 @@
 /**
  * Builds the data API's tree of static files (scripts/lib/api.ts, ADR-0030)
- * from the two files of Derivations and a checkout of the Runs repository:
+ * from the files of Derivations and a checkout of the Runs repository:
  *
  *     bun scripts/build-api.ts --derivations FILE --requests-derivations FILE --runs DIR --out DIR
+ *                              [--ops FILE] [--requests-v2 FILE] [--economics FILE] [--findings FILE]
  *                              [--base URL] [--docs URL]
  *
  *   --derivations FILE           Method runs v1's Derivations (page/derivations.json)
  *   --requests-derivations FILE  Method requests v1's (page/requests-derivations.json)
+ *   --ops FILE                   Method ops v1's, when it is to be in the tree (page/ops-derivations.json)
+ *   --requests-v2 FILE           Method requests v2's (page/requests-v2-derivations.json)
+ *   --economics FILE             Method economics v1's (page/economics-derivations.json)
+ *   --findings FILE              Method findings v1's (page/findings-derivations.json)
  *   --runs DIR                   the Runs repository: its price files are copied into the
  *                                tree, its boot summaries linked from each point, and the
  *                                newest rounds of boots worked out from them
@@ -27,18 +32,27 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
+import type { EconomicsFile } from "../methods/economics/v1";
+import type { FindingsFile } from "../methods/findings/v1";
+import type { DerivationsFile as OpsFile } from "../methods/ops/v1";
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
+import type { DerivationsFile as RequestsV2File } from "../methods/requests/v2";
 import type { DerivationsFile as RunsFile } from "../methods/runs/v1/output";
 import { buildApi, DEFAULT_BASE, DEFAULT_DOCS, readApiSchemas, readBootFiles, readBootSummaries, readDerivations, readPriceFiles } from "./lib/api";
 
 const USAGE =
-	"usage: bun scripts/build-api.ts --derivations FILE --requests-derivations FILE --runs DIR --out DIR [--base URL] [--docs URL]";
+	"usage: bun scripts/build-api.ts --derivations FILE --requests-derivations FILE --runs DIR --out DIR " +
+	"[--ops FILE] [--requests-v2 FILE] [--economics FILE] [--findings FILE] [--base URL] [--docs URL]";
 
 function main(): void {
 	const { values } = parseArgs({
 		options: {
 			derivations: { type: "string" },
 			"requests-derivations": { type: "string" },
+			ops: { type: "string" },
+			"requests-v2": { type: "string" },
+			economics: { type: "string" },
+			findings: { type: "string" },
 			runs: { type: "string" },
 			out: { type: "string" },
 			base: { type: "string" },
@@ -59,6 +73,10 @@ function main(): void {
 		docs: values.docs ?? DEFAULT_DOCS,
 		runsV1: readDerivations<RunsFile>(values.derivations, "runs"),
 		requests: readDerivations<RequestsFile>(values["requests-derivations"], "requests"),
+		ops: values.ops === undefined ? null : readDerivations<OpsFile>(values.ops, "ops"),
+		requestsV2: values["requests-v2"] === undefined ? null : readDerivations<RequestsV2File>(values["requests-v2"], "requests", 2),
+		economics: values.economics === undefined ? null : readDerivations<EconomicsFile>(values.economics, "economics"),
+		findings: values.findings === undefined ? null : readDerivations<FindingsFile>(values.findings, "findings"),
 		prices: readPriceFiles(values.runs),
 		boots: readBootSummaries(values.runs),
 		bootFiles: readBootFiles(values.runs),

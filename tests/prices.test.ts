@@ -22,7 +22,20 @@ import {
 	serializePriceFile,
 	type SourceFile,
 } from "../scripts/lib/prices";
-import { FETCHED_AT, fakeFetch, MEASURED, regionIndex, SAMPLE_FILE, SAMPLE_PATH, SOURCES, sampleSources, sourceUrl, VERSIONS } from "./prices-fixtures";
+import {
+	FETCHED_AT,
+	fakeFetch,
+	MEASURED,
+	regionIndex,
+	SAMPLE_FILE,
+	SAMPLE_PATH,
+	SAMPLE_V1_FILE,
+	SAMPLE_V1_PATH,
+	SOURCES,
+	sampleSources,
+	sourceUrl,
+	VERSIONS,
+} from "./prices-fixtures";
 
 // They read files, parse and cut; on a loaded machine that can take far longer than bun's five-second default.
 setDefaultTimeout(60_000);
@@ -246,7 +259,18 @@ describe("the rules", () => {
 		const names = CURRENT_RULES.rules.map((candidate) => candidate.name);
 		expect(new Set(names).size).toBe(names.length);
 		expect(RULE_SETS.get(CURRENT_RULES.version)).toBe(CURRENT_RULES);
-		expect([...RULE_SETS.keys()]).toEqual([1]);
+		expect(CURRENT_RULES.version).toBe(2);
+		expect([...RULE_SETS.keys()]).toEqual([1, 2]);
+		expect(RULE_SETS.get(1)?.rules.map((candidate) => candidate.name)).toEqual([
+			"ec2-instance-on-demand-linux",
+			"ebs-gp3-storage",
+			"ebs-gp3-iops",
+			"ebs-gp3-throughput",
+			"s3-standard-storage",
+			"s3-standard-requests",
+			"data-transfer-out-to-internet",
+			"data-transfer-out-to-internet-global-free-tier",
+		]);
 	});
 
 	test("take what is measured from the schedule: its instance types, sorted, and the Region of its one zone", () => {
@@ -282,7 +306,12 @@ describe("the rules", () => {
 		[
 			"ebs-gp3-storage",
 			product(ec2, "M6UGCCQ3CDJQAA37"),
-			[{ productFamily: "Storage Snapshot" }, { attributes: { volumeApiName: "gp2" } }, { attributes: { regionCode: "us-east-1" } }],
+			[
+				{ productFamily: "Storage Snapshot" },
+				{ attributes: { volumeApiName: "gp2" } },
+				{ attributes: { usagetype: "USE2-EBS:VolumeUsage.MULTI_AZ_1.gp3" } },
+				{ attributes: { regionCode: "us-east-1" } },
+			],
 		],
 		[
 			"ebs-gp3-iops",
@@ -291,13 +320,43 @@ describe("the rules", () => {
 				{ productFamily: "Storage" },
 				{ attributes: { volumeApiName: "io2" } },
 				{ attributes: { group: "EBS IOPS Tier 2" } },
+				{ attributes: { usagetype: "USE2-EBS:VolumeP-IOPS.MULTI_AZ_1.gp3" } },
 				{ attributes: { regionCode: "us-east-1" } },
 			],
 		],
 		[
 			"ebs-gp3-throughput",
 			product(ec2, "KZJJ34U6VU5DJ9CM"),
-			[{ productFamily: "Storage" }, { attributes: { volumeApiName: "st1" } }, { attributes: { group: "EBS IOPS" } }, { attributes: { regionCode: "us-east-1" } }],
+			[
+				{ productFamily: "Storage" },
+				{ attributes: { volumeApiName: "st1" } },
+				{ attributes: { group: "EBS IOPS" } },
+				{ attributes: { usagetype: "USE2-EBS:VolumeP-Throughput.MULTI_AZ_1.gp3" } },
+				{ attributes: { regionCode: "us-east-1" } },
+			],
+		],
+		[
+			"ebs-io2-storage",
+			product(ec2, "EDC2PZ5VP2ZNDT29"),
+			[
+				{ productFamily: "Storage Snapshot" },
+				{ attributes: { volumeApiName: "io2a" } },
+				{ attributes: { usagetype: "USE2-EBS:VolumeUsage.MULTI_AZ_1.io2" } },
+				{ attributes: { regionCode: "us-east-1" } },
+				{ attributes: { locationType: "AWS Local Zone" } },
+			],
+		],
+		[
+			"ebs-io2-iops",
+			product(ec2, "RTRGQ58T6YAMVZ5F"),
+			[
+				{ productFamily: "Storage" },
+				{ attributes: { volumeApiName: "io2a" } },
+				{ attributes: { group: "EBS IOPS Tier 2" } },
+				{ attributes: { usagetype: "USE2-EBS:VolumeP-IOPS.MULTI_AZ_1.io2" } },
+				{ attributes: { usagetype: "USE2-EBS:VolumeP-IOPS.io2.tier2" } },
+				{ attributes: { regionCode: "us-east-1" } },
+			],
 		],
 		[
 			"s3-standard-storage",
@@ -318,6 +377,39 @@ describe("the rules", () => {
 				{ attributes: { group: "S3-API-SIA-Tier1" } },
 				{ attributes: { usagetype: "USE2-Requests-Annotation-Tier1" } },
 				{ attributes: { usagetype: "USE2-Requests-Tier2" } },
+				{ attributes: { regionCode: "us-east-1" } },
+			],
+		],
+		[
+			"s3-express-storage",
+			product(s3, "98P87VA5XYAYBT2G"),
+			[
+				{ productFamily: "API Request" },
+				{ attributes: { storageClass: "Infrequent Access" } },
+				{ attributes: { volumeType: "One Zone - Infrequent Access" } },
+				{ attributes: { usagetype: "USE2-TimedStorage-ZIA-ByteHrs" } },
+				{ attributes: { regionCode: "us-east-1" } },
+			],
+		],
+		[
+			"s3-express-requests",
+			product(s3, "6CAR5QQ85TB5KCWW"),
+			[
+				{ productFamily: "Storage" },
+				{ attributes: { group: "S3-API-ZIA-Tier1" } },
+				{ attributes: { usagetype: "USE2-Requests-ZIA-Tier1" } },
+				{ attributes: { usagetype: "USE2-Requests-XZ-Tier2" } },
+				{ attributes: { regionCode: "us-east-1" } },
+			],
+		],
+		[
+			"s3-express-data-access",
+			product(s3, "WDQ4UTUVWED9MQVM"),
+			[
+				{ productFamily: "Storage" },
+				{ attributes: { group: "S3-API-ZIA-Retrieval" } },
+				{ attributes: { usagetype: "USE2-Retrieval-ZIA" } },
+				{ attributes: { usagetype: "USE2-Retrieval-XZ" } },
 				{ attributes: { regionCode: "us-east-1" } },
 			],
 		],
@@ -344,6 +436,19 @@ describe("the rules", () => {
 				{ attributes: { usagetype: "USE2-DataTransfer-Out-Bytes" } },
 			],
 		],
+		[
+			"data-transfer-intra-region",
+			product(transfer, "KF338J7FCKZPUBD9"),
+			[
+				{ productFamily: "Fee" },
+				{ attributes: { transferType: "IntraRegion-xAZ-In" } },
+				{ attributes: { fromRegionCode: "us-east-1" } },
+				{ attributes: { fromLocationType: "AWS Local Zone" } },
+				{ attributes: { toRegionCode: "us-east-1" } },
+				{ attributes: { toLocationType: "AWS Local Zone" } },
+				{ attributes: { usagetype: "USE2-DataTransfer-xAZ-In-Bytes" } },
+			],
+		],
 	];
 	for (const [name, base, changes] of cases) {
 		test(`${name}: matches its real record, and not that record with any one of its conditions broken`, () => {
@@ -351,6 +456,19 @@ describe("the rules", () => {
 			for (const change of changes) expect({ change, matches: rule(name).matches(changed(base, change), MEASURED) }).toEqual({ change, matches: false });
 		});
 	}
+
+	test("multi-SKU rules match every additional tier/direction and reject mismatched group/usagetype pairs", () => {
+		// io2 IOPS Tier 2 (32k-64k) and Tier 3 (>64k)
+		expect(rule("ebs-io2-iops").matches(product(ec2, "HTJV93CTRM97T4SW"), MEASURED)).toBe(true);
+		expect(rule("ebs-io2-iops").matches(changed(product(ec2, "HTJV93CTRM97T4SW"), { attributes: { usagetype: "USE2-EBS:VolumeP-IOPS.MULTI_AZ_1.io2.tier2" } }), MEASURED)).toBe(false);
+		expect(rule("ebs-io2-iops").matches(product(ec2, "U6RANKUEPJKXHDYH"), MEASURED)).toBe(true);
+		expect(rule("ebs-io2-iops").matches(changed(product(ec2, "U6RANKUEPJKXHDYH"), { attributes: { usagetype: "USE2-EBS:VolumeP-IOPS.MULTI_AZ_1.io2.tier3" } }), MEASURED)).toBe(false);
+		// S3 Express Tier 2 requests and Retrieval data access
+		expect(rule("s3-express-requests").matches(product(s3, "V8V5J2XRP55ZRF46"), MEASURED)).toBe(true);
+		expect(rule("s3-express-requests").matches(changed(product(s3, "V8V5J2XRP55ZRF46"), { attributes: { group: "S3-API-XZ-Tier1" } }), MEASURED)).toBe(false);
+		expect(rule("s3-express-data-access").matches(product(s3, "ZPVNT6GSUW38C8QS"), MEASURED)).toBe(true);
+		expect(rule("s3-express-data-access").matches(changed(product(s3, "ZPVNT6GSUW38C8QS"), { attributes: { group: "S3-API-XZ-Upload" } }), MEASURED)).toBe(false);
+	});
 
 	test("every rule is exercised above", () => {
 		expect(cases.map(([name]) => name).sort()).toEqual(CURRENT_RULES.rules.map((candidate) => candidate.name).sort());
@@ -367,10 +485,16 @@ describe("the cut of the hand-made sources", () => {
 			"ebs-gp3-storage": ["M6UGCCQ3CDJQAA37"],
 			"ebs-gp3-iops": ["M7SNV383JPWT8MVX"],
 			"ebs-gp3-throughput": ["KZJJ34U6VU5DJ9CM"],
+			"ebs-io2-storage": ["EDC2PZ5VP2ZNDT29"],
+			"ebs-io2-iops": ["RTRGQ58T6YAMVZ5F", "HTJV93CTRM97T4SW", "U6RANKUEPJKXHDYH"],
 			"s3-standard-storage": ["YPGKVRB2EKTVDJDT"],
 			"s3-standard-requests": ["GJKK9PMSTKPNGZS9", "DJEKB32FV4HNZJZY"],
+			"s3-express-storage": ["98P87VA5XYAYBT2G"],
+			"s3-express-requests": ["6CAR5QQ85TB5KCWW", "V8V5J2XRP55ZRF46"],
+			"s3-express-data-access": ["WDQ4UTUVWED9MQVM", "ZPVNT6GSUW38C8QS"],
 			"data-transfer-out-to-internet": ["36H7S3NU9B7S3UT5"],
 			"data-transfer-out-to-internet-global-free-tier": ["PB257JUQ8U6E6UPM"],
+			"data-transfer-intra-region": ["KF338J7FCKZPUBD9"],
 		});
 		for (const source of file.sources) {
 			const kept = new Set(source.selections.flatMap((selection) => selection.skus));
@@ -380,7 +504,7 @@ describe("the cut of the hand-made sources", () => {
 			expect(Object.keys(source.terms.OnDemand)).toEqual(inFileOrder);
 		}
 		expect(file.sources.map((source) => source.offer_code)).toEqual(["AmazonEC2", "AmazonS3", "AWSDataTransfer"]);
-		expect(file.rules).toEqual({ name: "ledgermath.aws-price-rules", version: 1 });
+		expect(file.rules).toEqual({ name: "ledgermath.aws-price-rules", version: 2 });
 		expect(file.measured).toEqual(MEASURED);
 	});
 
@@ -471,6 +595,93 @@ describe("the cut of the hand-made sources", () => {
 			),
 		);
 		expect(problems).toEqual([expect.stringContaining("rule data-transfer-out-to-internet selected 2 products, and must select exactly 1")]);
+	});
+
+	test("RULES_V2 ignores MULTI_AZ_1 gp3 and io2 products and selects only single-AZ records", () => {
+		const withMultiAz = editedSources("AmazonEC2", (source) => {
+			for (const [baseSku, newSku, usagetype] of [
+				["M6UGCCQ3CDJQAA37", "KBTWDT8JM7DHRR6G", "USE2-EBS:VolumeUsage.MULTI_AZ_1.gp3"],
+				["M7SNV383JPWT8MVX", "HY6WF64RRN8PZC7N", "USE2-EBS:VolumeP-IOPS.MULTI_AZ_1.gp3"],
+				["KZJJ34U6VU5DJ9CM", "2BR5CP2PT6ENCV89", "USE2-EBS:VolumeP-Throughput.MULTI_AZ_1.gp3"],
+				["HTJV93CTRM97T4SW", "E78FCK7TP9CZHNXK", "USE2-EBS:VolumeP-IOPS.MULTI_AZ_1.io2.tier2"],
+				["U6RANKUEPJKXHDYH", "U27D3MTMGVE9UNVV", "USE2-EBS:VolumeP-IOPS.MULTI_AZ_1.io2.tier3"],
+			] as const) {
+				const copy = structuredClone(source.products[baseSku]) as Json & { attributes: Record<string, string> };
+				copy.sku = newSku;
+				copy.attributes.usagetype = usagetype;
+				copy.attributes.ebsAzConfiguration = "multi-az-1";
+				source.products[newSku] = copy;
+				source.terms.OnDemand[newSku] = structuredClone(source.terms.OnDemand[baseSku]) as Json;
+			}
+		});
+		const cut = cutSample(withMultiAz);
+		const ec2Selected = Object.fromEntries((cut.sources[0]?.selections ?? []).map((selection) => [selection.rule, selection.skus]));
+		expect(ec2Selected["ebs-gp3-storage"]).toEqual(["M6UGCCQ3CDJQAA37"]);
+		expect(ec2Selected["ebs-gp3-iops"]).toEqual(["M7SNV383JPWT8MVX"]);
+		expect(ec2Selected["ebs-gp3-throughput"]).toEqual(["KZJJ34U6VU5DJ9CM"]);
+		expect(ec2Selected["ebs-io2-storage"]).toEqual(["EDC2PZ5VP2ZNDT29"]);
+		expect(ec2Selected["ebs-io2-iops"]).toEqual(["RTRGQ58T6YAMVZ5F", "HTJV93CTRM97T4SW", "U6RANKUEPJKXHDYH"]);
+	});
+
+	test("RULES_V2 refuses missing or ambiguous matches for every new v2 rule", () => {
+		const duplicate = (offerCode: keyof typeof VERSIONS, sku: string): SourceFile[] =>
+			editedSources(offerCode, (source) => {
+				const copy = structuredClone(source.products[sku]) as Json;
+				copy.sku = "DUPLICATE0000001";
+				source.products.DUPLICATE0000001 = copy;
+				source.terms.OnDemand.DUPLICATE0000001 = structuredClone(source.terms.OnDemand[sku]) as Json;
+			});
+
+		// ebs-io2-storage: missing & duplicate
+		expect(refusal(() => cutSample(editedSources("AmazonEC2", (source) => delete source.products.EDC2PZ5VP2ZNDT29)))).toEqual([
+			expect.stringContaining("rule ebs-io2-storage selected 0 products, and must select exactly 1"),
+		]);
+		expect(refusal(() => cutSample(duplicate("AmazonEC2", "EDC2PZ5VP2ZNDT29")))).toEqual([
+			expect.stringContaining("rule ebs-io2-storage selected 2 products, and must select exactly 1"),
+		]);
+
+		// ebs-io2-iops: missing tier 2, missing tier 3, duplicate tier 1
+		expect(refusal(() => cutSample(editedSources("AmazonEC2", (source) => delete source.products.HTJV93CTRM97T4SW)))).toEqual([
+			expect.stringContaining("rule ebs-io2-iops must select exactly one product each of EBS IOPS, EBS IOPS Tier 2 and EBS IOPS Tier 3, and found 2"),
+		]);
+		expect(refusal(() => cutSample(editedSources("AmazonEC2", (source) => delete source.products.U6RANKUEPJKXHDYH)))).toEqual([
+			expect.stringContaining("rule ebs-io2-iops must select exactly one product each of EBS IOPS, EBS IOPS Tier 2 and EBS IOPS Tier 3, and found 2"),
+		]);
+		expect(refusal(() => cutSample(duplicate("AmazonEC2", "RTRGQ58T6YAMVZ5F")))).toEqual([
+			expect.stringContaining("rule ebs-io2-iops must select exactly one product each of EBS IOPS, EBS IOPS Tier 2 and EBS IOPS Tier 3, and found 4"),
+		]);
+
+		// s3-express-storage: missing & duplicate
+		expect(refusal(() => cutSample(editedSources("AmazonS3", (source) => delete source.products["98P87VA5XYAYBT2G"])))).toEqual([
+			expect.stringContaining("rule s3-express-storage selected 0 products, and must select exactly 1"),
+		]);
+		expect(refusal(() => cutSample(duplicate("AmazonS3", "98P87VA5XYAYBT2G")))).toEqual([
+			expect.stringContaining("rule s3-express-storage selected 2 products, and must select exactly 1"),
+		]);
+
+		// s3-express-requests: missing Tier2 & duplicate Tier1
+		expect(refusal(() => cutSample(editedSources("AmazonS3", (source) => delete source.products.V8V5J2XRP55ZRF46)))).toEqual([
+			expect.stringContaining("rule s3-express-requests must select exactly one product of S3-API-XZ-Tier1 and one of S3-API-XZ-Tier2, and found 1"),
+		]);
+		expect(refusal(() => cutSample(duplicate("AmazonS3", "6CAR5QQ85TB5KCWW")))).toEqual([
+			expect.stringContaining("rule s3-express-requests must select exactly one product of S3-API-XZ-Tier1 and one of S3-API-XZ-Tier2, and found 3"),
+		]);
+
+		// s3-express-data-access: missing Retrieval & duplicate Upload
+		expect(refusal(() => cutSample(editedSources("AmazonS3", (source) => delete source.products.ZPVNT6GSUW38C8QS)))).toEqual([
+			expect.stringContaining("rule s3-express-data-access must select exactly one product of S3-API-XZ-Upload and one of S3-API-XZ-Retrieval, and found 1"),
+		]);
+		expect(refusal(() => cutSample(duplicate("AmazonS3", "WDQ4UTUVWED9MQVM")))).toEqual([
+			expect.stringContaining("rule s3-express-data-access must select exactly one product of S3-API-XZ-Upload and one of S3-API-XZ-Retrieval, and found 3"),
+		]);
+
+		// data-transfer-intra-region: missing & duplicate
+		expect(refusal(() => cutSample(editedSources("AWSDataTransfer", (source) => delete source.products.KF338J7FCKZPUBD9)))).toEqual([
+			expect.stringContaining("rule data-transfer-intra-region selected 0 products, and must select exactly 1"),
+		]);
+		expect(refusal(() => cutSample(duplicate("AWSDataTransfer", "KF338J7FCKZPUBD9")))).toEqual([
+			expect.stringContaining("rule data-transfer-intra-region selected 2 products, and must select exactly 1"),
+		]);
 	});
 
 	test("stops when a selected product has no On-Demand terms", () => {
@@ -707,14 +918,15 @@ describe("the fetch", () => {
 	});
 
 	test("refuses a download whose size is not what the response declared, or that failed", async () => {
+		const s3Bytes = statSync(join(SOURCES, "AmazonS3.json")).size;
 		const short = fakeFetch({
 			[sourceUrl("AmazonS3")]: {
-				respond: () => new Response(readFileSync(join(SOURCES, "AmazonS3.json")).subarray(0, 100), { headers: { "Content-Length": "13038" } }),
+				respond: () => new Response(readFileSync(join(SOURCES, "AmazonS3.json")).subarray(0, 100), { headers: { "Content-Length": String(s3Bytes) } }),
 			},
 		});
 		const repository = fresh("repository");
 		await expect(fetchPrices({ repository, work: fresh("work"), schedule, now: FETCHED_AT, fetcher: short.fetch, log: quiet })).rejects.toThrow(
-			/received 100 bytes, and Content-Length said 13038/,
+			new RegExp(`received 100 bytes, and Content-Length said ${s3Bytes}`),
 		);
 		const gone = fakeFetch({ [sourceUrl("AmazonS3")]: { respond: () => new Response("gone", { status: 404, statusText: "Not Found" }) } });
 		await expect(fetchPrices({ repository, work: fresh("work"), schedule, now: FETCHED_AT, fetcher: gone.fetch, log: quiet })).rejects.toThrow(/404/);
@@ -740,6 +952,31 @@ describe("the recompute check", () => {
 		expect(fake.requests).toEqual(sampleSources().map((source) => source.url));
 	});
 
+	test("still validates historical version 1 price files via RULE_SETS[1] even after CURRENT_RULES moves to version 2", async () => {
+		const historical = JSON.parse(readFileSync(SAMPLE_V1_FILE, "utf8")) as PriceFile;
+		expect(historical.rules).toEqual({ name: "ledgermath.aws-price-rules", version: 1 });
+		expect(checkPriceFile(historical, SAMPLE_V1_PATH)).toEqual([]);
+		const v1Rules = historical.sources.flatMap((source) => source.selections.map((selection) => selection.rule));
+		expect(v1Rules).toEqual([
+			"ec2-instance-on-demand-linux",
+			"ebs-gp3-storage",
+			"ebs-gp3-iops",
+			"ebs-gp3-throughput",
+			"s3-standard-storage",
+			"s3-standard-requests",
+			"data-transfer-out-to-internet",
+			"data-transfer-out-to-internet-global-free-tier",
+		]);
+
+		const fake = fakeFetch();
+		const remote = await checkPrices({ path: SAMPLE_V1_FILE, work: fresh("work"), fetcher: fake.fetch, log: quiet });
+		expect(remote.problems).toEqual([]);
+		expect(fake.requests).toEqual(sampleSources().map((source) => source.url));
+
+		const local = await checkPrices({ path: SAMPLE_V1_FILE, work: fresh("work"), sources: SOURCES, fetcher: fakeFetch().fetch, log: quiet });
+		expect(local.problems).toEqual([]);
+	});
+
 	test("with local copies of the sources, reads them instead of downloading, and checks them the same way", async () => {
 		const fake = fakeFetch();
 		const result = await checkPrices({ path: SAMPLE_FILE, work: fresh("work"), sources: SOURCES, fetcher: fake.fetch, log: quiet });
@@ -748,6 +985,7 @@ describe("the recompute check", () => {
 	});
 
 	test("fails when the bytes at a source's URL are no longer the ones recorded", async () => {
+		const s3Bytes = statSync(join(SOURCES, "AmazonS3.json")).size;
 		const changed = editedSources("AmazonS3", (source) => {
 			((((source.terms.OnDemand.GJKK9PMSTKPNGZS9 as Json)["GJKK9PMSTKPNGZS9.JRTCKXETXF"] as Json).priceDimensions as Json)["GJKK9PMSTKPNGZS9.JRTCKXETXF.6YS6EN2CT7"] as Json).pricePerUnit = {
 				USD: "0.0000060000",
@@ -755,7 +993,9 @@ describe("the recompute check", () => {
 		});
 		const fake = fakeFetch({ [sourceUrl("AmazonS3")]: { file: (changed[1] as SourceFile).path } });
 		const result = await checkPrices({ path: SAMPLE_FILE, work: fresh("work"), fetcher: fake.fetch, log: quiet });
-		expect(result.problems).toContainEqual(expect.stringMatching(/^source AmazonS3: https:\/\/pricing\..* now gives \d+ bytes, sha256:[0-9a-f]{64}; the file says 13038 bytes/));
+		expect(result.problems).toContainEqual(
+			expect.stringMatching(new RegExp(`^source AmazonS3: https:\\/\\/pricing\\..* now gives \\d+ bytes, sha256:[0-9a-f]{64}; the file says ${s3Bytes} bytes`)),
+		);
 		expect(result.problems).toContain("source AmazonS3: terms.OnDemand.GJKK9PMSTKPNGZS9 differs");
 	});
 

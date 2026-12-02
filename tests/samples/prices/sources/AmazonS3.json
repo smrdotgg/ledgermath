@@ -144,6 +144,145 @@
         "regionCode" : "us-east-2",
         "servicename" : "Amazon Simple Storage Service"
       }
+    },
+    "98P87VA5XYAYBT2G" : {
+      "sku" : "98P87VA5XYAYBT2G",
+      "productFamily" : "Storage",
+      "attributes" : {
+        "servicecode" : "AmazonS3",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "availability" : "99.9%",
+        "storageClass" : "High Performance",
+        "volumeType" : "Express One Zone",
+        "usagetype" : "USE2-TimedStorage-XZ-ByteHrs",
+        "operation" : "",
+        "durability" : "99.999999999%",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Simple Storage Service"
+      }
+    },
+    "6CAR5QQ85TB5KCWW" : {
+      "sku" : "6CAR5QQ85TB5KCWW",
+      "productFamily" : "API Request",
+      "attributes" : {
+        "servicecode" : "AmazonS3",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "group" : "S3-API-XZ-Tier1",
+        "groupDescription" : "PUT/COPY/POST or LIST requests to Express One Zone",
+        "usagetype" : "USE2-Requests-XZ-Tier1",
+        "operation" : "",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Simple Storage Service"
+      }
+    },
+    "V8V5J2XRP55ZRF46" : {
+      "sku" : "V8V5J2XRP55ZRF46",
+      "productFamily" : "API Request",
+      "attributes" : {
+        "servicecode" : "AmazonS3",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "group" : "S3-API-XZ-Tier2",
+        "groupDescription" : "GET and all other requests to Express One Zone",
+        "usagetype" : "USE2-Requests-XZ-Tier2",
+        "operation" : "",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Simple Storage Service"
+      }
+    },
+    "WDQ4UTUVWED9MQVM" : {
+      "sku" : "WDQ4UTUVWED9MQVM",
+      "productFamily" : "API Request",
+      "attributes" : {
+        "servicecode" : "AmazonS3",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "group" : "S3-API-XZ-Upload",
+        "groupDescription" : "Object Upload in Express One Zone",
+        "usagetype" : "USE2-Upload-XZ",
+        "operation" : "",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Simple Storage Service"
+      }
+    },
+    "ZPVNT6GSUW38C8QS" : {
+      "sku" : "ZPVNT6GSUW38C8QS",
+      "productFamily" : "API Request",
+      "attributes" : {
+        "servicecode" : "AmazonS3",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "group" : "S3-API-XZ-Retrieval",
+        "groupDescription" : "Object Retrieval in Express One Zone",
+        "usagetype" : "USE2-Retrieval-XZ",
+        "operation" : "",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Simple Storage Service"
+      }
+    },
+    "H2YVSEHWT4QDZ6EG" : {
+      "sku" : "H2YVSEHWT4QDZ6EG",
+      "productFamily" : "Storage",
+      "attributes" : {
+        "servicecode" : "AmazonS3",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "availability" : "99.5%",
+        "storageClass" : "Infrequent Access",
+        "volumeType" : "One Zone - Infrequent Access",
+        "usagetype" : "USE2-TimedStorage-ZIA-ByteHrs",
+        "operation" : "",
+        "durability" : "99.999999999%",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Simple Storage Service"
+      }
+    },
+    "Z8GNJ9FHY47N77A4" : {
+      "sku" : "Z8GNJ9FHY47N77A4",
+      "productFamily" : "API Request",
+      "attributes" : {
+        "servicecode" : "AmazonS3",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "group" : "S3-API-ZIA-Tier1",
+        "groupDescription" : "PUT/COPY/POST or LIST requests to One Zone-Infrequent Access",
+        "usagetype" : "USE2-Requests-ZIA-Tier1",
+        "operation" : "",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Simple Storage Service"
+      }
+    },
+    "N8UATUUEE8ZC4E7G" : {
+      "sku" : "N8UATUUEE8ZC4E7G",
+      "productFamily" : "API Request",
+      "attributes" : {
+        "servicecode" : "AmazonS3",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "group" : "S3-API-ZIA-Tier2",
+        "groupDescription" : "GET and all other requests to One Zone-Infrequent Access",
+        "usagetype" : "USE2-Requests-ZIA-Tier2",
+        "operation" : "",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Simple Storage Service"
+      }
+    },
+    "434YVMF9VTFFQUNV" : {
+      "sku" : "434YVMF9VTFFQUNV",
+      "productFamily" : "API Request",
+      "attributes" : {
+        "servicecode" : "AmazonS3",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "group" : "S3-API-ZIA-Retrieval",
+        "groupDescription" : "Object Retrieval in One Zone-Infrequent Access",
+        "usagetype" : "USE2-Retrieval-ZIA",
+        "operation" : "",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Simple Storage Service"
+      }
     }
   },
   "terms" : {
@@ -352,6 +491,195 @@
               "unit" : "GB-Mo",
               "pricePerUnit" : {
                 "USD" : "0.0125000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "98P87VA5XYAYBT2G" : {
+        "98P87VA5XYAYBT2G.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "98P87VA5XYAYBT2G",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "98P87VA5XYAYBT2G.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "98P87VA5XYAYBT2G.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.11 per GB-Mo of Storage in Express One Zone ",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "GB-Mo",
+              "pricePerUnit" : {
+                "USD" : "0.1100000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "6CAR5QQ85TB5KCWW" : {
+        "6CAR5QQ85TB5KCWW.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "6CAR5QQ85TB5KCWW",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "6CAR5QQ85TB5KCWW.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "6CAR5QQ85TB5KCWW.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.00113 per 1,000 PUT Requests/COPY/POST or LIST Requests to Express One Zone",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "Requests",
+              "pricePerUnit" : {
+                "USD" : "0.0000011300"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "V8V5J2XRP55ZRF46" : {
+        "V8V5J2XRP55ZRF46.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "V8V5J2XRP55ZRF46",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "V8V5J2XRP55ZRF46.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "V8V5J2XRP55ZRF46.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.00003 per 1,000 GET and All Other Requests to Express One Zone",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "Requests",
+              "pricePerUnit" : {
+                "USD" : "0.0000000300"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "WDQ4UTUVWED9MQVM" : {
+        "WDQ4UTUVWED9MQVM.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "WDQ4UTUVWED9MQVM",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "WDQ4UTUVWED9MQVM.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "WDQ4UTUVWED9MQVM.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.0032 per GB for Object Upload in Express One Zone",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "GB",
+              "pricePerUnit" : {
+                "USD" : "0.0032000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "ZPVNT6GSUW38C8QS" : {
+        "ZPVNT6GSUW38C8QS.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "ZPVNT6GSUW38C8QS",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "ZPVNT6GSUW38C8QS.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "ZPVNT6GSUW38C8QS.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.0006 per GB for Object Retrieval in Express One Zone",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "GB",
+              "pricePerUnit" : {
+                "USD" : "0.0006000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "H2YVSEHWT4QDZ6EG" : {
+        "H2YVSEHWT4QDZ6EG.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "H2YVSEHWT4QDZ6EG",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "H2YVSEHWT4QDZ6EG.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "H2YVSEHWT4QDZ6EG.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.01 per GB-Month of storage used in One Zone-Infrequent Access",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "GB-Mo",
+              "pricePerUnit" : {
+                "USD" : "0.0100000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "Z8GNJ9FHY47N77A4" : {
+        "Z8GNJ9FHY47N77A4.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "Z8GNJ9FHY47N77A4",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "Z8GNJ9FHY47N77A4.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "Z8GNJ9FHY47N77A4.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.01 per 1,000 PUT, COPY, POST or LIST requests to One Zone-Infrequent Access",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "Requests",
+              "pricePerUnit" : {
+                "USD" : "0.0000100000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "N8UATUUEE8ZC4E7G" : {
+        "N8UATUUEE8ZC4E7G.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "N8UATUUEE8ZC4E7G",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "N8UATUUEE8ZC4E7G.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "N8UATUUEE8ZC4E7G.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.01 per 10,000 GET and all other requests  to One Zone-Infrequent Access",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "Requests",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "434YVMF9VTFFQUNV" : {
+        "434YVMF9VTFFQUNV.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "434YVMF9VTFFQUNV",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "434YVMF9VTFFQUNV.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "434YVMF9VTFFQUNV.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.01 per GB - flat fee for all bytes retrieved in One Zone-Infrequent Access",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "GB",
+              "pricePerUnit" : {
+                "USD" : "0.0100000000"
               },
               "appliesTo" : [ ]
             }

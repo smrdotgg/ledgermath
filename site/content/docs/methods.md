@@ -1,8 +1,8 @@
 # Methods
 
-A Method is the versioned procedure that turns Runs into the numbers LedgerMath publishes. This page says, for each of the two Methods, what a reader needs to quote one of its numbers correctly: which Runs count, what is taken from each Run, how the figures across Runs are made, and when a figure is null.
+A Method is the versioned procedure that turns Runs into the numbers LedgerMath publishes. This page says, for each Method, what a reader needs to quote one of its numbers correctly: which Runs count, what is taken from each Run, how the figures across Runs are made, and when a figure is null.
 
-A Series is not a Method's: it is LedgerMath's own, the Runs that share a benchmark, params, build, target and service (the [glossary](/docs/glossary) gives the key and its id, and the API gives it in its own words, `series.definition` in `v1/index.json`). Each Method says which Series it derives, and what it makes of them. Two Methods exist: `runs` version 1 (named `series` until 2026-11-30), which derives every Series, and `requests` version 1, which derives the Series any of whose Runs' streams holds a request (on 2026-11-26, the 25 Series of `http_get`). The terms used here are defined in the [glossary](/docs/glossary).
+A Series is not a Method's: it is LedgerMath's own, the Runs that share a benchmark, params, build, target and service (the [glossary](/docs/glossary) gives the key and its id, and the API gives it in its own words, `series.definition` in `v1/index.json`). Each Method says which Series it derives, and what it makes of them. Six Methods exist: `runs` version 1 (named `series` until 2026-11-30), which derives every Series; `requests` version 1, which derives the Series whose requests end in `response_ended` (on 2026-11-26, the 25 Series of `http_get`); and, since 2026-12-02, `ops` version 1, `requests` version 2, `economics` version 1 and `findings` version 1, each in a section of its own below. The terms used here are defined in the [glossary](/docs/glossary).
 
 ## Each Method's own words
 
@@ -15,6 +15,8 @@ Each Method publishes its own definitions in the API, and those words are the au
 | `left_out` | What is removed from a dump section before it is compared, and why |
 | `not_split_on` | (`runs` v1) Facts the Runs record that do not split a Series, and why |
 | `phases`, `percentiles`, `histogram`, `request_facts` | (`requests` v1) The phases of a request, the percentiles with the fewest requests each needs, the histogram's bins and precision, the facts each request records |
+
+The four Methods of 2026-12-02 publish their words the same way, under `methods.ops_v1`, `methods.requests_v2`, `methods.economics_v1` and `methods.findings_v1`, and a Series file repeats them under `derivations`.
 
 This page quotes those definitions, and says where it only summarises one. Where this page and a published definition seem to differ, the published definition is right.
 
@@ -166,18 +168,45 @@ Beside each percentile reported, `at_or_above` gives how many requests are ranke
 - **Breakdowns** (`by`, `definitions.breakdown`): the pooled figures again for each value of a request fact that took more than one value among the pool's succeeded requests. `facts` lists every value each fact took, one value included. Both are built from succeeded requests only: a value seen only on failed requests is in neither.
 - **What the Runs record** (`recorded`): the Region each Run names and the Service with its inputs that are not secret. Words, not figures.
 
+## Method `ops`, version 1
+
+**Which Series**: those any of whose Runs' streams holds an `op_histogram`: a benchmark's tally of the times of one kind of operation, such as a disk read or a network round trip (`definitions.applies_to`, `definitions.op_histogram`). No benchmark is named.
+
+- **Per Run, per metric** (`metrics` on a point): `count`, `overflow`, `min_ns`, `max_ns` and `mean_ns` exactly, and `p50_ns` to `p99_9_ns` read from the Run's own histogram, within 0.78%, null below the fewest times that support each (`requests` v1's rule).
+- **Pooled** (`pool.metrics` in the Series file): the counted Runs' histograms summed, the same figures read from the sum, and its bins. A row of a list gives at most 8 metrics, without histograms.
+- `definitions.counted` decides which Runs count: among its conditions, exit 0, or 4 with at least one operation timed.
+
+## Method `requests`, version 2
+
+**Which Series**: those whose requests end in `http_op_ended` or `http_op_failed` (on 2026-12-02, `http_head` and `http_put`). Version 1 goes on deriving those whose requests end in `response_ended`; no Series is derived by both, so a Series has `requests_v1` or `requests_v2`, never both.
+
+Its phases, histogram, support rule and percentiles are version 1's. What differs: a response with no body (a `HEAD`'s) has no `body` phase; a request succeeded when its response is complete and 2xx, so a conditional write refused with 412 fails in phase `response`, kind `status_412`; `statuses` counts complete responses by status, `bytes_sent` sums what succeeded requests sent, `targets` counts a Run's distinct targets.
+
+## Method `economics`, version 1
+
+**Which Series**: every Series of `runs` v1, priced from its newest group's medians (`basis`) and the daily price files (`definitions.prices`).
+
+- `ratios.usd_per_hour` is the instance type's On-Demand price per hour; `total_usd_per_hour` adds an attached volume's. The ratios that apply to the benchmark follow, each null when it does not: `usd_per_gb_s`, `usd_per_tb_transferred`, `usd_per_10k_iops`, `compute_usd_per_1m_ops`, `usd_per_1m_ops`, `transfer_usd_per_gb`.
+- Each figure is `covered`, with its `value`, `unit`, `formula` and `citations` (price file, SKU, rate code, USD price, unit, rule), or not, with its `reason`: a price no file holds is never guessed.
+
+## Method `findings`, version 1
+
+**What it reads**: `runs` v1's figures and `economics` v1's prices. Four kinds, each by a fixed rule with published `thresholds`: `code_or_kernel_shift` (the median moved when the binary or kernel changed), `cloud_drift` (within one group, nothing recorded changing, the newest Runs moved away), `multimodal_levels` (one group's Runs sit at levels no recorded fact tells apart) and `best_value` (the instance type with the lowest price per unit of work among Series sharing a benchmark, params, build and Service). Each finding has an `id`, a `severity` (`high`, `medium`, `info`), a `summary` and the figures it was read from, ranked by `definitions.order`. A Series file gives its own under `derivations.findings_v1`; `v1/index.json` lists the first under `findings`.
+
 ## Versions
 
-- A Method's key is `<name>_v<version>`: `runs_v1`, `requests_v1`. "A new Method, or a new version of one, is a new key beside the old ones." (`versioning` in `https://api.ledgermath.com/v1/index.json`.) The same text says that a field, once in a v1 file, keeps its name, its type and its meaning.
+- A Method's key is `<name>_v<version>`: `runs_v1`, `requests_v1`, `ops_v1`, `requests_v2`, `economics_v1`, `findings_v1`. "A new Method, or a new version of one, is a new key beside the old ones." (`versioning` in `https://api.ledgermath.com/v1/index.json`.) The same text says that a field, once in a v1 file, keeps its name, its type and its meaning.
 - `requests` is a Method of its own, not version 2 of `runs`: `runs` v1 still gives the Series of requests their one number per Run.
-- A Method reads only the Run files and the blobs they name, and the same Runs give the same numbers.
+- The stream Methods (`runs`, `requests`, `ops`) read only the Run files and the blobs they name, and the same Runs give the same numbers.
+- `economics` v1 reads the daily price files too, and `findings` v1's `best_value` reads `economics` v1's figures: a newer price file can change a ratio, or which instance type is the best value, while the Runs stay the same.
 - A figure can change whenever its Series gains a Run. Its moment is the Series' `newest_run_started_at` when the figure was read: the start of the Series' newest Run then.
 
 ## What a quotation names
 
-- The Series' id, and the key of the Method: `runs_v1` or `requests_v1`.
+- The Series' id, and the key of the Method: `runs_v1`, `requests_v1`, `ops_v1`, `requests_v2`, `economics_v1` or `findings_v1`.
 - The figure by its place: for example `percentiles.bytes_per_second.p50`, or `pool.phases.total.p99`.
 - The group's letter, when the figure is a group's.
 - The count behind it: for a `runs` v1 percentile, its `count`; for a pooled `requests` v1 phase percentile, the phase's `count` and the pool's `runs`; for one Run's own, the phase's `count` and the Run.
 - The unit: nanoseconds of the Run's clock for a time, bytes per second for bytes per second.
 - The moment: the Series file's `newest_run_started_at` when the figure was read.
+- For an `economics` v1 figure or a `best_value` finding, the prices too: each of its `citations`' `price_file`, `sku` and `rate_code`. The moment alone does not pin them.
