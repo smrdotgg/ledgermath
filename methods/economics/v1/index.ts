@@ -276,7 +276,13 @@ function deriveSeries(
 		if (target.provider !== "aws") volumeMonth = uncovered(`the Series ran on provider ${target.provider}, and only AWS's prices are read`);
 		else if (volume === null) volumeMonth = uncovered(measured?.reason ?? `volume ${ebs}'s provisioning was not read`);
 		else if (region === null) volumeMonth = uncovered("the Region of the Series' Availability Zone cannot be read");
-		else volumeMonth = volumeMonthly(files, region, volume.name, { type: volume.type, size_gib: volume.size_gib, iops: volume.iops, ...(volume.throughput_mib_s === undefined ? {} : { throughput_mib_s: volume.throughput_mib_s }) });
+		else
+			volumeMonth = volumeMonthly(files, region, volume.name, {
+				type: volume.type,
+				size_gib: volume.size_gib,
+				...(volume.iops === undefined ? {} : { iops: volume.iops }),
+				...(volume.throughput_mib_s === undefined ? {} : { throughput_mib_s: volume.throughput_mib_s }),
+			});
 		volumeHour = volumeMonth.covered
 			? figure(volumeMonth.value / HOURS_PER_MONTH, "USD per hour", `(${volumeMonth.formula}) ÷ ${HOURS_PER_MONTH} hours`, volumeMonth.citations)
 			: because(volumeMonth);
@@ -450,11 +456,17 @@ function volumesMeasured(derivations: readonly SeriesEconomics[]): Array<VolumeS
 	const seen = new Map<string, VolumeSpec & { name: string }>();
 	for (const { volume } of derivations) {
 		if (volume === null) continue;
-		const one: VolumeSpec & { name: string } = { name: volume.name, type: volume.type, size_gib: volume.size_gib, iops: volume.iops, ...(volume.throughput_mib_s === undefined ? {} : { throughput_mib_s: volume.throughput_mib_s }) };
-		seen.set(JSON.stringify([one.name, one.type, one.size_gib, one.iops, one.throughput_mib_s ?? null]), one);
+		const one: VolumeSpec & { name: string } = {
+			name: volume.name,
+			type: volume.type,
+			size_gib: volume.size_gib,
+			...(volume.iops === undefined ? {} : { iops: volume.iops }),
+			...(volume.throughput_mib_s === undefined ? {} : { throughput_mib_s: volume.throughput_mib_s }),
+		};
+		seen.set(JSON.stringify([one.name, one.type, one.size_gib, one.iops ?? null, one.throughput_mib_s ?? null]), one);
 	}
 	return [...seen.values()].sort(
-		(a, b) => compareText(a.name, b.name) || compareText(a.type, b.type) || a.size_gib - b.size_gib || a.iops - b.iops || (a.throughput_mib_s ?? -1) - (b.throughput_mib_s ?? -1),
+		(a, b) => compareText(a.name, b.name) || compareText(a.type, b.type) || a.size_gib - b.size_gib || (a.iops ?? -1) - (b.iops ?? -1) || (a.throughput_mib_s ?? -1) - (b.throughput_mib_s ?? -1),
 	);
 }
 

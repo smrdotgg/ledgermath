@@ -938,17 +938,17 @@
           }
         },
         "volume": {
-          "description": "The EBS volume a disk benchmark measured (root_volume, or an attached volume; not instance_store), as every counted Run of the newest group that recorded it agrees: the spec every volume figure is made from. Null for any other benchmark, for the instance store, and when the Runs recorded different specs or none, the volume figures then not covered, with why.",
+          "description": "The EBS volume a disk benchmark measured (root_volume, or an attached volume; not instance_store), as every counted Run of the newest group recorded it (every counted Run must record the same complete spec): the spec every volume figure is made from. Null for any other benchmark, for the instance store, and when any counted Run recorded no complete spec or two recorded different specs, the volume figures then not covered, with why.",
           "anyOf": [
             {
               "description": "An EBS volume, as the Runs recorded it in their before-dumps: the EC2 API's description of it (section ec2_volumes), the root volume found by the instance's root device name (ec2_instance), an attached one by its entry in the record of preparing the disks (provision). Never read from a schedule.",
               "type": "object",
-              "required": ["name", "type", "size_gib", "iops", "source"],
+              "required": ["name", "type", "size_gib", "source"],
               "properties": {
                 "name": { "description": "The disk param that names it: root_volume, or an attached volume's name.", "type": "string" },
                 "type": { "description": "The EBS volume type, AWS's VolumeType: gp3 and io2 are priced, any other is not covered.", "type": "string", "pattern": "^[a-z0-9]+$" },
                 "size_gib": { "description": "Its size, in GiB.", "type": "number" },
-                "iops": { "description": "Its provisioned IOPS.", "type": "number" },
+                "iops": { "description": "Its provisioned IOPS, where AWS gives one (gp3, io2).", "type": "number" },
                 "throughput_mib_s": { "description": "Its provisioned throughput, in MiB/s, where AWS gives one (gp3).", "type": "number" },
                 "source": {
                   "description": "Where the spec was read: ec2_volumes when every counted Run's spec was read from its ec2_volumes section, what AWS bills; provision when any Run's was read from the provision record's declared spec (ec2_volumes could not be read, or described all but the throughput, and the declared spec agreed with it).",

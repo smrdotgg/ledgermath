@@ -132,12 +132,12 @@
               "items": {
                 "description": "One EBS volume.",
                 "type": "object",
-                "required": ["name", "type", "size_gib", "iops"],
+                "required": ["name", "type", "size_gib"],
                 "properties": {
                   "name": { "description": "The disk param that names it: root_volume, or an attached volume's name.", "type": "string" },
                   "type": { "description": "The EBS volume type, AWS's VolumeType.", "type": "string", "pattern": "^[a-z0-9]+$" },
                   "size_gib": { "description": "Its size, in GiB.", "type": "number" },
-                  "iops": { "description": "Its provisioned IOPS.", "type": "number" },
+                  "iops": { "description": "Its provisioned IOPS, where AWS gives one (gp3, io2).", "type": "number" },
                   "throughput_mib_s": { "description": "Its provisioned throughput, in MiB/s, where AWS gives one (gp3).", "type": "number" }
                 }
               }

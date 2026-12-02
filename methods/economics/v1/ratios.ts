@@ -27,11 +27,12 @@ export const IO2_TIERS: ReadonlyArray<{ group: "EBS IOPS" | "EBS IOPS Tier 2" | 
 /** The EBS volume types whose prices volumeMonthly reads. */
 export const PRICED_VOLUME_TYPES: readonly string[] = ["gp3", "io2"];
 
-/** An EBS volume's provisioning, as a Run recorded it: its type (AWS's VolumeType), size, IOPS and, where AWS gives one, throughput. */
+/** An EBS volume's provisioning, as a Run recorded it: its type (AWS's VolumeType), size, and where AWS gives them, IOPS and throughput. */
 export interface VolumeSpec {
 	type: string;
 	size_gib: number;
-	iops: number;
+	/** Where AWS gives one (gp3, io2; omitted on throughput-optimized/magnetic types such as st1). */
+	iops?: number;
 	/** Where AWS gives one (gp3). */
 	throughput_mib_s?: number;
 }
@@ -147,11 +148,12 @@ const money = (value: number): string => `${value}`;
  * is a size or IOPS not above 0, or a gp3 volume without a throughput above 0.
  */
 export function volumeMonthly(files: readonly IndexedPriceFile[], region: string, name: string, volume: VolumeSpec): Figure {
-	const where = `volume ${name} (${volume.type}, ${volume.size_gib} GiB, ${volume.iops} IOPS${volume.throughput_mib_s === undefined ? "" : `, ${volume.throughput_mib_s} MiB/s`})`;
+	const where = `volume ${name} (${volume.type}, ${volume.size_gib} GiB${volume.iops === undefined ? "" : `, ${volume.iops} IOPS`}${volume.throughput_mib_s === undefined ? "" : `, ${volume.throughput_mib_s} MiB/s`})`;
 	if (!PRICED_VOLUME_TYPES.includes(volume.type)) return uncovered(`${where}: the EBS volume type ${volume.type} is not one this Method prices (${PRICED_VOLUME_TYPES.join(" and ")} only)`);
 	const positive = (value: number | undefined): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
 	if (!positive(volume.size_gib)) return uncovered(`${where}: size_gib is not a finite number above 0`);
-	if (!positive(volume.iops)) return uncovered(`${where}: iops is not a finite number above 0`);
+	const volumeIops = volume.iops;
+	if (!positive(volumeIops)) return uncovered(`${where}: iops is not a finite number above 0`);
 	const throughputMibS = volume.throughput_mib_s;
 	if (volume.type === "gp3" && !positive(throughputMibS)) return uncovered(`${where}: a gp3 volume's throughput_mib_s is not a finite number above 0`);
 	const storage = rowOf(ebsStorage(files, region, volume.type));
@@ -160,13 +162,13 @@ export function volumeMonthly(files: readonly IndexedPriceFile[], region: string
 	let total = volume.size_gib * storage.price_usd;
 	const parts = [`${volume.size_gib} GiB × ${money(storage.price_usd)} per GB-month`];
 	if (volume.type === "gp3") {
-		const iops = Math.max(0, volume.iops - GP3_INCLUDED_IOPS);
+		const iops = Math.max(0, volumeIops - GP3_INCLUDED_IOPS);
 		if (iops > 0) {
 			const rate = rowOf(ebsIops(files, region, "gp3", "EBS IOPS"));
 			if (typeof rate === "string") return uncovered(rate);
 			citations.push(citationOf(rate));
 			total += iops * rate.price_usd;
-			parts.push(`(${volume.iops} − ${GP3_INCLUDED_IOPS}) IOPS × ${money(rate.price_usd)} per IOPS-month`);
+			parts.push(`(${volumeIops} − ${GP3_INCLUDED_IOPS}) IOPS × ${money(rate.price_usd)} per IOPS-month`);
 		}
 		const throughput = Math.max(0, (throughputMibS as number) - GP3_INCLUDED_THROUGHPUT_MIB_S);
 		if (throughput > 0) {
@@ -179,7 +181,7 @@ export function volumeMonthly(files: readonly IndexedPriceFile[], region: string
 		}
 	} else {
 		for (const tier of IO2_TIERS) {
-			const iops = Math.min(volume.iops, tier.to) - tier.from;
+			const iops = Math.min(volumeIops, tier.to) - tier.from;
 			if (iops <= 0) continue;
 			const rate = rowOf(ebsIops(files, region, "io2", tier.group));
 			if (typeof rate === "string") return uncovered(rate);

@@ -815,8 +815,11 @@ describe("the root volume, as each Run's ec2_instance and ec2_volumes recorded i
 		expect(at({ ...ROOT_VOLUME, Throughput: null }).reason).toBe("ec2_volumes gives the root volume (/dev/xvda) no Throughput above 0, which every gp3 volume has");
 		expect(at({ ...ROOT_VOLUME, Size: 0 }).reason).toBe("ec2_volumes gives the root volume (/dev/xvda) no Size above 0");
 		expect(at({ ...ROOT_VOLUME, Iops: 0 }).reason).toBe("ec2_volumes gives the root volume (/dev/xvda) no Iops above 0, which every gp3 volume has");
-		// A type this Method does not price is still recorded with IOPS of 0, to be not covered by name.
+		// A type this Method does not price is still recorded (with IOPS of 0 or omitted, as AWS returns for st1/sc1/standard), to be not covered by name.
 		expect(at({ ...ROOT_VOLUME, VolumeType: "standard", Iops: 0, Throughput: undefined }).volume).toEqual({ type: "standard", size_gib: 8, iops: 0, source: "ec2_volumes" });
+		const { Iops: _noIops, Throughput: _noTp, ...st1 } = { ...ROOT_VOLUME, VolumeType: "st1", Size: 500 };
+		expect(at(st1).volume).toEqual({ type: "st1", size_gib: 500, source: "ec2_volumes" });
+		expect(at({ ...st1, Iops: "bad" }).reason).toBe("ec2_volumes gives the root volume (/dev/xvda) an Iops that is not a number of at least 0");
 	});
 });
 
@@ -877,8 +880,17 @@ describe("an attached volume, as each Run's provision record and ec2_volumes rec
 			volume: null,
 			reason: "ec2_volumes gives volume gp3_16k no Throughput above 0, which every gp3 volume has, and the provision record gives volume gp3_16k no throughput_mib_s above 0, which every gp3 volume has",
 		});
-		// Described otherwise incompletely: never the declared spec.
+		// Described otherwise incompletely, or with a malformed Throughput (non-number string): never the declared spec.
 		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([{ ...GP3_VOLUME, Size: "32" }]) })).toEqual({ volume: null, reason: "ec2_volumes gives volume gp3_16k no Size above 0" });
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([{ ...GP3_VOLUME, Throughput: "500" }]) })).toEqual({
+			volume: null,
+			reason: "ec2_volumes gives volume gp3_16k no Throughput above 0, which every gp3 volume has",
+		});
+		// Nor a malformed Throughput on io2.
+		expect(volumeOfRun("io2_16k", { provision: provision([IO2_ENTRY]), ec2_volumes: ec2Volumes([{ ...IO2_VOLUME, Throughput: "500" }]) })).toEqual({
+			volume: null,
+			reason: "ec2_volumes gives volume io2_16k a Throughput that is not a number of at least 0",
+		});
 		// Nor a declared gp3 spec without throughput when ec2_volumes cannot be read.
 		expect(volumeOfRun("gp3_16k", { provision: provision([{ ...GP3_ENTRY, throughput_mib_s: 0 }]) }).reason).toBe(
 			"the provision record gives volume gp3_16k no throughput_mib_s above 0, which every gp3 volume has, and the dump names no section ec2_volumes",

@@ -133,19 +133,28 @@ interface FieldNames {
 /**
  * A complete spec from its four fields, or why it is not one: a type of
  * lower-case letters and digits, a size above 0, IOPS above 0 for gp3 and io2
- * (at least 0 for another type, recorded but not priced), and a throughput
- * above 0 for gp3 (optional for another type, at least 0 where given).
+ * (optional for unpriced types such as st1, at least 0 where given), and a
+ * throughput above 0 for gp3 (optional for another type, at least 0 where
+ * given). `base` is returned ONLY for gp3 whose throughput is omitted or a
+ * non-positive finite number (never for a malformed value or another type).
  */
 function readSpec(type: unknown, size: unknown, iops: unknown, throughput: unknown, names: FieldNames): ReadSpec {
 	if (typeof type !== "string" || !VOLUME_TYPE.test(type)) return { spec: null, reason: `no ${names.type} of lower-case letters and digits`, base: null };
 	if (!isPositive(size)) return { spec: null, reason: `no ${names.size} above 0`, base: null };
 	const provisioned = PRICED_VOLUME_TYPES.includes(type);
-	if (!isAmount(iops) || (provisioned && iops === 0)) return { spec: null, reason: provisioned ? `no ${names.iops} above 0, which every ${type} volume has` : `no ${names.iops} of at least 0`, base: null };
-	const base: BaseSpec = { type, size_gib: size, iops };
+	if (provisioned) {
+		if (!isPositive(iops)) return { spec: null, reason: `no ${names.iops} above 0, which every ${type} volume has`, base: null };
+	} else if (iops !== undefined && iops !== null && !isAmount(iops)) {
+		return { spec: null, reason: `an ${names.iops} that is not a number of at least 0`, base: null };
+	}
+	const base: BaseSpec = { type, size_gib: size, ...(typeof iops === "number" ? { iops } : {}) };
 	if (type === "gp3") {
-		if (!isPositive(throughput)) return { spec: null, reason: `no ${names.throughput} above 0, which every gp3 volume has`, base };
+		if (!isPositive(throughput)) {
+			const missing = throughput === undefined || throughput === null || (typeof throughput === "number" && Number.isFinite(throughput) && throughput <= 0);
+			return { spec: null, reason: `no ${names.throughput} above 0, which every gp3 volume has`, base: missing ? base : null };
+		}
 	} else if (throughput !== undefined && throughput !== null && !isAmount(throughput)) {
-		return { spec: null, reason: `a ${names.throughput} that is not a number of at least 0`, base };
+		return { spec: null, reason: `a ${names.throughput} that is not a number of at least 0`, base: null };
 	}
 	return { spec: { ...base, ...(typeof throughput === "number" ? { throughput_mib_s: throughput } : {}) }, reason: null, base: null };
 }
@@ -337,7 +346,7 @@ export async function gather(files: readonly RunFile[], runs: RunsFile, fetchBlo
 
 /** A spec as a reason names it: gp3, 32 GiB, 16000 IOPS, 1000 MiB/s. */
 export function specText(spec: BaseSpec & { throughput_mib_s?: number }): string {
-	return `${spec.type}, ${spec.size_gib} GiB, ${spec.iops} IOPS${spec.throughput_mib_s === undefined ? "" : `, ${spec.throughput_mib_s} MiB/s`}`;
+	return `${spec.type}, ${spec.size_gib} GiB${spec.iops === undefined ? "" : `, ${spec.iops} IOPS`}${spec.throughput_mib_s === undefined ? "" : `, ${spec.throughput_mib_s} MiB/s`}`;
 }
 
 /** At most `most` items, joined, and how many more there are. */
@@ -368,8 +377,13 @@ export function volumeOfGroup(disk: string, runIds: readonly string[], evidence:
 	let ec2 = true;
 	for (const [, { volume }] of recorded) {
 		if (volume === null) continue;
-		const spec: VolumeSpec = { type: volume.type, size_gib: volume.size_gib, iops: volume.iops, ...(volume.throughput_mib_s === undefined ? {} : { throughput_mib_s: volume.throughput_mib_s }) };
-		const key = JSON.stringify([spec.type, spec.size_gib, spec.iops, spec.throughput_mib_s ?? null]);
+		const spec: VolumeSpec = {
+			type: volume.type,
+			size_gib: volume.size_gib,
+			...(volume.iops === undefined ? {} : { iops: volume.iops }),
+			...(volume.throughput_mib_s === undefined ? {} : { throughput_mib_s: volume.throughput_mib_s }),
+		};
+		const key = JSON.stringify([spec.type, spec.size_gib, spec.iops ?? null, spec.throughput_mib_s ?? null]);
 		const found = specs.get(key) ?? { spec, runs: 0 };
 		found.runs += 1;
 		specs.set(key, found);
