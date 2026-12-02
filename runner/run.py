@@ -666,6 +666,21 @@ class ServiceUnavailable(Exception):
 
 
 S3_FIXTURES = "s3_fixtures"
+REMOTE_S3_REGIONS = (
+    "us-east-1",
+    "us-west-2",
+    "eu-west-1",
+    "eu-central-1",
+    "ap-northeast-1",
+    "ap-southeast-1",
+)
+REMOTE_S3_SERVICES = {
+    "s3_fixtures_" + region.replace("-", "_"): (
+        region,
+        "LEDGERMATH_FIXTURES_" + region.replace("-", "_").upper() + "_ENDPOINT",
+    )
+    for region in REMOTE_S3_REGIONS
+}
 S3_SCRATCH = "s3_scratch"
 S3_EXPRESS = "s3_express"
 NET_PEER_SAME_AZ = "net_peer_same_az"
@@ -879,6 +894,14 @@ class Services:
         self.services = {}
         if fixtures_endpoint and fixtures_region and fixtures_role:
             self.services[S3_FIXTURES] = S3Fixtures(fixtures_endpoint, fixtures_region, fixtures_role)
+        remote_endpoints = given.get("remote_fixtures") or {}
+        if region and fixtures_role:
+            for service_name, (remote_region, _env_var) in REMOTE_S3_SERVICES.items():
+                remote_ep = remote_endpoints.get(remote_region)
+                if remote_ep:
+                    self.services[service_name] = AssumedRole(
+                        service_name, fixtures_role, region, {"endpoint": remote_ep, "region": remote_region}
+                    )
         if fixtures_endpoint and region and given.get("scratch_role"):
             self.services[S3_SCRATCH] = AssumedRole(S3_SCRATCH, given["scratch_role"], region, {"endpoint": fixtures_endpoint, "region": region})
         if region and all(given.get(key) for key in ("s3express_endpoint", "s3express_bucket", "s3express_zone_id", "s3express_role")):
@@ -892,6 +915,10 @@ class Services:
 
     MISSING = {
         S3_FIXTURES: "the stage gave this box no s3_fixtures values (LEDGERMATH_FIXTURES_ENDPOINT, LEDGERMATH_FIXTURES_REGION and LEDGERMATH_FIXTURES_ROLE)",
+        **{
+            service_name: "the stage gave this box no %s values (%s and LEDGERMATH_FIXTURES_ROLE)" % (service_name, env_var)
+            for service_name, (_remote_region, env_var) in REMOTE_S3_SERVICES.items()
+        },
         S3_SCRATCH: "the stage gave this box no s3_scratch values (LEDGERMATH_FIXTURES_ENDPOINT, LEDGERMATH_FIXTURES_REGION and LEDGERMATH_SCRATCH_ROLE)",
         S3_EXPRESS: "the stage gave this box no s3_express values (LEDGERMATH_S3EXPRESS_ENDPOINT, _BUCKET, _ZONE_ID and _ROLE)",
         EC2_API: "the stage gave this box no ec2_api values (LEDGERMATH_EC2_ENDPOINT and LEDGERMATH_EC2_ROLE)",
@@ -1160,6 +1187,11 @@ def main():
     log("taken once for this boot: %s" % ", ".join("%s %s" % item for item in sorted(once.items())))
     services = Services(args.fixtures_endpoint, args.fixtures_region, args.fixtures_role, boot, undumpable, {
         "region": args.fixtures_region or os.environ.get("AWS_DEFAULT_REGION"),
+        "remote_fixtures": {
+            remote_region: os.environ.get(env_var)
+            for _service_name, (remote_region, env_var) in REMOTE_S3_SERVICES.items()
+            if os.environ.get(env_var)
+        },
         "scratch_role": args.scratch_role,
         "s3express_endpoint": args.s3express_endpoint, "s3express_bucket": args.s3express_bucket,
         "s3express_zone_id": args.s3express_zone_id, "s3express_role": args.s3express_role,
@@ -1193,6 +1225,16 @@ def main():
         summary["not_run"].append({"benchmark": name, "build": build_name, "params": params, "reason": reason})
 
     instance_type = provider.get("instance_type")
+    availability_zone = provider.get("availability_zone")
+    # If this box booted in a remote_targets zone (another Region than targets),
+    # run only the benchmarks that remote target lists.
+    remote_allowed = None
+    for remote_target in schedule.get("remote_targets") or []:
+        if availability_zone is not None and remote_target.get("zone") == availability_zone:
+            if remote_target.get("instance_type") == instance_type or remote_allowed is None:
+                remote_allowed = set(remote_target.get("benchmarks") or [])
+                if remote_target.get("instance_type") == instance_type:
+                    break
     # (benchmark, build) -> what build() returned, or None when it failed. Two
     # entries of one benchmark share its binaries.
     builds = {}
@@ -1201,6 +1243,14 @@ def main():
         check_instance_types(schedule)
         for benchmark in schedule["benchmarks"]:
             name = benchmark["name"]
+            if remote_allowed is not None and name not in remote_allowed:
+                for params in benchmark["params"]:
+                    for build_name in benchmark["builds"]:
+                        summary["left_out"].append({"benchmark": name, "build": build_name, "params": params,
+                                                    "remote_zone": availability_zone})
+                log("left out %s: remote target in %s runs %s only"
+                    % (name, availability_zone, ", ".join(sorted(remote_allowed))))
+                continue
             if not applies(benchmark, instance_type):
                 for params in benchmark["params"]:
                     for build_name in benchmark["builds"]:

@@ -13,14 +13,17 @@
 import scheduleFile from "../../schedule.json";
 
 import { type ScheduledEvent, scheduledEvent } from "./launch-event";
-import { type Arch, parseSchedule, type PeerScope, peerScopes, type Schedule, type Target, type TargetVolume, targetArch } from "./schedule";
+import { type Arch, parseSchedule, type PeerScope, peerScopes, type RemoteTarget, type Schedule, type Target, type TargetVolume, targetArch } from "./schedule";
 import { isScheduledStage } from "./stages";
 
 /** schedule.json, checked. */
 export const SCHEDULE: Schedule = parseSchedule(scheduleFile);
 
-/** Every target the stage launches. */
+/** Every primary target the stage launches. */
 export const TARGETS: readonly Target[] = SCHEDULE.targets;
+
+/** Every remote-region probe target the stage launches. */
+export const REMOTE_TARGETS: readonly RemoteTarget[] = SCHEDULE.remote_targets ?? [];
 
 /** The zone of every target; the schedule's check allows one. */
 export const ZONE: string = SCHEDULE.targets[0]?.zone as string;
@@ -81,7 +84,7 @@ function pascal(instanceType: string): string {
  * hours. A target whose boots all fall at one minute, as every target's do
  * today, has one schedule.
  */
-export function launchSchedules(targets: readonly Target[]): LaunchSchedule[] {
+export function launchSchedules(targets: readonly Target[], remoteTargets: readonly RemoteTarget[] = []): LaunchSchedule[] {
 	const schedules: LaunchSchedule[] = [];
 	for (const target of targets) {
 		const byMinute = new Map<string, string[]>();
@@ -101,11 +104,29 @@ export function launchSchedules(targets: readonly Target[]): LaunchSchedule[] {
 			});
 		}
 	}
+	for (const target of remoteTargets) {
+		const byMinute = new Map<string, string[]>();
+		for (const time of [...target.boots_utc].sort()) {
+			const minute = time.slice(3, 5);
+			byMinute.set(minute, [...(byMinute.get(minute) ?? []), time]);
+		}
+		for (const [minute, boots] of [...byMinute].sort(([a], [b]) => a.localeCompare(b))) {
+			const hours = boots.map((time) => Number(time.slice(0, 2)));
+			schedules.push({
+				name: `BoxLaunchRemote${pascal(target.zone)}${pascal(target.instance_type)}At${minute}`,
+				instanceType: target.instance_type,
+				zone: target.zone,
+				boots,
+				expression: `cron(${Number(minute)} ${hours.join(",")} * * ? *)`,
+				event: scheduledEvent(target.instance_type, target.zone),
+			});
+		}
+	}
 	return schedules;
 }
 
-/** The launch schedules of the targets: what the scheduled stage makes. */
-export const LAUNCH_SCHEDULES: readonly LaunchSchedule[] = launchSchedules(TARGETS);
+/** The launch schedules of the targets (and remote targets): what the scheduled stage makes. */
+export const LAUNCH_SCHEDULES: readonly LaunchSchedule[] = launchSchedules(TARGETS, REMOTE_TARGETS);
 
 /**
  * The launch schedules a stage makes: every one for the scheduled stage
@@ -131,4 +152,9 @@ export const NO_SCHEDULED_TYPES = "none (this stage is not the scheduled stage)"
  */
 export function scheduledTargetTypes(stage: string): string {
 	return isScheduledStage(stage) ? TARGETS.map((target) => target.instance_type).join(",") : NO_SCHEDULED_TYPES;
+}
+
+/** The launch function's LEDGERMATH_REMOTE_TARGETS: instance_type@zone pairs for the scheduled stage; NO_SCHEDULED_TYPES otherwise. */
+export function scheduledRemoteTargets(stage: string): string {
+	return isScheduledStage(stage) ? REMOTE_TARGETS.map((target) => `${target.instance_type}@${target.zone}`).join(",") : NO_SCHEDULED_TYPES;
 }

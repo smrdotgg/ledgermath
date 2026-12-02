@@ -44,6 +44,56 @@ export const EC2_API = "ec2_api";
 /** Where http_put writes, in the fixtures bucket and the directory bucket alike. A lifecycle rule empties it in the fixtures bucket. */
 export const SCRATCH_PREFIX = "scratch/";
 
+/**
+ * The aged read-once objects prefix: http_get/v1/aged/4096/<YYYY-MM-DD>/<slot>/<0000..0050>.
+ * Seeded once per day by infra/runs/seed-aged-s3.ts, left untouched for aged_days (2) days,
+ * read once per slot by http_get, and expired by S3 Lifecycle after AGED_EXPIRY_DAYS.
+ */
+export const AGED_PREFIX = "http_get/v1/aged/4096";
+export const AGED_EXPIRY_DAYS = 5;
+export const AGED_POOL_SIZE = 51;
+export const AGED_SLOTS = [
+	"reused-r0",
+	"reused-r1",
+	"reused-r2",
+	"reused-r3",
+	"new-r0",
+	"new-r1",
+	"new-r2",
+	"new-r3",
+] as const;
+
+/** Remote AWS Regions where cross-region S3 fixture buckets are provisioned alongside us-east-2. */
+export const REMOTE_S3_REGIONS = [
+	"us-east-1",
+	"us-west-2",
+	"eu-west-1",
+	"eu-central-1",
+	"ap-northeast-1",
+	"ap-southeast-1",
+] as const;
+export type RemoteS3Region = (typeof REMOTE_S3_REGIONS)[number];
+
+/** The schedule Service name for a remote Region's S3 fixtures bucket, e.g. s3_fixtures_eu_west_1. */
+export function remoteS3ServiceName(region: RemoteS3Region): `s3_fixtures_${string}` {
+	return `s3_fixtures_${region.replaceAll("-", "_")}`;
+}
+
+/** The environment variable carrying a remote Region's S3 fixtures endpoint in user-data, e.g. LEDGERMATH_FIXTURES_EU_WEST_1_ENDPOINT. */
+export function remoteS3EndpointEnvVar(region: RemoteS3Region): string {
+	return `LEDGERMATH_FIXTURES_${region.replaceAll("-", "_").toUpperCase()}_ENDPOINT`;
+}
+
+export const REMOTE_S3_SERVICES = [
+	"s3_fixtures_us_east_1",
+	"s3_fixtures_us_west_2",
+	"s3_fixtures_eu_west_1",
+	"s3_fixtures_eu_central_1",
+	"s3_fixtures_ap_northeast_1",
+	"s3_fixtures_ap_southeast_1",
+] as const;
+export type RemoteS3Service = (typeof REMOTE_S3_SERVICES)[number];
+
 export interface Fixture {
 	/** The object's key in the fixtures bucket. */
 	key: string;
@@ -174,7 +224,57 @@ export function fixturesReaderTrustPolicy(boxRoleArn: string): PolicyDocument {
 export function fixturesReaderPolicy(fixturesBucketArn: string, fixtures: readonly Fixture[] = READER_FIXTURES): PolicyDocument {
 	return {
 		Version: "2012-10-17",
-		Statement: [{ Effect: "Allow", Action: ["s3:GetObject"], Resource: fixtures.map((fixture) => `${fixturesBucketArn}/${fixture.key}`) }],
+		Statement: [
+			{
+				Effect: "Allow",
+				Action: ["s3:GetObject"],
+				Resource: [...fixtures.map((fixture) => `${fixturesBucketArn}/${fixture.key}`), `${fixturesBucketArn}/${AGED_PREFIX}/*`],
+			},
+		],
+	};
+}
+
+/**
+ * What the fixtures reader role may read in the remote-region fixture buckets:
+ * the three core Fixtures (4 KiB, 128 KiB, 16 MiB) plus the daily aged objects
+ * under AGED_PREFIX/*.
+ */
+export function remoteFixturesReaderPolicy(remoteBucketArns: readonly string[]): PolicyDocument {
+	return {
+		Version: "2012-10-17",
+		Statement: [
+			{
+				Effect: "Allow",
+				Action: ["s3:GetObject"],
+				Resource: remoteBucketArns.flatMap((arn) => [
+					...HTTP_GET_FIXTURES.map((fixture) => `${arn}/${fixture.key}`),
+					`${arn}/${AGED_PREFIX}/*`,
+				]),
+			},
+		],
+	};
+}
+
+/**
+ * What the daily aged-object seeder Lambda may do: copy the 4 KiB Fixture in
+ * each fixtures bucket into AGED_PREFIX/* in that same bucket.
+ */
+export function agedSeederPolicy(bucketArns: readonly string[]): PolicyDocument {
+	const sourceKey = (HTTP_GET_FIXTURES[0] as Fixture).key;
+	return {
+		Version: "2012-10-17",
+		Statement: [
+			{
+				Effect: "Allow",
+				Action: ["s3:GetObject"],
+				Resource: bucketArns.map((arn) => `${arn}/${sourceKey}`),
+			},
+			{
+				Effect: "Allow",
+				Action: ["s3:PutObject"],
+				Resource: bucketArns.map((arn) => `${arn}/${AGED_PREFIX}/*`),
+			},
+		],
 	};
 }
 

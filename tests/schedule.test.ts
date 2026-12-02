@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { HTTP_GET_FIXTURES, HTTP_GET_POOL_FIXTURES, S3_EXPRESS_FIXTURES, SCRATCH_PREFIX } from "../infra/runs/fixtures";
+import { AGED_POOL_SIZE, AGED_PREFIX, HTTP_GET_FIXTURES, HTTP_GET_POOL_FIXTURES, REMOTE_S3_SERVICES, S3_EXPRESS_FIXTURES, SCRATCH_PREFIX } from "../infra/runs/fixtures";
 import { LATEST_START_MS } from "../infra/runs/launch-event";
 import { MAX_AGE_MS } from "../infra/runs/reap-boxes";
 import {
@@ -19,6 +19,7 @@ import {
 	REAPER_INTERVAL_MINUTES,
 	type Schedule,
 	scheduleProblems,
+	SERVICES,
 	TERMINATION_MARGIN_MINUTES,
 	targetArch,
 } from "../infra/runs/schedule";
@@ -145,13 +146,13 @@ describe("schedule.json", () => {
 		for (const benchmark of FILE.benchmarks) expect(existsSync(join(ROOT, "benchmarks", benchmark.name, "Makefile"))).toBe(true);
 	});
 
-	test("gives http_get every parameter benchmarks/http_get/README.md lists, and no other; key_pool_size, which it marks optional, only to the pool's set", () => {
+	test("gives http_get every parameter benchmarks/http_get/README.md lists, and no other; optional parameters only where used", () => {
 		const readme = readFileSync(join(ROOT, "benchmarks", "http_get", "README.md"), "utf8");
 		const rows = [...readme.matchAll(/^\| `LM_PARAM_([A-Z_]+)` \| ([^|]*) \|/gm)].map((match) => ({ key: (match[1] as string).toLowerCase(), optional: (match[2] as string).includes("optional") }));
 		const listed = rows.map((row) => row.key).sort();
 		const optional = rows.filter((row) => row.optional).map((row) => row.key);
 		expect(listed.length).toBeGreaterThan(0);
-		expect(optional).toEqual(["key_pool_size"]);
+		expect(optional).toEqual(["key_pool_size", "aged_days"]);
 		for (const entry of FILE.benchmarks.filter((candidate) => candidate.name === "http_get")) {
 			for (const params of entry.params) {
 				const keys = Object.keys(params).sort();
@@ -160,7 +161,7 @@ describe("schedule.json", () => {
 		}
 	});
 
-	test("runs http_get last, on every target, static only: the study's five sets against s3_fixtures, then the key pool, then S3 Express", () => {
+	test("runs http_get last, static only: the core eight sets on every target, then same-region aged and cross-region sets on c8a.2xlarge", () => {
 		const entries = FILE.benchmarks.filter((entry) => entry.name === "http_get");
 		expect(FILE.benchmarks.slice(-entries.length)).toEqual(entries);
 		const common = {
@@ -169,16 +170,29 @@ describe("schedule.json", () => {
 			ca_file: "/etc/pki/tls/certs/ca-bundle.crt",
 			resolv_conf: "/etc/resolv.conf",
 		};
-		const set = (size: number, connection: string, budget: number, auth = "sigv4") => ({ object_bytes: size, key: `http_get/v1/${size}`, connection, budget_seconds: budget, ...common, auth });
-		expect(entries.map(({ samples, timeout_seconds, service, params }) => ({ samples, timeout_seconds, service, params }))).toEqual([
-			{ samples: 200, timeout_seconds: 300, service: "s3_fixtures", params: [set(4096, "new", 240), set(4096, "reused", 240), set(131072, "new", 240), set(131072, "reused", 240)] },
-			{ samples: 40, timeout_seconds: 180, service: "s3_fixtures", params: [set(16777216, "new", 120)] },
-			{ samples: 100, timeout_seconds: 180, service: "s3_fixtures", params: [{ ...set(4096, "reused", 120), key: "http_get/v1/pool/4096", key_pool_size: 64 }] },
-			{ samples: 100, timeout_seconds: 180, service: "s3_express", params: [set(4096, "reused", 120, "s3express"), set(131072, "reused", 120, "s3express")] },
+		const set = (size: number, connection: string, budget: number, auth = "sigv4", gap = 200) => ({ object_bytes: size, key: `http_get/v1/${size}`, connection, budget_seconds: budget, ...common, gap_mean_ms: gap, auth });
+		const agedSet = (connection: string) => ({
+			...set(4096, connection, 120, "sigv4", 100),
+			key: AGED_PREFIX,
+			key_pool_size: AGED_POOL_SIZE,
+			aged_days: 2,
+		});
+		expect(entries.map(({ samples, timeout_seconds, service, instance_types, params }) => ({ samples, timeout_seconds, service, instance_types, params }))).toEqual([
+			{ samples: 200, timeout_seconds: 300, service: "s3_fixtures", instance_types: undefined, params: [set(4096, "new", 240), set(4096, "reused", 240), set(131072, "new", 240), set(131072, "reused", 240)] },
+			{ samples: 40, timeout_seconds: 180, service: "s3_fixtures", instance_types: undefined, params: [set(16777216, "new", 120)] },
+			{ samples: 100, timeout_seconds: 180, service: "s3_fixtures", instance_types: undefined, params: [{ ...set(4096, "reused", 120), key: "http_get/v1/pool/4096", key_pool_size: 64 }] },
+			{ samples: 100, timeout_seconds: 180, service: "s3_express", instance_types: undefined, params: [set(4096, "reused", 120, "s3express"), set(131072, "reused", 120, "s3express")] },
+			{ samples: 50, timeout_seconds: 180, service: "s3_fixtures", instance_types: ["c8a.2xlarge"], params: [agedSet("reused"), agedSet("new")] },
+			...REMOTE_S3_SERVICES.map((service) => ({
+				samples: 50,
+				timeout_seconds: 180,
+				service,
+				instance_types: ["c8a.2xlarge"],
+				params: [set(4096, "reused", 120, "sigv4", 100), set(4096, "new", 120, "sigv4", 100), agedSet("reused"), agedSet("new")],
+			})),
 		]);
 		for (const entry of entries) {
 			expect(entry.builds).toEqual(["static"]);
-			expect(entry.instance_types).toBeUndefined();
 			// The runner's timeout is the backstop behind the binary's own budget: a minute more at least.
 			for (const params of entry.params) expect(entry.timeout_seconds).toBeGreaterThanOrEqual(Number(params.budget_seconds) + 60);
 		}
@@ -192,6 +206,14 @@ describe("schedule.json", () => {
 			for (const params of entry.params) {
 				const key = String(params.key);
 				const pool = Number(params.key_pool_size ?? 0);
+				const aged = Number(params.aged_days ?? 0);
+				if (aged > 0) {
+					expect(key).toBe(AGED_PREFIX);
+					expect(pool).toBe(AGED_POOL_SIZE);
+					expect(entry.samples + 1).toBeLessThanOrEqual(pool);
+					expect(params.object_bytes).toBe(4096);
+					continue;
+				}
 				const held = entry.service === "s3_express" ? expressKeys : pool > 0 ? poolKeys : fixtureKeys;
 				const wanted = pool > 0 ? Array.from({ length: pool }, (_, index) => `${key}/${String(index).padStart(4, "0")}`) : [key];
 				for (const one of wanted) {
@@ -593,8 +615,9 @@ describe("the schedule's check", () => {
 
 		test("may name a Service its benchmark measures, one runner/run.py can give", () => {
 			expect(problemsAfter((s) => (entry(s, 0).service = "s3_fixtures"))).toEqual([]);
+			expect(problemsAfter((s) => (entry(s, 0).service = "s3_fixtures_eu_west_1"))).toEqual([]);
 			expect(problemsAfter((s) => (entry(s, 0).service = "s3" as never))).toEqual([
-				'benchmarks[0]: service must be one of s3_fixtures, s3_scratch, s3_express, net_peer_same_az, net_peer_cross_az, ec2_api, the Services runner/run.py can give, got "s3"',
+				`benchmarks[0]: service must be one of ${SERVICES.join(", ")}, the Services runner/run.py can give, got "s3"`,
 			]);
 			expect(problemsAfter((s) => (entry(s, 0).service = ["s3_fixtures"] as never))[0]).toStartWith("benchmarks[0]: service must be one of");
 			expect(problemsAfter((s) => (entry(s, 0).services = "s3_fixtures"))).toEqual(['benchmarks[0]: unknown key "services"']);

@@ -133,12 +133,12 @@ describe("the watched Series", () => {
 		}
 	});
 
-	test("include http_get's eight sets on each target: the study's five, the key pool, and S3 Express's two", () => {
+	test("include http_get's core eight sets on each target plus same-region aged and 6-region cross-region sets on c8a.2xlarge", () => {
 		const httpGet = watchedSeries(REAL_SCHEDULE).filter((series) => series.benchmark === "http_get");
-		expect(httpGet.length).toBe(8 * TARGETS.length);
+		expect(httpGet.length).toBe(8 * TARGETS.length + 26);
 		for (const target of TARGETS) {
 			const here = httpGet.filter((series) => series.instanceType === target.instance_type);
-			expect(here.map((series) => [series.params.object_bytes, series.params.connection, series.params.auth, series.params.key_pool_size ?? null, series.build])).toEqual([
+			const base = [
 				[4096, "new", "sigv4", null, "static"],
 				[4096, "reused", "sigv4", null, "static"],
 				[131072, "new", "sigv4", null, "static"],
@@ -147,7 +147,24 @@ describe("the watched Series", () => {
 				[4096, "reused", "sigv4", 64, "static"],
 				[4096, "reused", "s3express", null, "static"],
 				[131072, "reused", "s3express", null, "static"],
-			]);
+			];
+			const expected =
+				target.instance_type === "c8a.2xlarge"
+					? [
+							...base,
+							// Same-region aged (reused + new)
+							[4096, "reused", "sigv4", 51, "static"],
+							[4096, "new", "sigv4", 51, "static"],
+							// 6 remote regions × (warm reused, warm new, aged reused, aged new)
+							...Array.from({ length: 6 }, () => [
+								[4096, "reused", "sigv4", null, "static"],
+								[4096, "new", "sigv4", null, "static"],
+								[4096, "reused", "sigv4", 51, "static"],
+								[4096, "new", "sigv4", 51, "static"],
+							]).flat(),
+						]
+					: base;
+			expect(here.map((series) => [series.params.object_bytes, series.params.connection, series.params.auth, series.params.key_pool_size ?? null, series.build])).toEqual(expected);
 		}
 	});
 

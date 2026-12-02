@@ -64,12 +64,17 @@ import { apiBucketArgs, apiUploadPolicy } from "./api-bucket";
 import { boxPolicy } from "./box-role";
 import { confirmDeployAccount } from "./deploy-account";
 import {
+	AGED_EXPIRY_DAYS,
+	AGED_PREFIX,
+	agedSeederPolicy,
 	directoryBucketName,
 	ec2ProbePolicy,
 	fixturesReaderPolicy,
 	fixturesReaderTrustPolicy,
 	fixturesScratchPolicy,
 	HTTP_GET_POOL_FIXTURES,
+	REMOTE_S3_REGIONS,
+	remoteFixturesReaderPolicy,
 	S3_EXPRESS_FIXTURES,
 	s3ExpressLifecyclePolicy,
 	s3ExpressPolicy,
@@ -78,10 +83,12 @@ import {
 	writeFixtureFiles,
 } from "./fixtures";
 import { GITHUB_OIDC_AUDIENCE, GITHUB_OIDC_URL, readPolicy, trustPolicy } from "./github-role";
-import { PEER_ZONE, S3_EXPRESS_ZONE, scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";
+import { PEER_ZONE, REMOTE_TARGETS, S3_EXPRESS_ZONE, scheduledRemoteTargets, scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";
 import { PUBLIC_API, runsBucketArgs } from "./public-blobs";
 import { preparePublicApi } from "./public-blobs-stack";
 import { PEER_PORT_COUNT, PEER_PORT_FIRST } from "./schedule";
+import { SEED_AGED_SCHEDULE } from "./seed-aged-s3";
+import { isScheduledStage, RUNS_REGION, stageProfile } from "./stages";
 import { tlsArchive } from "./tls-archive";
 
 /**
@@ -92,7 +99,23 @@ import { tlsArchive } from "./tls-archive";
 const IMAGE_ID = "ami-03499a87bbb39a09a";
 /** The same release for arm64 (al2023-ami-2023.12.20260710.0-kernel-6.1-arm64), for the targets whose arch is arm64. */
 const IMAGE_ID_ARM64 = "ami-0c733c932f5acc836";
+/** The exact same pinned AL2023 2023.12.20260710.0 kernel 6.1 images in each remote Region. */
+const REMOTE_IMAGES: Readonly<Record<string, { x86_64: string; arm64: string }>> = {
+	"us-east-1": { x86_64: "ami-0fd6240f599091088", arm64: "ami-02e447f4c654c7179" },
+	"us-west-2": { x86_64: "ami-0b787142aa56d54db", arm64: "ami-0f67ee33b59cb8565" },
+	"eu-west-1": { x86_64: "ami-083366ec0ea814e87", arm64: "ami-03f3d4425e4c6a63c" },
+	"eu-central-1": { x86_64: "ami-028acd58719b05107", arm64: "ami-07bcecd13a160173f" },
+	"ap-northeast-1": { x86_64: "ami-09b226c0a2ed06329", arm64: "ami-05151a526896cf708" },
+	"ap-southeast-1": { x86_64: "ami-01dd42537a9804edd", arm64: "ami-05211c1a8a58f23f1" },
+};
 const REAP_SCHEDULE = "rate(5 minutes)";
+
+function pascalRegion(region: string): string {
+	return region
+		.split("-")
+		.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+		.join("");
+}
 
 /** SST commands that change nothing in AWS, which may run from a tree that differs from HEAD. */
 const NON_DEPLOYING = new Set(["diff", "remove", "refresh"]);
@@ -215,7 +238,10 @@ export async function runsStack() {
 	const fixturesBucket = new sst.aws.Bucket("FixturesBucket", { cors: false });
 	new aws.s3.BucketLifecycleConfiguration("FixturesScratchExpiry", {
 		bucket: fixturesBucket.name,
-		rules: [{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } }],
+		rules: [
+			{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } },
+			{ id: "aged-after-five-days", status: "Enabled", filter: { prefix: `${AGED_PREFIX}/` }, expiration: { days: AGED_EXPIRY_DAYS } },
+		],
 	});
 	const fixtureFiles = writeFixtureFiles(join($cli.paths.root, ".sst", "ledgermath-fixtures"));
 	const blobs = new Map<string, aws.s3.BucketObjectv2>();
@@ -269,6 +295,64 @@ export async function runsStack() {
 			metadataDirective: "COPY",
 		});
 	});
+
+	// Cross-region S3 fixtures buckets and remote-region providers (one provider per remote Region).
+	const remoteRegionsNeeded = [
+		...new Set<string>([...REMOTE_S3_REGIONS, ...REMOTE_TARGETS.map((target) => target.zone.slice(0, -1))]),
+	];
+	const remoteProviders = new Map<string, aws.Provider>();
+	for (const remoteRegion of remoteRegionsNeeded) {
+		remoteProviders.set(
+			remoteRegion,
+			new aws.Provider(`RemoteAws${pascalRegion(remoteRegion)}`, {
+				region: remoteRegion as aws.Region,
+				profile: stageProfile($app.stage),
+			}),
+		);
+	}
+	const remoteFixturesBuckets = new Map<string, aws.s3.Bucket>();
+	for (const remoteRegion of REMOTE_S3_REGIONS) {
+		const provider = remoteProviders.get(remoteRegion)!;
+		const suffix = pascalRegion(remoteRegion);
+		const remoteBucket = new aws.s3.Bucket(`RemoteFixtures${suffix}`, {}, { provider });
+		new aws.s3.BucketPublicAccessBlock(
+			`RemoteFixturesPab${suffix}`,
+			{
+				bucket: remoteBucket.bucket,
+				blockPublicAcls: true,
+				blockPublicPolicy: true,
+				ignorePublicAcls: true,
+				restrictPublicBuckets: true,
+			},
+			{ provider },
+		);
+		new aws.s3.BucketLifecycleConfiguration(
+			`RemoteFixturesAgedExpiry${suffix}`,
+			{
+				bucket: remoteBucket.bucket,
+				rules: [{ id: "aged-after-five-days", status: "Enabled", filter: { prefix: `${AGED_PREFIX}/` }, expiration: { days: AGED_EXPIRY_DAYS } }],
+			},
+			{ provider },
+		);
+		for (const fixture of fixtureFiles) {
+			const blob = blobOf(fixture.sha256);
+			new aws.s3.ObjectCopy(
+				`RemoteFixture${suffix}${fixture.bytes}`,
+				{
+					bucket: remoteBucket.bucket,
+					key: fixture.key,
+					source: $interpolate`${bucket.name}/${blob.key}`,
+					checksumAlgorithm: "SHA256",
+					storageClass: "STANDARD",
+					serverSideEncryption: "AES256",
+					metadataDirective: "COPY",
+					taggingDirective: "REPLACE",
+				},
+				{ provider, dependsOn: [blob] },
+			);
+		}
+		remoteFixturesBuckets.set(remoteRegion, remoteBucket);
+	}
 
 	// The s3_express Service: a directory bucket in schedule.json's
 	// s3_express_zone, holding copies of the same blobs under the same keys,
@@ -384,6 +468,13 @@ export async function runsStack() {
 		role: fixturesRole.id,
 		policy: fixturesBucket.arn.apply((arn) => JSON.stringify(fixturesReaderPolicy(arn))),
 	});
+	const remoteFixtureArns = [...remoteFixturesBuckets.values()].map((b) => b.arn);
+	if (remoteFixtureArns.length > 0) {
+		new aws.iam.RolePolicy("RemoteFixturesReaderPolicy", {
+			role: fixturesRole.id,
+			policy: $resolve(remoteFixtureArns).apply((arns) => JSON.stringify(remoteFixturesReaderPolicy(arns))),
+		});
+	}
 	// The other Services' roles, each assumed by the box's role alone, each
 	// for what its Service is and nothing more (infra/runs/fixtures.ts).
 	const serviceRole = (name: string, description: string, policy: $util.Input<string>) => {
@@ -439,6 +530,59 @@ export async function runsStack() {
 	// keeping its name and its log group (where #38's dated checks read the
 	// launches), instead of deleting it and making a new one. Once every
 	// -runs stage has been deployed with it, the alias does nothing.
+	// Remote-region network setup (default VPC subnet + egress-only security group) for remote_targets.
+	const remoteZoneEntries: Array<[string, $util.Input<{ region: string; subnetId: string; securityGroupId: string; imageId: string; imageIdArm64: string }>]> = [];
+	const remoteSgs = new Map<string, aws.ec2.SecurityGroup>();
+	for (const remoteZone of [...new Set(REMOTE_TARGETS.map((target) => target.zone))]) {
+		const remoteRegion = remoteZone.slice(0, -1);
+		const provider = remoteProviders.get(remoteRegion)!;
+		const images = REMOTE_IMAGES[remoteRegion];
+		if (images === undefined) {
+			throw new Error(`no pinned AL2023 AMI IDs are configured in infra/runs/stack.ts for remote Region ${remoteRegion}`);
+		}
+		const suffix = pascalRegion(remoteRegion);
+		const remoteVpc = aws.ec2.getVpcOutput({ default: true }, { provider });
+		const remoteSubnet = aws.ec2.getSubnetOutput(
+			{
+				filters: [
+					{ name: "vpc-id", values: [remoteVpc.id] },
+					{ name: "availability-zone", values: [remoteZone] },
+					{ name: "default-for-az", values: ["true"] },
+				],
+			},
+			{ provider },
+		);
+		let remoteSg = remoteSgs.get(remoteRegion);
+		if (remoteSg === undefined) {
+			remoteSg = new aws.ec2.SecurityGroup(
+				`RemoteBoxSg${suffix}`,
+				{
+					vpcId: remoteVpc.id,
+					description: "LedgerMath remote probe box - egress only",
+					egress: [{ protocol: "-1", fromPort: 0, toPort: 0, cidrBlocks: ["0.0.0.0/0"], ipv6CidrBlocks: ["::/0"] }],
+					ingress: [],
+				},
+				{ provider },
+			);
+			remoteSgs.set(remoteRegion, remoteSg);
+		}
+		remoteZoneEntries.push([
+			remoteZone,
+			$resolve({ subnetId: remoteSubnet.id, securityGroupId: remoteSg.id }).apply(({ subnetId, securityGroupId }) => ({
+				region: remoteRegion,
+				subnetId,
+				securityGroupId,
+				imageId: images.x86_64,
+				imageIdArm64: images.arm64,
+			})),
+		]);
+	}
+	const remoteRegionsJson = $resolve(Object.fromEntries(remoteZoneEntries)).apply((resolved) => JSON.stringify(resolved));
+	const remoteFixturesJson = $resolve(
+		Object.fromEntries([...remoteFixturesBuckets.entries()].map(([region, b]) => [region, b.bucket])),
+	).apply((resolved) => JSON.stringify(resolved));
+	const remoteReapRegions = [...new Set(REMOTE_TARGETS.map((target) => target.zone.slice(0, -1)))].join(",");
+
 	const launchAliases = [{ parent: `urn:pulumi:${$app.stage}::${$app.name}::sst:aws:CronV2::BoxLaunch` }];
 	const launch = new sst.aws.Function("BoxLaunchHandler", {
 		handler: "infra/runs/launch-box.handler",
@@ -454,6 +598,9 @@ export async function runsStack() {
 			LEDGERMATH_IMAGE_ID: IMAGE_ID,
 			LEDGERMATH_IMAGE_ID_ARM64: IMAGE_ID_ARM64,
 			LEDGERMATH_TARGET_INSTANCE_TYPES: scheduledTargetTypes($app.stage),
+			LEDGERMATH_REMOTE_TARGETS: scheduledRemoteTargets($app.stage),
+			LEDGERMATH_REMOTE_REGIONS: remoteRegionsJson,
+			LEDGERMATH_REMOTE_FIXTURES: remoteFixturesJson,
 			LEDGERMATH_SUBNET_ID: subnet.id,
 			LEDGERMATH_ZONE: ZONE,
 			...(peerSubnet === null || PEER_ZONE === null ? {} : { LEDGERMATH_PEER_SUBNET_ID: peerSubnet.id, LEDGERMATH_PEER_ZONE: PEER_ZONE }),
@@ -512,7 +659,10 @@ export async function runsStack() {
 		function: {
 			handler: "infra/runs/reap-boxes.handler",
 			timeout: "60 seconds",
-			environment: { LEDGERMATH_STAGE: $app.stage },
+			environment: {
+				LEDGERMATH_STAGE: $app.stage,
+				...(remoteReapRegions ? { LEDGERMATH_REMOTE_REGIONS: remoteReapRegions } : {}),
+			},
 			permissions: [
 				{ actions: ["ec2:DescribeInstances", "ec2:DescribeVolumes"], resources: ["*"] },
 				{
@@ -527,6 +677,32 @@ export async function runsStack() {
 			nodejs: { install: ["@aws-sdk/client-ec2"] },
 		},
 	});
+
+	// Daily seeder for aged read-once S3 objects across all 7 fixture buckets.
+	const allAgedBucketEntries = [
+		$resolve({ region: RUNS_REGION, bucket: fixturesBucket.name }),
+		...[...remoteFixturesBuckets.entries()].map(([region, b]) => $resolve({ region, bucket: b.bucket })),
+	];
+	const allAgedBucketArns = [fixturesBucket.arn, ...remoteFixtureArns];
+	const seedAged = new sst.aws.Function("SeedAgedS3Handler", {
+		handler: "infra/runs/seed-aged-s3.handler",
+		timeout: "180 seconds",
+		retries: 0,
+		environment: {
+			LEDGERMATH_AGED_BUCKETS: $resolve(allAgedBucketEntries).apply((entries) => JSON.stringify(entries)),
+		},
+		permissions: $resolve(allAgedBucketArns).apply((arns) =>
+			agedSeederPolicy(arns).Statement.map((s) => ({ actions: s.Action, resources: s.Resource ?? [] })),
+		),
+	});
+	if (isScheduledStage($app.stage)) {
+		new sst.aws.CronV2("SeedAgedS3Daily", {
+			schedule: SEED_AGED_SCHEDULE,
+			timezone: "UTC",
+			retries: 0,
+			function: seedAged,
+		});
+	}
 
 	// The workflow's way in: GitHub's OIDC provider (one per account; AWS checks
 	// GitHub's certificate against its own trusted CAs, so no thumbprint) and a
@@ -589,6 +765,14 @@ export async function runsStack() {
 		tlsArchiveKey: tls.key,
 		fixturesBucket: fixturesBucket.name,
 		fixturesRole: fixturesRole.arn,
+		remoteFixturesBuckets: Object.fromEntries([...remoteFixturesBuckets.entries()].map(([region, b]) => [region, b.bucket])),
+		remoteTargets: REMOTE_TARGETS.map((target) => ({
+			instanceType: target.instance_type,
+			zone: target.zone,
+			bootsUtc: target.boots_utc,
+			benchmarks: target.benchmarks,
+		})),
+		seedAgedFunction: seedAged.name,
 		// Absent while off.
 		...(publicApiOutputs === null ? {} : { publicApi: publicApiOutputs }),
 	};

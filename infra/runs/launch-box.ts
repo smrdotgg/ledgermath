@@ -12,9 +12,9 @@ import {
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { ec2Endpoint, fixturesEndpoint, s3ExpressEndpoint } from "./fixtures";
-import { clientToken, lateness, peerClientToken, requestedArch, requestedInstanceType, unscheduledType } from "./launch-event";
-import { type LaunchPlan, launchPlan } from "./placement";
+import { ec2Endpoint, fixturesEndpoint, REMOTE_S3_REGIONS, type RemoteS3Region, s3ExpressEndpoint } from "./fixtures";
+import { clientToken, lateness, peerClientToken, requestedArch, requestedInstanceType, requestedZone, unscheduledType } from "./launch-event";
+import { type LaunchPlan, launchPlan, REMOTE_TARGETS } from "./placement";
 import type { PeerScope, TargetVolume } from "./schedule";
 import { type BoxVariables, buildUserData } from "./user-data";
 
@@ -104,6 +104,15 @@ export function blockDeviceMappings(volumes: readonly TargetVolume[]): BlockDevi
 	}));
 }
 
+/** Per-zone network and AMI settings for remote-region probe boxes. */
+export interface RemoteRegionConfig {
+	region: string;
+	subnetId: string;
+	securityGroupId: string;
+	imageId: string;
+	imageIdArm64: string;
+}
+
 /** What a launch reads from the function's environment (infra/runs/stack.ts). */
 export interface LaunchSettings {
 	stage: string;
@@ -114,6 +123,12 @@ export interface LaunchSettings {
 	sourceKey: string;
 	region: string;
 	targetTypes: string[];
+	/** Scheduled remote targets as instanceType@zone pairs. */
+	remoteTargets?: string[];
+	/** Per-zone config for remote-region probe launches. */
+	remoteRegions?: Record<string, RemoteRegionConfig>;
+	/** Cross-region S3 fixtures buckets, keyed by Region. */
+	remoteFixturesBuckets?: Partial<Record<RemoteS3Region, string>>;
 	subnetId: string;
 	zone: string;
 	/** The cross-AZ peers' subnet and zone; null when the schedule names no peer_zone. */
@@ -139,6 +154,9 @@ function required(name: string): string {
 
 /** The function's environment, as LaunchSettings. */
 export function settingsFromEnvironment(): LaunchSettings {
+	const remoteRegionsRaw = process.env.LEDGERMATH_REMOTE_REGIONS;
+	const remoteFixturesRaw = process.env.LEDGERMATH_REMOTE_FIXTURES;
+	const remoteTargetsRaw = process.env.LEDGERMATH_REMOTE_TARGETS;
 	return {
 		stage: required("LEDGERMATH_STAGE"),
 		imageId: required("LEDGERMATH_IMAGE_ID"),
@@ -149,6 +167,9 @@ export function settingsFromEnvironment(): LaunchSettings {
 		// The buckets are in this function's region: the stage made them all.
 		region: required("AWS_REGION"),
 		targetTypes: required("LEDGERMATH_TARGET_INSTANCE_TYPES").split(","),
+		remoteTargets: remoteTargetsRaw ? remoteTargetsRaw.split(",").filter(Boolean) : [],
+		remoteRegions: remoteRegionsRaw ? (JSON.parse(remoteRegionsRaw) as Record<string, RemoteRegionConfig>) : {},
+		remoteFixturesBuckets: remoteFixturesRaw ? (JSON.parse(remoteFixturesRaw) as Partial<Record<RemoteS3Region, string>>) : {},
 		subnetId: required("LEDGERMATH_SUBNET_ID"),
 		zone: required("LEDGERMATH_ZONE"),
 		peerSubnetId: process.env.LEDGERMATH_PEER_SUBNET_ID || null,
@@ -183,9 +204,15 @@ export function boxVariables(settings: LaunchSettings, peers: readonly LaunchedP
 	if (peers === null) return { ...base, role: "peer" };
 	const sameAz = peers.find((peer) => peer.scope === "same_az");
 	const crossAz = peers.find((peer) => peer.scope === "cross_az");
+	const remoteFixtures: Partial<Record<RemoteS3Region, string>> = {};
+	for (const region of REMOTE_S3_REGIONS) {
+		const bucket = settings.remoteFixturesBuckets?.[region];
+		if (bucket) remoteFixtures[region] = fixturesEndpoint(bucket, region);
+	}
 	return {
 		...base,
 		fixtures: { endpoint: fixturesEndpoint(settings.fixturesBucket, settings.region), region: settings.region, role: settings.fixturesRole },
+		...(Object.keys(remoteFixtures).length > 0 ? { remoteFixtures } : {}),
 		scratch: { role: settings.scratchRole },
 		...(settings.express === null
 			? {}
@@ -312,10 +339,20 @@ export async function endPeersOfFailedBox(client: Ec2, peers: readonly LaunchedP
 }
 
 let defaultClient: Ec2 | null = null;
+const regionalClients = new Map<string, Ec2>();
+
+function clientForRegion(region: string, injected?: Ec2): Ec2 {
+	if (injected !== undefined) return injected;
+	let client = regionalClients.get(region);
+	if (client === undefined) {
+		client = new EC2Client({ region }) as unknown as Ec2;
+		regionalClients.set(region, client);
+	}
+	return client;
+}
 
 export async function handler(event: unknown): Promise<LaunchResult | RefusedLaunch> {
-	defaultClient ??= new EC2Client({}) as unknown as Ec2;
-	return launch(event, new Date(), defaultClient);
+	return launch(event, new Date());
 }
 
 /** The launch, with the time it runs at given, so a test can say when that is. */
@@ -326,15 +363,45 @@ export async function launch(event: unknown, now: Date, ec2?: Ec2, settings?: La
 		return { launched: false, reason: late };
 	}
 	const instanceType = requestedInstanceType(event);
-	const unscheduled = unscheduledType(event, (settings?.targetTypes ?? required("LEDGERMATH_TARGET_INSTANCE_TYPES").split(",")));
+	const zone = requestedZone(event);
+	const remoteTargets = settings?.remoteTargets ?? (process.env.LEDGERMATH_REMOTE_TARGETS ? process.env.LEDGERMATH_REMOTE_TARGETS.split(",").filter(Boolean) : []);
+	const unscheduled = unscheduledType(event, settings?.targetTypes ?? required("LEDGERMATH_TARGET_INSTANCE_TYPES").split(","), remoteTargets);
 	if (unscheduled !== undefined) {
 		console.log(JSON.stringify({ message: "refused a scheduled launch of a type that is not a target", reason: unscheduled }));
 		return { launched: false, reason: unscheduled };
 	}
 
-	const config = settings ?? settingsFromEnvironment();
-	const client = ec2 ?? (defaultClient ??= new EC2Client({}) as unknown as Ec2);
-	const plan = launchPlan(instanceType, requestedArch(event));
+	const baseConfig = settings ?? settingsFromEnvironment();
+	let config = baseConfig;
+	let client: Ec2;
+	let plan: LaunchPlan;
+
+	if (zone !== undefined && zone !== baseConfig.zone) {
+		const remote = baseConfig.remoteRegions?.[zone];
+		if (remote === undefined) {
+			throw new Error(`no remote Region is configured for zone ${zone} (configured: ${Object.keys(baseConfig.remoteRegions ?? {}).join(", ") || "none"})`);
+		}
+		config = {
+			...baseConfig,
+			zone,
+			subnetId: remote.subnetId,
+			securityGroupId: remote.securityGroupId,
+			imageId: remote.imageId,
+			imageIdArm64: remote.imageIdArm64,
+			peerSubnetId: null,
+			peerZone: null,
+		};
+		client = clientForRegion(remote.region, ec2);
+		const remoteTarget = REMOTE_TARGETS.find((candidate) => candidate.instance_type === instanceType && candidate.zone === zone);
+		plan = {
+			arch: remoteTarget?.arch ?? requestedArch(event) ?? "x86_64",
+			volumes: [],
+			peers: [],
+		};
+	} else {
+		client = ec2 ?? (defaultClient ??= new EC2Client({}) as unknown as Ec2);
+		plan = launchPlan(instanceType, requestedArch(event));
+	}
 	const token = clientToken(config.stage, event);
 
 	const peers: LaunchedPeer[] = [];

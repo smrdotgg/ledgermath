@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { PEER_PORT_FIRST, PEER_SERVICES, parseSchedule, peerPorts, SERVICES } from "../infra/runs/schedule";
-import { EC2_API, NET_PEER_CROSS_AZ, NET_PEER_SAME_AZ, S3_EXPRESS, S3_FIXTURES, S3_SCRATCH } from "../infra/runs/fixtures";
+import { EC2_API, NET_PEER_CROSS_AZ, NET_PEER_SAME_AZ, REMOTE_S3_SERVICES, S3_EXPRESS, S3_FIXTURES, S3_SCRATCH } from "../infra/runs/fixtures";
 import { readStream } from "../methods/run";
 import { checkBucketDirectory, describeErrors, loadValidators, type RunRecord } from "../scripts/check-runs";
 import { findSecrets, secretForms } from "../scripts/lib/secret-search";
@@ -372,7 +372,7 @@ describe("the secret search", () => {
 
 describe("the Services", () => {
 	test("the schedule accepts are the ones run.py knows and the stage makes", () => {
-		expect(SERVICES).toEqual([S3_FIXTURES, S3_SCRATCH, S3_EXPRESS, NET_PEER_SAME_AZ, NET_PEER_CROSS_AZ, EC2_API]);
+		expect(SERVICES).toEqual([S3_FIXTURES, ...REMOTE_S3_SERVICES, S3_SCRATCH, S3_EXPRESS, NET_PEER_SAME_AZ, NET_PEER_CROSS_AZ, EC2_API]);
 		for (const [constant, value] of [
 			["S3_FIXTURES", S3_FIXTURES],
 			["S3_SCRATCH", S3_SCRATCH],

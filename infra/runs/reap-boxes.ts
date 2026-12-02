@@ -66,15 +66,23 @@ export function staleVolumes(volumes: Volume[], stage: string, now: number): str
 	return stale;
 }
 
-const ec2 = new EC2Client({});
+const defaultEc2 = new EC2Client({});
+const regionalEc2 = new Map<string, EC2Client>();
 
-export async function handler(): Promise<{ stage: string; terminated: string[]; deletedVolumes: string[] }> {
-	const stage = process.env.LEDGERMATH_STAGE;
-	if (!stage) throw new Error("LEDGERMATH_STAGE is not set");
+function ec2ForRegion(region?: string): EC2Client {
+	if (!region) return defaultEc2;
+	let client = regionalEc2.get(region);
+	if (client === undefined) {
+		client = new EC2Client({ region });
+		regionalEc2.set(region, client);
+	}
+	return client;
+}
 
+async function reapInRegion(client: EC2Client, stage: string, now: number, regionLabel: string): Promise<{ seen: number; terminated: string[]; volumesSeen: number; deletedVolumes: string[] }> {
 	const instances: Instance[] = [];
 	const pages = paginateDescribeInstances(
-		{ client: ec2 },
+		{ client },
 		{
 			Filters: [
 				{ Name: "tag:ledgermath-box", Values: ["true"] },
@@ -87,15 +95,14 @@ export async function handler(): Promise<{ stage: string; terminated: string[]; 
 		for (const reservation of page.Reservations ?? []) instances.push(...(reservation.Instances ?? []));
 	}
 
-	const now = Date.now();
 	const terminated = staleBoxes(instances, stage, now);
 	if (terminated.length > 0) {
-		await ec2.send(new TerminateInstancesCommand({ InstanceIds: terminated }));
+		await client.send(new TerminateInstancesCommand({ InstanceIds: terminated }));
 	}
 
 	const volumes: Volume[] = [];
 	const volumePages = paginateDescribeVolumes(
-		{ client: ec2 },
+		{ client },
 		{
 			Filters: [
 				{ Name: "status", Values: ["available"] },
@@ -109,12 +116,35 @@ export async function handler(): Promise<{ stage: string; terminated: string[]; 
 	for (const volumeId of staleVolumes(volumes, stage, now)) {
 		// One at a time: DeleteVolume takes one. A failure is logged and the rest go on.
 		try {
-			await ec2.send(new DeleteVolumeCommand({ VolumeId: volumeId }));
+			await client.send(new DeleteVolumeCommand({ VolumeId: volumeId }));
 			deletedVolumes.push(volumeId);
 		} catch (error) {
-			console.log(JSON.stringify({ message: "could not delete a ledgermath volume", stage, volumeId, error: String(error) }));
+			console.log(JSON.stringify({ message: "could not delete a ledgermath volume", stage, region: regionLabel, volumeId, error: String(error) }));
 		}
 	}
-	console.log(JSON.stringify({ message: "reaped ledgermath boxes", stage, seen: instances.length, terminated, volumesSeen: volumes.length, deletedVolumes }));
+	return { seen: instances.length, terminated, volumesSeen: volumes.length, deletedVolumes };
+}
+
+export async function handler(): Promise<{ stage: string; terminated: string[]; deletedVolumes: string[] }> {
+	const stage = process.env.LEDGERMATH_STAGE;
+	if (!stage) throw new Error("LEDGERMATH_STAGE is not set");
+
+	const now = Date.now();
+	const primaryRegion = process.env.AWS_REGION || "default";
+	const remoteRegions = (process.env.LEDGERMATH_REMOTE_REGIONS || "")
+		.split(",")
+		.map((r) => r.trim())
+		.filter((r) => r !== "" && r !== primaryRegion);
+
+	const results = await Promise.all([
+		reapInRegion(defaultEc2, stage, now, primaryRegion),
+		...remoteRegions.map((region) => reapInRegion(ec2ForRegion(region), stage, now, region)),
+	]);
+
+	const terminated = results.flatMap((r) => r.terminated);
+	const deletedVolumes = results.flatMap((r) => r.deletedVolumes);
+	const seen = results.reduce((sum, r) => sum + r.seen, 0);
+	const volumesSeen = results.reduce((sum, r) => sum + r.volumesSeen, 0);
+	console.log(JSON.stringify({ message: "reaped ledgermath boxes", stage, regions: [primaryRegion, ...remoteRegions], seen, terminated, volumesSeen, deletedVolumes }));
 	return { stage, terminated, deletedVolumes };
 }

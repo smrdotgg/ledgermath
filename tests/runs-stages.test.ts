@@ -164,6 +164,12 @@ describe("the one scheduled stage", () => {
 			["BoxLaunchC8g2xlargeAt10", "cron(10 1,7,13,19 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8g.2xlarge" }],
 			["BoxLaunchI4g2xlargeAt20", "cron(20 1,7,13,19 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "i4g.2xlarge" }],
 			["BoxLaunchM6id2xlargeAt30", "cron(30 1 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "m6id.2xlarge" }],
+			["BoxLaunchRemoteUsEast1aM5LargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "m5.large", zone: "us-east-1a" }],
+			["BoxLaunchRemoteUsWest2aM5LargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "m5.large", zone: "us-west-2a" }],
+			["BoxLaunchRemoteEuWest1aM5LargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "m5.large", zone: "eu-west-1a" }],
+			["BoxLaunchRemoteEuCentral1aM5LargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "m5.large", zone: "eu-central-1a" }],
+			["BoxLaunchRemoteApNortheast1aM5LargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "m5.large", zone: "ap-northeast-1a" }],
+			["BoxLaunchRemoteApSoutheast1aM5LargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "m5.large", zone: "ap-southeast-1a" }],
 		]);
 		// The launch function's list of targets: those deployed to smr-runs before the cutover, then the second wave's.
 		expect(scheduledTargetTypes(SCHEDULED_STAGE)).toBe("c6i.8xlarge,m5.large,c8i.2xlarge,c8a.2xlarge,i4i.2xlarge,c8g.2xlarge,i4g.2xlarge,m6id.2xlarge");
@@ -201,17 +207,19 @@ describe("the one scheduled stage", () => {
 	});
 
 	test("is what the stack builds from: its launch schedules, their outputs and the launch's list of targets are the stage's", () => {
-		expect(STACK).toContain('import { PEER_ZONE, S3_EXPRESS_ZONE, scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";');
+		expect(STACK).toContain('import { PEER_ZONE, REMOTE_TARGETS, S3_EXPRESS_ZONE, scheduledRemoteTargets, scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";');
 		expect(STACK).toContain("const launchSchedules = stageLaunchSchedules($app.stage);\n\tfor (const schedule of launchSchedules) {");
 		expect(STACK).toContain("schedules: launchSchedules.filter((schedule) => schedule.instanceType === target.instance_type)");
 		expect(STACK).toContain("LEDGERMATH_TARGET_INSTANCE_TYPES: scheduledTargetTypes($app.stage),");
 		expect(STACK).not.toContain("LAUNCH_SCHEDULES");
-		// The reaper, the buckets and the roles are made in every -runs stage: nothing else in the stack asks which stage it is.
+		// The reaper, the buckets and the roles are made in every -runs stage; only the launch schedules and the daily aged-S3 seeder cron ask which stage it is.
 		expect(STACK.match(/stageLaunchSchedules|scheduledTargetTypes|isScheduledStage|SCHEDULED_STAGE/g)).toEqual([
 			"scheduledTargetTypes",
 			"stageLaunchSchedules",
+			"isScheduledStage",
 			"scheduledTargetTypes",
 			"stageLaunchSchedules",
+			"isScheduledStage",
 		]);
 	});
 

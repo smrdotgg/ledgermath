@@ -6,6 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+	AGED_EXPIRY_DAYS,
+	AGED_POOL_SIZE,
+	AGED_PREFIX,
+	AGED_SLOTS,
+	agedSeederPolicy,
 	directoryBucketName,
 	ec2Endpoint,
 	ec2ProbePolicy,
@@ -16,6 +21,8 @@ import {
 	fixturesScratchPolicy,
 	HTTP_GET_FIXTURES,
 	HTTP_GET_POOL_FIXTURES,
+	REMOTE_S3_REGIONS,
+	remoteFixturesReaderPolicy,
 	s3Checksum,
 	s3ExpressEndpoint,
 	s3ExpressLifecyclePolicy,
@@ -24,6 +31,7 @@ import {
 	SCRATCH_PREFIX,
 	writeFixtureFiles,
 } from "../infra/runs/fixtures";
+import { agedObjectKeys, copyAgedObject, seedBucket } from "../infra/runs/seed-aged-s3";
 import { AWS_LC_LOCK, readLock, tlsArchive } from "../infra/runs/tls-archive";
 
 // The stage's side of the s3_fixtures Service (infra/runs/fixtures.ts) and of
@@ -152,15 +160,15 @@ describe("the Fixture objects", () => {
 		// The stage's own provider: moving the copy to another would replace it,
 		// and the old copy's delete would take the new one's object, under the same key.
 		expect(copy).not.toContain("provider:");
-		expect(STACK).not.toContain("new aws.Provider(");
 		expect(STACK).toContain("fixtureCopies.set(fixture.key, copy);");
 		// Not versioned: no versioning argument at all, and nothing uploaded into it but by copy:
-		// the Fixtures, the key pool, and the lifecycle rule that empties scratch/.
+		// the Fixtures, the key pool, the lifecycle rules that empty scratch/ and aged/, and the aged seeder target list.
 		expect(STACK).not.toMatch(/FixturesBucket", \{[^}]*versioning/);
-		expect(STACK.match(/bucket: fixturesBucket\.name/g)?.length).toBe(3);
+		expect(STACK.match(/bucket: fixturesBucket\.name/g)?.length).toBe(4);
 		const pool = STACK.slice(STACK.indexOf("new aws.s3.ObjectCopy(`FixturePool$"), STACK.indexOf("\t\t});", STACK.indexOf("new aws.s3.ObjectCopy(`FixturePool$")));
 		for (const line of ["bucket: fixturesBucket.name,", "key: fixture.key,", "source: $interpolate`${bucket.name}/${blob.key}`,", 'checksumAlgorithm: "SHA256",']) expect(pool).toContain(line);
-		expect(STACK).toContain('rules: [{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } }],');
+		expect(STACK).toContain('{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } },');
+		expect(STACK).toContain('{ id: "aged-after-five-days", status: "Enabled", filter: { prefix: `${AGED_PREFIX}/` }, expiration: { days: AGED_EXPIRY_DAYS } },');
 	});
 
 	test("are copied into the S3 Express directory bucket from the untagged Fixtures, with the same checksum, in its one zone", () => {
@@ -333,7 +341,7 @@ describe("the fixtures reader role", () => {
 		expect(JSON.stringify(fixturesReaderTrustPolicy(boxRole))).not.toContain("*");
 	});
 
-	test("may do one thing: s3:GetObject on each Fixture object and each key of the pool, named", () => {
+	test("may do one thing: s3:GetObject on each Fixture object, each key of the pool, and aged objects under AGED_PREFIX/", () => {
 		expect(fixturesReaderPolicy(bucketArn)).toEqual({
 			Version: "2012-10-17",
 			Statement: [
@@ -345,13 +353,65 @@ describe("the fixtures reader role", () => {
 						`${bucketArn}/http_get/v1/131072`,
 						`${bucketArn}/http_get/v1/16777216`,
 						...Array.from({ length: 64 }, (_, index) => `${bucketArn}/http_get/v1/pool/4096/${String(index).padStart(4, "0")}`),
+						`${bucketArn}/${AGED_PREFIX}/*`,
 					],
 				},
 			],
 		});
-		expect(JSON.stringify(fixturesReaderPolicy(bucketArn))).not.toContain("*");
 		// An inline policy of a role holds at most 10,240 characters, with a long bucket ARN.
 		expect(JSON.stringify(fixturesReaderPolicy(`arn:aws:s3:::${"x".repeat(63)}`)).length).toBeLessThan(10_240);
+		// Remote reader policy covers all 6 remote buckets cleanly under the 10,240-byte inline limit.
+		const remoteArns = REMOTE_S3_REGIONS.map((r) => `arn:aws:s3:::remotefixtures-${r}-${"x".repeat(20)}`);
+		const remotePolicy = remoteFixturesReaderPolicy(remoteArns);
+		expect(remotePolicy.Statement[0]?.Resource?.length).toBe(REMOTE_S3_REGIONS.length * (HTTP_GET_FIXTURES.length + 1));
+		expect(JSON.stringify(remotePolicy).length).toBeLessThan(10_240);
+	});
+
+	test("daily aged-object seeder copies 4 KiB Fixture into every dated slot with SigV4 and SHA256 checksum", async () => {
+		const keys = agedObjectKeys("2026-12-02");
+		expect(keys.length).toBe(AGED_SLOTS.length * AGED_POOL_SIZE);
+		expect(keys[0]).toBe(`${AGED_PREFIX}/2026-12-02/reused-r0/0000`);
+		expect(keys.at(-1)).toBe(`${AGED_PREFIX}/2026-12-02/new-r3/0050`);
+
+		const policy = agedSeederPolicy([bucketArn]);
+		expect(policy.Statement).toEqual([
+			{ Effect: "Allow", Action: ["s3:GetObject"], Resource: [`${bucketArn}/http_get/v1/4096`] },
+			{ Effect: "Allow", Action: ["s3:PutObject"], Resource: [`${bucketArn}/${AGED_PREFIX}/*`] },
+		]);
+
+		let attempts = 0;
+		const seen: Array<{ url: string; headers: Record<string, string> }> = [];
+		const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			attempts++;
+			seen.push({ url: String(input), headers: (init?.headers ?? {}) as Record<string, string> });
+			// First attempt simulates S3 returning HTTP 200 with an XML <Error> body (must retry).
+			if (attempts === 1) return new Response("<Error><Code>InternalError</Code></Error>", { status: 200 });
+			return new Response("<CopyObjectResult><ETag>\"ok\"</ETag></CopyObjectResult>", { status: 200 });
+		}) as unknown as typeof fetch;
+
+		await copyAgedObject(
+			{ region: "eu-west-1", bucket: "remotefixtureseuwest1-abc" },
+			`${AGED_PREFIX}/2026-12-02/reused-r0/0000`,
+			"2026-12-02T00:05:00.000Z",
+			{ accessKeyId: "AKIAIOSFODNN7EXAMPLE", secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", sessionToken: "tok" },
+			fakeFetch,
+		);
+		expect(attempts).toBe(2);
+		expect(seen[0]?.url).toBe(`https://remotefixtureseuwest1-abc.s3.eu-west-1.amazonaws.com/${AGED_PREFIX}/2026-12-02/reused-r0/0000`);
+		expect(seen[0]?.headers["x-amz-copy-source"]).toBe("/remotefixtureseuwest1-abc/http_get/v1/4096");
+		expect(seen[0]?.headers["x-amz-checksum-algorithm"]).toBe("SHA256");
+		expect(seen[0]?.headers["x-amz-meta-ledgermath-seeded-at"]).toBe("2026-12-02T00:05:00.000Z");
+		expect(seen[0]?.headers["Authorization"]).toContain("/eu-west-1/s3/aws4_request");
+
+		const okFetch = (async () => new Response("<CopyObjectResult/>", { status: 200 })) as unknown as typeof fetch;
+		const seeded = await seedBucket(
+			{ region: "us-east-2", bucket: "fixtures-bucket" },
+			"2026-12-02",
+			"2026-12-02T00:05:00.000Z",
+			{ accessKeyId: "AKIAIOSFODNN7EXAMPLE", secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" },
+			okFetch,
+		);
+		expect(seeded).toEqual({ region: "us-east-2", bucket: "fixtures-bucket", copied: AGED_SLOTS.length * AGED_POOL_SIZE });
 	});
 
 	test("is the stack's: trusted by the box role, sessions of an hour at most", () => {

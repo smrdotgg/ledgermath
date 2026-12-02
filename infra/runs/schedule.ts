@@ -107,7 +107,20 @@ export interface BenchmarkEntry {
  *   ec2_api            EC2's endpoint, the Region, and keys that may read spot prices
  *                      and instance type offerings
  */
-export const SERVICES = ["s3_fixtures", "s3_scratch", "s3_express", "net_peer_same_az", "net_peer_cross_az", "ec2_api"] as const;
+export const SERVICES = [
+	"s3_fixtures",
+	"s3_fixtures_us_east_1",
+	"s3_fixtures_us_west_2",
+	"s3_fixtures_eu_west_1",
+	"s3_fixtures_eu_central_1",
+	"s3_fixtures_ap_northeast_1",
+	"s3_fixtures_ap_southeast_1",
+	"s3_scratch",
+	"s3_express",
+	"net_peer_same_az",
+	"net_peer_cross_az",
+	"ec2_api",
+] as const;
 export type Service = (typeof SERVICES)[number];
 
 /** The Services that need a peer box, and where each peer is. */
@@ -139,6 +152,16 @@ export interface VcpuQuota {
 	reserved_outside_schedule: number;
 }
 
+/** A lightweight remote-region probe box that runs a subset of benchmarks (such as net_region_mesh) from another AWS Region. */
+export interface RemoteTarget {
+	instance_type: string;
+	zone: string;
+	boots_utc: string[];
+	arch?: Arch;
+	/** Benchmark names from schedule.benchmarks this remote box runs. */
+	benchmarks: string[];
+}
+
 export interface Schedule {
 	vcpu_quota: VcpuQuota;
 	/** The zone of the cross-AZ peers (net_peer_cross_az): another zone of the targets' Region. */
@@ -152,21 +175,24 @@ export interface Schedule {
 	 */
 	s3_express_zone?: string;
 	targets: Target[];
+	/** Optional remote-region probe targets, each in another AWS Region than `targets`. */
+	remote_targets?: RemoteTarget[];
 	benchmarks: BenchmarkEntry[];
 }
 
 /** An EC2 instance type, such as c6i.8xlarge or u-6tb1.metal. */
 export const INSTANCE_TYPE = /^[a-z][a-z0-9-]*\.[a-z0-9]+$/;
-const ZONE = /^[a-z]{2}-[a-z]+-[0-9][a-z]$/;
+export const ZONE = /^[a-z]{2}-[a-z]+-[0-9][a-z]$/;
 const TIME = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 /** A directory name, a build name, or a parameter's key (which becomes LM_PARAM_<KEY>). */
 const WORD = /^[a-z][a-z0-9_]*$/;
 const DEVICE = /^\/dev\/sd[f-p]$/;
 
 const TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc", "arch", "volumes"]);
+const REMOTE_TARGET_KEYS = new Set(["instance_type", "zone", "boots_utc", "arch", "benchmarks"]);
 const VOLUME_KEYS = new Set(["name", "device", "type", "size_gib", "iops", "throughput_mib_s"]);
 const ENTRY_KEYS = new Set(["name", "builds", "samples", "timeout_seconds", "params", "instance_types", "service"]);
-const SCHEDULE_KEYS = new Set(["vcpu_quota", "peer_zone", "s3_express_zone", "targets", "benchmarks"]);
+const SCHEDULE_KEYS = new Set(["vcpu_quota", "peer_zone", "s3_express_zone", "targets", "remote_targets", "benchmarks"]);
 const QUOTA_KEYS = new Set(["limit", "reserved_outside_schedule"]);
 
 /** A scheduled launch may start this late, and no later (infra/runs/launch-event.ts, LATEST_START_MS). */
@@ -579,7 +605,7 @@ export function scheduleProblems(value: unknown): string[] {
 		});
 	});
 
-	// A Series is one benchmark, parameter set and build on one instance type;
+	// A Series is one benchmark, parameter set, service and build on one instance type;
 	// a boot that ran one twice would hold two Runs of it.
 	const seen = new Map<string, number>();
 	const duplicates = new Map<string, { message: string; types: string[] }>();
@@ -590,7 +616,7 @@ export function scheduleProblems(value: unknown): string[] {
 			if (!appliesTo(valid, type)) return;
 			for (const build of valid.builds) {
 				for (const params of valid.params) {
-					const key = canonical([valid.name, build, type, params]);
+					const key = canonical([valid.name, build, type, valid.service ?? null, params]);
 					const first = seen.get(key);
 					if (first === undefined) {
 						seen.set(key, index);
@@ -606,6 +632,89 @@ export function scheduleProblems(value: unknown): string[] {
 		});
 	}
 	for (const { message, types } of duplicates.values()) problems.push(`${message}, on ${types.join(", ")}`);
+
+	// Remote targets: optional lightweight probe boxes in other AWS Regions.
+	if (value.remote_targets !== undefined) {
+		if (!Array.isArray(value.remote_targets)) {
+			problems.push("remote_targets must be a list of { instance_type, zone, boots_utc, benchmarks }");
+		} else {
+			const primaryRegion = zones.length === 1 ? (zones[0] as string).slice(0, -1) : null;
+			const seenRemote = new Set<string>();
+			value.remote_targets.forEach((candidate: unknown, index: number) => {
+				const where = `remote_targets[${index}]`;
+				if (!isObject(candidate)) {
+					problems.push(`${where}: must be an object`);
+					return;
+				}
+				unknownKeys(where, candidate, REMOTE_TARGET_KEYS, problems);
+				if (typeof candidate.instance_type !== "string" || !INSTANCE_TYPE.test(candidate.instance_type)) {
+					problems.push(`${where}: instance_type must be an EC2 instance type such as "m5.large", got ${show(candidate.instance_type)}`);
+				}
+				if (typeof candidate.zone !== "string" || !ZONE.test(candidate.zone)) {
+					problems.push(`${where}: zone must be an availability zone such as "eu-west-1a", got ${show(candidate.zone)}`);
+				} else if (primaryRegion !== null && candidate.zone.slice(0, -1) === primaryRegion) {
+					problems.push(`${where}: zone ${candidate.zone} is in the primary targets' Region ${primaryRegion}; remote_targets are for other Regions`);
+				}
+				if (candidate.arch !== undefined && !(ARCHES as readonly unknown[]).includes(candidate.arch)) {
+					problems.push(`${where}: arch must be one of ${ARCHES.join(", ")} (x86_64 when absent), got ${show(candidate.arch)}`);
+				}
+				const boots = candidate.boots_utc;
+				if (!Array.isArray(boots) || boots.length === 0) {
+					problems.push(`${where}: boots_utc must be a non-empty list of times such as "01:40"`);
+				} else {
+					const seenTimes = new Set<string>();
+					const minutes: number[] = [];
+					for (const time of boots) {
+						if (typeof time !== "string" || !TIME.test(time)) {
+							problems.push(`${where}: boots_utc holds ${show(time)}, which is not a time of day as HH:MM, 00:00 to 23:59`);
+						} else if (seenTimes.has(time)) {
+							problems.push(`${where}: boots_utc lists ${time} twice`);
+						} else {
+							seenTimes.add(time);
+							minutes.push(minuteOfDay(time));
+						}
+					}
+					minutes.sort((a, b) => a - b);
+					if (minutes.length >= 2) {
+						minutes.forEach((minute, idx) => {
+							const next = idx + 1 < minutes.length ? (minutes[idx + 1] as number) : (minutes[0] as number) + MINUTES_PER_DAY;
+							if (next - minute < MIN_BOOT_GAP_MINUTES) {
+								problems.push(`${where}: boots must be at least ${MIN_BOOT_GAP_MINUTES} minutes apart`);
+							}
+						});
+					}
+				}
+				if (!Array.isArray(candidate.benchmarks) || candidate.benchmarks.length === 0) {
+					problems.push(`${where}: benchmarks must be a non-empty list of benchmark names`);
+				} else {
+					const seenBench = new Set<string>();
+					for (const name of candidate.benchmarks) {
+						if (typeof name !== "string" || !WORD.test(name)) {
+							problems.push(`${where}: benchmarks holds ${show(name)}, which is not a benchmark name`);
+							continue;
+						}
+						if (seenBench.has(name)) {
+							problems.push(`${where}: benchmarks lists ${name} twice`);
+							continue;
+						}
+						seenBench.add(name);
+						const matching = entries.filter((e) => e.name === name && typeof candidate.instance_type === "string" && appliesTo(e, candidate.instance_type));
+						if (matching.length === 0) {
+							problems.push(`${where}: benchmark ${name} has no matching schedule entry for ${show(candidate.instance_type)}`);
+						}
+						if (matching.some((e) => e.service !== undefined && e.service in PEER_SERVICES)) {
+							problems.push(`${where}: remote_targets cannot run peer benchmark ${name}`);
+						}
+					}
+				}
+				if (typeof candidate.instance_type === "string" && typeof candidate.zone === "string") {
+					const pair = `${candidate.instance_type}@${candidate.zone}`;
+					if (seenRemote.has(pair)) problems.push(`remote_targets: ${pair} is listed twice`);
+					seenRemote.add(pair);
+				}
+			});
+		}
+	}
 	return problems;
 }
 
