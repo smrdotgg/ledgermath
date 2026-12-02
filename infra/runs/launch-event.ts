@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { ARCHES, type Arch, INSTANCE_TYPE, MAX_LATENESS_MINUTES } from "./schedule";
+import { ARCHES, type Arch, INSTANCE_TYPE, MAX_LATENESS_MINUTES, ZONE } from "./schedule";
 
 /**
  * What the launch Lambda is invoked with, and what it makes of it. No AWS SDK
@@ -17,11 +17,12 @@ export const SCHEDULED_TIME_PLACEHOLDER = "<aws.scheduler.scheduled-time>";
 export interface ScheduledEvent {
 	scheduledTime: string;
 	instanceType: string;
+	zone?: string;
 }
 
 /** The payload one target's schedule invokes the launch Lambda with. */
-export function scheduledEvent(instanceType: string): ScheduledEvent {
-	return { scheduledTime: SCHEDULED_TIME_PLACEHOLDER, instanceType };
+export function scheduledEvent(instanceType: string, zone?: string): ScheduledEvent {
+	return zone === undefined ? { scheduledTime: SCHEDULED_TIME_PLACEHOLDER, instanceType } : { scheduledTime: SCHEDULED_TIME_PLACEHOLDER, instanceType, zone };
 }
 
 const SCHEDULED_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
@@ -78,32 +79,50 @@ export function lateness(event: unknown, now: Date): string | undefined {
 	return `scheduled for ${scheduledTime} and invoked at ${now.toISOString()}, ${Math.round(late / 1000)} s late; a scheduled launch more than ${LATEST_START_MS / 60_000} minutes late is not started`;
 }
 
+/** Optional availability zone for a remote-region launch, such as {"instanceType": "m5.large", "zone": "eu-west-1a"}. */
+export function requestedZone(event: unknown): string | undefined {
+	const zone = field(event, "zone");
+	if (zone === undefined) return undefined;
+	if (typeof zone !== "string" || !ZONE.test(zone)) {
+		throw new Error(`zone must be an availability zone such as "eu-west-1a", got ${JSON.stringify(zone)}`);
+	}
+	return zone;
+}
+
 /**
- * Why a scheduled launch names an instance type the stage does not schedule,
- * or undefined when it does not. `targets` are the instance types of
- * schedule.json's targets, as deployed. A launch by hand may name any type.
+ * Why a scheduled launch names an instance type (or remote target instanceType@zone)
+ * the stage does not schedule, or undefined when it does not. A launch by hand may
+ * name any type (and any configured remote zone).
  */
-export function unscheduledType(event: unknown, targets: readonly string[]): string | undefined {
+export function unscheduledType(event: unknown, targets: readonly string[], remoteTargets: readonly string[] = []): string | undefined {
 	const scheduledTime = scheduledTimeOf(event);
 	if (scheduledTime === undefined) return undefined;
 	const instanceType = requestedInstanceType(event);
+	const zone = requestedZone(event);
+	if (zone !== undefined) {
+		const pair = `${instanceType}@${zone}`;
+		if (remoteTargets.includes(pair)) return undefined;
+		return `a launch scheduled for ${scheduledTime} names ${pair}, which is not a remote target of the deployed schedule (${remoteTargets.join(", ") || "none"}); only a launch by hand, without scheduledTime, may name another target`;
+	}
 	if (targets.includes(instanceType)) return undefined;
 	return `a launch scheduled for ${scheduledTime} names ${instanceType}, which is not a target of the deployed schedule (${targets.join(", ")}); only a launch by hand, without scheduledTime, may name another type`;
 }
 
 /**
  * The RunInstances ClientToken. A scheduled launch's token comes from the
- * stage, the instance type and the scheduled time, so however often one
- * slot's invocation is repeated, EC2 starts at most one box for it, and two
- * targets booting at the same minute are two slots. A launch by hand has no
- * scheduled time; then this is undefined and the SDK makes a fresh token.
+ * stage, the instance type, the zone (when remote) and the scheduled time, so
+ * however often one slot's invocation is repeated, EC2 starts at most one box
+ * for it, and two targets booting at the same minute are two slots. A launch by
+ * hand has no scheduled time; then this is undefined and the SDK makes a fresh token.
  */
 export function clientToken(stage: string, event: unknown): string | undefined {
 	const scheduledTime = scheduledTimeOf(event);
 	if (scheduledTime === undefined) return undefined;
 	const instanceType = requestedInstanceType(event);
+	const zone = requestedZone(event);
 	// 64 hex characters, EC2's limit for a client token.
-	return createHash("sha256").update(`ledgermath-box ${stage} ${instanceType} ${scheduledTime}`).digest("hex");
+	const seed = zone === undefined ? `ledgermath-box ${stage} ${instanceType} ${scheduledTime}` : `ledgermath-box ${stage} ${instanceType} ${zone} ${scheduledTime}`;
+	return createHash("sha256").update(seed).digest("hex");
 }
 
 /**

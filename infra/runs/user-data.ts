@@ -11,6 +11,8 @@
  * container test boots exactly what a box would.
  */
 
+import { REMOTE_S3_REGIONS, remoteS3EndpointEnvVar, type RemoteS3Region } from "./fixtures";
+
 /** EC2 rejects user-data larger than this, before base64. */
 export const USER_DATA_LIMIT_BYTES = 16384;
 
@@ -37,6 +39,8 @@ export interface BoxVariables {
 		/** The role run.py assumes for the keys. */
 		role: string;
 	};
+	/** Cross-region S3 fixtures endpoints, keyed by Region (e.g. "eu-west-1" -> "https://..."). */
+	remoteFixtures?: Partial<Record<RemoteS3Region, string>>;
 	/** The s3_scratch Service: the fixtures bucket's endpoint and Region, and this role's keys. */
 	scratch?: { role: string };
 	/** The s3_express Service: the directory bucket's zonal endpoint, its name and zone ID, and the role whose keys open sessions. */
@@ -68,6 +72,12 @@ export function boxAssignments(variables: BoxVariables): Array<[string, string]>
 			["LEDGERMATH_FIXTURES_ROLE", variables.fixtures.role],
 		);
 	}
+	if (variables.remoteFixtures !== undefined) {
+		for (const region of REMOTE_S3_REGIONS) {
+			const endpoint = variables.remoteFixtures[region];
+			if (endpoint !== undefined) assignments.push([remoteS3EndpointEnvVar(region), endpoint]);
+		}
+	}
 	if (variables.scratch !== undefined) assignments.push(["LEDGERMATH_SCRATCH_ROLE", variables.scratch.role]);
 	if (variables.express !== undefined) {
 		assignments.push(
@@ -93,7 +103,7 @@ export function buildUserData(boxScript: string, variables: BoxVariables): strin
 			`sourceCommit must be a full git commit id, got ${JSON.stringify(variables.sourceCommit)}`,
 		);
 	}
-	if (variables.role === "peer" && (variables.fixtures ?? variables.scratch ?? variables.express ?? variables.ec2 ?? variables.peers) !== undefined) {
+	if (variables.role === "peer" && (variables.fixtures ?? variables.remoteFixtures ?? variables.scratch ?? variables.express ?? variables.ec2 ?? variables.peers) !== undefined) {
 		throw new Error("a peer box is given no Service's values and no peers: it serves, and records nothing");
 	}
 	const assignments = boxAssignments(variables);

@@ -69,6 +69,8 @@ static struct {
     const char *key;
     uint64_t key_pool_size;
     bool key_pool_size_set;
+    uint64_t aged_days;
+    bool aged_days_set;
     conn_mode connection;
     uint64_t gap_mean_ms;
     uint64_t budget_seconds;
@@ -87,6 +89,8 @@ static struct {
     const char *secret;
     const char *token; /* NULL when there is none */
     char target[3 * 1024 + 2];
+    char aged_date[16];
+    char aged_slot[32];
 } S;
 
 static struct sockaddr_in g_resolver;
@@ -239,10 +243,33 @@ static void read_params(void) {
         P.key_pool_size = (uint64_t)val;
         P.key_pool_size_set = true;
     }
+    const char *aged_env = getenv("LM_PARAM_AGED_DAYS");
+    if (aged_env != NULL) {
+        char *end = NULL;
+        errno = 0;
+        unsigned long long val = strtoull(aged_env, &end, 10);
+        if (errno != 0 || end == aged_env || *end != '\0' || aged_env[0] == '-' || val > 30ULL) {
+            lm_usage("parameter aged_days must be a whole number from 0 to 30, got \"%s\"", aged_env);
+        }
+        P.aged_days = (uint64_t)val;
+        P.aged_days_set = true;
+    }
     const char *connection = lm_param("connection", "new");
     if (strcmp(connection, "new") == 0) P.connection = CONN_NEW;
     else if (strcmp(connection, "reused") == 0) P.connection = CONN_REUSED;
     else lm_usage("parameter connection must be new or reused, got \"%s\"", connection);
+    if (P.aged_days > 0) {
+        if (P.key_pool_size == 0) lm_usage("parameter aged_days requires key_pool_size > 0");
+        struct timespec wall;
+        clock_gettime(CLOCK_REALTIME, &wall);
+        struct tm now_utc, target_utc;
+        time_t now_s = wall.tv_sec;
+        gmtime_r(&now_s, &now_utc);
+        time_t target_s = now_s - (time_t)(P.aged_days * 86400ULL);
+        gmtime_r(&target_s, &target_utc);
+        if (strftime(S.aged_date, sizeof(S.aged_date), "%Y-%m-%d", &target_utc) == 0) lm_die("cannot format aged_date");
+        snprintf(S.aged_slot, sizeof(S.aged_slot), "%s-r%d", P.connection == CONN_NEW ? "new" : "reused", now_utc.tm_hour / 6);
+    }
     P.gap_mean_ms = lm_param_u64("gap_mean_ms", "10");
     if (P.gap_mean_ms > 60000) lm_usage("parameter gap_mean_ms must be at most 60000");
     P.budget_seconds = lm_param_u64("budget_seconds", "60");
@@ -368,7 +395,7 @@ static bool may_print(const void *data, size_t len) {
 typedef struct {
     char text[16384];
     size_t len;
-    char target[3 * 1024 + 32];
+    char target[3 * 1088 + 32];
     char amz_date[17];
     char credential_scope[128];
     char signed_headers[1024];
@@ -377,7 +404,13 @@ typedef struct {
 static void build_request(request *rq, unsigned number) {
     char *t = rq->text;
     size_t cap = sizeof(rq->text);
-    if (P.key_pool_size > 0) {
+    if (P.aged_days > 0) {
+        char raw[1088];
+        int rn = snprintf(raw, sizeof(raw), "%s/%s/%s/%04" PRIu64, P.key, S.aged_date, S.aged_slot, (uint64_t)number);
+        if (rn < 0 || (size_t)rn >= sizeof(raw)) lm_die("aged key is too long");
+        if (lm_sigv4_encode_path(raw, rq->target + 1, sizeof(rq->target) - 1) == 0) lm_die("aged key is too long once encoded");
+        rq->target[0] = '/';
+    } else if (P.key_pool_size > 0) {
         char raw[1060];
         int rn = snprintf(raw, sizeof(raw), "%s/%04" PRIu64, P.key, (uint64_t)number % P.key_pool_size);
         if (rn < 0 || (size_t)rn >= sizeof(raw)) lm_die("pooled key is too long");
@@ -1325,6 +1358,9 @@ int main(int argc, char **argv) {
     read_service();
     unsigned counted = counted_samples();
     unsigned total = counted + 1; /* request 0 is the warmup */
+    if (P.aged_days > 0 && (uint64_t)total > P.key_pool_size) {
+        lm_usage("parameter aged_days requires key_pool_size >= samples + 1 (%u), got %" PRIu64, total, P.key_pool_size);
+    }
 
     read_resolver();
     unsigned char ca_sha256[32];
@@ -1352,6 +1388,13 @@ int main(int argc, char **argv) {
     lm_lines_u64(&g_out, "body_buffer_bytes", g_body_cap);
     lm_lines_u64(&g_out, "cpu_clock_read_ns", cpu_clock_read_cost_ns());
     if (P.key_pool_size_set) lm_lines_u64(&g_out, "key_pool_size", P.key_pool_size);
+    if (P.aged_days_set) {
+        lm_lines_u64(&g_out, "aged_days", P.aged_days);
+        if (P.aged_days > 0) {
+            lm_lines_str(&g_out, "aged_date", S.aged_date);
+            lm_lines_str(&g_out, "aged_slot", S.aged_slot);
+        }
+    }
     lm_lines_end(&g_out);
     lm_lines_flush(&g_out);
 

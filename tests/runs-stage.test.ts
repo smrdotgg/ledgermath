@@ -518,6 +518,37 @@ describe("the launch of a box, its volumes and its peers", () => {
 		expect(headerOf({ UserData: Buffer.from(buildUserData(BOX_SH, { ...VARIABLES, fixtures: undefined, role: "peer" })).toString("base64") })).toContain("export LEDGERMATH_BOX_ROLE=peer");
 	});
 
+	test("launches a remote-region probe box with regional AMI, subnet, SG, and remote S3 endpoints", async () => {
+		const remoteFake = fakeEc2();
+		const remoteRes = await launch(
+			{ instanceType: "m5.large", zone: "eu-west-1a" },
+			new Date("2026-12-02T01:40:00Z"),
+			remoteFake.client,
+			{
+				...SETTINGS,
+				remoteRegions: {
+					"eu-west-1a": {
+						region: "eu-west-1",
+						subnetId: "subnet-euw1",
+						securityGroupId: "sg-euw1",
+						imageId: "ami-083366ec0ea814e87",
+						imageIdArm64: "ami-03f3d4425e4c6a63c",
+					},
+				},
+				remoteFixturesBuckets: { "eu-west-1": "remotefixtureseuwest1-abc" },
+			},
+		);
+		expect(remoteRes.launched).toBe(true);
+		expect(remoteFake.sent).toHaveLength(1);
+		const req = remoteFake.sent[0]?.input as { ImageId?: string; NetworkInterfaces?: Array<{ SubnetId?: string; Groups?: string[] }>; UserData?: string };
+		expect(req.ImageId).toBe("ami-083366ec0ea814e87");
+		expect(req.NetworkInterfaces?.[0]?.SubnetId).toBe("subnet-euw1");
+		expect(req.NetworkInterfaces?.[0]?.Groups).toEqual(["sg-euw1"]);
+		const remoteUserData = Buffer.from(req.UserData ?? "", "base64").toString("utf8");
+		expect(remoteUserData).toContain("export LEDGERMATH_FIXTURES_EU_WEST_1_ENDPOINT=https://remotefixtureseuwest1-abc.s3.eu-west-1.amazonaws.com");
+		expect(remoteUserData).toContain("export AWS_DEFAULT_REGION=us-east-2");
+	});
+
 	test("is given every setting it reads by the stack", () => {
 		for (const name of [
 			"LEDGERMATH_IMAGE_ID_ARM64: IMAGE_ID_ARM64,",
@@ -568,7 +599,8 @@ describe("where and when the stage launches", () => {
 	});
 
 	test("is one EventBridge schedule per target, a cron of its boot times, invoking the launch with the scheduled time and the type", () => {
-		const payload = (instanceType: string) => ({ scheduledTime: "<aws.scheduler.scheduled-time>", instanceType });
+		const payload = (instanceType: string, zone?: string) =>
+			zone === undefined ? { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType } : { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType, zone };
 		expect(LAUNCH_SCHEDULES).toEqual([
 			{ name: "BoxLaunchC6i8xlargeAt10", instanceType: "c6i.8xlarge", zone: "us-east-2c", boots: ["04:10", "10:10", "16:10", "22:10"], expression: "cron(10 4,10,16,22 * * ? *)", event: payload("c6i.8xlarge") },
 			{ name: "BoxLaunchM5LargeAt20", instanceType: "m5.large", zone: "us-east-2c", boots: ["04:20", "10:20", "16:20", "22:20"], expression: "cron(20 4,10,16,22 * * ? *)", event: payload("m5.large") },
@@ -578,6 +610,12 @@ describe("where and when the stage launches", () => {
 			{ name: "BoxLaunchC8g2xlargeAt10", instanceType: "c8g.2xlarge", zone: "us-east-2c", boots: ["01:10", "07:10", "13:10", "19:10"], expression: "cron(10 1,7,13,19 * * ? *)", event: payload("c8g.2xlarge") },
 			{ name: "BoxLaunchI4g2xlargeAt20", instanceType: "i4g.2xlarge", zone: "us-east-2c", boots: ["01:20", "07:20", "13:20", "19:20"], expression: "cron(20 1,7,13,19 * * ? *)", event: payload("i4g.2xlarge") },
 			{ name: "BoxLaunchM6id2xlargeAt30", instanceType: "m6id.2xlarge", zone: "us-east-2c", boots: ["01:30"], expression: "cron(30 1 * * ? *)", event: payload("m6id.2xlarge") },
+			{ name: "BoxLaunchRemoteUsEast1aM5LargeAt40", instanceType: "m5.large", zone: "us-east-1a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("m5.large", "us-east-1a") },
+			{ name: "BoxLaunchRemoteUsWest2aM5LargeAt40", instanceType: "m5.large", zone: "us-west-2a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("m5.large", "us-west-2a") },
+			{ name: "BoxLaunchRemoteEuWest1aM5LargeAt40", instanceType: "m5.large", zone: "eu-west-1a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("m5.large", "eu-west-1a") },
+			{ name: "BoxLaunchRemoteEuCentral1aM5LargeAt40", instanceType: "m5.large", zone: "eu-central-1a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("m5.large", "eu-central-1a") },
+			{ name: "BoxLaunchRemoteApNortheast1aM5LargeAt40", instanceType: "m5.large", zone: "ap-northeast-1a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("m5.large", "ap-northeast-1a") },
+			{ name: "BoxLaunchRemoteApSoutheast1aM5LargeAt40", instanceType: "m5.large", zone: "ap-southeast-1a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("m5.large", "ap-southeast-1a") },
 		]);
 		expect(new Set(LAUNCH_SCHEDULES.map((schedule) => schedule.name)).size).toBe(LAUNCH_SCHEDULES.length);
 	});
@@ -592,7 +630,7 @@ describe("where and when the stage launches", () => {
 	});
 
 	test("is made by the stack from placement.ts alone: one launch function, a CronV2 per schedule of the stage, nothing hard-coded", () => {
-		expect(STACK).toContain('import { PEER_ZONE, S3_EXPRESS_ZONE, scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";');
+		expect(STACK).toContain('import { PEER_ZONE, REMOTE_TARGETS, S3_EXPRESS_ZONE, scheduledRemoteTargets, scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";');
 		expect(STACK).toContain('{ name: "availability-zone", values: [PEER_ZONE] }');
 		expect(STACK).toContain("(await aws.getAvailabilityZone({ name: S3_EXPRESS_ZONE })).zoneId");
 		expect(STACK).toContain('new sst.aws.Function("BoxLaunchHandler", {');

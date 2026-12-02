@@ -19,6 +19,14 @@
       ]
     }
   ],
+  "remote_targets": [
+    { "instance_type": "m5.large", "zone": "us-east-1a", "boots_utc": ["01:40", "13:40"], "benchmarks": ["net_region_mesh"] },
+    { "instance_type": "m5.large", "zone": "us-west-2a", "boots_utc": ["01:40", "13:40"], "benchmarks": ["net_region_mesh"] },
+    { "instance_type": "m5.large", "zone": "eu-west-1a", "boots_utc": ["01:40", "13:40"], "benchmarks": ["net_region_mesh"] },
+    { "instance_type": "m5.large", "zone": "eu-central-1a", "boots_utc": ["01:40", "13:40"], "benchmarks": ["net_region_mesh"] },
+    { "instance_type": "m5.large", "zone": "ap-northeast-1a", "boots_utc": ["01:40", "13:40"], "benchmarks": ["net_region_mesh"] },
+    { "instance_type": "m5.large", "zone": "ap-southeast-1a", "boots_utc": ["01:40", "13:40"], "benchmarks": ["net_region_mesh"] }
+  ],
   "benchmarks": [
     {
       "name": "memory_read",
@@ -457,6 +465,90 @@
       ]
     },
     {
+      "name": "s3_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures_us_east_1",
+      "instance_types": ["c6i.8xlarge"],
+      "params": [
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 1, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 4, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 16, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 64, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "s3_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures_us_west_2",
+      "instance_types": ["c6i.8xlarge"],
+      "params": [
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 1, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 4, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 16, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 64, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "s3_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures_eu_west_1",
+      "instance_types": ["c6i.8xlarge"],
+      "params": [
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 1, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 4, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 16, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 64, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "s3_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures_eu_central_1",
+      "instance_types": ["c6i.8xlarge"],
+      "params": [
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 1, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 4, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 16, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 64, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "s3_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures_ap_northeast_1",
+      "instance_types": ["c6i.8xlarge"],
+      "params": [
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 1, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 4, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 16, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 64, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "s3_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures_ap_southeast_1",
+      "instance_types": ["c6i.8xlarge"],
+      "params": [
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 1, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 4, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 16, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 64, "duration_ms": 2000, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
       "name": "net_rtt",
       "builds": ["static"],
       "samples": 200,
@@ -572,6 +664,102 @@
       "params": [
         { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 200, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
         { "object_bytes": 131072, "key": "http_get/v1/131072", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 200, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
+      ]
+    },
+    {
+      "name": "http_get",
+      "builds": ["static"],
+      "samples": 50,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures",
+      "instance_types": ["c8a.2xlarge"],
+      "params": [
+        { "object_bytes": 4096, "key": "http_get/v1/aged/4096", "key_pool_size": 51, "aged_days": 2, "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/aged/4096", "key_pool_size": 51, "aged_days": 2, "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "http_get",
+      "builds": ["static"],
+      "samples": 50,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures_us_east_1",
+      "instance_types": ["c8a.2xlarge"],
+      "params": [
+        { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/aged/4096", "key_pool_size": 51, "aged_days": 2, "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/aged/4096", "key_pool_size": 51, "aged_days": 2, "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "http_get",
+      "builds": ["static"],
+      "samples": 50,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures_us_west_2",
+      "instance_types": ["c8a.2xlarge"],
+      "params": [
+        { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/aged/4096", "key_pool_size": 51, "aged_days": 2, "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/aged/4096", "key_pool_size": 51, "aged_days": 2, "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "http_get",
+      "builds": ["static"],
+      "samples": 50,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures_eu_west_1",
+      "instance_types": ["c8a.2xlarge"],
+      "params": [
+        { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/aged/4096", "key_pool_size": 51, "aged_days": 2, "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/aged/4096", "key_pool_size": 51, "aged_days": 2, "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "http_get",
+      "builds": ["static"],
+      "samples": 50,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures_eu_central_1",
+      "instance_types": ["c8a.2xlarge"],
+      "params": [
+        { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/aged/4096", "key_pool_size": 51, "aged_days": 2, "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/aged/4096", "key_pool_size": 51, "aged_days": 2, "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "http_get",
+      "builds": ["static"],
+      "samples": 50,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures_ap_northeast_1",
+      "instance_types": ["c8a.2xlarge"],
+      "params": [
+        { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/aged/4096", "key_pool_size": 51, "aged_days": 2, "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/aged/4096", "key_pool_size": 51, "aged_days": 2, "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "http_get",
+      "builds": ["static"],
+      "samples": 50,
+      "timeout_seconds": 180,
+      "service": "s3_fixtures_ap_southeast_1",
+      "instance_types": ["c8a.2xlarge"],
+      "params": [
+        { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/aged/4096", "key_pool_size": 51, "aged_days": 2, "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "object_bytes": 4096, "key": "http_get/v1/aged/4096", "key_pool_size": 51, "aged_days": 2, "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
       ]
     }
   ]
