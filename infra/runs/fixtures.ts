@@ -44,25 +44,6 @@ export const EC2_API = "ec2_api";
 /** Where http_put writes, in the fixtures bucket and the directory bucket alike. A lifecycle rule empties it in the fixtures bucket. */
 export const SCRATCH_PREFIX = "scratch/";
 
-/**
- * The aged read-once objects prefix: http_get/v1/aged/4096/<YYYY-MM-DD>/<slot>/<0000..0050>.
- * Seeded once per day by infra/runs/seed-aged-s3.ts, left untouched for aged_days (2) days,
- * read once per slot by http_get, and expired by S3 Lifecycle after AGED_EXPIRY_DAYS.
- */
-export const AGED_PREFIX = "http_get/v1/aged/4096";
-export const AGED_EXPIRY_DAYS = 5;
-export const AGED_POOL_SIZE = 51;
-export const AGED_SLOTS = [
-	"reused-r0",
-	"reused-r1",
-	"reused-r2",
-	"reused-r3",
-	"new-r0",
-	"new-r1",
-	"new-r2",
-	"new-r3",
-] as const;
-
 /** Remote AWS Regions where cross-region S3 fixture buckets are provisioned alongside us-east-2. */
 export const REMOTE_S3_REGIONS = [
 	"us-east-1",
@@ -73,6 +54,27 @@ export const REMOTE_S3_REGIONS = [
 	"ap-southeast-1",
 ] as const;
 export type RemoteS3Region = (typeof REMOTE_S3_REGIONS)[number];
+
+/** Every AWS Region participating in the 7x7 S3 mesh (primary us-east-2 + all 6 remote Regions). */
+export const ALL_S3_REGIONS = ["us-east-2", ...REMOTE_S3_REGIONS] as const;
+export type AllS3Region = (typeof ALL_S3_REGIONS)[number];
+
+/**
+ * The aged read-once objects prefix: http_get/v1/aged/4096/<YYYY-MM-DD>/<slot>/<0000..0050>.
+ * Each slot is scoped by source region, connection mode, and 6-hour UTC round
+ * (<source_region>-<connection>-r<0..3>) so no two Regions or rounds ever read
+ * the same aged object. Seeded once per day by infra/runs/seed-aged-s3.ts, left
+ * untouched for aged_days (2) days, read once per slot by http_get, and expired
+ * by S3 Lifecycle after AGED_EXPIRY_DAYS.
+ */
+export const AGED_PREFIX = "http_get/v1/aged/4096";
+export const AGED_EXPIRY_DAYS = 5;
+export const AGED_POOL_SIZE = 51;
+export const AGED_SLOTS: readonly string[] = ALL_S3_REGIONS.flatMap((sourceRegion) =>
+	(["reused", "new"] as const).flatMap((connection) =>
+		([0, 1, 2, 3] as const).map((round) => `${sourceRegion}-${connection}-r${round}`),
+	),
+);
 
 /** The schedule Service name for a remote Region's S3 fixtures bucket, e.g. s3_fixtures_eu_west_1. */
 export function remoteS3ServiceName(region: RemoteS3Region): `s3_fixtures_${string}` {

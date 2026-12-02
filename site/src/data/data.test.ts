@@ -202,6 +202,7 @@ describe("the headline selection", () => {
 				name: string;
 				builds: string[];
 				service?: string;
+				scope?: string;
 				instance_types?: string[];
 				params: Array<Record<string, unknown>>;
 			}>;
@@ -210,6 +211,7 @@ describe("the headline selection", () => {
 		for (const target of allTargets) {
 			for (const choice of HEADLINE_CHOICES) {
 				const hits = schedule.benchmarks.flatMap((entry) => {
+					if (entry.scope === "remote") return [];
 					if (entry.name !== choice.benchmark) return [];
 					if (!(entry.instance_types ?? allTargets).includes(target)) return [];
 					if (!entry.builds.includes(choice.build)) return [];
@@ -219,6 +221,20 @@ describe("the headline selection", () => {
 				expect(hits.length, `${choice.benchmark} on ${target} matched ${hits.length} scheduled parameter sets`).toBeLessThanOrEqual(1);
 			}
 		}
+	});
+
+	test("http_get's remote-region Series does not collide with the primary region's headline choice", () => {
+		const httpGetChoice = HEADLINE_CHOICES.find((c) => c.benchmark === "http_get")!;
+		const single = data.series.find((row) => matchesChoice(httpGetChoice, row) && instanceTypeOf(row) === "c8i.2xlarge")!;
+		const remote: SeriesRow = {
+			...structuredClone(single),
+			id: "abcdef012345",
+			url: "https://api.ledgermath.com/v1/series/abcdef012345.json",
+			target: { ...single.target, availability_zone_id: "use1-az1" },
+		};
+		const d = siteData(variant((t) => t.seriesList.series.push(remote)));
+		const cell = d.headline.find((row) => row.choice.benchmark === "http_get")!.cells.find((c) => c.machine.instanceType === "c8i.2xlarge")!;
+		expect(cell.series?.id).toBe(single.id);
 	});
 
 	test("http_get's 64-key pool Series does not collide with the single-key headline choice", () => {

@@ -90,7 +90,7 @@ static struct {
     const char *token; /* NULL when there is none */
     char target[3 * 1024 + 2];
     char aged_date[16];
-    char aged_slot[32];
+    char aged_slot[64];
 } S;
 
 static struct sockaddr_in g_resolver;
@@ -260,6 +260,16 @@ static void read_params(void) {
     else lm_usage("parameter connection must be new or reused, got \"%s\"", connection);
     if (P.aged_days > 0) {
         if (P.key_pool_size == 0) lm_usage("parameter aged_days requires key_pool_size > 0");
+        const char *src_region = getenv("LM_SOURCE_REGION");
+        if (src_region == NULL || src_region[0] == '\0') src_region = "local";
+        size_t sr_len = strlen(src_region);
+        if (sr_len > 32) lm_usage("LM_SOURCE_REGION must be 1 to 32 characters, got \"%s\"", src_region);
+        for (size_t i = 0; i < sr_len; i++) {
+            unsigned char c = (unsigned char)src_region[i];
+            if (!(islower(c) || isdigit(c) || c == '-')) {
+                lm_usage("LM_SOURCE_REGION must hold lower-case letters, digits and hyphens, got \"%s\"", src_region);
+            }
+        }
         struct timespec wall;
         clock_gettime(CLOCK_REALTIME, &wall);
         struct tm now_utc, target_utc;
@@ -268,7 +278,7 @@ static void read_params(void) {
         time_t target_s = now_s - (time_t)(P.aged_days * 86400ULL);
         gmtime_r(&target_s, &target_utc);
         if (strftime(S.aged_date, sizeof(S.aged_date), "%Y-%m-%d", &target_utc) == 0) lm_die("cannot format aged_date");
-        snprintf(S.aged_slot, sizeof(S.aged_slot), "%s-r%d", P.connection == CONN_NEW ? "new" : "reused", now_utc.tm_hour / 6);
+        snprintf(S.aged_slot, sizeof(S.aged_slot), "%s-%s-r%d", src_region, P.connection == CONN_NEW ? "new" : "reused", now_utc.tm_hour / 6);
     }
     P.gap_mean_ms = lm_param_u64("gap_mean_ms", "10");
     if (P.gap_mean_ms > 60000) lm_usage("parameter gap_mean_ms must be at most 60000");
@@ -405,7 +415,7 @@ static void build_request(request *rq, unsigned number) {
     char *t = rq->text;
     size_t cap = sizeof(rq->text);
     if (P.aged_days > 0) {
-        char raw[1088];
+        char raw[1120];
         int rn = snprintf(raw, sizeof(raw), "%s/%s/%s/%04" PRIu64, P.key, S.aged_date, S.aged_slot, (uint64_t)number);
         if (rn < 0 || (size_t)rn >= sizeof(raw)) lm_die("aged key is too long");
         if (lm_sigv4_encode_path(raw, rq->target + 1, sizeof(rq->target) - 1) == 0) lm_die("aged key is too long once encoded");

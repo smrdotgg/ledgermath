@@ -989,14 +989,14 @@ export function overviewPage(): string {
 
 interface Schedule {
 	targets: Array<{ instance_type: string; vcpus: number; zone: string; boots_utc: string[] }>;
-	benchmarks: Array<{ name: string; params: unknown[]; instance_types?: string[] }>;
+	benchmarks: Array<{ name: string; params: unknown[]; instance_types?: string[]; scope?: string }>;
 }
 
 /** The machines page, /docs/machines, from schedule.json. */
 export function machinesPage(schedule: Schedule): string {
 	const rows = schedule.targets.map((target) => `| ${markdownText(target.instance_type)} | ${target.vcpus} | ${markdownText(target.zone)} | ${target.boots_utc.join(", ")} |`);
 	const blocks = [`# ${MACHINES.title}`, MACHINES.intro(schedule.targets.length), MACHINES.boot, [MACHINES.columns, "|---|---:|---|---|", ...rows].join("\n"), MACHINES.after];
-	const limited = schedule.benchmarks.filter((entry) => Array.isArray(entry.instance_types));
+	const limited = schedule.benchmarks.filter((entry) => entry.scope !== "remote" && Array.isArray(entry.instance_types));
 	if (limited.length > 0) {
 		const items = limited.map((entry) => {
 			const sets = entry.params.map((params) => `  - ${code(JSON.stringify(params))}`).join("\n");

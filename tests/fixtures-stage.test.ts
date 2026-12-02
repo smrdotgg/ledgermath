@@ -370,8 +370,8 @@ describe("the fixtures reader role", () => {
 	test("daily aged-object seeder copies 4 KiB Fixture into every dated slot with SigV4 and SHA256 checksum", async () => {
 		const keys = agedObjectKeys("2026-12-02");
 		expect(keys.length).toBe(AGED_SLOTS.length * AGED_POOL_SIZE);
-		expect(keys[0]).toBe(`${AGED_PREFIX}/2026-12-02/reused-r0/0000`);
-		expect(keys.at(-1)).toBe(`${AGED_PREFIX}/2026-12-02/new-r3/0050`);
+		expect(keys[0]).toBe(`${AGED_PREFIX}/2026-12-02/us-east-2-reused-r0/0000`);
+		expect(keys.at(-1)).toBe(`${AGED_PREFIX}/2026-12-02/ap-southeast-1-new-r3/0050`);
 
 		const policy = agedSeederPolicy([bucketArn]);
 		expect(policy.Statement).toEqual([

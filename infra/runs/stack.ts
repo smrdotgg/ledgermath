@@ -686,7 +686,8 @@ export async function runsStack() {
 	const allAgedBucketArns = [fixturesBucket.arn, ...remoteFixtureArns];
 	const seedAged = new sst.aws.Function("SeedAgedS3Handler", {
 		handler: "infra/runs/seed-aged-s3.handler",
-		timeout: "180 seconds",
+		timeout: "300 seconds",
+		memory: "512 MB",
 		retries: 0,
 		environment: {
 			LEDGERMATH_AGED_BUCKETS: $resolve(allAgedBucketEntries).apply((entries) => JSON.stringify(entries)),

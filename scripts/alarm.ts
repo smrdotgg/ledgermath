@@ -144,6 +144,7 @@ export function watchedSeries(schedule: Schedule): WatchedSeries[] {
 	const watched: WatchedSeries[] = [];
 	for (const target of schedule.targets) {
 		for (const benchmark of schedule.benchmarks) {
+			if (benchmark.scope === "remote") continue;
 			if (!appliesTo(benchmark, target.instance_type)) continue;
 			for (const params of benchmark.params) {
 				for (const build of benchmark.builds) {
