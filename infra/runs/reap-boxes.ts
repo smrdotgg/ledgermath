@@ -8,6 +8,8 @@ import {
 	type Volume,
 } from "@aws-sdk/client-ec2";
 
+import { MAX_BOX_AGE_MINUTES } from "./schedule";
+
 /**
  * Terminates boxes of this -runs stage that are still up long after they should
  * have ended themselves. A box sets a 45-minute shutdown timer as its first
@@ -28,7 +30,8 @@ import {
  * ledgermath-stage=<this stage>.
  */
 
-export const MAX_AGE_MS = 50 * 60 * 1000;
+/** infra/runs/schedule.ts's quota window counts a box this old, and the reaper's interval after it. */
+export const MAX_AGE_MS = MAX_BOX_AGE_MINUTES * 60 * 1000;
 
 function tagsOf(resource: { Tags?: Array<{ Key?: string; Value?: string }> }): Map<string | undefined, string | undefined> {
 	return new Map((resource.Tags ?? []).map((tag) => [tag.Key, tag.Value]));

@@ -10,9 +10,14 @@ the supervisor was itself stuck and box.sh's own limit ended it, this:
 
   - kills every process left in provisioning's session;
   - unmounts the instance store, and each of the target's EBS volumes the
-    record lists (every directory under VOLUME_ROOT, when the record cannot
-    be read), if the record does not say it was readied, and removes each
-    mount point if nothing is mounted there and it is empty;
+    record lists, if the record does not say it was readied and does say
+    provisioning mounted it itself (mount_is_ours: `mounted_by_us`, or
+    `mount_started` with that very device mounted there; for a record from
+    before those, `made_mount_point`). A refused disk's mount point, a mount
+    whose owner the record does not establish, and every mount when the record
+    cannot be read, are left mounted, and said so. Then it removes each mount
+    point (every directory under VOLUME_ROOT, when the record cannot be read)
+    if nothing is mounted there and it is empty;
   - removes a Fixture the record does not say was made whole (any Fixture
     there, when the record cannot be read), and the root volume's directory if
     it is then empty;
@@ -58,19 +63,43 @@ try:
 except (OSError, ValueError):
     record = None
 known = record or {}
-# Each mount point provisioning may have made, and what the record says of it.
-mounts = [(mount_point, (known.get("instance_store") or {}).get("state"))]
+
+
+def mount_is_ours(entry, point):
+    """runner/provision.py's rule, kept here on purpose: whether what is
+    mounted at `point` is provisioning's own mount, by the record's entry."""
+    if not isinstance(entry, dict) or entry.get("state") == "refused":
+        return False
+    if "mounted_by_us" not in entry:  # a record from before it (ledgermath.provision/1, /2)
+        return entry.get("made_mount_point") is True
+    if entry.get("mounted_by_us") is True:
+        return True
+    if entry.get("mount_started") is True and isinstance(entry.get("device"), str):
+        try:
+            found = os.stat(point).st_dev
+        except OSError:
+            return False
+        return "%d:%d" % (os.major(found), os.minor(found)) == entry["device"]
+    return False
+
+
+# Each mount point provisioning may have made, and the record's entry for it.
+mounts = [(mount_point, known.get("instance_store") or {})]
 if record is not None:
-    mounts += [(v["mount_point"], v.get("state")) for v in known.get("ebs_volumes") or [] if isinstance(v, dict) and isinstance(v.get("mount_point"), str)]
+    mounts += [(v["mount_point"], v) for v in known.get("ebs_volumes") or [] if isinstance(v, dict) and isinstance(v.get("mount_point"), str)]
 elif volume_root and os.path.isdir(volume_root):
     # Without a readable record, every directory there is of unknown making.
-    mounts += [(os.path.join(volume_root, n), None) for n in sorted(os.listdir(volume_root))
+    mounts += [(os.path.join(volume_root, n), {}) for n in sorted(os.listdir(volume_root))
                if os.path.join(volume_root, n) != mount_point and ".found-at-boot-" not in n and os.path.isdir(os.path.join(volume_root, n))]
 # Without a readable record, any Fixture there is of unknown making: removed.
 fixtures = known.get("fixtures", []) if record is not None else [{"path": os.path.join(d, "ledgermath-fixture-v1"), "made": False} for d in [m for m, _ in mounts] + [root_dir]]
-for point, state in mounts:
-    if os.path.ismount(point) and state != "ready":
-        done.append("unmounted %s lazily, exit %d: the record does not say it was readied" % (point, subprocess.call(["umount", "-l", point])))
+for point, entry in mounts:
+    if not os.path.ismount(point) or entry.get("state") == "ready":
+        continue
+    if mount_is_ours(entry, point):
+        done.append("unmounted %s lazily, exit %d: the record says provisioning mounted it, not that it was readied" % (point, subprocess.call(["umount", "-l", point])))
+    else:
+        done.append("left %s mounted: the record (%s) does not say provisioning mounted it" % (point, entry.get("state") or "no entry"))
 for fixture in fixtures:
     if not fixture.get("made") and not fixture.get("existed_before") and os.path.lexists(fixture["path"]):
         os.unlink(fixture["path"])

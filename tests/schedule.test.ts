@@ -3,17 +3,23 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { HTTP_GET_FIXTURES, HTTP_GET_POOL_FIXTURES, S3_EXPRESS_FIXTURES, SCRATCH_PREFIX } from "../infra/runs/fixtures";
+import { LATEST_START_MS } from "../infra/runs/launch-event";
+import { MAX_AGE_MS } from "../infra/runs/reap-boxes";
 import {
 	appliesTo,
 	BOX_WINDOW_MINUTES,
 	bootVcpus,
+	MAX_BOX_AGE_MINUTES,
+	MAX_LATENESS_MINUTES,
 	MIN_BOOT_GAP_MINUTES,
 	parseSchedule,
 	peakVcpus,
 	peerPorts,
 	peerScopes,
+	REAPER_INTERVAL_MINUTES,
 	type Schedule,
 	scheduleProblems,
+	TERMINATION_MARGIN_MINUTES,
 	targetArch,
 } from "../infra/runs/schedule";
 
@@ -288,7 +294,7 @@ describe("the schedule's check", () => {
 					`targets[1]: boots_utc holds ${JSON.stringify(time)}, which is not a time of day as HH:MM, 00:00 to 23:59`,
 				]);
 			}
-			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["00:00", "23:00"]))).toEqual([]);
+			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["00:00", "22:50"]))).toEqual([]);
 		});
 
 		test("lists each of its times once", () => {
@@ -433,7 +439,7 @@ describe("the schedule's check", () => {
 			).toEqual([
 				`targets: at 05:00 UTC the boxes up (c6i.8xlarge at 04:10, m5.large at 04:20, c8i.2xlarge at 04:30, c8a.2xlarge at 04:40, i4i.2xlarge at 04:50, c6i.xlarge at 05:00, each with its peers, each counted for ${BOX_WINDOW_MINUTES} minutes from its boot) hold 62 vCPUs; with the 4 reserved outside the schedule that makes 66, over the quota of 64, so a launch would be refused`,
 			]);
-			// Exactly the quota fits: c6i.8xlarge and m5.large overlap from 04:20 to 05:10.
+			// Exactly the quota fits: c6i.8xlarge and m5.large overlap from 04:20 to 05:20.
 			expect(problemsAfter((s) => (s.vcpu_quota.limit = 38))).toEqual([]);
 			expect(problemsAfter((s) => (s.vcpu_quota.limit = 37))[0]).toStartWith("targets: at 04:20 UTC the boxes up (c6i.8xlarge at 04:10, m5.large at 04:20,");
 		});
@@ -448,22 +454,62 @@ describe("the schedule's check", () => {
 				s.benchmarks = [s.benchmarks[0] as Schedule["benchmarks"][number]];
 			};
 			expect(problemsAfter(apart)).toEqual([]);
-			// Fifty-nine minutes apart is still inside one box's window: 64 + 4 = 68.
+			// Sixty-nine minutes apart is still inside one box's window: 64 + 4 = 68.
 			expect(
 				problemsAfter((s) => {
 					apart(s);
-					target(s, 1).boots_utc = ["05:09", "13:10"];
+					target(s, 1).boots_utc = ["05:19", "13:10"];
 				}),
 			).toEqual([
-				"targets: at 05:09 UTC the boxes up (c6i.8xlarge at 04:10, c7i.8xlarge at 05:09, each with its peers, each counted for 60 minutes from its boot) hold 64 vCPUs; with the 4 reserved outside the schedule that makes 68, over the quota of 64, so a launch would be refused",
+				"targets: at 05:19 UTC the boxes up (c6i.8xlarge at 04:10, c7i.8xlarge at 05:19, each with its peers, each counted for 70 minutes from its boot) hold 64 vCPUs; with the 4 reserved outside the schedule that makes 68, over the quota of 64, so a launch would be refused",
 			]);
-			// Sixty minutes apart: the first box's window has closed.
+			// Seventy minutes apart: the first box's window has closed.
 			expect(
 				problemsAfter((s) => {
 					apart(s);
-					target(s, 1).boots_utc = ["05:10", "13:10"];
+					target(s, 1).boots_utc = ["05:20", "13:10"];
 				}),
 			).toEqual([]);
+		});
+
+		test("rule A's window is the latest a box can still hold its vCPUs: 10 minutes late + 50 to the reaper + 5 between its runs + 5 to stop counting", () => {
+			expect([MAX_LATENESS_MINUTES, MAX_BOX_AGE_MINUTES, REAPER_INTERVAL_MINUTES, TERMINATION_MARGIN_MINUTES]).toEqual([10, 50, 5, 5]);
+			expect(BOX_WINDOW_MINUTES).toBe(70);
+			expect(MIN_BOOT_GAP_MINUTES).toBe(BOX_WINDOW_MINUTES);
+			// Each constant is the one the code it names acts on.
+			expect(LATEST_START_MS).toBe(MAX_LATENESS_MINUTES * 60_000);
+			expect(MAX_AGE_MS).toBe(MAX_BOX_AGE_MINUTES * 60_000);
+			const stack = readFileSync(join(ROOT, "infra", "runs", "stack.ts"), "utf8");
+			expect(stack).toContain(`const REAP_SCHEDULE = "rate(${REAPER_INTERVAL_MINUTES} minutes)";`);
+		});
+
+		test("rule A: starts 60 minutes apart (01:10 and 02:10) overlap: a box launched 10 minutes late lives until 02:20", () => {
+			const sixtyApart = (s: Schedule) => {
+				s.targets = [
+					{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["01:10"] },
+					{ instance_type: "c7i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["02:10"] },
+				];
+				s.benchmarks = [s.benchmarks[0] as Schedule["benchmarks"][number]];
+			};
+			const peak = peakVcpus({ benchmarks: [], targets: [
+				{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["01:10"] },
+				{ instance_type: "c7i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["02:10"] },
+			] });
+			expect(peak).toEqual({ vcpus: 64, minute: 2 * 60 + 10, boots: ["c6i.8xlarge at 01:10", "c7i.8xlarge at 02:10"] });
+			expect(problemsAfter(sixtyApart)).toEqual([
+				"targets: at 02:10 UTC the boxes up (c6i.8xlarge at 01:10, c7i.8xlarge at 02:10, each with its peers, each counted for 70 minutes from its boot) hold 64 vCPUs; with the 4 reserved outside the schedule that makes 68, over the quota of 64, so a launch would be refused",
+			]);
+		});
+
+		test("schedule.json's waves keep the 70-minute windows apart: the first wave's last closes at 06:00, the second wave's next boot is 07:10", () => {
+			const boots = FILE.targets.flatMap((t) => t.boots_utc).map((time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3)));
+			const lastFirstWave = Math.max(...boots.filter((m) => m >= 4 * 60 && m < 5 * 60));
+			expect(lastFirstWave).toBe(4 * 60 + 50);
+			expect(lastFirstWave + BOX_WINDOW_MINUTES).toBe(6 * 60);
+			const nextSecondWave = Math.min(...boots.filter((m) => m > 6 * 60));
+			expect(nextSecondWave).toBe(7 * 60 + 10);
+			expect(nextSecondWave - (lastFirstWave + BOX_WINDOW_MINUTES)).toBe(70);
+			expect(scheduleProblems(FILE)).toEqual([]);
 		});
 
 		test("rule A: counts a window across midnight", () => {
@@ -493,21 +539,25 @@ describe("the schedule's check", () => {
 		});
 
 		test(`rule B: refuses two boots of one target less than ${MIN_BOOT_GAP_MINUTES} minutes apart`, () => {
-			expect(MIN_BOOT_GAP_MINUTES).toBe(60);
+			expect(MIN_BOOT_GAP_MINUTES).toBe(70);
 			expect(problemsAfter((s) => (target(s, 0).boots_utc = ["04:10", "04:11"]))).toEqual([
-				"targets: c6i.8xlarge boots at 04:10 and 04:11, 1 minute apart; a target's boots must be at least 60 minutes apart, across midnight too, so one box has ended before the next starts",
+				"targets: c6i.8xlarge boots at 04:10 and 04:11, 1 minute apart; a target's boots must be at least 70 minutes apart, across midnight too, so one box has ended before the next starts",
 			]);
 			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["10:20", "04:20", "10:50"]))).toEqual([
-				"targets: m5.large boots at 10:20 and 10:50, 30 minutes apart; a target's boots must be at least 60 minutes apart, across midnight too, so one box has ended before the next starts",
+				"targets: m5.large boots at 10:20 and 10:50, 30 minutes apart; a target's boots must be at least 70 minutes apart, across midnight too, so one box has ended before the next starts",
 			]);
-			expect(problemsAfter((s) => (target(s, 0).boots_utc = ["04:10", "05:10"]))).toEqual([]); // exactly 60
+			// Sixty minutes apart: a box launched ten minutes late could still be up when the next starts.
+			expect(problemsAfter((s) => (target(s, 0).boots_utc = ["04:10", "05:10"]))).toEqual([
+				"targets: c6i.8xlarge boots at 04:10 and 05:10, 60 minutes apart; a target's boots must be at least 70 minutes apart, across midnight too, so one box has ended before the next starts",
+			]);
+			expect(problemsAfter((s) => (target(s, 0).boots_utc = ["04:10", "05:20"]))).toEqual([]); // exactly 70
 		});
 
 		test("rule B: across midnight too", () => {
 			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["23:30", "00:10"]))).toEqual([
-				"targets: m5.large boots at 23:30 and 00:10, 40 minutes apart; a target's boots must be at least 60 minutes apart, across midnight too, so one box has ended before the next starts",
+				"targets: m5.large boots at 23:30 and 00:10, 40 minutes apart; a target's boots must be at least 70 minutes apart, across midnight too, so one box has ended before the next starts",
 			]);
-			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["23:30", "00:30"]))).toEqual([]);
+			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["23:30", "00:40"]))).toEqual([]);
 		});
 	});
 

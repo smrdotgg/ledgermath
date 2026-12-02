@@ -18,8 +18,10 @@ import {
 	HTTP_GET_POOL_FIXTURES,
 	s3Checksum,
 	s3ExpressEndpoint,
+	s3ExpressLifecyclePolicy,
 	s3ExpressPolicy,
 	s3ExpressZoneProblem,
+	SCRATCH_PREFIX,
 	writeFixtureFiles,
 } from "../infra/runs/fixtures";
 import { AWS_LC_LOCK, readLock, tlsArchive } from "../infra/runs/tls-archive";
@@ -204,6 +206,32 @@ describe("the S3 Express directory bucket", () => {
 	test("is reached through a role that may open sessions on it and do nothing else", () => {
 		const arn = "arn:aws:s3express:us-east-2:318273660034:bucket/lm-smr-runs-318273660034--use2-az2--x-s3";
 		expect(s3ExpressPolicy(arn)).toEqual({ Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: ["s3express:CreateSession"], Resource: [arn] }] });
+	});
+
+	test("empties scratch/ after a day, as the fixtures bucket does: a lifecycle rule, and a bucket policy letting S3 Lifecycle open read-write sessions, and nothing else", () => {
+		const arn = "arn:aws:s3express:us-east-2:318273660034:bucket/lm-smr-runs-318273660034--use2-az2--x-s3";
+		expect(s3ExpressLifecyclePolicy(arn)).toEqual({
+			Version: "2012-10-17",
+			Statement: [
+				{
+					Effect: "Allow",
+					Principal: { Service: "lifecycle.s3.amazonaws.com" },
+					Action: ["s3express:CreateSession"],
+					Resource: [arn],
+					Condition: { StringEquals: { "s3express:SessionMode": "ReadWrite" } },
+				},
+			],
+		});
+		const start = STACK.indexOf('new aws.s3.BucketPolicy("S3ExpressLifecycleAccess", {');
+		expect(start).toBeGreaterThan(STACK.indexOf("if (expressBucket !== null) {"));
+		const block = STACK.slice(start, STACK.indexOf("for (const fixture of S3_EXPRESS_FIXTURES)", start));
+		expect(block).toContain("bucket: expressBucket.bucket,\n\t\t\tpolicy: expressBucket.arn.apply((arn) => JSON.stringify(s3ExpressLifecyclePolicy(arn))),");
+		expect(block).toContain('"S3ExpressScratchExpiry",');
+		expect(block).toContain('rules: [{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } }],');
+		expect(block).toContain("{ dependsOn: [expressLifecycleAccess] },");
+		// http_put's scratch keys are under the prefix the rule empties.
+		expect(SCRATCH_PREFIX).toBe("scratch/");
+		expect(readFileSync(join(import.meta.dir, "..", "benchmarks", "http_put", "http_put.c"), "utf8")).toContain('lm_param("key_prefix", "scratch/http_put/v1")');
 	});
 });
 

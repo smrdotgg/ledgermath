@@ -18,14 +18,14 @@ interface Case {
 	actions: string[];
 	moved_aside: string[];
 	exists: { mount_point: boolean; root_volume_dir: boolean; instance_store_fixture: boolean; root_volume_fixture: boolean };
-	instance_store: { state: string; device?: string; node?: string; mounted_device?: unknown } | null;
+	instance_store: { state: string; device?: string; node?: string; mounted_device?: unknown; mounted_by_us?: boolean; mount_started?: boolean } | null;
 	root_volume: { state: string } | null;
 	state: string;
 	held: string[];
 	found: string[];
 	catalog_instance_store_disks: number | null;
 	schema: string;
-	ebs_volumes: Array<{ name: string; state: string; device_name: string; volume_id?: string; mount_point: string; node?: string; device?: string; mounted_device?: unknown; made_mount_point?: boolean }>;
+	ebs_volumes: Array<{ name: string; state: string; device_name: string; volume_id?: string; mount_point: string; node?: string; device?: string; mounted_device?: unknown; made_mount_point?: boolean; mount_started?: boolean; mounted_by_us?: boolean }>;
 	volume_dirs: Record<string, { mount_point: boolean; fixture: boolean }>;
 	fixtures: Array<{ disk: string; path: string; bytes: number; made: boolean }>;
 }
@@ -237,6 +237,19 @@ describe("a format or mount that does not succeed leaves no mount point, so no i
 		expect(c.commands.some((command) => command.startsWith("umount"))).toBe(false);
 		expect(c.exists.mount_point).toBe(false);
 		expect(fixtures("mount-fails")).toEqual([ROOT_FIXTURE]);
+		// It started to mount, and the mount did not happen: the record says both.
+		expect(c.instance_store).toMatchObject({ mount_started: true, mounted_by_us: false });
+	});
+
+	test("the record says provisioning mounted a disk only when its own mount succeeded, and never for a refused one", () => {
+		expect(get("i4i").instance_store).toMatchObject({ state: "ready", mount_started: true, mounted_by_us: true });
+		// Mounted, found to be the wrong device, unmounted: no longer mounted by it.
+		expect(get("mounted-device-differs").instance_store).toMatchObject({ state: "failed", mount_started: true, mounted_by_us: false });
+		for (const name of ["mounted", "signature", "mounted-before-format", "mountinfo-unreadable"]) {
+			const store = get(name).instance_store;
+			expect({ name, state: store?.state, mounted_by_us: store?.mounted_by_us, mount_started: store?.mount_started }).toEqual({ name, state: "refused", mounted_by_us: false, mount_started: undefined });
+		}
+		expect(get("m5-large").instance_store).toMatchObject({ state: "none", mounted_by_us: false });
 	});
 
 	for (const name of ["mounted-device-differs", "mountinfo-differs"]) {
@@ -306,10 +319,11 @@ describe("a target's EBS volumes", () => {
 		expect(c.status).toBe(0);
 		expect(c.state).toBe("done");
 		expect(c.commands).toContain("aws ec2 describe-instances --region us-east-2 --instance-ids i-0abc --output json");
+		const mounted = { made_mount_point: true, mount_started: true, mounted_by_us: true };
 		expect(c.ebs_volumes).toEqual([
-			{ name: "gp3_16k", state: "ready", device_name: "/dev/sdf", volume_id: "vol-0aaaaaaaaaaaaaaa1", mount_point: "$CASE/mnt/lm/gp3_16k", node: "$CASE/dev/ledgermath/ebs-gp3-16k-259-5", device: "259:5", mounted_device: { stat: "259:5", mountinfo: "259:5" }, made_mount_point: true },
-			{ name: "io2_16k", state: "ready", device_name: "/dev/sdg", volume_id: "vol-0bbbbbbbbbbbbbbb2", mount_point: "$CASE/mnt/lm/io2_16k", node: "$CASE/dev/ledgermath/ebs-io2-16k-259-6", device: "259:6", mounted_device: { stat: "259:6", mountinfo: "259:6" }, made_mount_point: true },
-			{ name: "io2_32k", state: "ready", device_name: "/dev/sdh", volume_id: "vol-0ccccccccccccccc3", mount_point: "$CASE/mnt/lm/io2_32k", node: "$CASE/dev/ledgermath/ebs-io2-32k-259-7", device: "259:7", mounted_device: { stat: "259:7", mountinfo: "259:7" }, made_mount_point: true },
+			{ name: "gp3_16k", state: "ready", device_name: "/dev/sdf", volume_id: "vol-0aaaaaaaaaaaaaaa1", mount_point: "$CASE/mnt/lm/gp3_16k", node: "$CASE/dev/ledgermath/ebs-gp3-16k-259-5", device: "259:5", mounted_device: { stat: "259:5", mountinfo: "259:5" }, ...mounted },
+			{ name: "io2_16k", state: "ready", device_name: "/dev/sdg", volume_id: "vol-0bbbbbbbbbbbbbbb2", mount_point: "$CASE/mnt/lm/io2_16k", node: "$CASE/dev/ledgermath/ebs-io2-16k-259-6", device: "259:6", mounted_device: { stat: "259:6", mountinfo: "259:6" }, ...mounted },
+			{ name: "io2_32k", state: "ready", device_name: "/dev/sdh", volume_id: "vol-0ccccccccccccccc3", mount_point: "$CASE/mnt/lm/io2_32k", node: "$CASE/dev/ledgermath/ebs-io2-32k-259-7", device: "259:7", mounted_device: { stat: "259:7", mountinfo: "259:7" }, ...mounted },
 		]);
 		for (const name of VOLUME_NAMES) {
 			expect(ebsDecision("ebs-volumes", name)?.action).toBe("prepare");
@@ -358,6 +372,9 @@ describe("a target's EBS volumes", () => {
 			expect(c.status).toBe(1);
 			expect(ebsDecision(name, volume)).toMatchObject({ action: "refuse", reason });
 			expect(c.ebs_volumes.find((entry) => entry.name === volume)?.state).toBe("refused");
+			// A refused volume was never mounted by provisioning, and its record never says so.
+			expect(c.ebs_volumes.find((entry) => entry.name === volume)).toMatchObject({ mounted_by_us: false });
+			expect(c.ebs_volumes.find((entry) => entry.name === volume)?.mount_started).toBeUndefined();
 			expect(c.volume_dirs[volume]).toEqual({ mount_point: false, fixture: false });
 			expect(formats(name).some((command) => command.includes(`ebs-${volume.replace("_", "-")}-`))).toBe(false);
 			expect(formats(name).some((command) => command.includes("259-0") || command.includes("nvme0"))).toBe(false);

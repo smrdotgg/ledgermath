@@ -71,6 +71,7 @@ import {
 	fixturesScratchPolicy,
 	HTTP_GET_POOL_FIXTURES,
 	S3_EXPRESS_FIXTURES,
+	s3ExpressLifecyclePolicy,
 	s3ExpressPolicy,
 	s3ExpressZoneProblem,
 	SCRATCH_PREFIX,
@@ -269,6 +270,21 @@ export async function runsStack() {
 					type: "Directory",
 				});
 	if (expressBucket !== null) {
+		// scratch/ empties after a day here too, as in the fixtures bucket. A
+		// directory bucket's lifecycle needs S3 Lifecycle allowed to open
+		// read-write sessions on it, by the bucket's own policy.
+		const expressLifecycleAccess = new aws.s3.BucketPolicy("S3ExpressLifecycleAccess", {
+			bucket: expressBucket.bucket,
+			policy: expressBucket.arn.apply((arn) => JSON.stringify(s3ExpressLifecyclePolicy(arn))),
+		});
+		new aws.s3.BucketLifecycleConfiguration(
+			"S3ExpressScratchExpiry",
+			{
+				bucket: expressBucket.bucket,
+				rules: [{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } }],
+			},
+			{ dependsOn: [expressLifecycleAccess] },
+		);
 		for (const fixture of S3_EXPRESS_FIXTURES) {
 			const blob = blobOf(fixture.sha256);
 			new aws.s3.ObjectCopy(`S3ExpressFixture${fixture.bytes}`, {
@@ -434,6 +450,8 @@ export async function runsStack() {
 				conditions: [{ test: "StringEquals", variable: "ec2:CreateAction", values: ["RunInstances"] }],
 			},
 			{ actions: ["iam:PassRole"], resources: [boxRole.arn] },
+			// Whether a box was launched with a client token, before its peers are ended (endPeersOfFailedBox).
+			{ actions: ["ec2:DescribeInstances"], resources: ["*"] },
 			// The peers of a box that did not launch: only this stage's boxes.
 			{
 				actions: ["ec2:TerminateInstances"],

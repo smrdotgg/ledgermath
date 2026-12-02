@@ -72,9 +72,31 @@ function awsLcInclude(): string | null {
 	return unpacked.status === 0 ? join(into, root, "include") : null;
 }
 
+/**
+ * The ref the preserved benchmarks are compared with: LM_BASE_REF when it is
+ * set, else origin/main. Outside CI, a checkout without origin/main falls back
+ * to HEAD (the comparison then shows only that the build is reproducible). In
+ * CI (GITHUB_ACTIONS=true), or when LM_BASE_REF names a ref that is not there,
+ * an unresolved baseline is a problem: comparing HEAD with itself would pass
+ * whatever changed (.github/workflows/check.yml fetches every branch so it is there).
+ */
+function resolveBaseline(env: Record<string, string | undefined>, resolves: (ref: string) => boolean): { ref: string; problem: string | null } {
+	const explicit = env.LM_BASE_REF;
+	if (explicit !== undefined && explicit !== "") {
+		return resolves(explicit) ? { ref: explicit, problem: null } : { ref: "HEAD", problem: `LM_BASE_REF is ${explicit}, which git cannot resolve to a commit` };
+	}
+	if (resolves("origin/main")) return { ref: "origin/main", problem: null };
+	if (env.GITHUB_ACTIONS === "true") {
+		return { ref: "HEAD", problem: "origin/main cannot be resolved in CI (fetch it: actions/checkout with fetch-depth: 0); comparing HEAD with itself would show nothing" };
+	}
+	return { ref: "HEAD", problem: null };
+}
+
+const gitResolves = (ref: string) => spawnSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: ROOT, encoding: "utf8" }).status === 0;
+const BASELINE = resolveBaseline(process.env, gitResolves);
+
 function baselineRef(): string {
-	const check = spawnSync("git", ["rev-parse", "--verify", "origin/main"], { cwd: ROOT, encoding: "utf8" });
-	return check.status === 0 ? "origin/main" : "HEAD";
+	return BASELINE.ref;
 }
 
 function runCmd(cmd: string, args: string[], options?: { cwd?: string; env?: Record<string, string>; input?: string }) {
@@ -138,6 +160,31 @@ describe("ARM64 source guards", () => {
 		expect(src).toContain("revidr_el1");
 		expect(src).toContain("AT_HWCAP");
 		expect(src).toContain("AT_HWCAP2");
+	});
+});
+
+describe("the baseline the preserved benchmarks are compared with", () => {
+	test(`resolves here (${BASELINE.ref}); in CI, origin/main or LM_BASE_REF must resolve, never a silent HEAD`, () => {
+		if (BASELINE.problem !== null) throw new Error(BASELINE.problem);
+		expect(gitResolves(BASELINE.ref)).toBe(true);
+	});
+
+	test("an unresolved baseline is a failure in CI and for an explicit LM_BASE_REF, and HEAD only outside CI", () => {
+		const has = (...refs: string[]) => (ref: string) => refs.includes(ref);
+		expect(resolveBaseline({ GITHUB_ACTIONS: "true" }, has("origin/main"))).toEqual({ ref: "origin/main", problem: null });
+		expect(resolveBaseline({ GITHUB_ACTIONS: "true" }, has()).problem).toContain("origin/main cannot be resolved in CI");
+		expect(resolveBaseline({}, has())).toEqual({ ref: "HEAD", problem: null });
+		expect(resolveBaseline({ LM_BASE_REF: "abc123" }, has("abc123", "origin/main"))).toEqual({ ref: "abc123", problem: null });
+		expect(resolveBaseline({ LM_BASE_REF: "nope" }, has("origin/main")).problem).toBe("LM_BASE_REF is nope, which git cannot resolve to a commit");
+		expect(resolveBaseline({ LM_BASE_REF: "nope", GITHUB_ACTIONS: "true" }, has()).problem).toContain("LM_BASE_REF is nope");
+	});
+
+	test("check.yml's test job checks out every branch's history, so origin/main is there", () => {
+		const workflow = Bun.YAML.parse(readFileSync(join(ROOT, ".github", "workflows", "check.yml"), "utf8")) as {
+			jobs: { test: { steps: Array<{ uses?: string; with?: Record<string, unknown> }> } };
+		};
+		const checkout = workflow.jobs.test.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+		expect(checkout?.with?.["fetch-depth"]).toBe(0);
 	});
 });
 

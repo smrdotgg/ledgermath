@@ -13,7 +13,7 @@ import {
 	trustPolicy,
 } from "../infra/runs/github-role";
 import { BOX_EC2_READS, BOX_WRITES, boxPolicy } from "../infra/runs/box-role";
-import { boxTags, type Ec2, type LaunchSettings, launch, peerTags } from "../infra/runs/launch-box";
+import { boxTags, definitelyNotLaunched, type Ec2, type LaunchSettings, launch, peerTags } from "../infra/runs/launch-box";
 import {
 	clientToken,
 	LATEST_START_MS,
@@ -319,17 +319,46 @@ const SETTINGS: LaunchSettings = {
 	boxScript: BOX_SH,
 };
 
-/** A stand-in for EC2 that records each request and answers RunInstances with an instance and an address. */
-function fakeEc2(failOn: (input: Record<string, unknown>, index: number) => boolean = () => false) {
+/** An error as the AWS SDK throws one: its code as `name`, and the HTTP status. */
+function ec2Error(code: string, httpStatusCode: number | undefined): Error {
+	const error = new Error(code);
+	error.name = code;
+	if (httpStatusCode !== undefined) Object.assign(error, { $metadata: { httpStatusCode } });
+	return error;
+}
+
+/**
+ * A stand-in for EC2 that records each request and answers RunInstances with
+ * an instance and an address. As EC2 does, a RunInstances with a client token
+ * it has seen returns the same instance, or throws IdempotentParameterMismatch
+ * when its other parameters differ; DescribeInstances by client-token lists the
+ * instances launched with it. `failOn` throws `failWith` (a capacity refusal by
+ * default) for the requests it picks.
+ */
+function fakeEc2(failOn: (input: Record<string, unknown>, index: number) => boolean = () => false, failWith: () => unknown = () => ec2Error("InsufficientInstanceCapacity", 500)) {
 	const sent: Array<{ kind: string; input: Record<string, unknown> }> = [];
+	const launched = new Map<string, { id: string; host: string; request: string }>();
 	return {
 		sent,
+		launched,
 		client: {
 			async send(command: { input: unknown; constructor: { name: string } }) {
 				const input = command.input as Record<string, unknown>;
 				const index = sent.length;
 				sent.push({ kind: command.constructor.name, input });
-				if (failOn(input, index)) throw new Error("InsufficientInstanceCapacity");
+				if (command.constructor.name === "DescribeInstancesCommand") {
+					const filter = (input.Filters as Array<{ Name: string; Values: string[] }>)[0];
+					const found = filter?.Name === "client-token" ? [...launched.entries()].filter(([token]) => filter.Values.includes(token)) : [];
+					return { Reservations: found.map(([, instance]) => ({ Instances: [{ InstanceId: instance.id, State: { Name: "running" } }] })) };
+				}
+				if (failOn(input, index)) throw failWith();
+				if (command.constructor.name === "RunInstancesCommand" && typeof input.ClientToken === "string") {
+					const request = JSON.stringify(input);
+					const before = launched.get(input.ClientToken);
+					if (before !== undefined && before.request !== request) throw ec2Error("IdempotentParameterMismatch", 400);
+					if (before !== undefined) return { Instances: [{ InstanceId: before.id, PrivateIpAddress: before.host }] };
+					launched.set(input.ClientToken, { id: `i-${index}`, host: `10.0.${index}.7`, request });
+				}
 				return { Instances: [{ InstanceId: `i-${index}`, PrivateIpAddress: `10.0.${index}.7` }] };
 			},
 		} as unknown as Ec2,
@@ -423,13 +452,67 @@ describe("the launch of a box, its volumes and its peers", () => {
 		expect(headerOf(box)).not.toContain("LEDGERMATH_PEER_CROSS_AZ");
 	});
 
-	test("terminates the peers of a box that could not be launched, and fails", async () => {
+	test("terminates the peers of a box EC2 refused, once no instance was launched with the box's client token, and fails", async () => {
 		const ec2 = fakeEc2((_input, index) => index === 2);
-		expect(launch(delivered("2026-11-12T01:10:00Z", "c8g.2xlarge"), now, ec2.client, SETTINGS)).rejects.toThrow("InsufficientInstanceCapacity");
+		const slot = delivered("2026-11-12T01:10:00Z", "c8g.2xlarge");
+		expect(launch(slot, now, ec2.client, SETTINGS)).rejects.toThrow("InsufficientInstanceCapacity");
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(ec2.sent.map((call) => call.kind)).toEqual(["RunInstancesCommand", "RunInstancesCommand", "RunInstancesCommand", "DescribeInstancesCommand", "TerminateInstancesCommand"]);
+		expect(ec2.sent[3]?.input).toEqual({ Filters: [{ Name: "client-token", Values: [clientToken("smr-runs", slot)] }] });
+		expect(ec2.sent[4]?.input).toEqual({ InstanceIds: ["i-0", "i-1"] });
+		expect(STACK).toMatch(/\{\n\t{4}actions: \["ec2:TerminateInstances"\],\n\t{4}resources: \["\*"\],\n\t{4}conditions: \[\n\t{5}\{ test: "StringEquals", variable: "aws:ResourceTag\/ledgermath-box", values: \["true"\] \},/);
+		expect(STACK).toContain('{ actions: ["ec2:DescribeInstances"], resources: ["*"] },');
+	});
+
+	test("a replayed slot whose box is at work: EC2 gives the replay that box's peers back, refuses the box with IdempotentParameterMismatch, and the peers are NOT terminated", async () => {
+		// The first invocation: the cross-AZ peer is refused, so the box is launched naming the same-AZ peer alone.
+		const slot = delivered("2026-11-12T01:10:00Z", "c8g.2xlarge");
+		let invocation = 1;
+		const ec2 = fakeEc2((input) => invocation === 1 && input.ClientToken === peerClientToken("smr-runs", slot, "cross_az"));
+		const first = await launch(slot, now, ec2.client, SETTINGS);
+		expect(first).toMatchObject({ launched: true, instanceId: "i-2", peers: [{ scope: "same_az", instanceId: "i-0" }], peerFailures: [{ scope: "cross_az" }] });
+		// The replay (the same scheduled time, so the same tokens): the same-AZ peer comes back as i-0,
+		// the cross-AZ peer launches now, and the box's request, naming both, no longer matches its token's.
+		invocation = 2;
+		const before = ec2.sent.length;
+		expect(launch(slot, now, ec2.client, SETTINGS)).rejects.toThrow("IdempotentParameterMismatch");
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		const replay = ec2.sent.slice(before);
+		expect(replay.map((call) => call.kind)).toEqual(["RunInstancesCommand", "RunInstancesCommand", "RunInstancesCommand"]);
+		expect(ec2.sent.some((call) => call.kind === "TerminateInstancesCommand")).toBe(false);
+		// The box at work still has its peer: i-0, the instance the replay got back.
+		expect(ec2.launched.get(peerClientToken("smr-runs", slot, "same_az") as string)?.id).toBe("i-0");
+		expect(ec2.launched.get(clientToken("smr-runs", slot) as string)?.id).toBe("i-2");
+	});
+
+	test("leaves the peers to the reaper when the box's error does not say EC2 launched nothing, or when an instance holds the box's client token", async () => {
+		const slot = delivered("2026-11-12T01:10:00Z", "c8g.2xlarge");
+		// A 5xx, a dropped connection: the box may be up.
+		for (const failWith of [() => ec2Error("InternalError", 500), () => ec2Error("TimeoutError", undefined), () => ec2Error("RequestLimitExceeded", 503)]) {
+			const ec2 = fakeEc2((_input, index) => index === 2, failWith);
+			expect(launch(slot, now, ec2.client, SETTINGS)).rejects.toThrow();
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			expect(ec2.sent.map((call) => call.kind)).toEqual(["RunInstancesCommand", "RunInstancesCommand", "RunInstancesCommand"]);
+		}
+		// A refusal, but an instance was launched with the box's token (an earlier invocation's box): left alone.
+		const ec2 = fakeEc2((_input, index) => index === 2);
+		ec2.launched.set(clientToken("smr-runs", slot) as string, { id: "i-box", host: "10.0.9.7", request: "earlier" });
+		expect(launch(slot, now, ec2.client, SETTINGS)).rejects.toThrow("InsufficientInstanceCapacity");
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(ec2.sent.map((call) => call.kind)).toEqual(["RunInstancesCommand", "RunInstancesCommand", "RunInstancesCommand", "DescribeInstancesCommand"]);
+		// What says EC2 launched nothing, and what does not.
+		expect(definitelyNotLaunched(ec2Error("InsufficientInstanceCapacity", 500))).toBe(true);
+		expect(definitelyNotLaunched(ec2Error("InvalidParameterValue", 400))).toBe(true);
+		expect(definitelyNotLaunched(ec2Error("IdempotentParameterMismatch", 400))).toBe(false);
+		expect(definitelyNotLaunched(ec2Error("InternalError", 500))).toBe(false);
+		expect(definitelyNotLaunched(new Error("RunInstances returned no instance id"))).toBe(false);
+	});
+
+	test("a launch by hand (no client token) whose box EC2 refused: its peers are terminated, there being no token to look for", async () => {
+		const ec2 = fakeEc2((_input, index) => index === 2);
+		expect(launch({ instanceType: "c8g.2xlarge" }, now, ec2.client, SETTINGS)).rejects.toThrow("InsufficientInstanceCapacity");
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(ec2.sent.map((call) => call.kind)).toEqual(["RunInstancesCommand", "RunInstancesCommand", "RunInstancesCommand", "TerminateInstancesCommand"]);
-		expect(ec2.sent[3]?.input).toEqual({ InstanceIds: ["i-0", "i-1"] });
-		expect(STACK).toMatch(/\{\n\t{4}actions: \["ec2:TerminateInstances"\],\n\t{4}resources: \["\*"\],\n\t{4}conditions: \[\n\t{5}\{ test: "StringEquals", variable: "aws:ResourceTag\/ledgermath-box", values: \["true"\] \},/);
 	});
 
 	test("picks the image by the target's arch, or by what a launch by hand names for a type that is not a target", async () => {

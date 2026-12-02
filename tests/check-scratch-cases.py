@@ -11,11 +11,15 @@ and stderr and exits with its code; it is run, and its output judged. Prints
 one JSON object: each case's skip_problem(), null when the skip is accepted.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
+import re
 import subprocess
 import sys
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
@@ -63,6 +67,53 @@ def load():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+IO_URING_SEQUENTIAL = dict(IO_URING, access="sequential")
+STREAM = "\n".join([STARTED, OBSERVED, '{"event":"finished","t":3}']) + "\n"
+
+# check_all() on whole benchmarks, with `docker run` played by a stand-in:
+# name: (benchmarks, what kernel.io_uring_disabled says (None: nothing), docker run's (stdout lines, stderr lines, exit) per set).
+CHECK_ALL_CASES = {
+    "io_uring refused on every set, kernel.io_uring_disabled says so": (
+        {"disk_read_io_uring": [IO_URING, IO_URING_SEQUENTIAL]}, "this machine's kernel.io_uring_disabled is 2",
+        [([STARTED], [REFUSE_IO_URING], 2), ([STARTED], [REFUSE_IO_URING], 2)]),
+    "io_uring refused on every set, kernel.io_uring_disabled silent": (
+        {"disk_write_io_uring": [IO_URING]}, None, [([STARTED], [REFUSE_IO_URING], 2)]),
+    "io_uring refused in other words": (
+        {"disk_read_io_uring": [IO_URING]}, None, [([STARTED], ["usage error: parameter queue_depth must be 1 to 4096, got 0"], 2)]),
+    "io_uring said refused, but the binary ran on and failed": (
+        {"disk_read_io_uring": [IO_URING]}, "this machine's kernel.io_uring_disabled is 2", [([STARTED, OBSERVED], [], 1)]),
+    "mutex with every set placed where it cannot be": (
+        {"mutex": [DISTINCT, SIBLINGS]}, None, [([STARTED], [REFUSE_DISTINCT], 2), ([STARTED], ["error: placement smt_siblings is impossible here: no core has 2"], 2)]),
+    "io_uring that runs": ({"disk_read_io_uring": [IO_URING]}, None, [(STREAM.splitlines(), [], 0)]),
+}
+
+
+def check_all_case(check, benchmarks, disabled, docker_runs):
+    """check_all()'s exit status and what it said of each set and benchmark (skip/FAIL/ok lines)."""
+    runs = list(docker_runs)
+
+    def run(arguments, **_):
+        if arguments[:2] == ["docker", "run"]:
+            stdout, stderr, code = runs.pop(0)
+            return subprocess.CompletedProcess(arguments, code, ("\n".join(stdout) + "\n" if stdout else "").encode(), ("\n".join(stderr) + "\n").encode())
+        if arguments[0] == sys.executable:  # scripts/check-events.py
+            return subprocess.CompletedProcess(arguments, 0, b"ok: 3 events", b"")
+        return subprocess.CompletedProcess(arguments, 0, b"", b"")  # make, docker build, docker rmi
+
+    check.io_uring_refused = lambda: disabled
+    topology = types.SimpleNamespace(cpus=[0], per_core={0: 1})  # one CPU: no placement of two threads
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()):
+        status = check.check_all(benchmarks, topology, [], None, run=run, arch="x86_64", arches={})
+    # "skip <name> {set}" for what it said of a set, "skip <name>" of the whole benchmark.
+    verdicts = []
+    for line in said.getvalue().splitlines():
+        found = re.match(r"^(skip|FAIL|ok) +([a-z0-9_]+)( \{|:)", line)
+        if found:
+            verdicts.append("%s %s%s" % (found.group(1), found.group(2), " {set}" if found.group(3) == " {" else ""))
+    return {"status": status, "said": verdicts, "left": len(runs)}
 
 
 def shell_quote(text):
@@ -128,6 +179,16 @@ def main():
             if links and entry["name"] not in check.SERVICE_SETS:
                 tls.append(entry["name"] + " (no SERVICE_SETS)")
     results["tls without a stand-in"] = sorted(set(tls))
+    # Whole benchmarks through check_all(), and benchmark_problem() itself.
+    results["check_all"] = {case: check_all_case(load(), *spec) for case, spec in CHECK_ALL_CASES.items()}
+    results["benchmark_problem"] = {
+        "io_uring on every set": check.benchmark_problem("disk_read_io_uring", 0, ["io_uring", "io_uring"]),
+        "io_uring and arch": check.benchmark_problem("disk_read_io_uring", 0, ["io_uring", "arch"]),
+        "arch on every set": check.benchmark_problem("memory_read", 0, ["arch"]),
+        "a placement among them": check.benchmark_problem("mutex", 0, ["io_uring", "placement"]),
+        "no set at all": check.benchmark_problem("syscall", 0, []),
+        "one ran": check.benchmark_problem("mutex", 1, ["placement"]),
+    }
     print(json.dumps(results, indent=1))
 
 

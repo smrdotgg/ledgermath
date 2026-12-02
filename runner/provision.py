@@ -58,6 +58,12 @@ every dump as the section `provision`:
    unmounted and removed), and a 1 GiB Fixture on it. Each volume is
    recorded under `ebs_volumes` (record schema ledgermath.provision/3).
 
+Each disk's entry says whether this provisioning mounted it: `mount_started`
+just before its `mount` command, `mounted_by_us` once that mount succeeded
+(false again once it is unmounted). A refused disk has neither: a mount found
+at its mount point is someone else's and is left as it is, by the undoing
+here and by runner/provision-leftovers.py (mount_is_ours).
+
 The record is written beside FILE and renamed over it when provisioning
 starts, when each step starts (so a step in progress is in it) and when each
 step ends, so whatever happens it says truthfully what was done. Every command
@@ -900,9 +906,36 @@ def prepare_instance_store(rec, args):
         raise
 
 
+def mount_is_ours(entry, point):
+    """Whether what is mounted at `point` is this provisioning's own mount, by
+    its record's entry for the disk: never for a refused disk (refused before
+    any mount, so whatever is mounted there was there before); yes when the
+    entry says its mount succeeded (mounted_by_us); yes when it had started to
+    mount (mount_started) and the file system there is the very device it was
+    mounting. An entry from before mounted_by_us (ledgermath.provision/1 and
+    /2) is ours when provisioning made the mount point (made_mount_point).
+    Anything else is not established, and is left mounted.
+    runner/provision-leftovers.py keeps the same rule, independently."""
+    if not isinstance(entry, dict) or entry.get("state") == "refused":
+        return False
+    if "mounted_by_us" not in entry:
+        return entry.get("made_mount_point") is True
+    if entry.get("mounted_by_us") is True:
+        return True
+    if entry.get("mount_started") is True and isinstance(entry.get("device"), str):
+        try:
+            found = os.stat(point).st_dev
+        except OSError:
+            return False
+        return "%d:%d" % (os.major(found), os.minor(found)) == entry["device"]
+    return False
+
+
 def _prepare_instance_store(rec, args):
     mp = args.instance_store_mount
-    state = {"state": "none", "mount_point": mp}
+    # mounted_by_us: True only once this provisioning's own mount succeeded
+    # (mount_is_ours); never for a refusal, which happens before any mount.
+    state = {"state": "none", "mount_point": mp, "mounted_by_us": False}
     rec.record["instance_store"] = state
 
     def finish(how, decision=None):
@@ -1065,9 +1098,15 @@ def _format_and_mount(rec, args, which, state, finish, decision, disk, node, hel
         ok, _ = rec.action(p + "make the mount point", ["mkdir", "-p", mp], lambda: os.makedirs(mp))
         if not ok:
             return finish("failed")
+        # Recorded before, as made_mount_point is: a run killed during the mount
+        # leaves whoever undoes it the device to recognise its own mount by.
+        state["mount_started"] = True
+        rec.write()
         if rec.run(p + "mount", ["mount", "-t", "xfs", node, mp]).get("exit") != 0:
             return finish("failed")
         mounted = True
+        state["mounted_by_us"] = True
+        rec.write()
         seen = mounted_number(mp, args.proc)
         state["mounted_device"] = seen
         if seen["stat"] != number or seen["mountinfo"] != number:
@@ -1088,12 +1127,13 @@ def _format_and_mount(rec, args, which, state, finish, decision, disk, node, hel
     finally:
         if not ready:
             state["state"] = "stopped" if sys.exc_info()[0] is Stopped else "failed"
-            if mounted or os.path.ismount(mp):
+            if mounted or (os.path.ismount(mp) and mount_is_ours(state, mp)):
                 if rec.run(p + "umount", ["umount", mp], cleanup=True).get("exit") != 0:
                     rec.run(p + "umount lazily", ["umount", "-l", mp], cleanup=True)
             if os.path.lexists(mp):
                 rec.action(p + "remove the mount point", ["rmdir", mp], lambda: os.rmdir(mp), cleanup=True)
             state["made_mount_point"] = os.path.lexists(mp)
+            state["mounted_by_us"] = state.get("mounted_by_us") is True and os.path.ismount(mp)
             rec.write()
 
 
@@ -1160,7 +1200,7 @@ def prepare_volumes(rec, args):
         name = volume["name"]
         mp = os.path.join(args.volume_root, name)
         # What the schedule declared of it, so a disk Run can be checked against what EC2 says it is.
-        state = {"state": "none", "name": name, "device_name": volume["device"], "mount_point": mp,
+        state = {"state": "none", "name": name, "device_name": volume["device"], "mount_point": mp, "mounted_by_us": False,
                  **{key: volume[key] for key in ("type", "size_gib", "iops", "throughput_mib_s") if key in volume}}
         volumes_state.append(state)
 
@@ -1321,7 +1361,7 @@ def undo(args, record):
     for what, state, mp in disks:
         if state.get("state") == "ready" or not state.get("made_mount_point"):
             continue
-        if os.path.ismount(mp):
+        if os.path.ismount(mp) and mount_is_ours(state, mp):
             result = run_quietly(["umount", mp], CLEANUP_SECONDS)
             done.append(dict(result, what="unmount the unverified %s" % what))
             if result.get("exit") != 0:

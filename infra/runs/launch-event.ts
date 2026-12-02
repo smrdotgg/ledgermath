@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { ARCHES, type Arch, INSTANCE_TYPE } from "./schedule";
+import { ARCHES, type Arch, INSTANCE_TYPE, MAX_LATENESS_MINUTES } from "./schedule";
 
 /**
  * What the launch Lambda is invoked with, and what it makes of it. No AWS SDK
@@ -31,9 +31,9 @@ const SCHEDULED_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
  * event for a while after throttling or an error of its own, and a box started
  * long after its slot wastes money and could overlap its own target's next
  * boot, which the schedule's times are kept apart to avoid
- * (infra/runs/schedule.ts).
+ * (infra/runs/schedule.ts, whose quota window counts this lateness).
  */
-export const LATEST_START_MS = 10 * 60 * 1000;
+export const LATEST_START_MS = MAX_LATENESS_MINUTES * 60 * 1000;
 
 function field(event: unknown, name: string): unknown {
 	if (typeof event !== "object" || event === null) return undefined;

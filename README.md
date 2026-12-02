@@ -590,10 +590,14 @@ The check also keeps every box inside the account's vCPU quota.
 `"vcpu_quota": { "limit": 64, "reserved_outside_schedule": 4 }` declares the quota and
 the dev machine's share. Each boot holds its box's vCPUs, and its peers' (a target whose
 entries name `net_peer_same_az` or `net_peer_cross_az` boots with a peer of its own type
-for each), for 60 minutes from its time, across midnight too; the most held at once, plus
-what is reserved, must fit the limit (58 + 4 = 62 of 64 today, from 04:50 to 05:09 UTC and
-the same in the other first-wave rounds; the second wave, from 01:10, holds 40). Two boots
-of one target must be at least 60 minutes apart, because a box lives at most 55 minutes.
+for each), for 70 minutes from its time, across midnight too: the 10 a launch may start
+late, the 50 after which the reaper ends a box, the 5 between the reaper's runs, and 5 for
+a terminated instance to stop counting (`BOX_WINDOW_MINUTES` in `infra/runs/schedule.ts`).
+The most held at once, plus what is reserved, must fit the limit (58 + 4 = 62 of 64 today,
+from 04:50 to 05:19 UTC and the same in the other first-wave rounds; the second wave, from
+01:10, holds 40; the first wave's last window closes at 06:00, 70 minutes before the second
+wave's next boot at 07:10). Two boots of one target must be at least 70 minutes apart, by the
+same reckoning, so one box has ended before the next of its type starts.
 A target may name its `arch` (`arm64` boots the arm64 image) and EBS `volumes` it is
 launched with (prepared by `runner/provision.py` at `/mnt/lm/<name>`). A new target's
 `vcpus` is AWS's `DefaultVCpus` for the type. Check every declared number against AWS,

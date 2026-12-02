@@ -256,6 +256,28 @@ export function s3ExpressPolicy(directoryBucketArn: string): PolicyDocument {
 	};
 }
 
+/**
+ * The directory bucket's own policy: S3 Lifecycle (the service principal
+ * lifecycle.s3.amazonaws.com) may open read-write sessions on it, and nothing
+ * else. A directory bucket's lifecycle rules expire nothing without it (the S3
+ * User Guide, on managing the lifecycle of objects in a directory bucket), and
+ * its rule is what empties scratch/, which http_put writes, after a day.
+ */
+export function s3ExpressLifecyclePolicy(directoryBucketArn: string): PolicyDocument {
+	return {
+		Version: "2012-10-17",
+		Statement: [
+			{
+				Effect: "Allow",
+				Principal: { Service: "lifecycle.s3.amazonaws.com" },
+				Action: ["s3express:CreateSession"],
+				Resource: [directoryBucketArn],
+				Condition: { StringEquals: { "s3express:SessionMode": "ReadWrite" } },
+			},
+		],
+	};
+}
+
 /** EC2's endpoint in a Region, which the ec2_api Service gives as LM_SERVICE_ENDPOINT. */
 export function ec2Endpoint(region: string): string {
 	if (!/^[a-z]{2}(-[a-z]+)+-[0-9]$/.test(region)) throw new Error(`not a Region: ${JSON.stringify(region)}`);

@@ -13,7 +13,13 @@ const scratch = mkdtempSync(join(tmpdir(), "check-scratch-cases-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const done = spawnSync("python3", [join(import.meta.dir, "check-scratch-cases.py"), join(scratch, "out")], { encoding: "utf8" });
 if (done.status !== 0) throw new Error(`check-scratch-cases.py failed:\n${done.stdout}${done.stderr}`);
-const cases = JSON.parse(done.stdout) as Record<string, string | null> & { "sets for another architecture": Record<string, string[]>; "tls without a stand-in": string[] };
+type CheckAll = { status: number; said: string[]; left: number };
+const cases = JSON.parse(done.stdout) as Record<string, string | null> & {
+	"sets for another architecture": Record<string, string[]>;
+	"tls without a stand-in": string[];
+	check_all: Record<string, CheckAll>;
+	benchmark_problem: Record<string, string | null>;
+};
 
 const problem = (name: string): string | null => {
 	if (!(name in cases)) throw new Error(`no case ${name}`);
@@ -66,6 +72,43 @@ describe("a set the schedule runs only on another architecture", () => {
 		expect(cases["sets for another architecture"]).toEqual({
 			x86_64: ["memory_read neon", "net_rtt ", "net_throughput "],
 			arm64: ["disk_read_io_uring ", "disk_read_latency ", "disk_write_io_uring ", "disk_write_latency ", "ec2_launch_probe ", "memory_read avx2", "mutex "],
+		});
+	});
+});
+
+describe("a benchmark none of whose sets can run here", () => {
+	const all = (name: string): CheckAll => {
+		const found = cases.check_all[name];
+		if (found === undefined) throw new Error(`no check_all case ${name}`);
+		return found;
+	};
+
+	test("an io_uring benchmark whose every set the kernel refused, each in the binary's own words, is skipped, not failed with nothing run", () => {
+		expect(all("io_uring refused on every set, kernel.io_uring_disabled says so")).toEqual({
+			status: 0,
+			said: ["skip disk_read_io_uring {set}", "skip disk_read_io_uring {set}", "skip disk_read_io_uring"],
+			left: 0,
+		});
+		// kernel.io_uring_disabled says nothing (an older kernel, a sandbox around the check), and io_uring_setup is refused all the same.
+		expect(all("io_uring refused on every set, kernel.io_uring_disabled silent")).toEqual({ status: 0, said: ["skip disk_write_io_uring {set}", "skip disk_write_io_uring"], left: 0 });
+	});
+
+	test("but not when the binary's words are not the refusal, nor when it ran on and failed, nor for a placement this machine lacks", () => {
+		expect(all("io_uring refused in other words")).toMatchObject({ status: 1, said: ["FAIL disk_read_io_uring {set}"] });
+		expect(all("io_uring said refused, but the binary ran on and failed")).toMatchObject({ status: 1, said: ["FAIL disk_read_io_uring {set}", "FAIL disk_read_io_uring"] });
+		expect(all("mutex with every set placed where it cannot be")).toMatchObject({ status: 1, said: ["skip mutex {set}", "skip mutex {set}", "FAIL mutex"] });
+		expect(all("io_uring that runs")).toEqual({ status: 0, said: ["ok disk_read_io_uring {set}"], left: 0 });
+	});
+
+	test("benchmark_problem: only io_uring refusals and other architectures' sets may make up a benchmark with nothing run", () => {
+		const nothing = "this machine can run none of its parameter sets, so nothing was shown";
+		expect(cases.benchmark_problem).toEqual({
+			"io_uring on every set": null,
+			"io_uring and arch": null,
+			"arch on every set": null,
+			"a placement among them": nothing,
+			"no set at all": nothing,
+			"one ran": null,
 		});
 	});
 });

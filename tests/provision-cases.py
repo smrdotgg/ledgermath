@@ -360,7 +360,8 @@ def run_case(provision, base, name):
         "catalog_instance_store_disks": written.get("catalog_instance_store_disks"),
         "schema": written["schema"],
         "ebs_volumes": [{key: show(value) if isinstance(value, str) else value for key, value in volume.items()
-                         if key in ("name", "state", "device_name", "volume_id", "mount_point", "node", "device", "mounted_device", "made_mount_point")}
+                         if key in ("name", "state", "device_name", "volume_id", "mount_point", "node", "device", "mounted_device", "made_mount_point",
+                                    "mount_started", "mounted_by_us")}
                         for volume in written.get("ebs_volumes", [])],
         "volume_dirs": {name: {"mount_point": os.path.isdir(os.path.join(volume_root, name)),
                                "fixture": os.path.exists(os.path.join(volume_root, name, "ledgermath-fixture-v1"))}

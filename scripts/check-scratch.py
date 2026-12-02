@@ -38,9 +38,13 @@ does direct I/O, and that directory is mounted at each set's `dir`. Under
 so the schedule's sets run against it as they are. The directory is removed
 at the end. disk_read_io_uring and disk_write_io_uring run without Docker's
 seccomp filter, whose default refuses io_uring (the box has no such filter);
-when this machine's kernel refuses io_uring itself (kernel.io_uring_disabled),
-their sets are skipped, held to the same standard: the binary must exit 2
-after `started` alone, saying `error: io_uring is not available here: ...`.
+when this machine's kernel refuses io_uring itself (kernel.io_uring_disabled,
+or io_uring_setup refused with no such setting to say so), their sets are
+skipped, held to the same standard: the binary must exit 2 after `started`
+alone, saying `error: io_uring is not available here: ...`. A benchmark every
+one of whose sets is skipped so, or as another architecture's (below), is
+reported as skipped: nothing on this machine could show it, and the binary
+said why. Every other benchmark must have at least one set that runs.
 
 A benchmark that reaches a service over TLS never reaches the real one here.
 A local stand-in with a throwaway CA and a resolver runs on this machine's
@@ -395,14 +399,37 @@ def arch_refusal_problem(returncode, stdout, stderr):
     return "; ".join(problems) or None
 
 
-def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arches=None):
+# Why a set was skipped, each validated by the binary's own refusal (see check_all):
+# the kernel refused io_uring, the set is another architecture's, or this
+# machine lacks the CPUs a placement asks for.
+SKIP_IO_URING, SKIP_ARCH, SKIP_PLACEMENT = "io_uring", "arch", "placement"
+
+
+def benchmark_problem(name, ran, skipped):
+    """Why a benchmark's sets, all run or validly skipped, show nothing, or None.
+    `skipped` is the kind of each set skipped. A benchmark with no set run
+    passes only when every set was skipped because this machine's kernel
+    refused io_uring or because it is another architecture's (each in the
+    binary's own words): nothing here could show it, and the binary said so.
+    A placement this machine lacks is no such reason (mutex's one-thread sets
+    always run), and neither is having no set at all."""
+    if ran > 0:
+        return None
+    if skipped and all(kind in (SKIP_IO_URING, SKIP_ARCH) for kind in skipped):
+        return None
+    return "this machine can run none of its parameter sets, so nothing was shown"
+
+
+def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arches=None, run=None):
+    """`run` stands in for subprocess.run, in tests/check-scratch-cases.py."""
     failures = []
     standins = standins or {}
     arch = arch or machine_arch()
     arches = arches or {}
+    run = run or subprocess.run
     for name, sets in benchmarks.items():
         directory = os.path.join(ROOT, "benchmarks", name)
-        built = subprocess.run(["make", "--no-print-directory", "-C", directory, "-B", "BUILD=static"])
+        built = run(["make", "--no-print-directory", "-C", directory, "-B", "BUILD=static"])
         if built.returncode != 0:
             # make has said why above (for http_get, often that AWS_LC_ARCHIVE is not set); the others still run.
             failures.append(name)
@@ -410,9 +437,10 @@ def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arch
             continue
         context = os.path.join(directory, "build", "static")
         image = "lm-scratch-" + name.replace("_", "-")
-        subprocess.run(["docker", "build", "-q", "-t", image, "-f", "-", context],
-                       input=DOCKERFILE.format(name=name).encode(), stdout=subprocess.DEVNULL, check=True)
+        run(["docker", "build", "-q", "-t", image, "-f", "-", context],
+            input=DOCKERFILE.format(name=name).encode(), stdout=subprocess.DEVNULL, check=True)
         ran = 0
+        skipped = []
         for params in sets:
             environment = []
             for key, value in params.items():
@@ -427,9 +455,15 @@ def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arch
             kind = standin_of(name, params)
             if kind is not None:
                 extra += standins[kind].arguments(params, name)
-            done = subprocess.run(["docker", "run", "--rm", "--tmpfs", "/tmp"] + cpuset + extra + environment + [image, "--quick"],
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            done = run(["docker", "run", "--rm", "--tmpfs", "/tmp"] + cpuset + extra + environment + [image, "--quick"],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             stderr = done.stderr.decode("utf-8", "replace")
+            if reason is None and name in IO_URING and done.returncode == 2 \
+                    and skip_problem(name, params, done.returncode, done.stdout, done.stderr) is None:
+                # kernel.io_uring_disabled said nothing (an older kernel, or the
+                # refusal is a sandbox's around this check), but the kernel refused
+                # io_uring_setup itself, and the binary says so in its own words.
+                reason = "this machine's kernel or sandbox refuses io_uring_setup"
             if reason is not None:
                 problem = skip_problem(name, params, done.returncode, done.stdout, done.stderr)
                 if problem is not None:
@@ -439,6 +473,7 @@ def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arch
                     continue
                 said = next(line for line in stderr.splitlines() if line.startswith(refusal(name, params)))
                 print("skip %s: %s; the binary agrees: exit 2 after `started` alone, %s" % (label, reason, said))
+                skipped.append(SKIP_IO_URING if name in IO_URING else SKIP_PLACEMENT)
                 continue
             other_arch = arch_skip(name, params, arch, arches)
             if other_arch is not None and done.returncode != 0:
@@ -449,6 +484,7 @@ def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arch
                     continue
                 said = next(line for line in stderr.splitlines() if line.startswith(ARCH_REFUSAL))
                 print("skip %s: %s; the binary refuses it here: exit 2 after `started` alone, %s" % (label, other_arch, said))
+                skipped.append(SKIP_ARCH)
                 continue
             ran += 1
             if kind is not None:
@@ -461,17 +497,21 @@ def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arch
                 failures.append(label)
                 print("FAIL %s: exit %d\n%s" % (label, done.returncode, stderr))
                 continue
-            check = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "check-events.py"), "--quick"],
-                                   input=done.stdout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            check = run([sys.executable, os.path.join(ROOT, "scripts", "check-events.py"), "--quick"],
+                        input=done.stdout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if check.returncode != 0:
                 failures.append(label)
                 print("FAIL %s: the stream is not valid\n%s" % (label, check.stdout.decode("utf-8", "replace")))
                 continue
             print("ok   %s: %s" % (label, check.stdout.decode().strip()))
-        if ran == 0:
+        problem = benchmark_problem(name, ran, skipped)
+        if problem is not None:
             failures.append(name)
-            print("FAIL %s: this machine can run none of its parameter sets, so nothing was shown" % name)
-        subprocess.run(["docker", "rmi", "-f", image], stdout=subprocess.DEVNULL, check=False)
+            print("FAIL %s: %s" % (name, problem))
+        elif ran == 0:
+            print("skip %s: every parameter set was skipped (%s), each refused by the binary in its own words; nothing here could show it"
+                  % (name, ", ".join(sorted(set(skipped)))))
+        run(["docker", "rmi", "-f", image], stdout=subprocess.DEVNULL, check=False)
 
     if failures:
         print("%d of the executions failed" % len(failures), file=sys.stderr)

@@ -1,5 +1,6 @@
 import {
 	type BlockDeviceMapping,
+	DescribeInstancesCommand,
 	EC2Client,
 	RunInstancesCommand,
 	type RunInstancesCommandInput,
@@ -39,7 +40,8 @@ import { type BoxVariables, buildUserData } from "./user-data";
  * launched first so that the box's user-data can name its private address. A
  * peer that cannot be launched is said in the log and the result, and the box
  * is launched without it: its peer entries are then not run, and say why. A
- * box that cannot be launched takes its peers down with it.
+ * box that EC2 certainly did not launch takes its peers down with it; when that
+ * is not certain, the peers are left to the reaper (endPeersOfFailedBox).
  */
 
 export interface LaunchedPeer {
@@ -250,9 +252,72 @@ export function runRequest(
 	};
 }
 
-/** The one EC2 call the launch makes, so a test can stand in for EC2. */
+/** The EC2 calls the launch makes, so a test can stand in for EC2. */
 export interface Ec2 {
-	send(command: RunInstancesCommand | TerminateInstancesCommand): Promise<{ Instances?: Array<{ InstanceId?: string; PrivateIpAddress?: string }> }>;
+	send(command: RunInstancesCommand | TerminateInstancesCommand | DescribeInstancesCommand): Promise<{
+		Instances?: Array<{ InstanceId?: string; PrivateIpAddress?: string }>;
+		Reservations?: Array<{ Instances?: Array<{ InstanceId?: string; State?: { Name?: string } }> }>;
+	}>;
+}
+
+/** The error's code, as the AWS SDK names it (its `name`), or "" for none. */
+function errorCode(error: unknown): string {
+	return error instanceof Error ? error.name : typeof error === "object" && error !== null && typeof (error as { name?: unknown }).name === "string" ? (error as { name: string }).name : "";
+}
+
+/**
+ * Whether a RunInstances error says EC2 launched nothing: a capacity refusal,
+ * or any other 4xx answer but IdempotentParameterMismatch, which says an
+ * instance with this client token exists already, launched with other
+ * parameters. A 5xx, a timeout, a dropped connection or an answer with no
+ * instance ID say nothing of the kind: the instance may be up.
+ */
+export function definitelyNotLaunched(error: unknown): boolean {
+	const code = errorCode(error);
+	if (code === "IdempotentParameterMismatch") return false;
+	if (/^Insufficient[A-Za-z]*Capacity$/.test(code)) return true;
+	const status = (error as { $metadata?: { httpStatusCode?: unknown } } | null)?.$metadata?.httpStatusCode;
+	return typeof status === "number" && status >= 400 && status < 500;
+}
+
+/**
+ * What becomes of the peers of a box whose RunInstances failed. A replayed
+ * invocation of a slot whose box did launch gets back that box's very peers
+ * (their client tokens make EC2 return the instances it already started),
+ * and then, for the box, IdempotentParameterMismatch (its user-data names
+ * peers the first invocation did not have) or an error that says nothing:
+ * terminating the peers then would take them from a box at work. So they are
+ * terminated only when the error says EC2 launched nothing and, for a
+ * scheduled launch, DescribeInstances by the box's client token finds no
+ * instance at all; otherwise they are left to the reaper
+ * (infra/runs/reap-boxes.ts), which ends them, tagged as boxes, after
+ * MAX_AGE_MS. Returns what was done, for the log.
+ */
+export async function endPeersOfFailedBox(client: Ec2, peers: readonly LaunchedPeer[], token: string | undefined, error: unknown): Promise<string> {
+	const ids = peers.map((peer) => peer.instanceId);
+	const leave = (why: string) => {
+		console.log(JSON.stringify({ message: "left the peers of a box that did not launch to the reaper", peers, why }));
+		return `left to the reaper: ${why}`;
+	};
+	if (!definitelyNotLaunched(error)) return leave(`the error (${errorCode(error) || String(error)}) does not say EC2 launched nothing`);
+	if (token !== undefined) {
+		let found: string[];
+		try {
+			const result = await client.send(new DescribeInstancesCommand({ Filters: [{ Name: "client-token", Values: [token] }] }));
+			found = (result.Reservations ?? []).flatMap((reservation) => (reservation.Instances ?? []).map((instance) => instance.InstanceId ?? "?"));
+		} catch (describing) {
+			return leave(`whether a box was launched with client token ${token} could not be told: ${String(describing)}`);
+		}
+		if (found.length > 0) return leave(`an instance was launched with client token ${token}: ${found.join(", ")}`);
+	}
+	try {
+		await client.send(new TerminateInstancesCommand({ InstanceIds: ids }));
+		console.log(JSON.stringify({ message: "terminated the peers of a box that did not launch", peers }));
+		return "terminated";
+	} catch (terminating) {
+		console.log(JSON.stringify({ message: "could not terminate the peers of a box that did not launch", peers, error: String(terminating) }));
+		return `not terminated: ${String(terminating)}`;
+	}
 }
 
 let defaultClient: Ec2 | null = null;
@@ -303,15 +368,9 @@ export async function launch(event: unknown, now: Date, ec2?: Ec2, settings?: La
 		instanceId = result.Instances?.[0]?.InstanceId;
 		if (!instanceId) throw new Error("RunInstances returned no instance id");
 	} catch (error) {
-		// A peer without its box would serve nobody until its own timer.
-		if (peers.length > 0) {
-			try {
-				await client.send(new TerminateInstancesCommand({ InstanceIds: peers.map((peer) => peer.instanceId) }));
-				console.log(JSON.stringify({ message: "terminated the peers of a box that did not launch", peers }));
-			} catch (terminating) {
-				console.log(JSON.stringify({ message: "could not terminate the peers of a box that did not launch", peers, error: String(terminating) }));
-			}
-		}
+		// A peer without its box would serve nobody until its own timer; but a
+		// peer may be a box's at work, given back to a replay (endPeersOfFailedBox).
+		if (peers.length > 0) await endPeersOfFailedBox(client, peers, token, error);
 		throw error;
 	}
 	const launched: LaunchResult = {

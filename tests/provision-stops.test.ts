@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -246,6 +246,60 @@ test("box.sh runs provisioning under the supervisor with a session file, then pr
 	expect(box).toContain('timeout --kill-after=10 360 python3 "$SRC/runner/provision.py" --supervise-seconds 330 \\\n  --session-file "$PROVISION_SESSION" --record "$PROVISION_RECORD"');
 	expect(box).toContain('python3 "$SRC/runner/provision-leftovers.py" "$PROVISION_RECORD" "$PROVISION_SESSION" /mnt/lm/instance-store \\\n  "$WORK/disk" "$PROVISION_STATUS"');
 	expect(box).toContain('PROVISION_SESSION="$WORK/provision.session"');
+});
+
+describe("provision-leftovers.py and a mount provisioning did not make", () => {
+	// A real mount stands for the disk's mount point (/proc is mounted everywhere this runs), and
+	// a stand-in umount on PATH records what would be unmounted, unmounting nothing.
+	const LEFTOVERS = join(import.meta.dir, "..", "runner", "provision-leftovers.py");
+	const MOUNTED = "/proc";
+	const bin = join(scratch, "fake-bin");
+	mkdirSync(bin, { recursive: true });
+	const umountLog = join(scratch, "umount.log");
+	writeFileSync(join(bin, "umount"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${umountLog}'\n`);
+	chmodSync(join(bin, "umount"), 0o755);
+	const dev = statSync(MOUNTED).dev;
+	const procDevice = `${(dev >>> 8) & 0xfff}:${(dev & 0xff) | ((dev >>> 12) & 0xfff00)}`;
+	let count = 0;
+
+	/** provision-leftovers.py on a record whose one EBS volume (and, when given, instance store) is mounted at MOUNTED. */
+	function leftovers(volume: Record<string, unknown>, instanceStore: Record<string, unknown> = { state: "none", mount_point: join(scratch, "no-store"), mounted_by_us: false }) {
+		const dir = join(scratch, `leftovers-${count++}`);
+		mkdirSync(dir);
+		const record = { schema: "ledgermath.provision/3", state: "failed", steps: [], decisions: [], fixtures: [], instance_store: instanceStore, ebs_volumes: [{ name: "gp3_16k", mount_point: MOUNTED, ...volume }] };
+		writeFileSync(join(dir, "provision.json"), JSON.stringify(record));
+		writeFileSync(umountLog, "");
+		const ran = spawnSync("python3", [LEFTOVERS, join(dir, "provision.json"), join(dir, "no-session"), String(instanceStore.mount_point), join(dir, "disk"), "1"], {
+			encoding: "utf8",
+			env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+		});
+		return { status: ran.status, stderr: ran.stderr, unmounted: readFileSync(umountLog, "utf8"), record: JSON.parse(readFileSync(join(dir, "provision.json"), "utf8")) as ProvisionRecord };
+	}
+
+	test("a /3 record's refused volume, at a mount that was there before provisioning: left mounted, and said so", () => {
+		// What provision.py records when something is mounted at the mount point already.
+		const c = leftovers({ state: "refused", mounted_by_us: false });
+		expect(c.status).toBe(0);
+		expect(c.unmounted).toBe("");
+		expect(c.record.box_sh?.done).toEqual([`left ${MOUNTED} mounted: the record (refused) does not say provisioning mounted it`]);
+	});
+
+	test("refused is never unmounted, whatever else the entry says; neither is a mount whose owner the record does not establish", () => {
+		expect(leftovers({ state: "refused", mounted_by_us: true, made_mount_point: true }).unmounted).toBe("");
+		expect(leftovers({ state: "refused" }).unmounted).toBe(""); // a record from before mounted_by_us
+		expect(leftovers({ state: "failed", mounted_by_us: false }).unmounted).toBe("");
+		expect(leftovers({ state: "failed", mounted_by_us: false, mount_started: true, device: "259:3" }).unmounted).toBe(""); // another device is mounted there
+		expect(leftovers({ state: "failed" }).unmounted).toBe(""); // no mounted_by_us, no made_mount_point
+		expect(leftovers({ state: "ready", mounted_by_us: true }).unmounted).toBe("");
+		// The instance store, refused for a mount found there, is left mounted too.
+		expect(leftovers({ state: "none", mounted_by_us: false }, { state: "refused", mount_point: MOUNTED, mounted_by_us: false }).unmounted).toBe("");
+	});
+
+	test("a mount provisioning made and did not ready is unmounted: mounted_by_us, its own device mid-mount, or a record from before mounted_by_us whose mount point it made", () => {
+		expect(leftovers({ state: "failed", mounted_by_us: true }).unmounted).toBe(`-l ${MOUNTED}\n`);
+		expect(leftovers({ state: "stopped", mounted_by_us: false, mount_started: true, device: procDevice }).unmounted).toBe(`-l ${MOUNTED}\n`);
+		expect(leftovers({ state: "failed", made_mount_point: true }).unmounted).toBe(`-l ${MOUNTED}\n`);
+	});
 });
 
 test("every record is the current schema and was always replaced whole", () => {
