@@ -107,6 +107,7 @@ describe("the tree", () => {
 			"v1/prices/2026-11-12.json",
 			"v1/schemas/benchmark.schema.json",
 			"v1/schemas/events.schema.json",
+			"v1/schemas/findings.schema.json",
 			"v1/schemas/index.schema.json",
 			"v1/schemas/prices.schema.json",
 			"v1/schemas/series-list.schema.json",
@@ -150,7 +151,7 @@ describe("the tree", () => {
 		for (const row of json(tree, "v1/series.json").series) expect(index.series.series_file_url_template.replace("{id}", row.id)).toBe(row.url);
 		expect(index.prices.files.map((file: Json) => file.date)).toEqual(["2026-11-11", "2026-11-12"]);
 		expect(index.prices.newest).toEqual({ date: "2026-11-12", path: "prices/2026/11/12/aws.json", url: `${DEFAULT_BASE}/v1/prices/2026-11-12.json` });
-		expect(index.schemas.map((schema: Json) => schema.name)).toEqual(["index", "series-list", "benchmark", "series", "series-month", "prices", "events"]);
+		expect(index.schemas.map((schema: Json) => schema.name)).toEqual(["index", "series-list", "benchmark", "findings", "series", "series-month", "prices", "events"]);
 		// The events schema describes no file of the tree, and says what it does describe.
 		expect(index.schemas.at(-1)).toEqual({ name: "events", describes: "one line of a Run's stdout: the blob at blobs/sha256/<hex> that the Run file's stdout names", url: `${DEFAULT_BASE}/v1/schemas/events.schema.json` });
 		expect(index.schemas.find((schema: Json) => schema.name === "series-month").describes).toBe("v1/series/<id>/<yyyy-mm>.json");
@@ -1000,7 +1001,7 @@ describe("the check fails loudly", () => {
 			}),
 		);
 		expect(emptied.slice(0, 3)).toEqual([
-			"v1/index.json: /schemas has 0 items, not 7, as the tree and the Derivations make it",
+			"v1/index.json: /schemas has 0 items, not 8, as the tree and the Derivations make it",
 			"v1/index.json: prices: /files has 0 items, not 2, as the price files in the tree make it",
 			`v1/index.json: prices: /newest is null, not {"date":"2026-11-12","path":"prices/2026/11/12/aws.json","url":"${DEFAULT_BASE}/v1/prices/2026-11-12.json"}, as the price files in the tree make it`,
 		]);
@@ -1009,7 +1010,7 @@ describe("the check fails loudly", () => {
 		expect(emptied.slice(3).filter((problem) => problem.endsWith("is of no kind of file a schema listed in v1/index.json describes")).length).toBe(tree.size - schemas.length);
 		expect(emptied.filter((problem) => problem.endsWith("is a schema, but v1/index.json does not list it"))).toEqual(schemas.map((path) => `${path} is a schema, but v1/index.json does not list it`));
 		expect(emptied.filter((problem) => problem.includes("no link leads to it"))).toEqual(
-			["v1/prices/2026-11-11.json", "v1/prices/2026-11-12.json", "v1/schemas/events.schema.json"].map((path) => `${path} is in the tree, but no link leads to it from v1/index.json`),
+			["v1/prices/2026-11-11.json", "v1/prices/2026-11-12.json", "v1/schemas/events.schema.json", "v1/schemas/findings.schema.json"].map((path) => `${path} is in the tree, but no link leads to it from v1/index.json`),
 		);
 		const count = check(edit("v1/index.json", (index) => (index.series.count = 2)));
 		expect(count).toEqual(["v1/index.json: /series/count is 2, not 3, as the tree and the Derivations make it"]);
@@ -1154,7 +1155,7 @@ describe("the commands", () => {
 		const build = Bun.spawnSync([bun, "scripts/build-api.ts", "--derivations", fixture.derivationsPath, "--requests-derivations", fixture.requestsPath, "--runs", fixture.runs, "--out", out], { cwd: ROOT });
 		expect(build.stderr.toString()).toBe("");
 		expect(build.exitCode).toBe(0);
-		expect(build.stdout.toString()).toContain("3 Series, 3 benchmark lists, 3 month files, 2 price files, 7 schemas");
+		expect(build.stdout.toString()).toContain("3 Series, 3 benchmark lists, 3 month files, 2 price files, 8 schemas");
 		const written = readdirSync(join(out, "v1", "series"), { recursive: true }).map(String).sort();
 		expect(written).toEqual([fixture.http, fixture.memory, fixture.syscall].sort().flatMap((id) => [id, `${id}.json`, join(id, `${NOVEMBER}.json`)]).sort());
 		for (const [path, bytes] of tree) {

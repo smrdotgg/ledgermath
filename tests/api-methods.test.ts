@@ -22,8 +22,11 @@ import {
 	buildApi,
 	DEFAULT_BASE,
 	FINDING_BYTES,
+	FINDINGS_FILE_BYTES,
+	FINDINGS_FILE_FINDING_BYTES,
 	FINDINGS_LISTED,
 	FINDINGS_LISTED_BYTES,
+	FINDINGS_PATH,
 	INDEX_PATH,
 	LIST_PATH,
 	listedBytes,
@@ -99,11 +102,11 @@ describe("the tree cut from all six Methods", () => {
 		expect(checkApi(checkOf(fixture, directory, sources)).problems).toEqual([]);
 	});
 
-	test("adds no kind of file: every path is of a kind the tree cut from two Methods holds", () => {
-		const kinds = [/^v1\/index\.json$/, /^v1\/series\.json$/, /^v1\/benchmarks\/[^/]+\.json$/, /^v1\/series\/[0-9a-f]{12}\.json$/, /^v1\/series\/[0-9a-f]{12}\/[0-9]{4}-[0-9]{2}\.json$/, /^v1\/prices\/[^/]+\.json$/, /^v1\/schemas\/[^/]+\.schema\.json$/];
+	test("adds only v1/findings.json beside the paths the tree cut from two Methods holds", () => {
+		const kinds = [/^v1\/index\.json$/, /^v1\/series\.json$/, /^v1\/findings\.json$/, /^v1\/benchmarks\/[^/]+\.json$/, /^v1\/series\/[0-9a-f]{12}\.json$/, /^v1\/series\/[0-9a-f]{12}\/[0-9]{4}-[0-9]{2}\.json$/, /^v1\/prices\/[^/]+\.json$/, /^v1\/schemas\/[^/]+\.schema\.json$/];
 		for (const path of tree.keys()) expect([path, kinds.some((kind) => kind.test(path))]).toEqual([path, true]);
 		const two = buildApi(sourcesOf(fixture, {}));
-		expect([...tree.keys()].sort()).toEqual([...two.keys()].sort());
+		expect([...tree.keys()].sort()).toEqual([...two.keys(), FINDINGS_PATH].sort());
 	});
 
 	test("a Series file holds a block per Method that derives it, in the schema's order; economics v1 and findings v1 every Series of runs v1", () => {
@@ -178,9 +181,25 @@ describe("the tree cut from all six Methods", () => {
 			{ key: "economics_v1", method: { name: "economics", version: 1 }, series: 6 },
 			{ key: "findings_v1", method: { name: "findings", version: 1 }, series: 6 },
 		]);
+		expect([index.findings.url, index.findings.schema_url]).toEqual([`${DEFAULT_BASE}/${FINDINGS_PATH}`, `${DEFAULT_BASE}/v1/schemas/findings.schema.json`]);
 		expect([index.findings.count, index.findings.unlisted]).toEqual([2, 0]);
 		expect(index.findings.list.map((entry: Json) => entry.id)).toEqual(fixture.findings.findings.map((finding) => finding.id));
 		expect(index.findings.list[0].url).toBe(`${DEFAULT_BASE}/${seriesPath(index.findings.list[0].series_id)}`);
+
+		const findingsDoc = json(FINDINGS_PATH);
+		expect(findingsDoc).toMatchObject({
+			schema: "ledgermath.api.findings/1",
+			schema_url: `${DEFAULT_BASE}/v1/schemas/findings.schema.json`,
+			index: `${DEFAULT_BASE}/${INDEX_PATH}`,
+			url: `${DEFAULT_BASE}/${FINDINGS_PATH}`,
+			method: fixture.findings.method,
+			count: 2,
+			left_out: 0,
+			by_severity: { high: 2, medium: 0, info: 0 },
+			by_kind: { code_or_kernel_shift: 0, cloud_drift: 1, multimodal_levels: 0, best_value: 1 },
+		});
+		expect(findingsDoc.findings.map((entry: Json) => entry.id)).toEqual(fixture.findings.findings.map((finding) => finding.id));
+		for (const entry of findingsDoc.findings as Json[]) expect(entry.url).toBe(`${DEFAULT_BASE}/${seriesPath(entry.series_id)}`);
 	});
 
 	test("the failed Runs of a round are counted by requests v2 for a Series it derives: a Run of HEAD requests that exited 4 is counted, as runs v1 does not count it", () => {
@@ -255,6 +274,17 @@ describe("the check holds the tree to what it was cut from", () => {
 		const problems = checkApi({ ...checkOf(fixture, built, sources), findings: changed }).problems;
 		const files = [fixture.memoryC6i, fixture.memoryM5].map((id) => seriesPath(id));
 		for (const file of files) expect(problems).toContainEqual(expect.stringMatching(new RegExp(`^${file.replaceAll("/", "\\/").replaceAll(".", "\\.")} does not match v1\\/schemas\\/series\\.schema\\.json: .*must have required property 'leader'`)));
+		expect(problems).toContainEqual(expect.stringMatching(/^v1\/findings\.json does not match v1\/schemas\/findings\.schema\.json: .*must have required property 'leader'/));
+	});
+
+	test("a missing or stray v1/findings.json, or one whose findings disagree with the Derivation, is a problem", () => {
+		const withoutFindings = checkApi({ ...checkOf(fixture, directory, sources), findings: null }).problems;
+		expect(withoutFindings).toContainEqual("v1/findings.json is in the tree, but the check was given no file of findings v1's Derivations");
+		const missing = mkdtempSync(join(tmpdir(), "api-methods-no-findings-"));
+		cpSync(directory, missing, { recursive: true });
+		writeFileSync(join(missing, "v1", "findings.json"), JSON.stringify({ ...json(FINDINGS_PATH), count: 999 }));
+		const tampered = checkApi(checkOf(fixture, missing, sources)).problems;
+		expect(tampered).toContainEqual(expect.stringMatching(/^v1\/findings\.json: \/count is 999, not 2/));
 	});
 });
 
@@ -292,7 +322,23 @@ describe("bounded: what the Runs hold cannot make a row or the table of contents
 		expect(listed.map((entry) => entry.id)).not.toContain("ffffffffffff");
 		expect(index.findings.count).toBe(many.findings.length);
 		expect(index.findings.unlisted).toBe(many.findings.length - listed.length);
+		// Meanwhile v1/findings.json keeps all entries that fit its much larger budget, skipping none under FINDINGS_FILE_FINDING_BYTES.
+		const fullDoc = JSON.parse(new TextDecoder().decode(built.get(FINDINGS_PATH)));
+		expect(fullDoc.count).toBe(many.findings.length);
+		expect(fullDoc.left_out).toBe(0);
 		expect(checkApi({ ...checkOf(fixture, writeTree(built), sources), findings: many }).problems).toEqual([]);
+
+		// One entry past FINDINGS_FILE_FINDING_BYTES is left out of v1/findings.json without stopping those after it.
+		const oversized = structuredClone(fixture.findings);
+		oversized.findings.splice(1, 0, { ...first, id: "eeeeeeeeeeee", summary: "q".repeat(FINDINGS_FILE_FINDING_BYTES) } as never);
+		oversized.by_series[first.series_id]?.splice(1, 0, "eeeeeeeeeeee");
+		const builtOversized = buildApi({ ...sources, findings: oversized });
+		const oversizedDoc = JSON.parse(new TextDecoder().decode(builtOversized.get(FINDINGS_PATH)));
+		expect(oversizedDoc.count).toBe(fixture.findings.findings.length);
+		expect(oversizedDoc.left_out).toBe(1);
+		expect((oversizedDoc.findings as Json[]).map((entry) => entry.id)).not.toContain("eeeeeeeeeeee");
+		expect((oversizedDoc.findings as Json[]).reduce((total, entry) => total + listedBytes(entry), 0)).toBeLessThanOrEqual(FINDINGS_FILE_BYTES);
+		expect(checkApi({ ...checkOf(fixture, writeTree(builtOversized), sources), findings: oversized }).problems).toEqual([]);
 	});
 });
 

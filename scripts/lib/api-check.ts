@@ -203,6 +203,7 @@ const ROOT = resolve(import.meta.dir, "..", "..");
 // The tree's layout, as ADR-0030 gives it.
 const INDEX = "v1/index.json";
 const LIST = "v1/series.json";
+const FINDINGS_FILE = "v1/findings.json";
 const benchmarkFile = (name: string): string => `v1/benchmarks/${name}.json`;
 const seriesFile = (id: string): string => `v1/series/${id}.json`;
 const monthFile = (id: string, month: string): string => `v1/series/${id}/${month}.json`;
@@ -218,6 +219,7 @@ const SCHEMAS = [
 	{ name: "index", describes: "v1/index.json", source: "schemas/api/v1/index.schema.json", closed: true },
 	{ name: "series-list", describes: "v1/series.json", source: "schemas/api/v1/series-list.schema.json", closed: true },
 	{ name: "benchmark", describes: "v1/benchmarks/<benchmark>.json", source: "schemas/api/v1/benchmark.schema.json", closed: true },
+	{ name: "findings", describes: "v1/findings.json", source: "schemas/api/v1/findings.schema.json", closed: true },
 	{ name: "series", describes: "v1/series/<id>.json", source: "schemas/api/v1/series.schema.json", closed: true },
 	{ name: "series-month", describes: "v1/series/<id>/<yyyy-mm>.json", source: "schemas/api/v1/series-month.schema.json", closed: true },
 	{ name: "prices", describes: "v1/prices/<yyyy-mm-dd>.json", source: "schemas/prices.schema.json", closed: false },
@@ -226,6 +228,7 @@ const SCHEMAS = [
 type SchemaName = (typeof SCHEMAS)[number]["name"];
 const SERIES_PATH = /^v1\/series\/([^/]+)\.json$/;
 const BENCHMARK_PATH = /^v1\/benchmarks\/([^/]+)\.json$/;
+const FINDINGS_PATH = /^v1\/findings\.json$/;
 /** By the design: a benchmark has a list of its own when its name is 1 to 64 characters, a lower-case letter, then lower-case letters, digits and underscores. */
 const BENCHMARK_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 /** By the design: a Series can be in its benchmark's list only when its row takes at most this many bytes written as JSON with no white space. */
@@ -237,6 +240,9 @@ const ROW_BYTES = 16_384;
 const LIST_BYTES = 250_000;
 /** By the design: the table of contents' list of benchmarks holds, in name order, as many entries as fit in this many bytes, each counted the same way. */
 const BENCHMARKS_LISTED_BYTES = 16_000;
+/** By the design: v1/findings.json holds findings whose entry (with url) takes at most FINDINGS_FILE_FINDING_BYTES, as many as fit in FINDINGS_FILE_BYTES. */
+const FINDINGS_FILE_FINDING_BYTES = 16_384;
+const FINDINGS_FILE_BYTES = 950_000;
 /** The bytes a row or an entry is counted as against its budget: as JSON with no white space, and 6 more. */
 const budgeted = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length + 6;
 const MONTH_PATH = /^v1\/series\/([^/]+)\/([^/]+)\.json$/;
@@ -356,6 +362,13 @@ export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number
 		bytes: 256_000,
 		whenHit:
 			"the build gives a list's rows at most 250,000 bytes (LIST_BYTES in scripts/lib/api.ts), leaving out and counting what does not fit, and its head takes a few hundred, so no Runs bring it here: the build, its budget or its base address changed; a row took up to 830 bytes, or 2,527 for http_get with requests v1's pooled phases, and the largest list was http_get's, 57 KB for 25 Series, on 2026-11-25; when a list leaves many Series out, splitting it (by instance type, say) changes what its address holds, a v2 change, so decide it with the maintainer",
+	},
+	{
+		kind: "the list of findings",
+		path: FINDINGS_PATH,
+		bytes: 1_000_000,
+		whenHit:
+			"the build gives v1/findings.json's findings at most 950,000 bytes (FINDINGS_FILE_BYTES in scripts/lib/api.ts), leaving out and counting what does not fit, and its head and Method words take a few kilobytes, so no Runs bring it here: the build, its budget or its base address changed",
 	},
 	{
 		kind: "a Series file",
@@ -744,6 +757,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 		[INDEX, "the table of contents"],
 		[LIST, "the list of Series"],
 		...benchmarkNames.map((name) => [benchmarkFile(name), `the list of benchmark ${name}`] as [string, string]),
+		...(sources.findings ? ([[FINDINGS_FILE, "the list of findings"]] as Array<[string, string]>) : []),
 		...SCHEMAS.map(({ name }) => [schemaFile(name), `the schema ${name}`] as [string, string]),
 		...ids.map((id) => [seriesFile(id), `Series ${id} of ${ofWhich(id)}`] as [string, string]),
 		...ids.flatMap((id) => [...(monthsOf.get(id)?.keys() ?? [])].map((month) => [monthFile(id, month), `the month ${month} of Series ${id}`] as [string, string])),
@@ -755,7 +769,8 @@ export function checkApi(sources: CheckSources): CheckResult {
 		const series = SERIES_PATH.exec(path);
 		const month = MONTH_PATH.exec(path);
 		const benchmark = BENCHMARK_PATH.exec(path);
-		if (benchmark) problems.push(`${path} is in the tree, but no Series of either file of Derivations is of a benchmark named ${benchmark[1]} that the address takes`);
+		if (path === FINDINGS_FILE) problems.push(`${path} is in the tree, but the check was given no file of findings v1's Derivations`);
+		else if (benchmark) problems.push(`${path} is in the tree, but no Series of either file of Derivations is of a benchmark named ${benchmark[1]} that the address takes`);
 		else if (series) problems.push(`${path} is in the tree, but Series ${series[1]} is in neither file of Derivations`);
 		else if (month && monthsOf.has(month[1] as string)) problems.push(`${path} is in the tree, but no Run of Series ${month[1]} started in ${month[2]}`);
 		else if (month) problems.push(`${path} is in the tree, but Series ${month[1]} is in neither file of Derivations`);
@@ -1004,8 +1019,14 @@ export function checkApi(sources: CheckSources): CheckResult {
 					list.push(entry);
 				}
 				const ofFindings = ofIndex("findings");
-				compare(`${INDEX}: findings`, ofFindings, { count: sources.findings.findings.length, unlisted: sources.findings.findings.length - list.length, list }, "findings v1's file of Derivations makes it");
+				compare(
+					`${INDEX}: findings`,
+					ofFindings,
+					{ url: address(FINDINGS_FILE), schema_url: address(schemaFile("findings")), count: sources.findings.findings.length, unlisted: sources.findings.findings.length - list.length, list },
+					"findings v1's file of Derivations makes it",
+				);
 				if (typeof ofFindings.about !== "string") problems.push(`${INDEX}: findings.about is ${show(ofFindings.about)}, not the words of what the findings listed are`);
+				for (const url of [ofFindings.url, ofFindings.schema_url]) link(INDEX, url);
 				for (const entry of Array.isArray(ofFindings.list) ? ofFindings.list : []) if (isObject(entry)) link(INDEX, entry.url);
 			} else if (value.findings !== undefined) problems.push(`${INDEX} holds findings, but the check was given no file of findings v1's Derivations`);
 			// The schema's pattern says what an address for the docs is written as; WHATWG's URL parser must read it as https with a host too.
@@ -1674,6 +1695,52 @@ export function checkApi(sources: CheckSources): CheckResult {
 				const path = benchmarkFile(row.benchmark);
 				if (held.has(path)) next.add(path);
 			}
+		}
+	}
+
+	// The list of findings: Method findings v1's findings in full, in rank order, with each finding's Series' file url, bounded by FINDINGS_FILE_FINDING_BYTES and FINDINGS_FILE_BYTES.
+	if (sources.findings && held.has(FINDINGS_FILE)) {
+		const file = parse(FINDINGS_FILE);
+		if (file !== undefined) {
+			validate(FINDINGS_FILE, file, "findings");
+			const value = isObject(file) ? file : {};
+			const listed: Json[] = [];
+			let used = 0;
+			let full = false;
+			for (const finding of sources.findings.findings) {
+				const entry: Json = { ...finding, url: address(seriesFile(finding.series_id)) };
+				if (new TextEncoder().encode(JSON.stringify(entry)).length > FINDINGS_FILE_FINDING_BYTES) continue;
+				const bytes = budgeted(entry);
+				if (full || used + bytes > FINDINGS_FILE_BYTES) {
+					full = true;
+					continue;
+				}
+				used += bytes;
+				listed.push(entry);
+			}
+			const tally = (keys: readonly string[], field: string): Json => Object.fromEntries(keys.map((key) => [key, listed.filter((finding) => finding[field] === key).length]));
+			compare(
+				FINDINGS_FILE,
+				value,
+				{
+					schema: "ledgermath.api.findings/1",
+					schema_url: address(schemaFile("findings")),
+					index: address(INDEX),
+					url: address(FINDINGS_FILE),
+					method: sources.findings.method,
+					definitions: sources.findings.definitions,
+					thresholds: sources.findings.thresholds,
+					inputs: sources.findings.inputs,
+					count: listed.length,
+					left_out: sources.findings.findings.length - listed.length,
+					by_severity: tally(FINDING_SEVERITIES, "severity"),
+					by_kind: tally(FINDING_KINDS, "kind"),
+					findings: listed,
+				},
+				"findings v1's file of Derivations makes it",
+			);
+			for (const url of [value.schema_url, value.index, value.url]) link(FINDINGS_FILE, url);
+			for (const entry of Array.isArray(value.findings) ? value.findings : []) if (isObject(entry)) link(FINDINGS_FILE, entry.url);
 		}
 	}
 

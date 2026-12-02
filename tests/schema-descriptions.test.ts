@@ -238,10 +238,11 @@ function schemaFiles(): string[] {
 }
 
 describe("every schema this repository keeps", () => {
-	test("is found by directory: every *.schema.json under schemas/, the eight kept today among them", () => {
+	test("is found by directory: every *.schema.json under schemas/, the nine kept today among them", () => {
 		const found = schemaFiles();
 		for (const kept of [
 			"schemas/api/v1/benchmark.schema.json",
+			"schemas/api/v1/findings.schema.json",
 			"schemas/api/v1/index.schema.json",
 			"schemas/api/v1/series-list.schema.json",
 			"schemas/api/v1/series-month.schema.json",

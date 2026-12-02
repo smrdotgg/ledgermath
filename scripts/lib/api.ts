@@ -8,6 +8,7 @@
  *     v1/index.json                    the table of contents, what a Series is, and the newest rounds of boots
  *     v1/series.json                   one row per Series, what a Series is, the Run files read, and each Method's own words
  *     v1/benchmarks/<benchmark>.json   one benchmark's rows of the list, byte for byte in files of one update
+ *     v1/findings.json                 the ranked list of Method findings v1's findings in full (when cut from findings v1)
  *     v1/series/<id>.json              one Series: each Method's summary, the newest Runs' points, its months
  *     v1/series/<id>/<yyyy-mm>.json    one month of a Series: every point of its Runs that started that month
  *     v1/prices/<yyyy-mm-dd>.json      that day's price file, byte for byte
@@ -209,6 +210,7 @@ export const SCHEMA_IDS = {
 	index: "ledgermath.api.index/1",
 	"series-list": "ledgermath.api.series-list/1",
 	benchmark: "ledgermath.api.benchmark/1",
+	findings: "ledgermath.api.findings/1",
 	series: "ledgermath.api.series/1",
 	"series-month": "ledgermath.api.series-month/1",
 } as const;
@@ -285,6 +287,18 @@ export const METRIC_NAME_CHARACTERS = 64;
 export const FINDINGS_LISTED = 50;
 export const FINDINGS_LISTED_BYTES = 24_000;
 export const FINDING_BYTES = 2_048;
+/**
+ * The most bytes one finding entry (with its Series' file url) may take,
+ * written as JSON with no white space, to be listed in v1/findings.json, and
+ * the most bytes v1/findings.json gives its findings in all (each counted as
+ * its bytes as JSON with no white space and 6 more). The first that does not
+ * fit and every one after it, and any longer entry, are left out and counted
+ * (left_out), and stay in their Series' files: so no number of findings and
+ * no string a Run holds can put v1/findings.json over its 1,000,000-byte
+ * ceiling.
+ */
+export const FINDINGS_FILE_FINDING_BYTES = 16_384;
+export const FINDINGS_FILE_BYTES = 950_000;
 /** The bytes a row of a list, or an entry of the table of contents' list of benchmarks, is counted as against its budget: as JSON with no white space, and 6 more. */
 export const listedBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length + 6;
 
@@ -295,6 +309,7 @@ export const monthPath = (id: string, month: string): string => `v1/series/${id}
 export const pricePath = (date: string): string => `v1/prices/${date}.json`;
 export const INDEX_PATH = "v1/index.json";
 export const LIST_PATH = "v1/series.json";
+export const FINDINGS_PATH = "v1/findings.json";
 
 /** A Series id as LedgerMath makes it (methods/series.ts, seriesId()): the first 12 hex digits of the sha256 of its key. */
 export const SERIES_ID = /^[0-9a-f]{12}$/;
@@ -314,7 +329,7 @@ export function monthOf(startedAt: string): string {
 
 export const VERSIONING =
 	"Version 1 only ever gains fields. A field, once in a v1 file, keeps its name, its type and its meaning, and a reader ignores any field it does not know: " +
-	"that is why no object in the schemas index, series-list, benchmark, series and series-month forbids members it does not list. A new Method, or a new version of one, is a new key beside the old ones. " +
+	"that is why no object in the schemas index, series-list, benchmark, findings, series and series-month forbids members it does not list. A new Method, or a new version of one, is a new key beside the old ones. " +
 	"A change that would break a reader is published as v2, beside v1. The price files are the exception: each is the day's price file as LedgerMath keeps it, byte for byte, " +
 	"and follows its own schema, ledgermath.prices/1, whose root and LedgerMath's own objects are closed (AWS's objects within it are open).";
 export const FIGURES =
@@ -400,7 +415,7 @@ export const FINDINGS =
 	`list gives, in that order, of the findings whose entry takes at most ${FINDING_BYTES} bytes written as JSON with no white space, as many as fit in ${FINDINGS_LISTED_BYTES} bytes, ` +
 	`each counted as those bytes and 6 more, and ${FINDINGS_LISTED} at most: each with its id, kind, severity, Series and the address of the Series' file (url), and its summary. ` +
 	"count is how many findings there are, and unlisted how many list does not give. " +
-	"Each Series' file gives its own findings in full, under derivations.findings_v1, with the figures each was read from and the rule's thresholds.";
+	"url gives the full ranked list of findings (v1/findings.json), and each Series' file gives its own findings in full, under derivations.findings_v1, with the figures each was read from and the rule's thresholds.";
 /** Where the Series are listed, and what a Series' id is and where a reader finds one, in the API's own words: v1/index.json's series.about. */
 export const SERIES_FILES =
 	"The list of every Series (url) gives one row per Series, and each benchmark's list (benchmarks) that benchmark's rows; a row gives the Series' identity, " +
@@ -605,13 +620,14 @@ export function apiShapes(schemas: ReadonlyMap<SchemaName, Uint8Array>): Shapes 
 		if (!isJson(schema)) throw new Error(`the schema ${name} is not a JSON object`);
 		return schema;
 	};
-	return { index: shape("index"), "series-list": shape("series-list"), benchmark: shape("benchmark"), series: shape("series"), "series-month": shape("series-month") };
+	return { index: shape("index"), "series-list": shape("series-list"), benchmark: shape("benchmark"), findings: shape("findings"), series: shape("series"), "series-month": shape("series-month") };
 }
 
 /** The schema a file of the tree is written by, from its path; undefined for a file the build copies (a price file, a schema) or no file of the tree. */
 export function writtenSchemaOf(path: string): WrittenSchema | undefined {
 	if (path === INDEX_PATH) return "index";
 	if (path === LIST_PATH) return "series-list";
+	if (path === FINDINGS_PATH) return "findings";
 	if (/^v1\/benchmarks\/[^/]+\.json$/.test(path)) return "benchmark";
 	if (/^v1\/series\/[^/]+\.json$/.test(path)) return "series";
 	if (/^v1\/series\/[^/]+\/[^/]+\.json$/.test(path)) return "series-month";
@@ -1555,6 +1571,11 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 		benchmarksListed.push(entry);
 	}
 
+	// The list of findings: Method findings v1's findings in full, in rank order, with each finding's Series' file url, bounded by FINDINGS_FILE_FINDING_BYTES and FINDINGS_FILE_BYTES.
+	if (sources.findings) {
+		files.set(FINDINGS_PATH, apiJson(findingsDocument(sources.findings, series, at), shapes.findings));
+	}
+
 	const prices = [...sources.prices].sort((a, b) => compareText(a.path, b.path));
 	const priceEntries: Array<{ date: string; path: string; url: string }> = [];
 	for (const price of prices) {
@@ -1898,7 +1919,44 @@ function findingsFeed(file: FindingsFile, series: ReadonlyMap<string, DerivedSer
 		used += bytes;
 		list.push(entry);
 	}
-	return { about: FINDINGS, count: file.findings.length, unlisted: file.findings.length - list.length, list };
+	return { about: FINDINGS, url: at(FINDINGS_PATH), schema_url: at(schemaPath("findings")), count: file.findings.length, unlisted: file.findings.length - list.length, list };
+}
+
+/** v1/findings.json: the full ranked list of Method findings v1's findings, each with its Series' file url, bounded by FINDINGS_FILE_FINDING_BYTES and FINDINGS_FILE_BYTES. */
+function findingsDocument(file: FindingsFile, series: ReadonlyMap<string, DerivedSeries>, at: (path: string) => string) {
+	const encoder = new TextEncoder();
+	const listed: Array<Finding & { url: string }> = [];
+	let used = 0;
+	let full = false;
+	for (const finding of file.findings) {
+		if (!series.has(finding.series_id)) throw new Error(`findings v1's finding ${finding.id} is of Series ${finding.series_id}, which no Method derives`);
+		const entry: Finding & { url: string } = { ...finding, url: at(seriesPath(finding.series_id)) };
+		if (encoder.encode(JSON.stringify(entry)).length > FINDINGS_FILE_FINDING_BYTES) continue;
+		const bytes = listedBytes(entry);
+		if (full || used + bytes > FINDINGS_FILE_BYTES) {
+			full = true;
+			continue;
+		}
+		used += bytes;
+		listed.push(entry);
+	}
+	const tally = <K extends string>(keys: readonly K[], of_: (finding: Finding) => string): Record<K, number> =>
+		Object.fromEntries(keys.map((key) => [key, listed.filter((finding) => of_(finding) === key).length])) as Record<K, number>;
+	return {
+		schema: SCHEMA_IDS.findings,
+		schema_url: at(schemaPath("findings")),
+		index: at(INDEX_PATH),
+		url: at(FINDINGS_PATH),
+		method: file.method,
+		definitions: file.definitions,
+		thresholds: file.thresholds,
+		inputs: file.inputs,
+		count: listed.length,
+		left_out: file.findings.length - listed.length,
+		by_severity: tally(FINDING_SEVERITIES, (finding) => finding.severity),
+		by_kind: tally(FINDING_KINDS, (finding) => finding.kind),
+		findings: listed,
+	};
 }
 
 /**

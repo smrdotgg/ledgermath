@@ -38,8 +38,13 @@ const ROOT = resolve(import.meta.dir, "..", "..");
 /** The fixed sample of the API's files, laid out as served, with its manifest (sample.json). */
 export const SAMPLE_DIRECTORY = "docs/api-sample";
 export const REPOSITORY = "https://github.com/smrdotgg/ledgermath";
-/** Schemas under schemas/ that have no page, each with why. None today: tests/api-reference.test.ts holds every other schema to a page. */
-export const SCHEMAS_WITHOUT_A_PAGE: ReadonlyArray<{ schema: string; why: string }> = [];
+/** Schemas under schemas/ that have no page, each with why: tests/api-reference.test.ts holds every other schema to a page. */
+export const SCHEMAS_WITHOUT_A_PAGE: ReadonlyArray<{ schema: string; why: string }> = [
+	{
+		schema: "schemas/api/v1/findings.schema.json",
+		why: "v1/findings.json is not yet in the fixed sample under docs/api-sample/; once published live and re-sampled, give it a reference page of its own",
+	},
+];
 
 /** A description longer than this, of more than one sentence, folds behind its first sentence. */
 export const FOLD_ABOVE = 200;

@@ -62,8 +62,9 @@ export const TREE_CACHE_CONTROL = "public, max-age=300";
  * follows links down never finds one to a file that is not there yet. Each
  * file links down only to files of earlier phases: a month file to its
  * schema; a Series file to its month files and its schema; each benchmark's
- * list to its Series files; the list to the Series files; the table of
- * contents to the lists, the price files and the schemas. A benchmark's list
+ * list and the list of findings to their Series files and schemas; the list
+ * to the Series files; the table of contents to the lists, the price files
+ * and the schemas. A benchmark's list
  * is reached also by a row's name for its benchmark, at the address the table
  * of contents' template gives: every row of the list names its benchmark, so
  * each benchmark's list is written a phase before the list, and no row
@@ -74,7 +75,7 @@ export const TREE_CACHE_CONTROL = "public, max-age=300";
  * later, and nothing reachable from the table of contents links down to the
  * files that carry them until then.
  */
-export const UPLOAD_PHASES = ["schemas", "month files and price files", "Series files", "each benchmark's list of Series", "the list of Series", "the table of contents"] as const;
+export const UPLOAD_PHASES = ["schemas", "month files and price files", "Series files", "each benchmark's list of Series and the list of findings", "the list of Series", "the table of contents"] as const;
 
 export interface TreeKind {
 	kind: string;
@@ -134,6 +135,7 @@ export const TREE_KINDS: readonly TreeKind[] = [
 	{ kind: "a Series file", path: /^v1\/series\/[0-9a-f]{12}\.json$/, phase: 2 },
 	{ kind: "the list of Series", path: /^v1\/series\.json$/, phase: 4 },
 	{ kind: "a benchmark's list of Series", path: new RegExp(`^v1\\/benchmarks\\/${BENCHMARK_NAME}\\.json$`), phase: 3 },
+	{ kind: "the list of findings", path: /^v1\/findings\.json$/, phase: 3 },
 	{ kind: "the table of contents", path: /^v1\/index\.json$/, phase: 5 },
 ];
 
@@ -156,19 +158,12 @@ export interface AheadKind {
  * served shape. When the build writes it, its shape moves to TREE_KINDS (a
  * schema's name to API_SCHEMAS), and leaves this list.
  *
- * Now: the list of findings, v1/findings.json, and its schema,
- * v1/schemas/findings.schema.json, which a later build is to write once
- * production-runs has been deployed with them (Method findings v1's
- * findings are, until then, in the kinds the edge already serves: each
- * Series' file, and the first of them in the table of contents). Each
- * benchmark's list of Series, v1/benchmarks/<benchmark>.json, and its schema
- * were the first served so, and moved to TREE_KINDS and API_SCHEMAS when the
- * build began writing them.
+ * Empty now: each benchmark's list of Series (v1/benchmarks/<benchmark>.json)
+ * and the list of findings (v1/findings.json), with their schemas, were each
+ * served ahead here and moved to TREE_KINDS and API_SCHEMAS when the build
+ * began writing them.
  */
-export const SERVED_AHEAD: readonly AheadKind[] = [
-	{ kind: "the list of findings", path: /^v1\/findings\.json$/ },
-	{ kind: "the schema of the list of findings", path: /^v1\/schemas\/findings\.schema\.json$/ },
-];
+export const SERVED_AHEAD: readonly AheadKind[] = [];
 
 export interface TreeObject {
 	kind: string;
