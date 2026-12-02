@@ -989,18 +989,29 @@ export function overviewPage(): string {
 
 interface Schedule {
 	targets: Array<{ instance_type: string; vcpus: number; zone: string; boots_utc: string[] }>;
-	benchmarks: Array<{ name: string; params: unknown[]; instance_types?: string[]; scope?: string }>;
+	remote_targets?: Array<{ instance_type: string; zone: string; boots_utc: string[]; benchmarks: string[] }>;
+	benchmarks: Array<{ name: string; params: unknown[]; instance_types?: string[]; service?: string; scope?: string }>;
 }
 
 /** The machines page, /docs/machines, from schedule.json. */
 export function machinesPage(schedule: Schedule): string {
 	const rows = schedule.targets.map((target) => `| ${markdownText(target.instance_type)} | ${target.vcpus} | ${markdownText(target.zone)} | ${target.boots_utc.join(", ")} |`);
 	const blocks = [`# ${MACHINES.title}`, MACHINES.intro(schedule.targets.length), MACHINES.boot, [MACHINES.columns, "|---|---:|---|---|", ...rows].join("\n"), MACHINES.after];
-	const limited = schedule.benchmarks.filter((entry) => entry.scope !== "remote" && Array.isArray(entry.instance_types));
+	const remoteTargets = schedule.remote_targets ?? [];
+	if (remoteTargets.length > 0) {
+		const remoteRows = remoteTargets.map((target) => {
+			const benches = target.benchmarks.map((name) => `[${markdownText(name)}](/docs/benchmarks/${name})`).join(", ");
+			return `| ${markdownText(target.instance_type)} | ${markdownText(target.zone)} | ${target.boots_utc.join(", ")} | ${benches} |`;
+		});
+		blocks.push(MACHINES.remoteHeading, MACHINES.remoteIntro, [MACHINES.remoteColumns, "|---|---|---|---|", ...remoteRows].join("\n"));
+	}
+	const limited = schedule.benchmarks.filter((entry) => Array.isArray(entry.instance_types));
 	if (limited.length > 0) {
 		const items = limited.map((entry) => {
 			const sets = entry.params.map((params) => `  - ${code(JSON.stringify(params))}`).join("\n");
-			return `- [${markdownText(entry.name)}](/docs/benchmarks/${entry.name}), ${plural(entry.params.length, "parameter set")}, for ${orList((entry.instance_types ?? []).map(markdownText), "and")}:\n${sets}`;
+			const serviceNote = entry.service ? ` against ${code(entry.service)}` : "";
+			const scopeNote = entry.scope === "remote" ? " (remote targets only)" : entry.scope === "primary" ? " (primary targets only)" : "";
+			return `- [${markdownText(entry.name)}](/docs/benchmarks/${entry.name})${serviceNote}, ${plural(entry.params.length, "parameter set")}, for ${orList((entry.instance_types ?? []).map(markdownText), "and")}${scopeNote}:\n${sets}`;
 		});
 		blocks.push(MACHINES.someTypesHeading, MACHINES.someTypes, items.join("\n"));
 	}

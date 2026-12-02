@@ -46,8 +46,8 @@ defines them. The binary observes no
 `bytes_per_repetition`, so no bytes per second is derived.
 
 So a figure is the time of an HTTPS GET of a Fixture object of `object_bytes`, or of one of
-its phases, from a box of one instance type to S3 in the same Region, by a client that
-sends one request at a time.
+its phases, from a box of one instance type in one Availability Zone to the S3 bucket its
+Service names, by a client that sends one request at a time.
 
 ## What a figure does not show
 
@@ -55,11 +55,19 @@ sends one request at a time.
   first whose mean is `gap_mean_ms`. It is not S3 under load.
 - With `connection` `reused` the requests have no DNS, TCP or TLS phase, so they do not
   show the cost of a new connection.
-- The box and the endpoint are in one Region, so a figure is not that of a client
-  elsewhere. Where the dump took them, each Run's dumps record the box's network settings
-  (`network`) and the subnet's route tables and the VPC's endpoints as the EC2 API
-  describes them (`ec2_route_tables`, `ec2_vpc_endpoints`): configuration, not the route
-  the requests took.
+- A same-region Series (`s3_fixtures` or `s3_express` from a box in `us-east-2`, or
+  `s3_fixtures_<region>` from a remote box in that same Region) does not show cross-Region
+  latency; cross-Region Series (`service` naming another Region's bucket, or a remote box
+  fetching `s3_fixtures`) do. Always check both `target.availability_zone_id` (source) and
+  `service` (destination; each Run's `service.inputs.region` records the bucket's Region).
+  Where the dump took them, each Run's dumps record the box's network settings (`network`)
+  and the subnet's route tables and the VPC's endpoints as the EC2 API describes them
+  (`ec2_route_tables`, `ec2_vpc_endpoints`): configuration, not the route the requests took.
+- `aged_days` `2` records the observable procedure (requesting keys seeded under a UTC date
+  two days earlier, one disjoint slot per source Region, connection mode, and 6-hour round)
+  and, on 2xx responses, S3's own `Last-Modified` and `Date` response headers; it makes no
+  claim about S3's internal caching layers, and aged Runs return 403 until objects seeded
+  two days earlier exist.
 - Method `runs` v1's one figure per counted Run is a median, not a tail. The tail of
   the requests is Method `requests` v1's.
 - The Body phase is not a network figure on its own. It starts once the header block is
@@ -71,8 +79,19 @@ sends one request at a time.
 
 ## Parameters
 
-Each parameter set runs on every instance type in the schedule, against the Service
-`s3_fixtures`. Each parameter set and instance type is a Series of its own.
+On every primary target in `us-east-2c`, the schedule runs the core `s3_fixtures` sets
+(4 KiB and 128 KiB `new`/`reused`, 16 MiB `new`, and 4 KiB 64-key pool `reused`) and
+`s3_express` (4 KiB and 128 KiB `reused`, against the S3 Express One Zone directory bucket
+in `us-east-2b`).
+
+In addition, `c8i.2xlarge` boxes in all seven AWS Regions (`us-east-2c`, `us-east-1a`,
+`us-west-2a`, `eu-west-1a`, `eu-central-1a`, `ap-northeast-1a`, `ap-southeast-1a`) run a
+full **7 × 7 S3 mesh** against `s3_fixtures` (`us-east-2`) and the six remote-region
+fixture Services (`s3_fixtures_us_east_1`, `s3_fixtures_us_west_2`,
+`s3_fixtures_eu_west_1`, `s3_fixtures_eu_central_1`, `s3_fixtures_ap_northeast_1`,
+`s3_fixtures_ap_southeast_1`), measuring 4 KiB single-key (`reused`, `new`) and aged
+read-once (`aged_days` `2`, `key_pool_size` `51`, `reused`, `new`) on every Region pair.
+Each parameter set, target, and Service is a Series of its own.
 
 The benchmark's Series and their figures are listed at
 [https://api.ledgermath.com/v1/benchmarks/http_get.json](https://api.ledgermath.com/v1/benchmarks/http_get.json),
@@ -81,16 +100,16 @@ which says in `left_out` how many it leaves out.
 | Variable | Scheduled (the study's sets) | Meaning |
 |---|---|---|
 | `LM_PARAM_OBJECT_BYTES` | `4096`, `131072`, `16777216` | The size of the Fixture object. The body of each 2xx response that ends without a failure is checked against the first this-many bytes of the Fixture pattern; the body buffer is this plus 64 KiB |
-| `LM_PARAM_KEY` | `http_get/v1/<object_bytes>` | The object key, sent as the path, encoded as S3 wants (once, every byte but `A-Z a-z 0-9 - . _ ~ /` as `%XX`) |
-| `LM_PARAM_KEY_POOL_SIZE` | optional (`0`) | When unset or `0`, every request fetches `LM_PARAM_KEY` verbatim. When `> 0`, request `k` (0 warmup, 1..N counted) fetches `<key>/<index>` with zero-padded `%04llu` where `index = k % key_pool_size`, hitting distinct objects that each hold the same `object_bytes` Fixture |
-| `LM_PARAM_AGED_DAYS` | optional (`0`) | When `> 0` (1 to 30; requires `key_pool_size >= samples + 1`), request `k` (0..N, never wrapping) fetches `<key>/<YYYY-MM-DD>/<source_region>-<connection>-r<round>/%04llu`, where the date is today's UTC date minus `aged_days`, `<source_region>` is `LM_SOURCE_REGION` (`local` when unset), and `<round>` is `floor(UTC hour / 6)` (`0..3`). Used with daily pre-seeded private objects so each object sits untouched for at least `aged_days` days and is read once per source region; S3's own `Last-Modified` and `Date` response headers record the object's age on every request |
+| `LM_PARAM_KEY` | `http_get/v1/<object_bytes>`, `http_get/v1/pool/4096`, `http_get/v1/aged/4096` | The object key, sent as the path, encoded as S3 wants (once, every byte but `A-Z a-z 0-9 - . _ ~ /` as `%XX`) |
+| `LM_PARAM_KEY_POOL_SIZE` | optional (`0`; `64` pool, `51` aged) | When unset or `0`, every request fetches `LM_PARAM_KEY` verbatim. When `> 0`, request `k` (0 warmup, 1..N counted) fetches `<key>/<index>` with zero-padded `%04llu` where `index = k % key_pool_size`, hitting distinct objects that each hold the same `object_bytes` Fixture |
+| `LM_PARAM_AGED_DAYS` | optional (`0`; `2` aged) | When `> 0` (1 to 30; requires `key_pool_size >= samples + 1`), request `k` (0..N, never wrapping) fetches `<key>/<YYYY-MM-DD>/<source_region>-<connection>-r<round>/%04llu`, where the date is today's UTC date minus `aged_days`, `<source_region>` is `LM_SOURCE_REGION` (`local` when unset), and `<round>` is `floor(UTC hour / 6)` (`0..3`). Used with daily pre-seeded private objects; on 2xx responses, S3's own `Last-Modified` and `Date` headers record the object's age |
 | `LM_PARAM_CONNECTION` | `new`, `reused` | `new`: every request resolves the name, connects and secures a connection of its own, inside its sample. `reused`: one kept connection, opened outside any sample, carries every request; it is reopened (outside a sample) when the server closes it |
-| `LM_PARAM_GAP_MEAN_MS` | `200` | The mean of the pause before each request after the first: exponential, from a fixed seed, so every Run pauses the same sequence |
-| `LM_PARAM_BUDGET_SECONDS` | `240` (`120` for 16 MiB) | No request starts once this long has passed since the Run began preparing its first request (signing it with `auth` `sigv4` and, over a reused connection, opening that connection); the Run then ends early. See "What ends a Run early" |
+| `LM_PARAM_GAP_MEAN_MS` | `200` (`100` mesh) | The mean of the pause before each request after the first: exponential, from a fixed seed, so every Run pauses the same sequence |
+| `LM_PARAM_BUDGET_SECONDS` | `240` (`120` for 16 MiB, pool, Express, and mesh) | No request starts once this long has passed since the Run began preparing its first request (signing it with `auth` `sigv4` and, over a reused connection, opening that connection); the Run then ends early. See "What ends a Run early" |
 | `LM_PARAM_TIMEOUT_MS` | `10000` | The longest the binary waits for any one thing: the DNS reply, `connect`, and each TLS read or write (the sockets' `SO_RCVTIMEO` and `SO_SNDTIMEO`; the latter also bounds a blocking `connect` on Linux) |
 | `LM_PARAM_CA_FILE` | `/etc/pki/tls/certs/ca-bundle.crt` | The PEM bundle the server's chain is verified against: the box's own trust store |
 | `LM_PARAM_RESOLV_CONF` | `/etc/resolv.conf` | The file whose first IPv4 `nameserver` line is the resolver queried. An address may carry a port, `<address>:<port>`, which no system resolver reads; the tests' stand-in listens on one |
-| `LM_PARAM_AUTH` | `sigv4` | `sigv4`: each request is signed for service `s3` with `x-amz-security-token`. `s3express`: signed for service `s3express` with `x-amz-s3session-token`. `none`: unsigned, and no credential is read |
+| `LM_PARAM_AUTH` | `sigv4`, `s3express` | `sigv4`: each request is signed for service `s3` with `x-amz-security-token`. `s3express`: signed for service `s3express` with `x-amz-s3session-token`. `none`: unsigned, and no credential is read |
 
 `LM_SAMPLES` is the number of counted requests asked for; request 0 is a warmup sample before them.
 `--quick` takes 3 counted requests and gives every unset parameter a default (4 KiB, a new

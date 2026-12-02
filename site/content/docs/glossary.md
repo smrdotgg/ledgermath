@@ -174,7 +174,7 @@ A Run's record of where it ran, in the provider's own words (`provider`). When t
 
 ## Region
 
-The AWS Region a box ran in, as the Run's provider names it (`provider.region`, such as `us-east-2`). Met in: `recorded.regions` of Method `requests` v1; `measured.region` in [price files](/docs/prices).
+The AWS Region a box ran in, as the Run's provider names it (`provider.region`, such as `us-east-2`). LedgerMath runs its primary targets in `us-east-2` and remote-region targets in six other Regions (`us-east-1`, `us-west-2`, `eu-west-1`, `eu-central-1`, `ap-northeast-1`, `ap-southeast-1`; see [Machines](/docs/machines)); on a Series key, `target.availability_zone_id` identifies the source Region. Met in: `recorded.regions` of Method `requests` v1; `measured.region` in [price files](/docs/prices) (currently `us-east-2`).
 
 ## repetition
 
@@ -226,7 +226,7 @@ The Runs that share a key: benchmark, params, build, target and service, each re
 
 ## Service
 
-A managed service a benchmark measures from the outside, named in the benchmark's schedule entry and recorded in the Run (`service`) with the inputs that are not secret; secret inputs are named, and their values are written nowhere. On 2026-11-26 the schedule named one: `s3_fixtures`, a private S3 bucket of Fixtures. Its name is part of a Series' key (`service`); its inputs are not, so a Service set up anew is still one Series. Met in: every Series' identity; `recorded.services` of Method `requests` v1.
+A managed service or peer a benchmark measures from the outside, named in the benchmark's schedule entry and recorded in the Run (`service`) with the inputs that are not secret; secret inputs are named, and their values are written nowhere. The schedule currently names `s3_fixtures` (the primary private S3 bucket of Fixtures in `us-east-2`), six remote-region fixture buckets (`s3_fixtures_us_east_1`, `s3_fixtures_us_west_2`, `s3_fixtures_eu_west_1`, `s3_fixtures_eu_central_1`, `s3_fixtures_ap_northeast_1`, `s3_fixtures_ap_southeast_1`), `s3_scratch` (for `http_put`), `s3_express` (S3 Express One Zone directory bucket in `us-east-2b`), `net_peer_same_az` and `net_peer_cross_az` (EC2 peer boxes for `net_rtt` and `net_throughput`), and `ec2_api` (for `ec2_launch_probe`). A Service's name is part of a Series' key (`service`); its inputs are not, so a Service set up anew is still one Series. Met in: every Series' identity; `recorded.services` of Method `requests` v1.
 
 ## split fact
 

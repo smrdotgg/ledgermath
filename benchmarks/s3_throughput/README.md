@@ -44,6 +44,18 @@ its body's last byte.
 The benchmark's Series and their figures are listed at
 [https://api.ledgermath.com/v1/benchmarks/s3_throughput.json](https://api.ledgermath.com/v1/benchmarks/s3_throughput.json).
 
+In `us-east-2c`, the schedule runs 16 MiB throughput sweeps (`concurrency` `1`, `4`, `16`,
+`64`) against `s3_fixtures` (`c6i.8xlarge`, `i4i.2xlarge`, `c8g.2xlarge`, `c8i.2xlarge`)
+and `s3_express` (`c6i.8xlarge`, `c8g.2xlarge`, directory bucket in `us-east-2b`). Across
+all seven AWS Regions (`us-east-2c`, `us-east-1a`, `us-west-2a`, `eu-west-1a`,
+`eu-central-1a`, `ap-northeast-1a`, `ap-southeast-1a`), `c8i.2xlarge` boxes (plus
+`c6i.8xlarge` from `us-east-2c`) run a **7 × 7 S3 mesh** of 16 MiB sweeps against
+`s3_fixtures` (`us-east-2`) and the six remote-region fixture Services
+(`s3_fixtures_us_east_1`, `s3_fixtures_us_west_2`, `s3_fixtures_eu_west_1`,
+`s3_fixtures_eu_central_1`, `s3_fixtures_ap_northeast_1`, `s3_fixtures_ap_southeast_1`).
+Match `target.availability_zone_id` for the source Region and `service` for the
+destination S3 Region.
+
 | Variable | Quick default | Meaning |
 |---|---|---|
 | `LM_PARAM_OBJECT_BYTES` | `65536` | Fixture object size in bytes (1 to 1,073,741,824) |
@@ -76,6 +88,13 @@ Closing `observed`: `requests_ok`, `requests_failed`, `requests_cut_at_deadline`
 Streaming directly into a 64 KiB buffer per thread keeps peak memory constant (~8 MiB at 128
 workers) regardless of `object_bytes`, allowing 16 MiB+ objects at high concurrency without
 allocating gigabytes of RAM while still cryptographically verifying every byte received.
+
+On high-RTT intercontinental links at `concurrency` `64`, individual 16 MiB streams can hit
+the sample's hard deadline (`duration_ms` + `drain_limit_ms`) or server EOF, causing the
+binary to exit `4`. Method `runs` v1 requires exit `0`, while Method `ops` v1 accepts exit
+`4` when the stream is valid and `get_latency` has at least one counted GET — tallying
+verified GETs in `get_latency` and taking `bytes_per_second` as the median rate across
+counted samples; check `derivations.ops_v1` alongside `derivations.runs_v1`.
 
 ## How it works
 
