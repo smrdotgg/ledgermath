@@ -723,6 +723,34 @@ describe.if(AVAILABLE)("s3_throughput", () => {
 		expect(took).toBeLessThan(10_000);
 	});
 
+	test("a late reconnect cannot stretch a sample past its hard deadline (duration_ms + timeout_ms), even while another worker's first request is in flight", () => {
+		// Two workers. One's first GET trickles (in flight to the deadline); the other's is answered at
+		// once with Connection: close, and every later DNS query and handshake takes 900 ms. Before the
+		// fix, that worker reconnected after duration_ms (only one request had completed of the two),
+		// and its DNS (900 ms) then handshake (900 ms, each read within timeout_ms) ran to about 1.8 s.
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("slowreconnect", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: "65536",
+			LM_PARAM_KEY: "http_get/v1/65536",
+			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_DURATION_MS: "100",
+			LM_PARAM_TIMEOUT_MS: "1000",
+		});
+		expect(r.status).toBe(4);
+		checkStream(r, 1);
+		const samples = of(r, "throughput_sample");
+		expect(samples.length).toBe(2);
+		for (const s of samples) {
+			expect(s.duration_ns as number).toBeGreaterThanOrEqual(1_090_000_000);
+			expect(s.duration_ns as number).toBeLessThan(1_400_000_000);
+		}
+		// The warmup: one verified GET, then the trickle and the late reconnect, both cut at the deadline.
+		expect(samples[0]).toMatchObject({ requests_ok: 1, requests_failed: 2, requests_cut: 2 });
+		// The counted sample: both workers reconnect, and both are cut at the deadline mid-setup.
+		expect(samples[1]).toMatchObject({ requests_ok: 0, requests_failed: 2, requests_cut: 2 });
+	});
+
 	test("--quick caps duration_ms to 200 and defaults to 2 counted samples", () => {
 		const r = runBin("s3_throughput", {
 			...baseServiceEnv("ok", "sigv4"),

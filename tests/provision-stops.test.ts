@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -299,6 +299,52 @@ describe("provision-leftovers.py and a mount provisioning did not make", () => {
 		expect(leftovers({ state: "failed", mounted_by_us: true }).unmounted).toBe(`-l ${MOUNTED}\n`);
 		expect(leftovers({ state: "stopped", mounted_by_us: false, mount_started: true, device: procDevice }).unmounted).toBe(`-l ${MOUNTED}\n`);
 		expect(leftovers({ state: "failed", made_mount_point: true }).unmounted).toBe(`-l ${MOUNTED}\n`);
+	});
+
+	test("an unreadable record: a foreign mount and a ledgermath-fixture-v1 in a directory of unknown making are both left; only the root volume's directory is cleaned", () => {
+		const dir = join(scratch, `leftovers-${count++}`);
+		const volumeRoot = join(dir, "lm");
+		const foreign = join(volumeRoot, "gp3_16k"); // stands for someone else's mount under VOLUME_ROOT
+		const rootDir = join(dir, "disk");
+		mkdirSync(foreign, { recursive: true });
+		mkdirSync(rootDir);
+		writeFileSync(join(foreign, "ledgermath-fixture-v1"), "someone else's");
+		writeFileSync(join(rootDir, "ledgermath-fixture-v1"), "half made");
+		writeFileSync(join(dir, "provision.json"), "{ not json");
+		writeFileSync(umountLog, "");
+		// The instance store's mount point is a real mount (MOUNTED) that the record cannot say is provisioning's.
+		const ran = spawnSync("python3", [LEFTOVERS, join(dir, "provision.json"), join(dir, "no-session"), MOUNTED, rootDir, "1", volumeRoot], {
+			encoding: "utf8",
+			env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+		});
+		expect(ran.status).toBe(0);
+		expect(readFileSync(umountLog, "utf8")).toBe("");
+		expect(readFileSync(join(foreign, "ledgermath-fixture-v1"), "utf8")).toBe("someone else's");
+		expect(existsSync(join(rootDir, "ledgermath-fixture-v1"))).toBe(false);
+		const record = JSON.parse(readFileSync(join(dir, "provision.json"), "utf8")) as ProvisionRecord;
+		expect(record.box_sh?.done).toContain(`left ${MOUNTED} mounted: the record (no entry) does not say provisioning mounted it`);
+		expect(record.box_sh?.done).toContain(`removed ${join(rootDir, "ledgermath-fixture-v1")}, which the record does not say was made whole`);
+		expect(record.box_sh?.done.some((line) => line.includes(foreign))).toBe(false);
+	});
+
+	test("a readable record's unmade Fixture in a mount point it does not say provisioning mounted or readied is left, and said so", () => {
+		const dir = join(scratch, `leftovers-${count++}`);
+		const point = join(dir, "gp3_16k");
+		mkdirSync(point, { recursive: true });
+		const path = join(point, "ledgermath-fixture-v1");
+		writeFileSync(path, "not ours");
+		const record = {
+			schema: "ledgermath.provision/3", state: "failed", steps: [], decisions: [],
+			fixtures: [{ disk: "gp3_16k", path, bytes: 1, made: false, existed_before: false }],
+			instance_store: { state: "none", mount_point: join(dir, "no-store"), mounted_by_us: false },
+			ebs_volumes: [{ name: "gp3_16k", mount_point: point, state: "failed", mounted_by_us: false }],
+		};
+		writeFileSync(join(dir, "provision.json"), JSON.stringify(record));
+		const ran = spawnSync("python3", [LEFTOVERS, join(dir, "provision.json"), join(dir, "no-session"), join(dir, "no-store"), join(dir, "disk"), "1"], { encoding: "utf8" });
+		expect(ran.status).toBe(0);
+		expect(readFileSync(path, "utf8")).toBe("not ours");
+		const written = JSON.parse(readFileSync(join(dir, "provision.json"), "utf8")) as ProvisionRecord;
+		expect(written.box_sh?.done).toEqual([`left ${path}: the record does not say provisioning owns ${point}`]);
 	});
 });
 

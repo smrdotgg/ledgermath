@@ -18,6 +18,15 @@
  * deadline is cut off there, its connection closed, and counted as a failed
  * request (failure "timeout", requests_cut in its throughput_sample). So a
  * server that trickles a response cannot stretch a sample past the deadline.
+ *
+ * Nor can a reconnect: a worker that has run a request starts no other, and
+ * opens no connection, once duration_ms has passed, and none at all starts
+ * after the hard deadline. A connection opened late gets only the time left
+ * before the hard deadline as its DNS, connect and handshake timeouts, and a
+ * per-worker timer, armed for the hard deadline and repeating every
+ * DEADLINE_REPEAT_MS until the worker stops, interrupts whatever call the
+ * worker is blocked in then (a handshake read at a time, each within its
+ * timeout, would otherwise go on). No signal is sent before the hard deadline.
  */
 #include "lm_s3_common.h"
 #include "lm_hist.h"
@@ -30,6 +39,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -47,6 +57,12 @@
 #define USER_AGENT "ledgermath-s3_throughput/1"
 #define STREAM_BUF_BYTES 65536
 #define MAX_CONCURRENCY 128
+/* After the hard deadline, the worker's timer signals it this often until it stops. */
+#define DEADLINE_REPEAT_MS 5
+
+#ifndef sigev_notify_thread_id
+#define sigev_notify_thread_id _sigev_un._tid
+#endif
 
 static struct {
     uint64_t object_bytes;
@@ -73,7 +89,6 @@ static bool g_shutdown;
 static bool g_sample_counted;
 static uint64_t g_sample_deadline_ns;      /* no request starts after it */
 static uint64_t g_sample_hard_deadline_ns; /* no response is read after it: duration_ms + timeout_ms from the start */
-static _Atomic uint64_t g_sample_completed;
 static _Atomic unsigned g_conn_seq;
 
 typedef struct {
@@ -84,6 +99,7 @@ typedef struct {
     SHA256_CTX digest_acc;
     lm_hist lat; /* counted requests' times: lm_hist_add allocates nothing */
     uint64_t rcvtimeo_ms; /* the connection's receive timeout as last set */
+    timer_t deadline_timer; /* signals the worker at the sample's hard deadline */
 
     /* Per-sample counters (written by worker during sample, read by main after end_barrier). */
     uint64_t sample_bytes;
@@ -289,10 +305,32 @@ static void worker_close_conn(worker_t *w, bool notify) {
     w->conn.open = false;
 }
 
-static bool worker_open_conn(worker_t *w, int *out_fail_kind) {
+static void set_sndtimeo(worker_t *w, uint64_t ms) {
+    struct timeval tv = { (time_t)(ms / 1000), (suseconds_t)((ms % 1000) * 1000) };
+    if (setsockopt(w->conn.fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) lm_die("SO_SNDTIMEO: %s", strerror(errno));
+}
+
+/* The time left before the sample's hard deadline, in whole milliseconds
+ * rounded up, at most timeout_ms; 0 once it has passed. */
+static uint64_t ms_before_hard_deadline(void) {
+    uint64_t now = lm_s3_monotonic_ns();
+    if (now >= g_sample_hard_deadline_ns) return 0;
+    uint64_t left_ms = (g_sample_hard_deadline_ns - now + 999999) / 1000000;
+    return left_ms < P.timeout_ms ? left_ms : P.timeout_ms;
+}
+
+/* Opens the worker's connection. In a sample (in_sample), its DNS, connect
+ * and handshake timeouts are what is left before the hard deadline, and none
+ * is opened once it has passed (*out_fail_kind timeout). */
+static bool worker_open_conn(worker_t *w, int *out_fail_kind, bool in_sample) {
+    uint64_t timeout_ms = in_sample ? ms_before_hard_deadline() : P.timeout_ms;
+    if (timeout_ms == 0) {
+        if (out_fail_kind != NULL) *out_fail_kind = LM_S3_F_TIMEOUT;
+        return false;
+    }
     lm_s3_dns_query q;
-    lm_s3_dns_prepare(&q, &g_resolver, g_resolver_text, S.host, P.timeout_ms);
-    lm_s3_prepare_connection(&w->conn, S.host, P.timeout_ms);
+    lm_s3_dns_prepare(&q, &g_resolver, g_resolver_text, S.host, timeout_ms);
+    lm_s3_prepare_connection(&w->conn, S.host, timeout_ms);
     lm_s3_setup s;
     memset(&s, 0, sizeof(s));
     s.start = lm_s3_now_mark();
@@ -304,7 +342,9 @@ static bool worker_open_conn(worker_t *w, int *out_fail_kind) {
         worker_close_conn(w, false);
         return false;
     }
-    w->rcvtimeo_ms = P.timeout_ms; /* as lm_s3_prepare_connection set it */
+    w->rcvtimeo_ms = timeout_ms; /* as lm_s3_prepare_connection set it; bounded_read cuts it further */
+    /* Writes get the connection's own timeout again: after the duration the timer bounds them. */
+    if (timeout_ms != P.timeout_ms) set_sndtimeo(w, P.timeout_ms);
     return true;
 }
 
@@ -353,7 +393,12 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
     }
     if (!w->conn.open) {
         int fk = LM_S3_F_SYSTEM;
-        if (!worker_open_conn(w, &fk)) {
+        if (!worker_open_conn(w, &fk, true)) {
+            /* Ended by the hard deadline (its timeouts, or the timer's signal): cut there. */
+            if (lm_s3_monotonic_ns() >= g_sample_hard_deadline_ns) {
+                fk = LM_S3_F_TIMEOUT;
+                w->sample_cut++;
+            }
             w->sample_failed++;
             w->sample_failures[fk]++;
             return false;
@@ -371,6 +416,10 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
     OPENSSL_cleanse(req_buf, req_len);
     if (we != LM_TLS_OK) {
         int fk = lm_s3_failure_of_tls(we == LM_TLS_FAILED ? lm_tls_failure(w->conn.tls) : we);
+        if (lm_s3_monotonic_ns() >= g_sample_hard_deadline_ns) {
+            fk = LM_S3_F_TIMEOUT;
+            w->sample_cut++;
+        }
         w->sample_failed++;
         w->sample_failures[fk]++;
         worker_close_conn(w, false);
@@ -526,10 +575,30 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
     return true;
 }
 
+static void on_deadline_signal(int sig) { (void)sig; }
+
+/* Arms (at the hard deadline, then every DEADLINE_REPEAT_MS) or, with at_ns 0, disarms the worker's timer. */
+static void arm_deadline_timer(worker_t *w, uint64_t at_ns) {
+    struct itimerspec when;
+    memset(&when, 0, sizeof(when));
+    if (at_ns != 0) {
+        when.it_value.tv_sec = (time_t)(at_ns / 1000000000ULL);
+        when.it_value.tv_nsec = (long)(at_ns % 1000000000ULL);
+        when.it_interval.tv_nsec = DEADLINE_REPEAT_MS * 1000000L;
+    }
+    if (timer_settime(w->deadline_timer, at_ns != 0 ? TIMER_ABSTIME : 0, &when, NULL) != 0) lm_die("timer_settime: %s", strerror(errno));
+}
+
 static void *worker_main(void *arg) {
     worker_t *w = (worker_t *)arg;
+    struct sigevent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.sigev_notify = SIGEV_THREAD_ID;
+    ev.sigev_signo = SIGRTMIN;
+    ev.sigev_notify_thread_id = (pid_t)syscall(SYS_gettid);
+    if (timer_create(CLOCK_MONOTONIC, &ev, &w->deadline_timer) != 0) lm_die("timer_create: %s", strerror(errno));
     /* Pre-open initial TLS connection before sample 0. */
-    (void)worker_open_conn(w, NULL);
+    (void)worker_open_conn(w, NULL, false);
 
     for (;;) {
         /* Between samples: a receive timeout cut in the last one's drain is the connection's own again. */
@@ -546,33 +615,42 @@ static void *worker_main(void *arg) {
         memset(w->sample_statuses, 0, sizeof(w->sample_statuses));
         memset(w->sample_failures, 0, sizeof(w->sample_failures));
 
+        arm_deadline_timer(w, g_sample_hard_deadline_ns);
         unsigned consec_fail = 0;
         uint64_t my_done = 0;
         for (;;) {
-            if (my_done > 0) {
-                uint64_t now = lm_s3_monotonic_ns();
-                uint64_t total_done = atomic_load_explicit(&g_sample_completed, memory_order_relaxed);
-                if (now >= g_sample_deadline_ns && total_done >= P.concurrency) break;
-            }
+            /* After the duration, a worker that has run a request starts no
+             * other (nor its reconnect), whatever the others have done; after
+             * the hard deadline, none starts at all. */
+            uint64_t now = lm_s3_monotonic_ns();
+            if (now >= g_sample_hard_deadline_ns) break;
+            if (my_done > 0 && now >= g_sample_deadline_ns) break;
             if (consec_fail >= LM_S3_UNREACHABLE_LIMIT) break;
             bool answered = false;
             worker_one_request(w, &answered);
             if (answered) consec_fail = 0;
             else consec_fail++;
             my_done++;
-            atomic_fetch_add_explicit(&g_sample_completed, 1, memory_order_relaxed);
         }
+        arm_deadline_timer(w, 0);
 
         pthread_barrier_wait(&g_end_barrier);
     }
 
     worker_close_conn(w, true);
+    timer_delete(w->deadline_timer);
     return NULL;
 }
 
 int main(int argc, char **argv) {
     lm_s3_protect_memory();
     signal(SIGPIPE, SIG_IGN);
+    /* The workers' deadline timers' signal: it only interrupts, never restarts, the call it lands in. */
+    struct sigaction deadline_action;
+    memset(&deadline_action, 0, sizeof(deadline_action));
+    deadline_action.sa_handler = on_deadline_signal;
+    sigemptyset(&deadline_action.sa_mask);
+    if (sigaction(SIGRTMIN, &deadline_action, NULL) != 0) lm_die("sigaction: %s", strerror(errno));
     lm_start(argc, argv);
     read_params();
     lm_s3_read_service(&S, P.auth);
@@ -635,7 +713,6 @@ int main(int argc, char **argv) {
     for (unsigned s = 0; s < total_samples; s++) {
         bool warmup = (s == 0);
         g_sample_counted = !warmup;
-        atomic_store_explicit(&g_sample_completed, 0, memory_order_relaxed);
         g_sample_deadline_ns = lm_s3_monotonic_ns() + P.duration_ms * 1000000ULL;
         g_sample_hard_deadline_ns = g_sample_deadline_ns + P.timeout_ms * 1000000ULL;
 

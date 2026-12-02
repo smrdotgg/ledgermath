@@ -8,7 +8,7 @@ a fixed 64 KiB buffer per thread.
 ## What a figure means
 
 Each sample runs all `concurrency` worker threads in parallel for at least `duration_ms` (and
-at least `concurrency` completed requests). Workers repeatedly issue signed (or unsigned)
+until each worker has run at least one request, or the hard deadline below). Workers repeatedly issue signed (or unsigned)
 HTTP/1.1 `GET` requests for `key`, stream the body through a 64 KiB buffer into an incremental
 SHA-256 digest, and verify every 2xx body matches `object_bytes` of the Fixture pattern. No
 request starts after `duration_ms`; one in flight then has until the sample's hard deadline,
@@ -16,6 +16,10 @@ request starts after `duration_ms`; one in flight then has until the sample's ha
 response is bounded by it, and a response still arriving at the deadline is cut off, its
 connection closed, and counted as a failed request (failure `timeout`, `requests_cut` in its
 `throughput_sample`). A server trickling a response cannot stretch a sample past the deadline.
+Nor can a reconnect: once `duration_ms` has passed, a worker that has run a request opens no
+new connection, a connection opened later in the sample gets only the time left before the
+hard deadline for its DNS, connect and handshake, and at the deadline a per-worker timer
+interrupts whatever call the worker is still blocked in.
 
 Because the opening `observed` event sets `bytes_per_repetition` to `object_bytes` and each
 `sample_started` sets `repetitions` to the number of verified requests completed in that

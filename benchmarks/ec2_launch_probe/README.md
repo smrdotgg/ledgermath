@@ -67,7 +67,8 @@ instance is launched with `InstanceInitiatedShutdownBehavior` `terminate` and us
 shuts it down ten minutes after boot, so it ends even if the binary is killed outright. A
 `RunInstances` whose outcome is unknown (no response, a 5xx other than a capacity refusal, a
 2xx without an instance ID) is followed by `DescribeInstances` by its client token, up to five
-times, `interval_ms` apart and doubling, as EC2's reads lag its writes, and what it finds is
+times, `interval_ms` apart and doubling (each pause, the first too, at most 8 s), as EC2's
+reads lag its writes, and what it finds is
 terminated; if nothing is found, or a termination is not confirmed, no other instance is
 launched and the Run exits 1. An `InsufficientInstanceCapacity` is an `ec2_probe_failed`
 event and the Run goes on (ADR-0028). Core files are off and the process is not dumpable

@@ -18,9 +18,12 @@ the supervisor was itself stuck and box.sh's own limit ended it, this:
     cannot be read, are left mounted, and said so. Then it removes each mount
     point (every directory under VOLUME_ROOT, when the record cannot be read)
     if nothing is mounted there and it is empty;
-  - removes a Fixture the record does not say was made whole (any Fixture
-    there, when the record cannot be read), and the root volume's directory if
-    it is then empty;
+  - removes a Fixture the record does not say was made whole, but only from a
+    directory provisioning owns: the root volume's directory, or a mount point
+    whose entry says provisioning mounted or readied it. When the record cannot
+    be read, only a Fixture in the root volume's directory is removed; one in a
+    mount of unknown making is left, as is the mount. Then the root volume's
+    directory if it is then empty;
   - writes what it did into the record's file under `box_sh`, marking a step
     or a record still `running` as not having recorded its end.
 
@@ -91,8 +94,15 @@ elif volume_root and os.path.isdir(volume_root):
     # Without a readable record, every directory there is of unknown making.
     mounts += [(os.path.join(volume_root, n), {}) for n in sorted(os.listdir(volume_root))
                if os.path.join(volume_root, n) != mount_point and ".found-at-boot-" not in n and os.path.isdir(os.path.join(volume_root, n))]
-# Without a readable record, any Fixture there is of unknown making: removed.
-fixtures = known.get("fixtures", []) if record is not None else [{"path": os.path.join(d, "ledgermath-fixture-v1"), "made": False} for d in [m for m, _ in mounts] + [root_dir]]
+# A Fixture is removed only from a directory provisioning owns: the root
+# volume's directory, or a mount point whose entry says provisioning mounted it
+# (mount_is_ours) or readied it. Judged before anything is unmounted. A mount
+# whose owner is unknown, and every mount when the record cannot be read, may
+# hold someone else's file of that name: it is left.
+owned = {root_dir} | {point for point, entry in mounts if entry.get("state") == "ready" or mount_is_ours(entry, point)}
+# Without a readable record, only the root volume's directory is known to be
+# provisioning's, so only a Fixture there is removed.
+fixtures = known.get("fixtures", []) if record is not None else [{"path": os.path.join(root_dir, "ledgermath-fixture-v1"), "made": False}]
 for point, entry in mounts:
     if not os.path.ismount(point) or entry.get("state") == "ready":
         continue
@@ -101,9 +111,14 @@ for point, entry in mounts:
     else:
         done.append("left %s mounted: the record (%s) does not say provisioning mounted it" % (point, entry.get("state") or "no entry"))
 for fixture in fixtures:
-    if not fixture.get("made") and not fixture.get("existed_before") and os.path.lexists(fixture["path"]):
-        os.unlink(fixture["path"])
-        done.append("removed %s, which the record does not say was made whole" % fixture["path"])
+    path = fixture.get("path")
+    if not isinstance(path, str) or fixture.get("made") or fixture.get("existed_before") or not os.path.lexists(path):
+        continue
+    if os.path.dirname(path) not in owned:
+        done.append("left %s: the record does not say provisioning owns %s" % (path, os.path.dirname(path)))
+        continue
+    os.unlink(path)
+    done.append("removed %s, which the record does not say was made whole" % path)
 for directory, why in [(m, "nothing is mounted there") for m, _ in mounts] + [(root_dir, "it holds no Fixture")]:
     if os.path.isdir(directory) and not os.path.ismount(directory) and not os.listdir(directory) and \
             (directory != root_dir or (known.get("root_volume") or {}).get("state") != "ready"):

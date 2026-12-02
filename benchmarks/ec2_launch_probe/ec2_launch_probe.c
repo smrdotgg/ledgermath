@@ -357,18 +357,69 @@ static const char *errno_failure_name(int e) {
     }
 }
 
+static bool starts(const unsigned char *b, size_t n, size_t i, const char *text) {
+    size_t len = strlen(text);
+    return n - i >= len && memcmp(b + i, text, len) == 0;
+}
+
+/* Where a scan of b resumes when b + i opens a CDATA section or a comment
+ * (and, with skip_message, a <Message> element, whatever it holds): just past
+ * its end, or n when it has none. Otherwise i. What is in a <Message> may echo
+ * what was sent, and what is in a CDATA section or a comment is not markup:
+ * neither may pass for an element. */
+static size_t xml_skip(const unsigned char *b, size_t n, size_t i, bool skip_message) {
+    const char *end = starts(b, n, i, "<![CDATA[") ? "]]>" : starts(b, n, i, "<!--") ? "-->" : NULL;
+    if (end != NULL) {
+        size_t el = strlen(end);
+        for (size_t j = i + 4; j + el <= n; j++) {
+            if (memcmp(b + j, end, el) == 0) return j + el;
+        }
+        return n;
+    }
+    if (skip_message && starts(b, n, i, "<Message") && n - i > 8) {
+        unsigned char c = b[i + 8];
+        if (c == '/' && n - i > 9 && b[i + 9] == '>') return i + 10;
+        if (c != '>' && c != ' ' && c != '\t' && c != '\r' && c != '\n') return i;
+        for (size_t j = i + 8; j < n;) {
+            size_t k = xml_skip(b, n, j, false);
+            if (k != j) {
+                j = k;
+            } else if (starts(b, n, j, "</Message>")) {
+                return j + 10;
+            } else {
+                j++;
+            }
+        }
+        return n;
+    }
+    return i;
+}
+
 /* The text of the first <tag>...</tag> at or after `from`, raw, into `out`
  * (cut to cap - 1 bytes); *len_out is its whole length, cut or not. False when
- * absent. A caller that prints it checks the whole length first. */
+ * absent. A caller that prints it checks the whole length first. Nothing in a
+ * CDATA section, a comment or (for any tag but Message) a <Message> element
+ * is taken for the tag. */
 static bool xml_text(const unsigned char *b, size_t n, const char *tag, size_t from, char *out, size_t cap, size_t *len_out, size_t *at) {
     char open[80], close_[80];
     snprintf(open, sizeof(open), "<%s>", tag);
     snprintf(close_, sizeof(close_), "</%s>", tag);
     size_t ol = strlen(open), cl = strlen(close_);
+    bool skip_message = strcmp(tag, "Message") != 0;
     for (size_t i = from; i + ol <= n; i++) {
+        size_t past = xml_skip(b, n, i, skip_message);
+        if (past != i) {
+            i = past - 1;
+            continue;
+        }
         if (memcmp(b + i, open, ol) != 0) continue;
         size_t s = i + ol;
         for (size_t j = s; j + cl <= n; j++) {
+            size_t over = xml_skip(b, n, j, false);
+            if (over != j) {
+                j = over - 1;
+                continue;
+            }
             if (memcmp(b + j, close_, cl) != 0) continue;
             size_t len = j - s;
             if (len_out) *len_out = len;
@@ -384,11 +435,18 @@ static bool xml_text(const unsigned char *b, size_t n, const char *tag, size_t f
 }
 
 /* The name of every element of an error body, in order, without its value:
- * the body's shape, which a reader may know (http_get's error_elements). */
+ * the body's shape, which a reader may know (http_get's error_elements). Of a
+ * <Message>, its name alone: nothing in it, nor in a CDATA section or a
+ * comment, is taken for an element. */
 static void error_element_names(api_result *r) {
     const unsigned char *b = r->body;
     size_t n = r->body_len;
     for (size_t i = 0; i + 1 < n; i++) {
+        size_t past = xml_skip(b, n, i, false);
+        if (past != i) {
+            i = past - 1;
+            continue;
+        }
         if (b[i] != '<' || b[i + 1] == '/' || b[i + 1] == '?' || b[i + 1] == '!') continue;
         size_t start = i + 1, end = start;
         while (end < n && b[end] != '>' && b[end] != '/' && b[end] != ' ' && b[end] != '\t' && b[end] != '\r' && b[end] != '\n' && b[end] != '<') end++;
@@ -402,7 +460,9 @@ static void error_element_names(api_result *r) {
             r->error_elements[k][len] = '\0';
         }
         r->error_element_count++;
-        i = end - 1;
+        /* A <Message>'s content is skipped whole, its name kept. */
+        size_t over = xml_skip(b, n, i, true);
+        i = (over != i ? over : end) - 1;
     }
 }
 
@@ -806,6 +866,7 @@ static void reconcile_client_token(const char *token, unsigned sample) {
     unsigned tries = 0, found = 0, confirmed_before = g_terminated;
     bool answered = false;
     uint64_t pause = P.interval_ms > 0 ? P.interval_ms : 1;
+    if (pause > RECONCILE_MAX_PAUSE_MS) pause = RECONCILE_MAX_PAUSE_MS; /* the first pause too */
     for (; tries < RECONCILE_TRIES && found == 0; tries++) {
         if (tries > 0) {
             pause_always_ms(pause);

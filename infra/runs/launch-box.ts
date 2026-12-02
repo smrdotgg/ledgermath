@@ -1,6 +1,5 @@
 import {
 	type BlockDeviceMapping,
-	DescribeInstancesCommand,
 	EC2Client,
 	RunInstancesCommand,
 	type RunInstancesCommandInput,
@@ -254,9 +253,8 @@ export function runRequest(
 
 /** The EC2 calls the launch makes, so a test can stand in for EC2. */
 export interface Ec2 {
-	send(command: RunInstancesCommand | TerminateInstancesCommand | DescribeInstancesCommand): Promise<{
+	send(command: RunInstancesCommand | TerminateInstancesCommand): Promise<{
 		Instances?: Array<{ InstanceId?: string; PrivateIpAddress?: string }>;
-		Reservations?: Array<{ Instances?: Array<{ InstanceId?: string; State?: { Name?: string } }> }>;
 	}>;
 }
 
@@ -281,17 +279,19 @@ export function definitelyNotLaunched(error: unknown): boolean {
 }
 
 /**
- * What becomes of the peers of a box whose RunInstances failed. A replayed
- * invocation of a slot whose box did launch gets back that box's very peers
- * (their client tokens make EC2 return the instances it already started),
- * and then, for the box, IdempotentParameterMismatch (its user-data names
- * peers the first invocation did not have) or an error that says nothing:
- * terminating the peers then would take them from a box at work. So they are
- * terminated only when the error says EC2 launched nothing and, for a
- * scheduled launch, DescribeInstances by the box's client token finds no
- * instance at all; otherwise they are left to the reaper
- * (infra/runs/reap-boxes.ts), which ends them, tagged as boxes, after
- * MAX_AGE_MS. Returns what was done, for the log.
+ * What becomes of the peers of a box whose RunInstances failed. A scheduled
+ * launch's peers are never terminated here: its client tokens are those of the
+ * slot, so a replayed invocation of a slot whose box did launch gets back that
+ * box's very peers (EC2 returns the instances it already started for those
+ * tokens), and then, for the box, IdempotentParameterMismatch, a capacity
+ * refusal or an error that says nothing. Nor can DescribeInstances by the
+ * box's client token tell: EC2 is eventually consistent, and may list nothing
+ * while the box is launching. Terminating the peers then would take them from
+ * a box at work. They are left to their own shutdown timer (runner/box.sh)
+ * and to the reaper (infra/runs/reap-boxes.ts), which ends them, tagged as
+ * boxes, after MAX_AGE_MS. Only a launch by hand (no client token), whose
+ * peers this very invocation started, has them terminated, and only when the
+ * error says EC2 launched nothing. Returns what was done, for the log.
  */
 export async function endPeersOfFailedBox(client: Ec2, peers: readonly LaunchedPeer[], token: string | undefined, error: unknown): Promise<string> {
 	const ids = peers.map((peer) => peer.instanceId);
@@ -299,17 +299,8 @@ export async function endPeersOfFailedBox(client: Ec2, peers: readonly LaunchedP
 		console.log(JSON.stringify({ message: "left the peers of a box that did not launch to the reaper", peers, why }));
 		return `left to the reaper: ${why}`;
 	};
+	if (token !== undefined) return leave(`a scheduled launch (client token ${token}): its peers may be those of a box at work`);
 	if (!definitelyNotLaunched(error)) return leave(`the error (${errorCode(error) || String(error)}) does not say EC2 launched nothing`);
-	if (token !== undefined) {
-		let found: string[];
-		try {
-			const result = await client.send(new DescribeInstancesCommand({ Filters: [{ Name: "client-token", Values: [token] }] }));
-			found = (result.Reservations ?? []).flatMap((reservation) => (reservation.Instances ?? []).map((instance) => instance.InstanceId ?? "?"));
-		} catch (describing) {
-			return leave(`whether a box was launched with client token ${token} could not be told: ${String(describing)}`);
-		}
-		if (found.length > 0) return leave(`an instance was launched with client token ${token}: ${found.join(", ")}`);
-	}
 	try {
 		await client.send(new TerminateInstancesCommand({ InstanceIds: ids }));
 		console.log(JSON.stringify({ message: "terminated the peers of a box that did not launch", peers }));

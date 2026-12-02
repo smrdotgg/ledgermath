@@ -28,6 +28,9 @@ label of the Host chooses a behaviour:
             instance, then `running`; by client-token filter, the instances
             launched with that token), TerminateInstances (`shutting-down`)
   capacity  RunInstances answers 500 InsufficientInstanceCapacity
+  cdata     RunInstances answers 500 InsufficientInstanceCapacity, its <Code>
+            after a <Message> that holds a fake <Code> and <RequestID>, in a
+            CDATA section and out of one
   droprun   RunInstances launches the instance, then closes the connection
             without a response (the binary must find it by its client token
             and terminate it)
@@ -170,6 +173,12 @@ def answer(scenario, form, headers):
         if scenario == "capacity":
             return 500, error_xml("InsufficientInstanceCapacity",
                                   "We currently do not have sufficient capacity in the Availability Zone you requested.")
+        if scenario == "cdata":
+            return 500, ('<?xml version="1.0" encoding="UTF-8"?>\n<Response><Errors><Error>'
+                         "<Message><![CDATA[<Code>FakeCode</Code><RequestID>FAKE-REQUEST-ID</RequestID>]]>"
+                         " and <Code>FakeCodeTwo</Code><RequestID>FAKE-REQUEST-ID-TWO</RequestID></Message>"
+                         "<Code>InsufficientInstanceCapacity</Code></Error></Errors>"
+                         "<RequestID>99999999-8888-7777-6666-5555aaaabbbb</RequestID></Response>")
         if scenario == "ghost":
             return None
         with state_lock:

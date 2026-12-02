@@ -641,6 +641,33 @@ describe.skipIf(!TLS_AVAILABLE)("ec2_launch_probe", () => {
 		expect(named(r, "ec2_reconcile")).toEqual([]);
 	});
 
+	test("a <Message> holding a fake <Code> and <RequestID> (in CDATA and out) ahead of the real <Code>: the real one is read, and nothing in the <Message> is printed", () => {
+		const start = logged().length;
+		const r = run("ec2_launch_probe", launchEnv("cdata", { LM_SAMPLES: "1" }));
+		expectExit(r, 4);
+		checkStream(r, 1);
+		const failed = named(r, "ec2_probe_failed");
+		expect(failed.length).toBe(1);
+		expect(failed[0]).toMatchObject({ action: "RunInstances", status: 500, error_code: "InsufficientInstanceCapacity", request_id: "99999999-8888-7777-6666-5555aaaabbbb" });
+		expect(failed[0]?.error_elements).toEqual(["Response", "Errors", "Error", "Message", "Code", "RequestID"]);
+		expect(named(r, "ec2_probe")).toMatchObject([{ capacity_error: true, status: "capacity_error" }]);
+		expect(r.stdout + r.stderr).not.toMatch(/FakeCode|FAKE-REQUEST-ID|CDATA/);
+		// Read as a refusal, it launched nothing: no lookup by client token follows.
+		expect(since(start).map((x) => form(x).get("Action"))).toEqual(["RunInstances"]);
+	});
+
+	test("a reconciliation's first pause is at most 8 s, however long interval_ms is", () => {
+		// droplag: the first lookup by client token finds nothing, so one pause comes before the second.
+		const started = Date.now();
+		const r = run("ec2_launch_probe", launchEnv("droplag", { LM_SAMPLES: "1", LM_PARAM_INTERVAL_MS: "20000" }));
+		const took = Date.now() - started;
+		expectExit(r, 4);
+		checkStream(r, 1);
+		expect(named(r, "ec2_reconcile")).toMatchObject([{ lookups: 2, instances_found: 1, confirmed: true }]);
+		expect(took).toBeGreaterThanOrEqual(8_000);
+		expect(took).toBeLessThan(15_000);
+	});
+
 	/** The client-token lookups a Run sent, and the tokens of its RunInstances. */
 	const lookups = (sent: Logged[]) => sent.filter((x) => form(x).get("Action") === "DescribeInstances" && form(x).get("Filter.1.Name") === "client-token");
 

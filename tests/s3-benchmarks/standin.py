@@ -120,11 +120,31 @@ def dns_reply(query, own_address):
     return hdr + question + answers
 
 
+# "slowreconnect": the first SLOW_AFTER DNS queries and TLS handshakes of the
+# scenario (each s3_throughput worker's connection before sample 0) are
+# answered at once, every later one after SLOW_SECONDS; its first GET trickles
+# (as "trickle"), every later one is answered at once with Connection: close.
+SLOW_AFTER = 2
+SLOW_SECONDS = 0.9
+_slow_counts = {"dns": 0, "handshake": 0, "get": 0}
+
+
+def slow_turn(what):
+    """The number of this DNS query, handshake or GET of "slowreconnect", from 1."""
+    with _state_lock:
+        _slow_counts[what] += 1
+        return _slow_counts[what]
+
+
 def serve_dns(sock, own_address):
     while True:
         try:
             query, peer = sock.recvfrom(512)
-            sock.sendto(dns_reply(query, own_address), peer)
+            reply = dns_reply(query, own_address)
+            if scenario_of(read_name(query, 12)[0]) == "slowreconnect" and slow_turn("dns") > SLOW_AFTER:
+                threading.Timer(SLOW_SECONDS, sock.sendto, args=(reply, peer)).start()
+                continue
+            sock.sendto(reply, peer)
         except Exception as err:
             print("s3 standin dns: %r" % err, file=sys.stderr, flush=True)
 
@@ -334,6 +354,12 @@ def handle_request(conn, req, log_path):
         return what != "close"
 
     # GET
+    if what == "slowreconnect":
+        if slow_turn("get") > 1:
+            what = "close"
+            conn_hdr = b"Connection: close\r\n"
+        else:
+            what = "trickle"
     if what == "trickle":
         # A whole response, framed by its length, sent 1024 bytes every 200 ms:
         # no read waits long enough to time out, so only a deadline ends it.
@@ -402,6 +428,13 @@ def main():
     address = sys.argv[sys.argv.index("--bind") + 1] if "--bind" in sys.argv else "127.0.0.1"
     os.makedirs(directory, exist_ok=True)
     context, ca_file = make_certs(directory)
+
+    def slow_handshake(_sslobj, server_name, _context):
+        if server_name and scenario_of(server_name) == "slowreconnect" and slow_turn("handshake") > SLOW_AFTER:
+            time.sleep(SLOW_SECONDS)
+        return None
+
+    context.sni_callback = slow_handshake
     log_path = os.path.join(directory, "requests.ndjson")
     open(log_path, "w").close()
 

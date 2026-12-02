@@ -450,9 +450,7 @@ export async function runsStack() {
 				conditions: [{ test: "StringEquals", variable: "ec2:CreateAction", values: ["RunInstances"] }],
 			},
 			{ actions: ["iam:PassRole"], resources: [boxRole.arn] },
-			// Whether a box was launched with a client token, before its peers are ended (endPeersOfFailedBox).
-			{ actions: ["ec2:DescribeInstances"], resources: ["*"] },
-			// The peers of a box that did not launch: only this stage's boxes.
+			// The peers of a box launched by hand that did not launch: only this stage's boxes.
 			{
 				actions: ["ec2:TerminateInstances"],
 				resources: ["*"],
