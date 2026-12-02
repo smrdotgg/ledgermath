@@ -140,6 +140,74 @@
         "servicename" : "AWS Data Transfer",
         "toRegionCode" : "us-east-2"
       }
+    },
+    "KF338J7FCKZPUBD9" : {
+      "sku" : "KF338J7FCKZPUBD9",
+      "productFamily" : "Data Transfer",
+      "attributes" : {
+        "servicecode" : "AWSDataTransfer",
+        "transferType" : "IntraRegion",
+        "fromLocation" : "US East (Ohio)",
+        "fromLocationType" : "AWS Region",
+        "toLocation" : "US East (Ohio)",
+        "toLocationType" : "AWS Region",
+        "usagetype" : "USE2-DataTransfer-Regional-Bytes",
+        "operation" : "",
+        "fromRegionCode" : "us-east-2",
+        "servicename" : "AWS Data Transfer",
+        "toRegionCode" : "us-east-2"
+      }
+    },
+    "UFS3N56WEYYKUV47" : {
+      "sku" : "UFS3N56WEYYKUV47",
+      "productFamily" : "Data Transfer",
+      "attributes" : {
+        "servicecode" : "AWSDataTransfer",
+        "transferType" : "IntraRegion",
+        "fromLocation" : "Global",
+        "fromLocationType" : "AWS Region",
+        "toLocation" : "Global",
+        "toLocationType" : "AWS Region",
+        "usagetype" : "Global-DataTransfer-Regional-Bytes",
+        "operation" : "",
+        "fromRegionCode" : "",
+        "servicename" : "AWS Data Transfer",
+        "toRegionCode" : ""
+      }
+    },
+    "X7JM4XPDZ8KHNEJN" : {
+      "sku" : "X7JM4XPDZ8KHNEJN",
+      "productFamily" : "Data Transfer",
+      "attributes" : {
+        "servicecode" : "AWSDataTransfer",
+        "transferType" : "IntraRegion-xAZ-In",
+        "fromLocation" : "US East (Ohio)",
+        "fromLocationType" : "AWS Region",
+        "toLocation" : "US East (Ohio)",
+        "toLocationType" : "AWS Region",
+        "usagetype" : "USE2-DataTransfer-xAZ-In-Bytes",
+        "operation" : "",
+        "fromRegionCode" : "us-east-2",
+        "servicename" : "AWS Data Transfer",
+        "toRegionCode" : "us-east-2"
+      }
+    },
+    "5R4VWCUVDCANCMCT" : {
+      "sku" : "5R4VWCUVDCANCMCT",
+      "productFamily" : "Data Transfer",
+      "attributes" : {
+        "servicecode" : "AWSDataTransfer",
+        "transferType" : "IntraRegion-xAZ-Out",
+        "fromLocation" : "US East (Ohio)",
+        "fromLocationType" : "AWS Region",
+        "toLocation" : "US East (Ohio)",
+        "toLocationType" : "AWS Region",
+        "usagetype" : "USE2-DataTransfer-xAZ-Out-Bytes",
+        "operation" : "",
+        "fromRegionCode" : "us-east-2",
+        "servicename" : "AWS Data Transfer",
+        "toRegionCode" : "us-east-2"
+      }
     }
   },
   "terms" : {
@@ -335,6 +403,92 @@
             "5CHDB6K4USP8QXF3.JRTCKXETXF.6YS6EN2CT7" : {
               "rateCode" : "5CHDB6K4USP8QXF3.JRTCKXETXF.6YS6EN2CT7",
               "description" : "$0.000 per GB - data transfer in per month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "GB",
+              "pricePerUnit" : {
+                "USD" : "0.0000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "KF338J7FCKZPUBD9" : {
+        "KF338J7FCKZPUBD9.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "KF338J7FCKZPUBD9",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "KF338J7FCKZPUBD9.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "KF338J7FCKZPUBD9.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.010 per GB - regional data transfer - in/out/between EC2 AZs or using elastic IPs or ELB",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "GB",
+              "pricePerUnit" : {
+                "USD" : "0.0100000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "UFS3N56WEYYKUV47" : {
+        "UFS3N56WEYYKUV47.A429C66SYZ" : {
+          "offerTermCode" : "A429C66SYZ",
+          "sku" : "UFS3N56WEYYKUV47",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "UFS3N56WEYYKUV47.A429C66SYZ.8EEUB22XNJ" : {
+              "rateCode" : "UFS3N56WEYYKUV47.A429C66SYZ.8EEUB22XNJ",
+              "description" : "$0.000 per GB - regional data transfer under the monthly global free tier",
+              "beginRange" : "0",
+              "endRange" : "1",
+              "unit" : "GB",
+              "pricePerUnit" : {
+                "USD" : "0.0000000000"
+              },
+              "appliesTo" : [ "9SM7SWX5Q58YJD7K", "EZWZVQJCJG8AMT8A", "294E9MQ5AYDK4NNS", "FQAASNCUW2QJHGH9", "4UC2MYDMA49FA5MR", "N3985P5EZGXXU6SP", "F75SHEQUMHZE7Q89", "9DSCPX5A6YCG9NFN", "KK3YAB3A442KQK3N", "PNUBVW4CPC8XA46W", "D8X833GY3T7AERDF", "EUB9VK4Z677JXMDW", "H3ANQWBR5TWCXMAT", "7JWHRYB5EQYRDUGC", "PKEN4BJWKT6VRQ8C", "WN6QYK5CUUMPZX93", "HDU6J2TRQTQE744T", "YWNJ69BRRXURPR9X", "4VV36CD3MDN8K86N", "VTS3RZKDYPMKAEAZ", "TAFRGPEYCVCR4382", "VQ7GKHWX8FDD8U3P", "3BMNGWPQ5WS77F82", "Q2CVSFJQYMPZUTPE", "ZE32JNKGVG34U34G", "J34BR8UDYRM9SVFU", "FXXPA79JTXMPXEG4", "HCZY7DD5AAJF5PRD", "CBS7VMVM8BR9DGVU", "8WCAX2R7GE35EVVW", "423FNW86YE4EAMJ4", "BSKNS9ERBM7JPTQY", "JJMF4DA9CFR8VBFA", "CTZ4HRRGDKCKARTN", "BJGRNR4PE3KCBN7U", "2ZQGVG5RXZPE7HNP", "BPS5PKRX6H7N96XG", "PCZDT7JAE3SGUPAX", "MEXJP3VCTYJKGHT6", "HXACVNG3J2XGKMXY", "M3MP44KK9T8Z6WU8", "C9B93FZW7BURE8UF", "53RP4JYQH8VY4QEM", "5D2MW78KPJPRV7WA", "62WNQUZDQQ6GRJC5", "3ENVKMGQ4KWNCT2B", "ZETVU8JJ55HQPU9M", "MFBEE2XAHWS9NS22", "SSF84WRP8E6MZAVA", "M2JVSNSC5SFEZUMR", "CSG5D62KHDW9ZXZG", "XSUHRJGFYUNE8BKG", "NGZUEPSC8GDUZXAK", "VKDPCSSRWWGVCFCK", "YR2FH85AY9B4PG8R", "E5T75CYEH2CEG3SZ", "RVH645383RKU285J", "WH9S78SKVEQENJA7", "UVQKS675KP4US2FH", "F8E5RBBTWDY6X6HP", "XCA5NK58HAYFU6DB", "3H5XN9EF8YRFG5JF", "WZQCV8GB2YGESC7V", "Y9G5R44XR93ZMWAE", "MMVY4QM9V77HURQP", "VSDFS983BS2XUWP4", "F88GX6SDHBEBNTS7", "7SW3QJGFC2RRN8MK", "4X63DF5PMZWPNP7Z", "HQUX8ZA2BN4PD35C", "C8BMXVTVJ4NFJRZ5", "8R3M8ZWUR2CYTW9A", "9JK3Z62VKT3Y5MYF", "NWZ8FM5QJGVUDBWU", "YZG3DMKV8XK8VZEK", "RKVEBKR3WT3XFXXW", "AZWZGVDMDUNKBDTF", "5JUEGEBDYBTRPPHV", "7V93DGTJVJNZBDQ3", "2WXEGSGHHAAYXMBP", "ZNFEQTUSTMWTYCCX", "DGQ8P68HX5PN2C4A", "G342F6EC7QMC47BF", "R6K9S473JVJG6VH5", "JR6MBZRBSGF7ZB4C", "B644BHQCNVPYES6D", "D3CFHKZBRQ3ZJRRD", "YUJFG32NTYK52Q8D", "UYG25KYFPV4AC97B", "KF338J7FCKZPUBD9", "SB2KBZR7T4TRQ96W", "8QEZC7W8JUBSFG6U", "DM9U4YEMJHK2ZM5X", "G4WX3XY35RXA8ETG", "S3R8R8WKVYUTHP66", "CSKWP3DWESMECEE2", "ZE4E4QX7N8PFY8CH", "4WDEH626UBGNCHQT", "P6S4PWNGQUAQPNPW", "RR2R5VB4J6MFT4DP", "QPMCR9J5TQYAMV9W", "PJDAZDJV299ZFUGX", "ZHG2QKSQVQQFZXJU", "ZR38X3664XWY8AS2" ]
+            }
+          },
+          "termAttributes" : {
+            "Restriction" : "Limited SKU Usage"
+          }
+        }
+      },
+      "X7JM4XPDZ8KHNEJN" : {
+        "X7JM4XPDZ8KHNEJN.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "X7JM4XPDZ8KHNEJN",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "X7JM4XPDZ8KHNEJN.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "X7JM4XPDZ8KHNEJN.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.00 per GB - regional data transfer - in/out/between EC2 Azs or using elastic IPs or ELB",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "GB",
+              "pricePerUnit" : {
+                "USD" : "0.0000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "5R4VWCUVDCANCMCT" : {
+        "5R4VWCUVDCANCMCT.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "5R4VWCUVDCANCMCT",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "5R4VWCUVDCANCMCT.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "5R4VWCUVDCANCMCT.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.00 per GB - regional data transfer - in/out/between EC2 Azs or using elastic IPs or ELB",
               "beginRange" : "0",
               "endRange" : "Inf",
               "unit" : "GB",

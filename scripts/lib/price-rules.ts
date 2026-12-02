@@ -216,11 +216,187 @@ const RULES_V1: RuleSet = {
 	],
 };
 
+const ruleNamed = (set: RuleSet, name: string): PriceRule => {
+	const found = set.rules.find((rule) => rule.name === name);
+	if (found === undefined) throw new Error(`${set.name} version ${set.version} has no rule ${name}`);
+	return found;
+};
+
+/**
+ * Version 2, 2026-12-02:
+ * - Tightens gp3 rules to single-AZ usagetypes so AWS's MULTI_AZ_1 EBS SKUs are excluded.
+ * - Adds EBS io2 storage and tiered IOPS (up to 32k, 32k-64k, >64k IOPS; single-AZ).
+ * - Adds S3 Express One Zone storage, API requests (Tier1/Tier2), and data upload/retrieval.
+ * - Adds IntraRegion (cross-AZ) data transfer within measured.region.
+ */
+const RULES_V2: RuleSet = {
+	name: RULE_SET_NAME,
+	version: 2,
+	rules: [
+		ruleNamed(RULES_V1, "ec2-instance-on-demand-linux"),
+		{
+			// The root volume's kind of disk: single-AZ gp3 storage per GB-month (not multi-AZ).
+			name: "ebs-gp3-storage",
+			offerCode: "AmazonEC2",
+			selects:
+				'EBS gp3 single-AZ storage in measured.region: productFamily "Storage", volumeApiName "gp3", usagetype ending "EBS:VolumeUsage.gp3" (not multi-AZ). Exactly one product.',
+			matches: (product, measured) =>
+				product.productFamily === "Storage" &&
+				product.attributes.volumeApiName === "gp3" &&
+				/^(?:[A-Z0-9]+-)?EBS:VolumeUsage\.gp3$/.test(product.attributes.usagetype ?? "") &&
+				inRegion(product, measured),
+			implausible: exactly(1),
+		},
+		{
+			// Single-AZ gp3 IOPS bought beyond the volume's included baseline (not multi-AZ).
+			name: "ebs-gp3-iops",
+			offerCode: "AmazonEC2",
+			selects:
+				'EBS gp3 single-AZ provisioned IOPS in measured.region: productFamily "System Operation", volumeApiName "gp3", group "EBS IOPS", usagetype ending "EBS:VolumeP-IOPS.gp3" (not multi-AZ). Exactly one product.',
+			matches: (product, measured) =>
+				product.productFamily === "System Operation" &&
+				product.attributes.volumeApiName === "gp3" &&
+				product.attributes.group === "EBS IOPS" &&
+				/^(?:[A-Z0-9]+-)?EBS:VolumeP-IOPS\.gp3$/.test(product.attributes.usagetype ?? "") &&
+				inRegion(product, measured),
+			implausible: exactly(1),
+		},
+		{
+			// Single-AZ gp3 throughput bought beyond the volume's included baseline (not multi-AZ).
+			name: "ebs-gp3-throughput",
+			offerCode: "AmazonEC2",
+			selects:
+				'EBS gp3 single-AZ provisioned throughput in measured.region: productFamily "Provisioned Throughput", volumeApiName "gp3", group "EBS Throughput", usagetype ending "EBS:VolumeP-Throughput.gp3" (not multi-AZ). Exactly one product.',
+			matches: (product, measured) =>
+				product.productFamily === "Provisioned Throughput" &&
+				product.attributes.volumeApiName === "gp3" &&
+				product.attributes.group === "EBS Throughput" &&
+				/^(?:[A-Z0-9]+-)?EBS:VolumeP-Throughput\.gp3$/.test(product.attributes.usagetype ?? "") &&
+				inRegion(product, measured),
+			implausible: exactly(1),
+		},
+		{
+			// Single-AZ io2 storage per GB-month (not multi-AZ, not io2a).
+			name: "ebs-io2-storage",
+			offerCode: "AmazonEC2",
+			selects:
+				'EBS io2 single-AZ storage in measured.region: productFamily "Storage", volumeApiName "io2", usagetype ending "EBS:VolumeUsage.io2" (not multi-AZ). Exactly one product.',
+			matches: (product, measured) =>
+				product.productFamily === "Storage" &&
+				product.attributes.volumeApiName === "io2" &&
+				/^(?:[A-Z0-9]+-)?EBS:VolumeUsage\.io2$/.test(product.attributes.usagetype ?? "") &&
+				inRegion(product, measured),
+			implausible: exactly(1),
+		},
+		{
+			// Single-AZ io2 provisioned IOPS across its three volume-IOPS tiers: up to 32,000, 32,001-64,000, and over 64,000 IOPS (not multi-AZ, not io2a).
+			name: "ebs-io2-iops",
+			offerCode: "AmazonEC2",
+			selects:
+				'EBS io2 single-AZ provisioned IOPS in measured.region: productFamily "System Operation", volumeApiName "io2", ' +
+				'group "EBS IOPS" with usagetype ending "EBS:VolumeP-IOPS.io2" (up to 32,000 IOPS), ' +
+				'group "EBS IOPS Tier 2" with usagetype ending "EBS:VolumeP-IOPS.io2.tier2" (32,001-64,000 IOPS), and ' +
+				'group "EBS IOPS Tier 3" with usagetype ending "EBS:VolumeP-IOPS.io2.tier3" (over 64,000 IOPS). Exactly one product of each.',
+			matches: (product, measured) =>
+				product.productFamily === "System Operation" &&
+				product.attributes.volumeApiName === "io2" &&
+				((product.attributes.group === "EBS IOPS" && /^(?:[A-Z0-9]+-)?EBS:VolumeP-IOPS\.io2$/.test(product.attributes.usagetype ?? "")) ||
+					(product.attributes.group === "EBS IOPS Tier 2" && /^(?:[A-Z0-9]+-)?EBS:VolumeP-IOPS\.io2\.tier2$/.test(product.attributes.usagetype ?? "")) ||
+					(product.attributes.group === "EBS IOPS Tier 3" && /^(?:[A-Z0-9]+-)?EBS:VolumeP-IOPS\.io2\.tier3$/.test(product.attributes.usagetype ?? ""))) &&
+				inRegion(product, measured),
+			implausible: (matched) => {
+				const groups = matched.map((product) => product.attributes.group).sort();
+				return groups.length === 3 && groups[0] === "EBS IOPS" && groups[1] === "EBS IOPS Tier 2" && groups[2] === "EBS IOPS Tier 3"
+					? null
+					: `must select exactly one product each of EBS IOPS, EBS IOPS Tier 2 and EBS IOPS Tier 3, and found ${matched.length} (${groups.join(", ") || "none"})`;
+			},
+		},
+		ruleNamed(RULES_V1, "s3-standard-storage"),
+		ruleNamed(RULES_V1, "s3-standard-requests"),
+		{
+			// S3 Express One Zone storage per GB-month.
+			name: "s3-express-storage",
+			offerCode: "AmazonS3",
+			selects:
+				'S3 Express One Zone storage in measured.region: productFamily "Storage", storageClass "High Performance", volumeType "Express One Zone", ' +
+				'usagetype ending "TimedStorage-XZ-ByteHrs". Exactly one product.',
+			matches: (product, measured) =>
+				product.productFamily === "Storage" &&
+				product.attributes.storageClass === "High Performance" &&
+				product.attributes.volumeType === "Express One Zone" &&
+				/^(?:[A-Z0-9]+-)?TimedStorage-XZ-ByteHrs$/.test(product.attributes.usagetype ?? "") &&
+				inRegion(product, measured),
+			implausible: exactly(1),
+		},
+		{
+			// S3 Express One Zone requests: Tier1 (PUT, COPY, POST, LIST) and Tier2 (GET and all other requests).
+			name: "s3-express-requests",
+			offerCode: "AmazonS3",
+			selects:
+				'S3 Express One Zone requests in measured.region: productFamily "API Request", group "S3-API-XZ-Tier1" with usagetype ending "Requests-XZ-Tier1" (PUT, COPY, POST, LIST) ' +
+				'and group "S3-API-XZ-Tier2" with usagetype ending "Requests-XZ-Tier2" (GET and all other requests). Exactly one product of each.',
+			matches: (product, measured) =>
+				product.productFamily === "API Request" &&
+				((product.attributes.group === "S3-API-XZ-Tier1" && /^(?:[A-Z0-9]+-)?Requests-XZ-Tier1$/.test(product.attributes.usagetype ?? "")) ||
+					(product.attributes.group === "S3-API-XZ-Tier2" && /^(?:[A-Z0-9]+-)?Requests-XZ-Tier2$/.test(product.attributes.usagetype ?? ""))) &&
+				inRegion(product, measured),
+			implausible: (matched) => {
+				const groups = matched.map((product) => product.attributes.group).sort();
+				return groups.length === 2 && groups[0] === "S3-API-XZ-Tier1" && groups[1] === "S3-API-XZ-Tier2"
+					? null
+					: `must select exactly one product of S3-API-XZ-Tier1 and one of S3-API-XZ-Tier2, and found ${matched.length} (${groups.join(", ") || "none"})`;
+			},
+		},
+		{
+			// S3 Express One Zone data access per GB for objects above 512 KiB: upload and retrieval.
+			name: "s3-express-data-access",
+			offerCode: "AmazonS3",
+			selects:
+				'S3 Express One Zone data access in measured.region: productFamily "API Request", group "S3-API-XZ-Upload" with usagetype ending "Upload-XZ" ' +
+				'and group "S3-API-XZ-Retrieval" with usagetype ending "Retrieval-XZ" (per-GB upload and retrieval charges). Exactly one product of each.',
+			matches: (product, measured) =>
+				product.productFamily === "API Request" &&
+				((product.attributes.group === "S3-API-XZ-Upload" && /^(?:[A-Z0-9]+-)?Upload-XZ$/.test(product.attributes.usagetype ?? "")) ||
+					(product.attributes.group === "S3-API-XZ-Retrieval" && /^(?:[A-Z0-9]+-)?Retrieval-XZ$/.test(product.attributes.usagetype ?? ""))) &&
+				inRegion(product, measured),
+			implausible: (matched) => {
+				const groups = matched.map((product) => product.attributes.group).sort();
+				return groups.length === 2 && groups[0] === "S3-API-XZ-Retrieval" && groups[1] === "S3-API-XZ-Upload"
+					? null
+					: `must select exactly one product of S3-API-XZ-Upload and one of S3-API-XZ-Retrieval, and found ${matched.length} (${groups.join(", ") || "none"})`;
+			},
+		},
+		ruleNamed(RULES_V1, "data-transfer-out-to-internet"),
+		ruleNamed(RULES_V1, "data-transfer-out-to-internet-global-free-tier"),
+		{
+			// Regional (cross-AZ) data transfer within the Region, billed per GB on each direction.
+			name: "data-transfer-intra-region",
+			offerCode: "AWSDataTransfer",
+			selects:
+				'Regional (cross-AZ) data transfer within measured.region: productFamily "Data Transfer", transferType "IntraRegion", ' +
+				'fromRegionCode and toRegionCode measured.region, fromLocationType and toLocationType "AWS Region", ' +
+				'usagetype ending "DataTransfer-Regional-Bytes". Exactly one product.',
+			matches: (product, measured) =>
+				product.productFamily === "Data Transfer" &&
+				product.attributes.transferType === "IntraRegion" &&
+				product.attributes.fromRegionCode === measured.region &&
+				product.attributes.fromLocationType === "AWS Region" &&
+				product.attributes.toRegionCode === measured.region &&
+				product.attributes.toLocationType === "AWS Region" &&
+				/^(?:[A-Z0-9]+-)?DataTransfer-Regional-Bytes$/.test(product.attributes.usagetype ?? ""),
+			implausible: exactly(1),
+		},
+	],
+};
+
 /** Every rule set a stored price file may name, by version. */
-export const RULE_SETS: ReadonlyMap<number, RuleSet> = new Map([[RULES_V1.version, RULES_V1]]);
+export const RULE_SETS: ReadonlyMap<number, RuleSet> = new Map([
+	[RULES_V1.version, RULES_V1],
+	[RULES_V2.version, RULES_V2],
+]);
 
 /** The rule set new price files are cut with. */
-export const CURRENT_RULES: RuleSet = RULES_V1;
+export const CURRENT_RULES: RuleSet = RULES_V2;
 
 /** The offers a rule set reads, in OFFER_CODES order. */
 export function offersOf(rules: RuleSet): OfferCode[] {

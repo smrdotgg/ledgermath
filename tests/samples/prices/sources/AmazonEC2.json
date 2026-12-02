@@ -632,6 +632,141 @@
         "servicename" : "Amazon Elastic Compute Cloud",
         "vpcnetworkingsupport" : "true"
       }
+    },
+    "EDC2PZ5VP2ZNDT29" : {
+      "sku" : "EDC2PZ5VP2ZNDT29",
+      "productFamily" : "Storage",
+      "attributes" : {
+        "servicecode" : "AmazonEC2",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "storageMedia" : "SSD-backed",
+        "volumeType" : "Provisioned IOPS",
+        "maxVolumeSize" : "64 TiB",
+        "maxIopsvolume" : "256000",
+        "maxThroughputvolume" : "4000 MiB/s",
+        "group" : "EBS Storage",
+        "usagetype" : "USE2-EBS:VolumeUsage.io2",
+        "operation" : "",
+        "ebsAzConfiguration" : "single-az",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Elastic Compute Cloud",
+        "volumeApiName" : "io2"
+      }
+    },
+    "HTJV93CTRM97T4SW" : {
+      "sku" : "HTJV93CTRM97T4SW",
+      "productFamily" : "System Operation",
+      "attributes" : {
+        "servicecode" : "AmazonEC2",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "provisioned" : "Yes",
+        "group" : "EBS IOPS Tier 2",
+        "groupDescription" : "IOPS",
+        "usagetype" : "USE2-EBS:VolumeP-IOPS.io2.tier2",
+        "operation" : "",
+        "ebsAzConfiguration" : "single-az",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Elastic Compute Cloud",
+        "volumeApiName" : "io2"
+      }
+    },
+    "U6RANKUEPJKXHDYH" : {
+      "sku" : "U6RANKUEPJKXHDYH",
+      "productFamily" : "System Operation",
+      "attributes" : {
+        "servicecode" : "AmazonEC2",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "provisioned" : "Yes",
+        "group" : "EBS IOPS Tier 3",
+        "groupDescription" : "IOPS",
+        "usagetype" : "USE2-EBS:VolumeP-IOPS.io2.tier3",
+        "operation" : "",
+        "ebsAzConfiguration" : "single-az",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Elastic Compute Cloud",
+        "volumeApiName" : "io2"
+      }
+    },
+    "MKFUXHE5WDVXXH5X" : {
+      "sku" : "MKFUXHE5WDVXXH5X",
+      "productFamily" : "Storage",
+      "attributes" : {
+        "servicecode" : "AmazonEC2",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "storageMedia" : "SSD-backed",
+        "volumeType" : "Provisioned IOPS",
+        "maxVolumeSize" : "64 TiB",
+        "maxIopsvolume" : "256000",
+        "maxThroughputvolume" : "4000 MiB/s",
+        "group" : "EBS Storage",
+        "usagetype" : "USE2-EBS:VolumeUsage.MULTI_AZ_1.io2",
+        "operation" : "",
+        "ebsAzConfiguration" : "multi-az-1",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Elastic Compute Cloud",
+        "volumeApiName" : "io2"
+      }
+    },
+    "TMH7KAK9KZRCJ826" : {
+      "sku" : "TMH7KAK9KZRCJ826",
+      "productFamily" : "System Operation",
+      "attributes" : {
+        "servicecode" : "AmazonEC2",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "provisioned" : "Yes",
+        "group" : "EBS IOPS",
+        "groupDescription" : "IOPS",
+        "usagetype" : "USE2-EBS:VolumeP-IOPS.MULTI_AZ_1.io2",
+        "operation" : "",
+        "ebsAzConfiguration" : "multi-az-1",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Elastic Compute Cloud",
+        "volumeApiName" : "io2"
+      }
+    },
+    "PXGWMM4B8NH5MCYZ" : {
+      "sku" : "PXGWMM4B8NH5MCYZ",
+      "productFamily" : "Storage",
+      "attributes" : {
+        "servicecode" : "AmazonEC2",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "storageMedia" : "SSD-backed",
+        "volumeType" : "Provisioned IOPS",
+        "maxVolumeSize" : "64 TiB",
+        "maxIopsvolume" : "256000",
+        "maxThroughputvolume" : "4000 MiB/s",
+        "group" : "EBS Storage",
+        "usagetype" : "USE2-EBS:VolumeConsumedUsage.io2a",
+        "operation" : "",
+        "ebsAzConfiguration" : "single-az",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Elastic Compute Cloud",
+        "volumeApiName" : "io2a"
+      }
+    },
+    "HTN2GZJNUKHTAUTS" : {
+      "sku" : "HTN2GZJNUKHTAUTS",
+      "productFamily" : "System Operation",
+      "attributes" : {
+        "servicecode" : "AmazonEC2",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "provisioned" : "Yes",
+        "group" : "EBS IOPS",
+        "groupDescription" : "IOPS",
+        "usagetype" : "USE2-EBS:VolumeP-IOPS.io2a",
+        "operation" : "",
+        "ebsAzConfiguration" : "single-az",
+        "regionCode" : "us-east-2",
+        "servicename" : "Amazon Elastic Compute Cloud",
+        "volumeApiName" : "io2a"
+      }
     }
   },
   "terms" : {
@@ -1007,6 +1142,153 @@
               "unit" : "Hrs",
               "pricePerUnit" : {
                 "USD" : "0.1020000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "EDC2PZ5VP2ZNDT29" : {
+        "EDC2PZ5VP2ZNDT29.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "EDC2PZ5VP2ZNDT29",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "EDC2PZ5VP2ZNDT29.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "EDC2PZ5VP2ZNDT29.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.125 per GB-month of Provisioned IOPS SSD (io2)  provisioned storage - US East (Ohio)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "GB-month",
+              "pricePerUnit" : {
+                "USD" : "0.1250000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "HTJV93CTRM97T4SW" : {
+        "HTJV93CTRM97T4SW.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "HTJV93CTRM97T4SW",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "HTJV93CTRM97T4SW.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "HTJV93CTRM97T4SW.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.046 per IOPS-month provisioned (io2) for 32001-64000 IOPS for a volume that has provisioned greater an 32000 IOPS",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "IOPS-Mo",
+              "pricePerUnit" : {
+                "USD" : "0.0455000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "U6RANKUEPJKXHDYH" : {
+        "U6RANKUEPJKXHDYH.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "U6RANKUEPJKXHDYH",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "U6RANKUEPJKXHDYH.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "U6RANKUEPJKXHDYH.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.032 per IOPS-month provisioned (io2) for over 64000 IOPS for a volume that has provisioned greater an 64000 IOPS",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "IOPS-Mo",
+              "pricePerUnit" : {
+                "USD" : "0.0318500000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "MKFUXHE5WDVXXH5X" : {
+        "MKFUXHE5WDVXXH5X.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "MKFUXHE5WDVXXH5X",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "MKFUXHE5WDVXXH5X.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "MKFUXHE5WDVXXH5X.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.2500 per GB-month of Provisioned IOPS SSD (io2) with multi-az-1 configuration provisioned storage - US East (Ohio)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "GB-month",
+              "pricePerUnit" : {
+                "USD" : "0.2500000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "TMH7KAK9KZRCJ826" : {
+        "TMH7KAK9KZRCJ826.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "TMH7KAK9KZRCJ826",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "TMH7KAK9KZRCJ826.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "TMH7KAK9KZRCJ826.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.1300 per IOPS-month provisioned (io2) with multi-az-1 configuration - US East (Ohio)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "IOPS-Mo",
+              "pricePerUnit" : {
+                "USD" : "0.1300000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "PXGWMM4B8NH5MCYZ" : {
+        "PXGWMM4B8NH5MCYZ.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "PXGWMM4B8NH5MCYZ",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "PXGWMM4B8NH5MCYZ.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "PXGWMM4B8NH5MCYZ.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.125 per GB-month of Provisioned IOPS Adaptive SSD (io2a) consumed storage - US East (Ohio)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "GB-month",
+              "pricePerUnit" : {
+                "USD" : "0.1250000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "HTN2GZJNUKHTAUTS" : {
+        "HTN2GZJNUKHTAUTS.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "HTN2GZJNUKHTAUTS",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "HTN2GZJNUKHTAUTS.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "HTN2GZJNUKHTAUTS.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.065 per IOPS-month provisioned (io2a) - US East (Ohio)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "IOPS-Mo",
+              "pricePerUnit" : {
+                "USD" : "0.0650000000"
               },
               "appliesTo" : [ ]
             }

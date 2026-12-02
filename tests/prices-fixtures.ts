@@ -14,14 +14,18 @@ import { type Fetch, OFFER_INDEX_URL, PRICE_LIST_HOST, type SourceFile } from ".
 
 export const PRICE_SAMPLES = join(import.meta.dir, "samples", "prices");
 export const SOURCES = join(PRICE_SAMPLES, "sources");
-/** The sample price file, where the Runs repository would hold it. */
+/** The sample price file (cut with CURRENT_RULES), where the Runs repository would hold it. */
 export const SAMPLE_PATH = "prices/2026/11/11/aws.json";
 export const SAMPLE_REPOSITORY = join(PRICE_SAMPLES, "repository");
 export const SAMPLE_FILE = join(SAMPLE_REPOSITORY, SAMPLE_PATH);
+/** A historical version 1 price file (cut with RULE_SETS.get(1)), to verify check-prices.ts still validates older rule sets. */
+export const SAMPLE_V1_PATH = "prices/2026/11/10/aws.json";
+export const SAMPLE_V1_FILE = join(SAMPLE_REPOSITORY, SAMPLE_V1_PATH);
 
 /** What the tests measure: three of the excerpts' instance types, so c8i.2xlarge is one nothing measures. */
 export const MEASURED: Measured = { region: "us-east-2", instance_types: ["c6i.8xlarge", "i4i.2xlarge", "m5.large"] };
 export const FETCHED_AT = new Date("2026-11-11T03:17:42.123Z");
+export const FETCHED_AT_V1 = new Date("2026-11-10T23:59:59.123Z");
 
 export const VERSIONS: Record<OfferCode, string> = {
 	AmazonEC2: "20261110173852",
