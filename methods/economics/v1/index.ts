@@ -98,9 +98,13 @@ export const DEFINITIONS: Record<string, string> = {
 		"the volume's type, size, IOPS and throughput as the counted Runs of the newest group recorded them, which every volume figure is made from. " +
 		"Each Run's before-dump holds what the EC2 API described of the volumes attached (section ec2_volumes) and, taken at the same boot, the instance " +
 		"(ec2_instance: the root volume is the one at its root device name) and the record of preparing the disks (provision: an attached volume is the " +
-		"entry of the disk param's name). source is ec2_volumes when any Run's ec2_volumes described the volume, what AWS bills; provision when only the " +
-		"provision record's spec, the one the volume was launched with, could be read. When the Runs recorded different specs, or none recorded one, " +
-		"volume is null and the volume figures are not covered, with why: a volume is never read from anywhere else.",
+		"entry of the disk param's name, in state ready, found in ec2_volumes by its volume ID, never another volume at the same device). A Run's spec is " +
+		"what ec2_volumes describes, what AWS bills; the spec the provision record declares, the one the volume was launched with, only when ec2_volumes " +
+		"could not be read, or describes the volume but for its throughput and the declared spec agrees on type, size and IOPS. A spec is complete when " +
+		"its size is above 0, its IOPS above 0 for gp3 and io2, and, for gp3, its throughput above 0. Every counted Run must have recorded a complete " +
+		"spec, and all the same one: source is ec2_volumes when every Run's was read from ec2_volumes, provision otherwise. When any counted Run recorded " +
+		"none, or two recorded different specs, volume is null and the volume figures, the total and the ratios made from it are not covered, with why " +
+		"(the instance's own price still is): a volume is never read from anywhere else.",
 	usd_per_hour: "The On-Demand price per hour of the Series' instance type in its Region: Linux, shared tenancy, no pre-installed software, no licence, no capacity reservation.",
 	volume_usd_per_month:
 		"For a disk benchmark whose disk is an EBS volume, the root volume or an attached one: the volume's storage (its GiB at the price per GB-month) plus its provisioned IOPS and " +
@@ -186,7 +190,7 @@ export interface SeriesEconomics {
 	/** The other Methods given that derived this Series too. */
 	derived_by: Array<{ name: string; version: number }>;
 	profile: Profile;
-	/** The EBS volume the benchmark measured, when it measured one, as its Runs recorded it: what its volume figures are made from. Null when the Runs disagree or recorded none. */
+	/** The EBS volume the benchmark measured, when it measured one, as its Runs recorded it: what its volume figures are made from. Null when any counted Run of the newest group recorded none, or two recorded different specs. */
 	volume: SeriesVolume | null;
 	basis: Basis;
 	/** Whether the instance's price is covered: false when no file holds it, with why. */

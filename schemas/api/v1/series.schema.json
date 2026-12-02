@@ -951,7 +951,7 @@
                 "iops": { "description": "Its provisioned IOPS.", "type": "number" },
                 "throughput_mib_s": { "description": "Its provisioned throughput, in MiB/s, where AWS gives one (gp3).", "type": "number" },
                 "source": {
-                  "description": "Where the spec was read: ec2_volumes when any Run's ec2_volumes section described the volume, what AWS bills; provision when only the provision record's declared spec could be read.",
+                  "description": "Where the spec was read: ec2_volumes when every counted Run's spec was read from its ec2_volumes section, what AWS bills; provision when any Run's was read from the provision record's declared spec (ec2_volumes could not be read, or described all but the throughput, and the declared spec agreed with it).",
                   "enum": ["ec2_volumes", "provision"]
                 }
               }

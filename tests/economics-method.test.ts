@@ -723,10 +723,10 @@ describe("the rest of the file", () => {
 		const one = economics([series], [loaded(SAMPLE_V2_PATH, SAMPLE_V2)]).derivations[0] as SeriesEconomics;
 		expect(one.volume).toEqual({ name: "gp3_16k", type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" });
 		// Runs that recorded another volume are priced as that volume, and say which spec they used.
-		const resized = economics([series], [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], { evidence: recorded([series], { gp3_16k: { type: "gp3", size_gib: 64, iops: 3000, source: "provision" } }) })
+		const resized = economics([series], [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], { evidence: recorded([series], { gp3_16k: { type: "gp3", size_gib: 64, iops: 3000, throughput_mib_s: 125, source: "provision" } }) })
 			.derivations[0] as SeriesEconomics;
-		expect(resized.volume).toEqual({ name: "gp3_16k", type: "gp3", size_gib: 64, iops: 3000, source: "provision" });
-		expect(covered(resized.ratios.volume_usd_per_month).formula).toContain("volume gp3_16k (gp3, 64 GiB, 3000 IOPS)");
+		expect(resized.volume).toEqual({ name: "gp3_16k", type: "gp3", size_gib: 64, iops: 3000, throughput_mib_s: 125, source: "provision" });
+		expect(covered(resized.ratios.volume_usd_per_month).formula).toContain("volume gp3_16k (gp3, 64 GiB, 3000 IOPS, 125 MiB/s)");
 		expect(DEFINITIONS.volume).toContain("ec2_volumes");
 		expect(DEFINITIONS.volume).not.toContain("schedule");
 	});
@@ -794,9 +794,29 @@ describe("the root volume, as each Run's ec2_instance and ec2_volumes recorded i
 		);
 		expect(volumeOfRun("root_volume", { ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), ec2_volumes: { [DESCRIBE_VOLUMES]: { exit: 255, stdout: "", stderr: "AccessDenied" } } }).reason).toContain("did not exit 0");
 		expect(volumeOfRun("root_volume", { ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), ec2_volumes: ec2Volumes([GP3_VOLUME]) }).reason).toBe(
-			"ec2_volumes describes no volume vol-0root attached at the root device /dev/xvda",
+			"ec2_volumes describes no volume vol-0root, the one ec2_instance maps at the root device /dev/xvda",
 		);
 		expect(volumeOfRun("root_volume", { ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), ec2_volumes: ec2Volumes([{ ...ROOT_VOLUME, Iops: "3000" }]) }).reason).toContain("no Iops");
+	});
+
+	test("the volume of the ID ec2_instance maps, never another attached at the root device", () => {
+		const other = { ...ROOT_VOLUME, VolumeId: "vol-0other" };
+		expect(volumeOfRun("root_volume", { ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), ec2_volumes: ec2Volumes([GP3_VOLUME, other]) })).toEqual({
+			volume: null,
+			reason: "ec2_volumes describes no volume vol-0root, the one ec2_instance maps at the root device /dev/xvda",
+		});
+	});
+
+	test("a gp3 root volume without a Throughput above 0, or a size or IOPS of 0: no evidence, with why", () => {
+		const at = (volume: Record<string, unknown>) => volumeOfRun("root_volume", { ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), ec2_volumes: ec2Volumes([volume]) });
+		const { Throughput: _, ...unthroughput } = ROOT_VOLUME;
+		expect(at(unthroughput)).toEqual({ volume: null, reason: "ec2_volumes gives the root volume (/dev/xvda) no Throughput above 0, which every gp3 volume has" });
+		expect(at({ ...ROOT_VOLUME, Throughput: 0 }).reason).toBe("ec2_volumes gives the root volume (/dev/xvda) no Throughput above 0, which every gp3 volume has");
+		expect(at({ ...ROOT_VOLUME, Throughput: null }).reason).toBe("ec2_volumes gives the root volume (/dev/xvda) no Throughput above 0, which every gp3 volume has");
+		expect(at({ ...ROOT_VOLUME, Size: 0 }).reason).toBe("ec2_volumes gives the root volume (/dev/xvda) no Size above 0");
+		expect(at({ ...ROOT_VOLUME, Iops: 0 }).reason).toBe("ec2_volumes gives the root volume (/dev/xvda) no Iops above 0, which every gp3 volume has");
+		// A type this Method does not price is still recorded with IOPS of 0, to be not covered by name.
+		expect(at({ ...ROOT_VOLUME, VolumeType: "standard", Iops: 0, Throughput: undefined }).volume).toEqual({ type: "standard", size_gib: 8, iops: 0, source: "ec2_volumes" });
 	});
 });
 
@@ -816,11 +836,80 @@ describe("an attached volume, as each Run's provision record and ec2_volumes rec
 		expect(volumeOfRun("gp3_16k", { provision: provision([unnamed]), ec2_volumes: ec2Volumes([ROOT_VOLUME, { ...GP3_VOLUME, VolumeId: "vol-0renamed" }]) }).volume?.source).toBe("ec2_volumes");
 	});
 
-	test("when ec2_volumes does not describe it, the spec the provision record declares", () => {
+	test("when ec2_volumes cannot be read at all, the spec the provision record declares", () => {
 		const declared = { volume: { type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "provision" }, reason: null } as const;
 		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]) })).toEqual(declared);
 		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: { "not taken": "IMDS gave no instance id, instance type or region" } })).toEqual(declared);
-		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([ROOT_VOLUME]) })).toEqual(declared);
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: { [DESCRIBE_VOLUMES]: { exit: 255, stdout: "", stderr: "AccessDenied" } } })).toEqual(declared);
+		// io2 declares no throughput, and needs none.
+		expect(volumeOfRun("io2_16k", { provision: provision([IO2_ENTRY]) })).toEqual({ volume: { type: "io2", size_gib: 32, iops: 16000, source: "provision" }, reason: null });
+	});
+
+	test("when ec2_volumes was read but does not describe the volume ID the record gives: no evidence, never another volume at its device, nor the declared spec", () => {
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([ROOT_VOLUME]) })).toEqual({
+			volume: null,
+			reason: "ec2_volumes describes no volume vol-0gp3, the one the provision record gives gp3_16k",
+		});
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([ROOT_VOLUME, { ...GP3_VOLUME, VolumeId: "vol-0stranger" }]) })).toEqual({
+			volume: null,
+			reason: "ec2_volumes describes no volume vol-0gp3, the one the provision record gives gp3_16k",
+		});
+		const { volume_id: _, ...unnamed } = GP3_ENTRY;
+		expect(volumeOfRun("gp3_16k", { provision: provision([unnamed]), ec2_volumes: ec2Volumes([ROOT_VOLUME]) }).reason).toBe(
+			"ec2_volumes describes no volume attached at /dev/sdf, where the provision record gives gp3_16k and no volume ID",
+		);
+	});
+
+	test("gp3 described without a Throughput above 0: the declared spec only when it is complete and agrees on type, size and IOPS", () => {
+		const { Throughput: _, ...unthroughput } = GP3_VOLUME;
+		const declared = { volume: { type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "provision" }, reason: null } as const;
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([unthroughput]) })).toEqual(declared);
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([{ ...GP3_VOLUME, Throughput: 0 }]) })).toEqual(declared);
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([{ ...unthroughput, Size: 48 }]) })).toEqual({
+			volume: null,
+			reason:
+				"ec2_volumes gives volume gp3_16k no Throughput above 0, which every gp3 volume has, and the provision record contradicts it: ec2_volumes gives gp3, 48 GiB, 16000 IOPS, the provision record gp3, 32 GiB, 16000 IOPS, 1000 MiB/s",
+		});
+		expect(volumeOfRun("gp3_16k", { provision: provision([{ ...GP3_ENTRY, iops: 3000 }]), ec2_volumes: ec2Volumes([unthroughput]) }).reason).toContain("the provision record contradicts it");
+		expect(volumeOfRun("gp3_16k", { provision: provision([{ ...GP3_ENTRY, type: "io2" }]), ec2_volumes: ec2Volumes([unthroughput]) }).reason).toContain("the provision record contradicts it");
+		const { throughput_mib_s: __, ...entryUnthroughput } = GP3_ENTRY;
+		expect(volumeOfRun("gp3_16k", { provision: provision([entryUnthroughput]), ec2_volumes: ec2Volumes([unthroughput]) })).toEqual({
+			volume: null,
+			reason: "ec2_volumes gives volume gp3_16k no Throughput above 0, which every gp3 volume has, and the provision record gives volume gp3_16k no throughput_mib_s above 0, which every gp3 volume has",
+		});
+		// Described otherwise incompletely: never the declared spec.
+		expect(volumeOfRun("gp3_16k", { provision: provision([GP3_ENTRY]), ec2_volumes: ec2Volumes([{ ...GP3_VOLUME, Size: "32" }]) })).toEqual({ volume: null, reason: "ec2_volumes gives volume gp3_16k no Size above 0" });
+		// Nor a declared gp3 spec without throughput when ec2_volumes cannot be read.
+		expect(volumeOfRun("gp3_16k", { provision: provision([{ ...GP3_ENTRY, throughput_mib_s: 0 }]) }).reason).toBe(
+			"the provision record gives volume gp3_16k no throughput_mib_s above 0, which every gp3 volume has, and the dump names no section ec2_volumes",
+		);
+	});
+
+	test("io2 described without a Throughput: complete, and priced", () => {
+		const found = volumeOfRun("io2_16k", { provision: provision([IO2_ENTRY]), ec2_volumes: ec2Volumes([IO2_VOLUME]) });
+		expect(found).toEqual({ volume: { type: "io2", size_gib: 32, iops: 16000, source: "ec2_volumes" }, reason: null });
+		const series = makeSeries({ benchmark: "disk_read_random", params: { disk: "io2_16k", request_bytes: 4096 }, instanceType: "m5.large", runs: steady(62500) });
+		const evidence: VolumeEvidence = { runs: Object.fromEntries(series.points.map((point) => [point.run, found])) };
+		const one = derive({ runs: runsFile([series]), prices: [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], evidence }).derivations[0] as SeriesEconomics;
+		expect(one.volume).toEqual({ name: "io2_16k", type: "io2", size_gib: 32, iops: 16000, source: "ec2_volumes" });
+		expect(covered(one.ratios.volume_usd_per_month).value).toBeCloseTo(32 * 0.125 + 16000 * 0.065, 12);
+		expect(volumeOfRun("io2_16k", { provision: provision([IO2_ENTRY]), ec2_volumes: ec2Volumes([{ ...IO2_VOLUME, Iops: 0 }]) }).reason).toBe("ec2_volumes gives volume io2_16k no Iops above 0, which every io2 volume has");
+	});
+
+	test("a provision record of another schema, or an entry not in state ready: no evidence, with why", () => {
+		const record = (schema: string, volumes: unknown[]) => ({ "/var/tmp/ledgermath/provision.json": `${JSON.stringify({ schema, state: "done", ebs_volumes: volumes })}\n` });
+		expect(volumeOfRun("gp3_16k", { provision: record("ledgermath.provision/2", [GP3_ENTRY]), ec2_volumes: ec2Volumes([GP3_VOLUME]) })).toEqual({
+			volume: null,
+			reason: "the provision record is of schema ledgermath.provision/2, not ledgermath.provision/3, the one that records EBS volumes",
+		});
+		expect(volumeOfRun("gp3_16k", { provision: provision([{ ...GP3_ENTRY, state: "failed" }]), ec2_volumes: ec2Volumes([GP3_VOLUME]) })).toEqual({
+			volume: null,
+			reason: 'the provision record gives volume gp3_16k the state "failed", not ready: it was not prepared as the disk measured',
+		});
+		const { state: _, ...stateless } = GP3_ENTRY;
+		expect(volumeOfRun("gp3_16k", { provision: provision([stateless]), ec2_volumes: ec2Volumes([GP3_VOLUME]) }).reason).toBe(
+			"the provision record gives volume gp3_16k the state null, not ready: it was not prepared as the disk measured",
+		);
 	});
 
 	test("no provision record, none of its name, or one that declares nothing readable: no evidence, with why", () => {
@@ -828,7 +917,7 @@ describe("an attached volume, as each Run's provision record and ec2_volumes rec
 		expect(volumeOfRun("gp3_16k", { provision: provision([IO2_ENTRY]), ec2_volumes: ec2Volumes([GP3_VOLUME]) }).reason).toBe("the provision record lists no EBS volumes named gp3_16k");
 		expect(volumeOfRun("gp3_16k", { provision: { "/var/tmp/ledgermath/provision.json": "{" } }).reason).toBe("the provision record is not JSON");
 		const { type: _, ...untyped } = GP3_ENTRY;
-		expect(volumeOfRun("gp3_16k", { provision: provision([untyped]) }).reason).toBe("the provision record gives volume gp3_16k no type, size_gib and iops to read, and the dump names no section ec2_volumes");
+		expect(volumeOfRun("gp3_16k", { provision: provision([untyped]) }).reason).toBe("the provision record gives volume gp3_16k no type of lower-case letters and digits, and the dump names no section ec2_volumes");
 	});
 });
 
@@ -875,8 +964,9 @@ describe("a Series' volume: what every counted Run of its newest group recorded"
 		const unread = priced(series, evidenceOf(series, ["the dump names no section provision", "the dump names no section provision", "the provision record is not JSON"]));
 		expect(unread.volume).toBeNull();
 		const reason = notCovered(unread.ratios.volume_usd_per_month);
+		const [a, b, c] = series.points.map((point) => point.run);
 		expect(reason).toBe(
-			"none of the 3 counted Runs of the newest group recorded volume gp3_16k's provisioning (the dump names no section provision; the provision record is not JSON), and no other source is read",
+			`3 of the 3 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k (Runs ${a}, ${b}, ${c}: the dump names no section provision; the provision record is not JSON); every counted Run must, and no other source is read`,
 		);
 		expect(notCovered(unread.ratios.total_usd_per_hour)).toBe(reason);
 		expect(notCovered(unread.ratios.usd_per_10k_iops)).toBe(reason);
@@ -887,10 +977,40 @@ describe("a Series' volume: what every counted Run of its newest group recorded"
 		expect(notCovered(noRun.ratios.volume_usd_per_month)).toBe("the newest group has no counted Run to read volume gp3_16k's provisioning from");
 	});
 
-	test("Runs whose evidence cannot be read are passed over when the rest agree; one read from ec2_volumes makes it the source", () => {
+	test("one counted Run whose evidence cannot be read: no volume, the volume figures, the total and its ratios not covered, naming the Run; the instance's price still covered", () => {
+		const series = disk(steady(62500, 2));
+		const missing = (series.points[1] as Point).run;
+		const one = priced(series, evidenceOf(series, [gp3(32), "the dump names no section provision"]));
+		expect(one.volume).toBeNull();
+		expect(covered(one.ratios.usd_per_hour).value).toBe(0.096);
+		const reason = `1 of the 2 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k (Run ${missing}: the dump names no section provision); every counted Run must, and no other source is read`;
+		for (const name of VOLUME_FIGURES) expect({ name, reason: notCovered(one.ratios[name]) }).toEqual({ name, reason });
+		// More than five Runs without: five named, and how many more.
+		const many = disk(steady(62500, 8));
+		const ids = many.points.map((point) => point.run);
+		const manyReason = notCovered(priced(many, evidenceOf(many, [gp3(32), ...Array.from({ length: 7 }, (_, i) => `reason ${i % 4}`)])).ratios.volume_usd_per_month);
+		expect(manyReason).toBe(
+			`7 of the 8 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k (Runs ${ids.slice(1, 6).join(", ")}, and 2 more: reason 0; reason 1; reason 2; and 1 more); every counted Run must, and no other source is read`,
+		);
+	});
+
+	test("source is ec2_volumes only when every counted Run's spec was read from ec2_volumes; provision when any one's was the declared spec", () => {
 		const series = disk();
-		expect(priced(series, evidenceOf(series, [gp3(32, "provision"), "the dump names no section provision", gp3(32)])).volume).toEqual({ name: "gp3_16k", ...gp3(32) });
+		expect(priced(series, evidenceOf(series, [gp3(32), gp3(32), gp3(32)])).volume?.source).toBe("ec2_volumes");
+		expect(priced(series, evidenceOf(series, [gp3(32), gp3(32, "provision"), gp3(32)])).volume).toEqual({ name: "gp3_16k", ...gp3(32, "provision") });
 		expect(priced(series, evidenceOf(series, [gp3(32, "provision"), gp3(32, "provision"), gp3(32, "provision")])).volume?.source).toBe("provision");
+	});
+
+	test("a gp3 spec without a throughput above 0, or a size or IOPS of 0, is not priced, never priced at the included 125 MiB/s", () => {
+		const series = disk();
+		const unthroughput: ObservedVolume = { type: "gp3", size_gib: 32, iops: 16000, source: "provision" };
+		expect(notCovered(priced(series, evidenceOf(series, [unthroughput, unthroughput, unthroughput])).ratios.volume_usd_per_month)).toBe(
+			"volume gp3_16k (gp3, 32 GiB, 16000 IOPS): a gp3 volume's throughput_mib_s is not a finite number above 0",
+		);
+		const zero: ObservedVolume = { ...gp3(32), size_gib: 0 };
+		expect(notCovered(priced(series, evidenceOf(series, [zero, zero, zero])).ratios.volume_usd_per_month)).toContain("size_gib is not a finite number above 0");
+		const noIops: ObservedVolume = { type: "io2", size_gib: 32, iops: 0, source: "ec2_volumes" };
+		expect(notCovered(priced(series, evidenceOf(series, [noIops, noIops, noIops])).ratios.volume_usd_per_month)).toContain("iops is not a finite number above 0");
 	});
 
 	test("a volume type this Method does not price (gp2): the volume recorded, its figures not covered, naming the type", () => {
@@ -1066,7 +1186,12 @@ describe("gather: the dumps of the newest group's Runs of each Series on an EBS 
 		const evidence = await gather(others, runs, made.fetch);
 		expect(evidence.runs[first.id]).toEqual({ volume: null, reason: `the Run file ${first.path} was not given` });
 		expect(evidence.runs[second.id]).toEqual({ volume: null, reason: `the Run file ${second.path} given is not the one runs v1 cited` });
-		expect((derive({ runs, prices: [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], evidence }).derivations.find((d) => d.series.id === gp3.series.id) as SeriesEconomics).volume?.size_gib).toBe(32);
+		// Every counted Run must have recorded it: the two without leave the Series without a volume, naming both.
+		const priced = derive({ runs, prices: [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], evidence }).derivations.find((d) => d.series.id === gp3.series.id) as SeriesEconomics;
+		expect(priced.volume).toBeNull();
+		const reason = notCovered(priced.ratios.volume_usd_per_month);
+		expect(reason).toStartWith("2 of the 3 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k (Runs ");
+		for (const id of [first.id, second.id]) expect(reason).toContain(id);
 		const sections = (decode(made.blobs.get((files.find((file) => file.path === first.path)?.record as Run).environment.before)) as DumpIndex).sections;
 		await expect(gather(files, runs, async (hash) => (hash === sections.provision ? null : made.fetch(hash)))).rejects.toThrow(`blob ${sections.provision} cannot be fetched`);
 	});

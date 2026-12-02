@@ -17,11 +17,16 @@
  *
  * The root volume (disk root_volume) is the volume ec2_instance maps at its
  * root device name, as ec2_volumes describes it. An attached volume (any
- * other disk but instance_store) is the provision record's entry of its
- * name, as ec2_volumes describes it (by its volume ID, or its device name),
- * which is what AWS bills; when ec2_volumes does not describe it, the spec the
- * provision record gives. Nothing else: never the schedule, which may have
- * changed since the Run.
+ * other disk but instance_store) is the provision record's entry of its name
+ * (a ledgermath.provision/3 record, the entry in state ready), as ec2_volumes
+ * describes it, which is what AWS bills: found by the entry's volume ID only,
+ * or by its device name when it records no ID. The spec the provision record
+ * declares is read instead only when ec2_volumes could not be read at all, or
+ * when it describes the volume completely but for its throughput and the
+ * declared spec agrees with it on type, size and IOPS. A spec is complete
+ * when its size is above 0, its IOPS above 0 for gp3 and io2 (at least 0 for
+ * a type this Method does not price), and, for gp3, its throughput above 0.
+ * Nothing else: never the schedule, which may have changed since the Run.
  *
  * gather() reads only what it needs: the dumps of the Runs in the newest
  * group of each AWS Series on an EBS disk, each blob once, however many Runs
@@ -32,7 +37,7 @@ import { compareText, type FetchBlob, parseDumpIndex, type Run, type RunFile, sc
 import type { DerivationsFile as RunsFile } from "../../runs/v1/output";
 import { eachAtMost } from "../../records";
 import { basisOf } from "./basis";
-import { profileOf, type VolumeSpec } from "./ratios";
+import { PRICED_VOLUME_TYPES, profileOf, type VolumeSpec } from "./ratios";
 
 /** Where a volume's spec was read: what EC2 described (ec2_volumes), or what the provision record says it was launched with. */
 export type VolumeSource = "ec2_volumes" | "provision";
@@ -75,9 +80,13 @@ export const ROOT_VOLUME = "root_volume";
 
 const VOLUME_TYPE = /^[a-z0-9]+$/;
 
+/** The provision record schema that records ebs_volumes. */
+const PROVISION_SCHEMA = "ledgermath.provision/3";
+
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 const isAmount = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const isPositive = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
 
 /** A command's JSON answer in a dump section: the stdout of the one command whose line starts with `prefix`, when it exited 0 and printed JSON. */
 function answer(section: unknown, name: string, prefix: string): Json | string {
@@ -107,22 +116,53 @@ function describedVolumes(section: unknown): Json[] | string {
 	return Array.isArray(found.Volumes) ? found.Volumes.filter(isObject) : "describe-volumes in the section ec2_volumes lists no Volumes";
 }
 
-/** A described volume's spec, or why it cannot be read. */
-function describedSpec(volume: Json, what: string): ObservedVolume | string {
-	const { VolumeType: type, Size: size, Iops: iops, Throughput: throughput } = volume;
-	if (typeof type !== "string" || !VOLUME_TYPE.test(type)) return `ec2_volumes gives ${what} no VolumeType of lower-case letters and digits`;
-	if (!isAmount(size)) return `ec2_volumes gives ${what} no Size of at least 0`;
-	if (!isAmount(iops)) return `ec2_volumes gives ${what} no Iops of at least 0`;
-	if (throughput !== undefined && throughput !== null && !isAmount(throughput)) return `ec2_volumes gives ${what} a Throughput that is not a number of at least 0`;
-	return { type, size_gib: size, iops, ...(typeof throughput === "number" ? { throughput_mib_s: throughput } : {}), source: "ec2_volumes" };
+/** A volume's type, size and IOPS, read before its throughput. */
+type BaseSpec = Omit<VolumeSpec, "throughput_mib_s">;
+
+/** A spec read from one source: complete, or why not; `base` when all but its throughput read. */
+type ReadSpec = { spec: VolumeSpec; reason: null; base: null } | { spec: null; reason: string; base: BaseSpec | null };
+
+/** The names one source gives a spec's fields. */
+interface FieldNames {
+	type: string;
+	size: string;
+	iops: string;
+	throughput: string;
 }
 
-/** The described volume of an ID, or else the one attached at a device name; undefined when neither is described. */
-function findVolume(volumes: readonly Json[], volumeId: unknown, device: unknown): Json | undefined {
-	if (typeof volumeId === "string") {
-		const byId = volumes.find((volume) => volume.VolumeId === volumeId);
-		if (byId !== undefined) return byId;
+/**
+ * A complete spec from its four fields, or why it is not one: a type of
+ * lower-case letters and digits, a size above 0, IOPS above 0 for gp3 and io2
+ * (at least 0 for another type, recorded but not priced), and a throughput
+ * above 0 for gp3 (optional for another type, at least 0 where given).
+ */
+function readSpec(type: unknown, size: unknown, iops: unknown, throughput: unknown, names: FieldNames): ReadSpec {
+	if (typeof type !== "string" || !VOLUME_TYPE.test(type)) return { spec: null, reason: `no ${names.type} of lower-case letters and digits`, base: null };
+	if (!isPositive(size)) return { spec: null, reason: `no ${names.size} above 0`, base: null };
+	const provisioned = PRICED_VOLUME_TYPES.includes(type);
+	if (!isAmount(iops) || (provisioned && iops === 0)) return { spec: null, reason: provisioned ? `no ${names.iops} above 0, which every ${type} volume has` : `no ${names.iops} of at least 0`, base: null };
+	const base: BaseSpec = { type, size_gib: size, iops };
+	if (type === "gp3") {
+		if (!isPositive(throughput)) return { spec: null, reason: `no ${names.throughput} above 0, which every gp3 volume has`, base };
+	} else if (throughput !== undefined && throughput !== null && !isAmount(throughput)) {
+		return { spec: null, reason: `a ${names.throughput} that is not a number of at least 0`, base };
 	}
+	return { spec: { ...base, ...(typeof throughput === "number" ? { throughput_mib_s: throughput } : {}) }, reason: null, base: null };
+}
+
+const DESCRIBED: FieldNames = { type: "VolumeType", size: "Size", iops: "Iops", throughput: "Throughput" };
+const DECLARED: FieldNames = { type: "type", size: "size_gib", iops: "iops", throughput: "throughput_mib_s" };
+
+/** A described volume's spec, or why it cannot be read (with what did read, when only its throughput did not). */
+function describedSpec(volume: Json, what: string): { volume: ObservedVolume; reason: null; base: null } | { volume: null; reason: string; base: BaseSpec | null } {
+	const read = readSpec(volume.VolumeType, volume.Size, volume.Iops, volume.Throughput, DESCRIBED);
+	if (read.spec === null) return { volume: null, reason: `ec2_volumes gives ${what} ${read.reason}`, base: read.base };
+	return { volume: { ...read.spec, source: "ec2_volumes" }, reason: null, base: null };
+}
+
+/** The described volume of an ID, when one is given: never another volume at the same device. Only with no ID, the one attached at a device name. */
+function findVolume(volumes: readonly Json[], volumeId: unknown, device: unknown): Json | undefined {
+	if (typeof volumeId === "string" && volumeId.length > 0) return volumes.find((volume) => volume.VolumeId === volumeId);
 	if (typeof device !== "string") return undefined;
 	return volumes.find((volume) => Array.isArray(volume.Attachments) && volume.Attachments.some((attachment) => isObject(attachment) && attachment.Device === device));
 }
@@ -142,9 +182,15 @@ function rootVolume(sections: VolumeSections): RunVolume {
 	const volumes = describedVolumes(sections.ec2_volumes);
 	if (typeof volumes === "string") return { volume: null, reason: volumes };
 	const volume = findVolume(volumes, volumeId, root);
-	if (volume === undefined) return { volume: null, reason: `ec2_volumes describes no volume ${typeof volumeId === "string" ? `${volumeId} ` : ""}attached at the root device ${root}` };
-	const spec = describedSpec(volume, `the root volume (${root})`);
-	return typeof spec === "string" ? { volume: null, reason: spec } : { volume: spec, reason: null };
+	if (volume === undefined) {
+		const reason =
+			typeof volumeId === "string" && volumeId.length > 0
+				? `ec2_volumes describes no volume ${volumeId}, the one ec2_instance maps at the root device ${root}`
+				: `ec2_volumes describes no volume attached at the root device ${root}`;
+		return { volume: null, reason };
+	}
+	const described = describedSpec(volume, `the root volume (${root})`);
+	return described.volume === null ? { volume: null, reason: described.reason } : { volume: described.volume, reason: null };
 }
 
 /** The provision record a section holds, parsed, or why it cannot be read. */
@@ -166,32 +212,47 @@ function provisionRecord(section: unknown): Json | string {
 	return record;
 }
 
-/** The spec the provision record says an attached volume was launched with, or why it gives none. */
+/** The spec the provision record says an attached volume was launched with, or why it gives no complete one. */
 function declaredSpec(entry: Json, disk: string): ObservedVolume | string {
-	const { type, size_gib: size, iops, throughput_mib_s: throughput } = entry;
-	if (typeof type !== "string" || !VOLUME_TYPE.test(type) || !isAmount(size) || !isAmount(iops) || (throughput !== undefined && !isAmount(throughput))) {
-		return `the provision record gives volume ${disk} no type, size_gib and iops to read`;
-	}
-	return { type, size_gib: size, iops, ...(typeof throughput === "number" ? { throughput_mib_s: throughput } : {}), source: "provision" };
+	const read = readSpec(entry.type, entry.size_gib, entry.iops, entry.throughput_mib_s, DECLARED);
+	return read.spec === null ? `the provision record gives volume ${disk} ${read.reason}` : { ...read.spec, source: "provision" };
 }
 
-/** An attached volume: the provision record's entry of its name, as ec2_volumes describes it, or else as the record declares it. */
+/**
+ * An attached volume: the provision record's entry of its name, prepared
+ * (state ready), as ec2_volumes describes it. The declared spec instead only
+ * when ec2_volumes cannot be read, or when it describes the volume but for
+ * its throughput and the declared spec agrees on type, size and IOPS.
+ */
 function attachedVolume(disk: string, sections: VolumeSections): RunVolume {
 	const record = provisionRecord(sections.provision);
 	if (typeof record === "string") return { volume: null, reason: record };
+	if (record.schema !== PROVISION_SCHEMA) return { volume: null, reason: `the provision record is of schema ${String(record.schema)}, not ${PROVISION_SCHEMA}, the one that records EBS volumes` };
 	const entries = Array.isArray(record.ebs_volumes) ? record.ebs_volumes.filter(isObject).filter((entry) => entry.name === disk) : [];
 	if (entries.length !== 1) return { volume: null, reason: `the provision record lists ${entries.length === 0 ? "no" : entries.length} EBS volumes named ${disk}` };
 	const entry = entries[0] as Json;
-	const volumes = describedVolumes(sections.ec2_volumes);
-	if (typeof volumes !== "string") {
-		const volume = findVolume(volumes, entry.volume_id, entry.device_name);
-		if (volume !== undefined) {
-			const spec = describedSpec(volume, `volume ${disk}`);
-			if (typeof spec !== "string") return { volume: spec, reason: null };
-		}
-	}
+	if (entry.state !== "ready") return { volume: null, reason: `the provision record gives volume ${disk} the state ${JSON.stringify(entry.state ?? null)}, not ready: it was not prepared as the disk measured` };
 	const declared = declaredSpec(entry, disk);
-	return typeof declared === "string" ? { volume: null, reason: `${declared}, and ${typeof volumes === "string" ? volumes : `ec2_volumes does not describe it`}` } : { volume: declared, reason: null };
+	const volumes = describedVolumes(sections.ec2_volumes);
+	if (typeof volumes === "string") return typeof declared === "string" ? { volume: null, reason: `${declared}, and ${volumes}` } : { volume: declared, reason: null };
+	const volumeId = typeof entry.volume_id === "string" && entry.volume_id.length > 0 ? entry.volume_id : null;
+	const volume = findVolume(volumes, volumeId, entry.device_name);
+	if (volume === undefined) {
+		let reason: string;
+		if (volumeId !== null) reason = `ec2_volumes describes no volume ${volumeId}, the one the provision record gives ${disk}`;
+		else if (typeof entry.device_name === "string") reason = `ec2_volumes describes no volume attached at ${entry.device_name}, where the provision record gives ${disk} and no volume ID`;
+		else reason = `the provision record gives volume ${disk} no volume ID or device name to find it by in ec2_volumes`;
+		return { volume: null, reason };
+	}
+	const described = describedSpec(volume, `volume ${disk}`);
+	if (described.volume !== null) return { volume: described.volume, reason: null };
+	if (described.base === null) return { volume: null, reason: described.reason };
+	if (typeof declared === "string") return { volume: null, reason: `${described.reason}, and ${declared}` };
+	const { base } = described;
+	if (declared.type !== base.type || declared.size_gib !== base.size_gib || declared.iops !== base.iops) {
+		return { volume: null, reason: `${described.reason}, and the provision record contradicts it: ec2_volumes gives ${specText(base)}, the provision record ${specText(declared)}` };
+	}
+	return { volume: declared, reason: null };
 }
 
 /** What one Run recorded of an EBS disk's volume, from its dump's sections. Pure. */
@@ -275,33 +336,44 @@ export async function gather(files: readonly RunFile[], runs: RunsFile, fetchBlo
 }
 
 /** A spec as a reason names it: gp3, 32 GiB, 16000 IOPS, 1000 MiB/s. */
-export function specText(spec: VolumeSpec): string {
+export function specText(spec: BaseSpec & { throughput_mib_s?: number }): string {
 	return `${spec.type}, ${spec.size_gib} GiB, ${spec.iops} IOPS${spec.throughput_mib_s === undefined ? "" : `, ${spec.throughput_mib_s} MiB/s`}`;
+}
+
+/** At most `most` items, joined, and how many more there are. */
+function listed(items: readonly string[], most: number, separator: string): string {
+	return items.slice(0, most).join(separator) + (items.length > most ? `${separator}and ${items.length - most} more` : "");
 }
 
 /**
  * The volume a Series' newest group measured, from what each of its counted
- * Runs recorded: the spec every Run with readable evidence agrees on, read
- * from ec2_volumes when any Run's was. None when no Run recorded one, or when
- * two recorded different specs, with why. Pure.
+ * Runs recorded: every counted Run must have recorded a complete spec, and
+ * all the same one; read from ec2_volumes only when every Run's was, else
+ * from the provision record. None when any counted Run recorded none (naming
+ * how many, which and why), or when two recorded different specs. Pure.
  */
 export function volumeOfGroup(disk: string, runIds: readonly string[], evidence: VolumeEvidence | undefined): { volume: ObservedVolume; reason: null } | { volume: null; reason: string } {
-	const recorded = runIds.map((id) => (evidence !== undefined && Object.hasOwn(evidence.runs, id) ? (evidence.runs[id] as RunVolume) : { volume: null, reason: "no evidence was gathered for it" }));
-	const specs = new Map<string, { spec: VolumeSpec; runs: number; ec2: boolean }>();
-	for (const { volume } of recorded) {
+	if (runIds.length === 0) return { volume: null, reason: `the newest group has no counted Run to read volume ${disk}'s provisioning from` };
+	const recorded = runIds.map((id): [string, RunVolume] => [id, evidence !== undefined && Object.hasOwn(evidence.runs, id) ? (evidence.runs[id] as RunVolume) : { volume: null, reason: "no evidence was gathered for it" }]);
+	const missing = recorded.flatMap(([id, one]) => (one.volume === null ? [{ id, reason: one.reason }] : []));
+	if (missing.length > 0) {
+		const ids = listed(missing.map(({ id }) => id).sort(compareText), 5, ", ");
+		const reasons = listed([...new Set(missing.map(({ reason }) => reason))].sort(compareText), 3, "; ");
+		return {
+			volume: null,
+			reason: `${missing.length} of the ${runIds.length} counted Runs of the newest group recorded no complete provisioning of volume ${disk} (Run${missing.length === 1 ? "" : "s"} ${ids}: ${reasons}); every counted Run must, and no other source is read`,
+		};
+	}
+	const specs = new Map<string, { spec: VolumeSpec; runs: number }>();
+	let ec2 = true;
+	for (const [, { volume }] of recorded) {
 		if (volume === null) continue;
 		const spec: VolumeSpec = { type: volume.type, size_gib: volume.size_gib, iops: volume.iops, ...(volume.throughput_mib_s === undefined ? {} : { throughput_mib_s: volume.throughput_mib_s }) };
 		const key = JSON.stringify([spec.type, spec.size_gib, spec.iops, spec.throughput_mib_s ?? null]);
-		const found = specs.get(key) ?? { spec, runs: 0, ec2: false };
+		const found = specs.get(key) ?? { spec, runs: 0 };
 		found.runs += 1;
-		found.ec2 ||= volume.source === "ec2_volumes";
 		specs.set(key, found);
-	}
-	if (runIds.length === 0) return { volume: null, reason: `the newest group has no counted Run to read volume ${disk}'s provisioning from` };
-	if (specs.size === 0) {
-		const reasons = [...new Set(recorded.flatMap((one) => (one.volume === null ? [one.reason] : [])))].sort(compareText);
-		const shown = reasons.slice(0, 3).join("; ") + (reasons.length > 3 ? `; and ${reasons.length - 3} more` : "");
-		return { volume: null, reason: `none of the ${runIds.length} counted Runs of the newest group recorded volume ${disk}'s provisioning (${shown}), and no other source is read` };
+		ec2 &&= volume.source === "ec2_volumes";
 	}
 	if (specs.size > 1) {
 		const seen = [...specs.values()]
@@ -310,6 +382,6 @@ export function volumeOfGroup(disk: string, runIds: readonly string[], evidence:
 			.join("; ");
 		return { volume: null, reason: `the counted Runs of the newest group recorded volume ${disk} provisioned differently: ${seen}` };
 	}
-	const [{ spec, ec2 }] = [...specs.values()] as [{ spec: VolumeSpec; runs: number; ec2: boolean }];
+	const [{ spec }] = [...specs.values()] as [{ spec: VolumeSpec; runs: number }];
 	return { volume: { ...spec, source: ec2 ? "ec2_volumes" : "provision" }, reason: null };
 }

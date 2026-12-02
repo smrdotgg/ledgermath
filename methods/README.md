@@ -107,6 +107,9 @@ version outputs: free until its data is first published, as on 2026-11-23, when 
 versions' definitions stopped naming `scripts/check-events.py` and the binary's README
 before the API was public; a new version after.
 
+`economics` v1 was corrected in place on its launch day, 2026-12-02, before any Run on an
+attached EBS volume had been published; any later change to `economics` is a new version.
+
 ## The reduced record of a stream
 
 A Method reads a Run's events from its stdout blob, 4 KB for most benchmarks and 150 to
@@ -547,9 +550,12 @@ in `price_files`; the data API's build and check refuse a tree whose copy of a p
 another), the EBS volume each disk benchmark measured, as the counted Runs of its newest group
 recorded it in their before-dumps (`economics/v1/evidence.ts`, `gather`: the root volume from
 `ec2_instance`'s root device and `ec2_volumes`, an attached volume from the `provision`
-record's entry of its name and `ec2_volumes`, preferring `ec2_volumes`, what AWS bills; only
-those Runs' dumps are read, each blob once; never `schedule.json`, so a later schedule
-reprices nothing), and,
+record's entry of its name, in state `ready`, as `ec2_volumes` describes that volume ID (never
+another volume at the same device), what AWS bills; the record's declared spec only when
+`ec2_volumes` cannot be read, or describes the volume but for its throughput and the declared
+spec agrees on type, size and IOPS; a spec is complete with a size above 0, IOPS above 0 for
+gp3 and io2, and a gp3 throughput above 0; only those Runs' dumps are read, each blob once;
+never `schedule.json`, so a later schedule reprices nothing), and,
 optionally, the files of `ops` v1 and both versions of `requests`, read only to say which of
 them derived each Series (`derived_by`). No clock, no network, no schedule.
 
@@ -559,8 +565,10 @@ counted Runs); the On-Demand price per hour of its instance type in its Region, 
 newest price file holding it; for a disk benchmark on an EBS volume, the root volume or an
 attached one, the volume's price too (`total_usd_per_hour` is the instance and the medium
 measured; the instance store is in the instance's price, so a benchmark on it, or on no disk,
-is the instance alone); the volume a Series' Runs disagree on, or none recorded, is not
-covered, with why, and a type other than gp3 and io2 is recorded but not priced; and the ratios that apply to the benchmark: a price per GB/s and per 10^12 bytes moved
+is the instance alone); every counted Run of the newest group must have recorded the same
+complete spec (`source` `ec2_volumes` only when every one's was read there): when any recorded
+none, or two disagree, the volume, the total and the ratios made from it are not covered, with
+why, the instance's price still covered, and a type other than gp3 and io2 is recorded but not priced; and the ratios that apply to the benchmark: a price per GB/s and per 10^12 bytes moved
 for a sustained rate, per 10,000 IOPS for one I/O to the device a repetition (not
 `disk_write` with `sync` `none`, whose writes the page cache absorbs), per million operations for a
 fixed number of operations a repetition (and AWS's own price for a million S3 requests), per

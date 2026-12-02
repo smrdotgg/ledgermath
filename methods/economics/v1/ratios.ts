@@ -143,18 +143,17 @@ const money = (value: number): string => `${value}`;
  * What a volume costs a month: storage, and provisioned IOPS and throughput
  * above what the volume type includes. gp3 includes 3,000 IOPS and 125 MiB/s;
  * io2 includes none, and prices its IOPS in three tiers. AWS bills a
- * volume's GiB at its price per GB-month. Any other type is not covered.
+ * volume's GiB at its price per GB-month. Any other type is not covered, nor
+ * is a size or IOPS not above 0, or a gp3 volume without a throughput above 0.
  */
 export function volumeMonthly(files: readonly IndexedPriceFile[], region: string, name: string, volume: VolumeSpec): Figure {
 	const where = `volume ${name} (${volume.type}, ${volume.size_gib} GiB, ${volume.iops} IOPS${volume.throughput_mib_s === undefined ? "" : `, ${volume.throughput_mib_s} MiB/s`})`;
 	if (!PRICED_VOLUME_TYPES.includes(volume.type)) return uncovered(`${where}: the EBS volume type ${volume.type} is not one this Method prices (${PRICED_VOLUME_TYPES.join(" and ")} only)`);
-	for (const [field, value] of [
-		["size_gib", volume.size_gib],
-		["iops", volume.iops],
-		["throughput_mib_s", volume.throughput_mib_s ?? 0],
-	] as const) {
-		if (!Number.isFinite(value) || value < 0) return uncovered(`${where}: ${field} is not a finite number of at least 0`);
-	}
+	const positive = (value: number | undefined): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
+	if (!positive(volume.size_gib)) return uncovered(`${where}: size_gib is not a finite number above 0`);
+	if (!positive(volume.iops)) return uncovered(`${where}: iops is not a finite number above 0`);
+	const throughputMibS = volume.throughput_mib_s;
+	if (volume.type === "gp3" && !positive(throughputMibS)) return uncovered(`${where}: a gp3 volume's throughput_mib_s is not a finite number above 0`);
 	const storage = rowOf(ebsStorage(files, region, volume.type));
 	if (typeof storage === "string") return uncovered(storage);
 	const citations: Citation[] = [citationOf(storage)];
@@ -169,7 +168,7 @@ export function volumeMonthly(files: readonly IndexedPriceFile[], region: string
 			total += iops * rate.price_usd;
 			parts.push(`(${volume.iops} − ${GP3_INCLUDED_IOPS}) IOPS × ${money(rate.price_usd)} per IOPS-month`);
 		}
-		const throughput = Math.max(0, (volume.throughput_mib_s ?? GP3_INCLUDED_THROUGHPUT_MIB_S) - GP3_INCLUDED_THROUGHPUT_MIB_S);
+		const throughput = Math.max(0, (throughputMibS as number) - GP3_INCLUDED_THROUGHPUT_MIB_S);
 		if (throughput > 0) {
 			const rate = rowOf(ebsThroughput(files, region, "gp3"));
 			if (typeof rate === "string") return uncovered(rate);
