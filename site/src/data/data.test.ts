@@ -194,6 +194,47 @@ describe("the headline selection", () => {
 	test("every benchmark of the tree has a row", () => {
 		expect(HEADLINE_CHOICES.map((c) => c.benchmark).sort()).toEqual([...new Set(data.series.map((row) => row.benchmark))].sort());
 	});
+
+	test("every choice matches at most one scheduled execution per target in schedule.json", () => {
+		const schedule = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "..", "schedule.json"), "utf8")) as {
+			targets: Array<{ instance_type: string }>;
+			benchmarks: Array<{
+				name: string;
+				builds: string[];
+				service?: string;
+				instance_types?: string[];
+				params: Array<Record<string, unknown>>;
+			}>;
+		};
+		const allTargets = schedule.targets.map((target) => target.instance_type);
+		for (const target of allTargets) {
+			for (const choice of HEADLINE_CHOICES) {
+				const hits = schedule.benchmarks.flatMap((entry) => {
+					if (entry.name !== choice.benchmark) return [];
+					if (!(entry.instance_types ?? allTargets).includes(target)) return [];
+					if (!entry.builds.includes(choice.build)) return [];
+					if ((entry.service ?? null) !== (choice.service ?? null)) return [];
+					return entry.params.filter((params) => Object.entries(choice.params).every(([k, v]) => params[k] === v));
+				});
+				expect(hits.length, `${choice.benchmark} on ${target} matched ${hits.length} scheduled parameter sets`).toBeLessThanOrEqual(1);
+			}
+		}
+	});
+
+	test("http_get's 64-key pool Series does not collide with the single-key headline choice", () => {
+		const httpGetChoice = HEADLINE_CHOICES.find((c) => c.benchmark === "http_get")!;
+		const single = data.series.find((row) => matchesChoice(httpGetChoice, row) && instanceTypeOf(row) === "m5.large")!;
+		const pool: SeriesRow = {
+			...structuredClone(single),
+			id: "0432ba733d50",
+			url: "https://api.ledgermath.com/v1/series/0432ba733d50.json",
+			params: { ...single.params, key: "http_get/v1/pool/4096", key_pool_size: 64, budget_seconds: 120 },
+		};
+		expect(matchesChoice(httpGetChoice, pool)).toBe(false);
+		const d = siteData(variant((t) => t.seriesList.series.push(pool)));
+		const cell = d.headline.find((row) => row.choice.benchmark === "http_get")!.cells.find((c) => c.machine.instanceType === "m5.large")!;
+		expect(cell.series?.id).toBe(single.id);
+	});
 });
 
 describe("what a tree lacks, the page leaves out, and the build says so", () => {
