@@ -156,11 +156,19 @@ export interface AheadKind {
  * served shape. When the build writes it, its shape moves to TREE_KINDS (a
  * schema's name to API_SCHEMAS), and leaves this list.
  *
- * Now: none. Each benchmark's list of Series, v1/benchmarks/<benchmark>.json,
- * and its schema were the first served so, and moved to TREE_KINDS and
- * API_SCHEMAS when the build began writing them.
+ * Now: the list of findings, v1/findings.json, and its schema,
+ * v1/schemas/findings.schema.json, which a later build is to write once
+ * production-runs has been deployed with them (Method findings v1's
+ * findings are, until then, in the kinds the edge already serves: each
+ * Series' file, and the first of them in the table of contents). Each
+ * benchmark's list of Series, v1/benchmarks/<benchmark>.json, and its schema
+ * were the first served so, and moved to TREE_KINDS and API_SCHEMAS when the
+ * build began writing them.
  */
-export const SERVED_AHEAD: readonly AheadKind[] = [];
+export const SERVED_AHEAD: readonly AheadKind[] = [
+	{ kind: "the list of findings", path: /^v1\/findings\.json$/ },
+	{ kind: "the schema of the list of findings", path: /^v1\/schemas\/findings\.schema\.json$/ },
+];
 
 export interface TreeObject {
 	kind: string;

@@ -441,14 +441,16 @@ jobs:
           name: api
           path: api
 
-      # Before anything is uploaded: one file of each kind the tree holds,
-      # asked for at its public address (the tree's own). Only the edge's own
-      # 404, which it answers to an address of no served shape, stops the job:
-      # the deployed edge does not serve that kind yet, and production-runs is
-      # to be deployed first. Any other answer, the public address being down,
-      # slow or unreachable included, lets the upload go on, so the public
-      # address failing never stops a publish. Nothing is asked of a tree the
-      # public API does not serve (scripts/lib/api-edge.ts).
+      # Before anything is uploaded: one file of each kind the tree holds, and
+      # one Run file, boot summary and blob it links, asked for at its public
+      # address (the tree's own) with Origin: https://ledgermath.com. The
+      # edge's own 404, which it answers to an address of no served shape,
+      # stops the job: the deployed edge does not serve that kind yet, and
+      # production-runs is to be deployed first; so does a file served without
+      # Access-Control-Allow-Origin. Any other answer, the public address being
+      # down, slow or unreachable included, lets the upload go on, so the
+      # public address failing never stops a publish. Nothing is asked of a
+      # tree the public API does not serve (scripts/lib/api-edge.ts).
       - name: Check that the public edge serves every kind of file in the tree
         run: bun scripts/check-api-edge.ts --tree api
 

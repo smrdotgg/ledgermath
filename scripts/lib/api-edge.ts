@@ -28,6 +28,19 @@
  * one mistake that matters here, a tree uploaded before the deploy that
  * serves its kinds of file at all.
  *
+ * And CORS: a page of the site, or of anyone, reads the tree and its
+ * evidence from another origin, so every question carries Origin:
+ * https://ledgermath.com (PROBE_ORIGIN), and every answer that serves a file
+ * (2xx, or 304) must carry Access-Control-Allow-Origin, * or that origin; one
+ * that lacks it stops the upload too. Beside the tree's kinds, one Run file
+ * (a point's evidence), one boot summary (a point's boot_summary) and one
+ * blob (a group's binary, at the table of contents' blob_url_template) the
+ * tree links under its own address are asked for, so that the four prefixes
+ * the edge serves, v1/, runs/, boots/ and blobs/sha256/, are each seen
+ * answering with it. An answer that serves nothing (S3's 403, a 404, a 5xx,
+ * no answer) is not held to it: the edge being down still never stops a
+ * publish.
+ *
  * The public address is the tree's own: its table of contents' url, less
  * v1/index.json. Nothing is asked of a tree that is not served publicly: one
  * built for another host than the public API's (API_DOMAIN), or while the
@@ -40,10 +53,12 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
 import { TREE_KINDS } from "../../infra/runs/api-bucket";
-import { API_DOMAIN, EDGE_NOT_FOUND_OPENING, PUBLIC_API, type PublicApiState } from "../../infra/runs/public-blobs";
+import { API_DOMAIN, EDGE_NOT_FOUND_OPENING, isServedKey, PUBLIC_API, type PublicApiState } from "../../infra/runs/public-blobs";
 
 /** How long one question to the edge may take, answer and body together. */
 export const EDGE_TIMEOUT_MS = 10_000;
+/** The origin every question says it comes from: the site's, the first page that reads the API from another origin. */
+export const PROBE_ORIGIN = "https://ledgermath.com";
 /** The most bytes of a 404's body read to tell the edge's refusal: its words are about 150 bytes. */
 const BODY_BYTES = 4096;
 
@@ -62,6 +77,13 @@ export interface EdgeAnswer {
 	verdict: EdgeVerdict;
 	/** What came back, in words: the status, or why there was none. */
 	detail: string;
+	/**
+	 * Whether an answer that serves a file (2xx, or 304) lets a page of another origin read it: Access-Control-Allow-Origin * or
+	 * PROBE_ORIGIN ("allowed"), or neither ("missing"); "not checked" for any other answer.
+	 */
+	cors: "allowed" | "missing" | "not checked";
+	/** The Access-Control-Allow-Origin it carried, or null. */
+	allowOrigin: string | null;
 }
 
 export interface EdgeProbe {
@@ -71,6 +93,10 @@ export interface EdgeProbe {
 	answers: EdgeAnswer[];
 	/** The kinds the edge refuses: the upload must not go on. */
 	refused: EdgeAnswer[];
+	/** The answers that served a file without Access-Control-Allow-Origin: the upload must not go on either. */
+	corsMissing: EdgeAnswer[];
+	/** The prefixes (v1/, runs/, boots/, blobs/sha256/) at least one answer served a file under, Access-Control-Allow-Origin given. */
+	corsSeen: string[];
 }
 
 export interface EdgeOptions {
@@ -140,16 +166,82 @@ export async function isEdgeRefusal(response: Response): Promise<boolean> {
 	return (await opening(response, BODY_BYTES)).startsWith(EDGE_NOT_FOUND_OPENING);
 }
 
-/** Asks the edge for one file of each kind of file in the tree, and says which kinds it refuses (see the comment at the top). */
+/** The prefixes the edge serves, each of which a probe is to see answering with Access-Control-Allow-Origin. */
+export const CORS_PREFIXES = ["v1/", "runs/", "boots/", "blobs/sha256/"] as const;
+
+const isJsonObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const readJson = (path: string): unknown => {
+	try {
+		return JSON.parse(readFileSync(path, "utf8"));
+	} catch {
+		return undefined;
+	}
+};
+
+/**
+ * One Run file, one boot summary and one blob the tree links under its own
+ * base, each by its path from the base: the first point's evidence and the
+ * first boot_summary that is not null, in the month files' path order, and the
+ * blob of the first group's binary in the Series files' path order, at the
+ * table of contents' blob_url_template. Only an address of a shape the edge
+ * serves (isServedKey) is taken, so that a Run file of an id the edge was
+ * never to serve is never asked for, and never stops a publish. Those it does
+ * not link are left out.
+ */
+export function evidenceLinked(tree: string, files: readonly string[], base: string): Array<{ kind: string; path: string }> {
+	const under = (url: unknown): string | null => {
+		if (typeof url !== "string" || !url.startsWith(`${base}/`)) return null;
+		const path = url.slice(base.length + 1);
+		return isServedKey(path) ? path : null;
+	};
+	let run: string | null = null;
+	let boot: string | null = null;
+	for (const file of files) {
+		if (run !== null && boot !== null) break;
+		if (!/^v1\/series\/[^/]+\/[^/]+\.json$/.test(file)) continue;
+		const month = readJson(join(tree, ...file.split("/")));
+		const blocks = isJsonObject(month) && isJsonObject(month.derivations) ? Object.values(month.derivations) : [];
+		for (const block of blocks) {
+			for (const point of isJsonObject(block) && Array.isArray(block.points) ? block.points.filter(isJsonObject) : []) {
+				run ??= under(point.evidence);
+				boot ??= under(point.boot_summary);
+			}
+		}
+	}
+	let blob: string | null = null;
+	const index = readJson(join(tree, "v1", "index.json"));
+	const template = isJsonObject(index) && isJsonObject(index.evidence) ? index.evidence.blob_url_template : undefined;
+	if (typeof template === "string" && template.includes("{hex}")) {
+		for (const file of files) {
+			if (blob !== null) break;
+			if (!/^v1\/series\/[^/]+\.json$/.test(file)) continue;
+			const series = readJson(join(tree, ...file.split("/")));
+			const blocks = isJsonObject(series) && isJsonObject(series.derivations) ? Object.values(series.derivations) : [];
+			for (const block of blocks) {
+				for (const group of isJsonObject(block) && Array.isArray(block.groups) ? block.groups.filter(isJsonObject) : []) {
+					const binary = isJsonObject(group.facts) ? group.facts.binary : undefined;
+					const hex = typeof binary === "string" ? /^sha256:([0-9a-f]{64})$/.exec(binary)?.[1] : undefined;
+					if (hex !== undefined) blob ??= under(template.replace("{hex}", hex));
+				}
+			}
+		}
+	}
+	return [
+		...(run === null ? [] : [{ kind: "a Run file", path: run }]),
+		...(boot === null ? [] : [{ kind: "a boot summary", path: boot }]),
+		...(blob === null ? [] : [{ kind: "a blob", path: blob }]),
+	];
+}
+
+/** Asks the edge for one file of each kind of file in the tree, and one of each kind of evidence it links, and says which kinds it refuses and which answers lack CORS (see the comment at the top). */
 export async function probeEdge(tree: string, options: EdgeOptions = {}): Promise<EdgeProbe> {
+	const none = (why: string): EdgeProbe => ({ asked: false, why, answers: [], refused: [], corsMissing: [], corsSeen: [] });
 	const base = baseOf(tree);
-	if (typeof base !== "string") return { asked: false, why: base.why, answers: [], refused: [] };
+	if (typeof base !== "string") return none(base.why);
 	const state = options.state ?? PUBLIC_API.state;
 	const host = new URL(base).host;
-	if (state !== "on") return { asked: false, why: `the public API is not on (its switch is ${state}), so nothing of the tree is served publicly`, answers: [], refused: [] };
-	if (host !== API_DOMAIN.name || !base.startsWith("https://")) {
-		return { asked: false, why: `the tree was built for ${base}, not https://${API_DOMAIN.name}, so the public API does not serve it`, answers: [], refused: [] };
-	}
+	if (state !== "on") return none(`the public API is not on (its switch is ${state}), so nothing of the tree is served publicly`);
+	if (host !== API_DOMAIN.name || !base.startsWith("https://")) return none(`the tree was built for ${base}, not https://${API_DOMAIN.name}, so the public API does not serve it`);
 	const ask = (options.edge ?? base).replace(/\/+$/, "");
 	const get = options.fetch ?? ((url: string, init: RequestInit) => fetch(url, init));
 	const timeout = options.timeoutMs ?? EDGE_TIMEOUT_MS;
@@ -160,21 +252,33 @@ export async function probeEdge(tree: string, options: EdgeOptions = {}): Promis
 		const ofKind = files.filter((file) => shape.test(file));
 		for (const path of ofKind[0]?.startsWith("v1/schemas/") === true ? ofKind : ofKind.slice(0, 1)) asked.push({ kind, path });
 	}
+	// And one of each kind of evidence the tree links under its own address: the other three prefixes the edge serves.
+	asked.push(...evidenceLinked(tree, files, base));
 	const answers: EdgeAnswer[] = [];
 	for (const { kind, path } of asked) {
 		const url = `${ask}/${path}`;
 		const signal = AbortSignal.timeout(timeout);
 		let answer: EdgeAnswer;
 		try {
-			const response = await get(url, { method: "GET", redirect: "manual", signal, headers: { accept: "application/json" } });
-			if (await isEdgeRefusal(response)) answer = { kind, path, url, verdict: "refused", detail: "404 from the edge itself: no served shape" };
-			else if (response.status >= 500) answer = { kind, path, url, verdict: "unknown", detail: `${response.status}: no answer to go by` };
-			else answer = { kind, path, url, verdict: "answered", detail: String(response.status) };
+			const response = await get(url, { method: "GET", redirect: "manual", signal, headers: { accept: "application/json", origin: PROBE_ORIGIN } });
+			const allowOrigin = response.headers.get("access-control-allow-origin");
+			const serves = (response.status >= 200 && response.status < 300) || response.status === 304;
+			const cors = !serves ? "not checked" : allowOrigin === "*" || allowOrigin === PROBE_ORIGIN ? "allowed" : "missing";
+			if (await isEdgeRefusal(response)) answer = { kind, path, url, verdict: "refused", detail: "404 from the edge itself: no served shape", cors, allowOrigin };
+			else if (response.status >= 500) answer = { kind, path, url, verdict: "unknown", detail: `${response.status}: no answer to go by`, cors, allowOrigin };
+			else answer = { kind, path, url, verdict: "answered", detail: String(response.status), cors, allowOrigin };
 			await response.body?.cancel().catch(() => {});
 		} catch (error) {
-			answer = { kind, path, url, verdict: "unknown", detail: signal.aborted ? `no answer within ${timeout} ms` : `no answer: ${error instanceof Error ? error.message : String(error)}` };
+			answer = { kind, path, url, verdict: "unknown", detail: signal.aborted ? `no answer within ${timeout} ms` : `no answer: ${error instanceof Error ? error.message : String(error)}`, cors: "not checked", allowOrigin: null };
 		}
 		answers.push(answer);
 	}
-	return { asked: true, answers, refused: answers.filter((answer) => answer.verdict === "refused") };
+	const prefixOf = (path: string): string | undefined => CORS_PREFIXES.find((prefix) => path.startsWith(prefix));
+	return {
+		asked: true,
+		answers,
+		refused: answers.filter((answer) => answer.verdict === "refused"),
+		corsMissing: answers.filter((answer) => answer.cors === "missing"),
+		corsSeen: CORS_PREFIXES.filter((prefix) => answers.some((answer) => answer.cors === "allowed" && prefixOf(answer.path) === prefix)),
+	};
 }

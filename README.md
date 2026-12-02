@@ -978,15 +978,20 @@ The addresses, as the request function matches them:
 - the list of Series: `^\/v1\/series\.json$`
 - a benchmark's list of Series: `^\/v1\/benchmarks\/[a-z][a-z0-9_]{0,63}\.json$`
 - the table of contents: `^\/v1\/index\.json$`
+- the list of findings: `^\/v1\/findings\.json$`
+- the schema of the list of findings: `^\/v1\/schemas\/findings\.schema\.json$`
 - a Run file: `^\/runs\/(?:[0-9]{4}\/(?:0[1-9]|1[0-2])\/(?:0[1-9]|1[0-9]|2[0-8])|[0-9]{4}\/(?:0[13-9]|1[0-2])\/(?:29|30)|[0-9]{4}\/(?:0[13578]|1[02])\/31|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)\/02\/29)\/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$`
 - a boot summary: `^\/boots\/(?:[0-9]{4}\/(?:0[1-9]|1[0-2])\/(?:0[1-9]|1[0-9]|2[0-8])|[0-9]{4}\/(?:0[13-9]|1[0-2])\/(?:29|30)|[0-9]{4}\/(?:0[13578]|1[02])\/31|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)\/02\/29)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$`
 - a blob: `^\/blobs\/sha256\/[0-9a-f]{64}$`
 
 A new kind of file, or a new shape of id, is served only once it is added there, and
 deployed. A kind the build does not write yet is served ahead of it (`SERVED_AHEAD` in
-`infra/runs/api-bucket.ts`, empty now), so that the deploy can come before the first tree
-that links such a file ("A new kind of file in the data API", under "Deploy"). Each
-benchmark's list of Series and its schema were the first.
+`infra/runs/api-bucket.ts`), so that the deploy can come before the first tree that links
+such a file ("A new kind of file in the data API", under "Deploy"). Each benchmark's list of
+Series and its schema were the first. Now the list of findings and its schema are: Method
+findings v1's findings are in each Series' file and, the first of them, in the table of
+contents, until production-runs is deployed with these shapes and a later build writes
+`v1/findings.json`.
 
 **Notes for readers.**
 
@@ -1001,13 +1006,12 @@ benchmark's list of Series and its schema were the first.
   fetched again at all.
 - **`GET` and `HEAD` only.** `OPTIONS` gets 403, so a browser's CORS preflight fails: a
   plain `fetch()`, with no custom request header, needs none and works from any origin. A
-  script on another origin should not count on reading the `ETag` header: the managed
-  policy does not put it in `Access-Control-Expose-Headers`, though the browser's own cache
-  still uses it. (A Run file, boot summary or blob sometimes comes with the Runs bucket's
-  own CORS headers, which do expose it: "Seen when it was turned on", below. A file of the
-  tree never does.) Both are the managed response-headers policy's: on the Free plan no
-  custom one can be used, and the managed ones that answer preflights or expose headers are
-  not this one.
+  script on another origin can read the `ETag` of a Run file, boot summary or blob: the
+  evidence's function gives each `Access-Control-Expose-Headers: ETag`. It should not count
+  on reading a file of the tree's: the managed policy does not put it in
+  `Access-Control-Expose-Headers`, though the browser's own cache still uses it. Both are
+  the managed response-headers policy's: on the Free plan no custom one can be used, and the
+  managed ones that answer preflights or expose headers are not this one.
 
 **Why these cache times**, held to ADR-0030's contract:
 
@@ -1574,12 +1578,19 @@ showed why and what the plan takes. Seen:
   policy only to a request that carries `Origin`; and `content-encoding: gzip`, with a weak
   `etag` and `vary: Accept-Encoding`, comes to a `GET` with `accept-encoding: gzip`, while
   the first `curl -sSI` with that header showed neither.
-- **The Runs bucket answers CORS itself.** A Run file asked for with an `Origin` header
+- **The Runs bucket answered CORS itself.** A Run file asked for with an `Origin` header
   came, on a miss at the edge, with S3's own `access-control-allow-methods: POST, GET,
   HEAD, DELETE, PUT`, `access-control-expose-headers: ETag` and `access-control-max-age:
   0`, from the Runs bucket's CORS configuration (SST's default for a bucket; the API bucket
   has none). A copy the edge had cached from a request without `Origin` came without them.
-  They change nothing that is served: the distribution still takes only `GET` and `HEAD`.
+  They changed nothing that is served (the distribution takes only `GET` and `HEAD`), but
+  advertised writes and made the headers depend on the cache. Since 2026-12-02 the Runs
+  bucket has no CORS configuration (`runsBucketArgs` in `infra/runs/public-blobs.ts`; it
+  takes effect at the next deploy of production-runs), and the evidence's function gives
+  every success `Access-Control-Expose-Headers: ETag` beside `Access-Control-Allow-Origin:
+  *`. `scripts/check-api-edge.ts` sends `Origin: https://ledgermath.com` with its probes
+  and fails a publish when a `/v1/…`, `/runs/…`, `/boots/…` or `/blobs/sha256/…` answer
+  lacks `Access-Control-Allow-Origin`.
 
 **Not verified yet.** That CloudFront runs the viewer-response function for a `304` too,
 so a revalidated Run file keeps its `cache-control` (AWS documents only that it does not

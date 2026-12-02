@@ -508,12 +508,22 @@ export function declaredResources(plan: PublicApiPlan | null): string[] {
 }
 
 /**
- * The Runs bucket's arguments. With no transform they are, byte for byte,
- * what stack.ts passed before this file existed, so "off", "dark" and
- * "closed" leave the bucket policy as it was.
+ * The Runs bucket's arguments: versioned, no CORS configuration, and, only
+ * while the public serving is "on", a transform of SST's policy that adds the
+ * grant to the distribution (withGrants). With no transform, "off", "dark"
+ * and "closed" leave the bucket policy as it was.
+ *
+ * No CORS configuration, as the API bucket has none (api-bucket.ts,
+ * apiBucketArgs): nothing reads the Runs bucket from a browser but through
+ * the distribution, whose evidence function gives every success its own
+ * Access-Control-Allow-Origin: * (EVIDENCE_RESPONSE_FUNCTION_CODE). SST's
+ * default would add one allowing every origin to DELETE, POST and PUT, which
+ * S3 then answered to a request through the distribution that missed its
+ * cache and carried an Origin: a write the bucket never allows anyway, but
+ * advertised. Removing it changes no object and no grant.
  */
-export function runsBucketArgs<T>(policyTransform: T | null): { versioning: true; transform?: { policy: T } } {
-	return policyTransform === null ? { versioning: true } : { versioning: true, transform: { policy: policyTransform } };
+export function runsBucketArgs<T>(policyTransform: T | null): { versioning: true; cors: false; transform?: { policy: T } } {
+	return policyTransform === null ? { versioning: true, cors: false } : { versioning: true, cors: false, transform: { policy: policyTransform } };
 }
 
 export const GRANT_SID = "PublicApiThroughCloudFront";
@@ -783,9 +793,12 @@ export const REQUEST_FUNCTION_CODE = [
  * allows no custom response-headers policy, which would otherwise add it.
  * A Run file or boot summary (.json) is also given Content-Type:
  * application/json, which the boxes' upload guesses from the name today,
- * so that it does not depend on that guess. CloudFront runs it only for
- * status codes below 400 (edge-function-restrictions-all.html); it checks
- * anyway.
+ * so that it does not depend on that guess. Access-Control-Allow-Origin: *
+ * lets any page read the evidence, and Access-Control-Expose-Headers: ETag
+ * lets it read the ETag too, which a browser hides from a cross-origin
+ * reader otherwise (the Runs bucket has no CORS configuration of its own,
+ * runsBucketArgs). CloudFront runs it only for status codes below 400
+ * (edge-function-restrictions-all.html); it checks anyway.
  */
 export const EVIDENCE_RESPONSE_FUNCTION_CODE = [
 	"function handler(event) {",
@@ -793,6 +806,7 @@ export const EVIDENCE_RESPONSE_FUNCTION_CODE = [
 	"  if (response.statusCode < 400) {",
 	`    response.headers['cache-control'] = { value: '${EVIDENCE_CACHE_CONTROL}' };`,
 	"    response.headers['access-control-allow-origin'] = { value: '*' };",
+	"    response.headers['access-control-expose-headers'] = { value: 'ETag' };",
 	"    response.headers['x-content-type-options'] = { value: 'nosniff' };",
 	`    response.headers['content-security-policy'] = { value: ${JSON.stringify(EVIDENCE_CONTENT_SECURITY_POLICY)} };`,
 	"    if (event.request.uri.slice(-5) === '.json') {",

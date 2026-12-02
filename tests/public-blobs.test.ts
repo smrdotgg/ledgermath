@@ -266,7 +266,7 @@ describe("the switch", () => {
 			expect(declaredResources(off)).toEqual([]);
 		}
 		// The buckets' arguments carry no transform of their policies: SST's own, HTTPS only, granting nothing.
-		expect(runsBucketArgs(null)).toStrictEqual({ versioning: true });
+		expect(runsBucketArgs(null)).toStrictEqual({ versioning: true, cors: false });
 		expect(apiBucketArgs(null)).toStrictEqual({ cors: false });
 		// stack.ts passes the transforms only from a non-null preparePublicApi, makes the resources only then, and outputs nothing of them otherwise.
 		expect(STACK).toContain('const bucket = new sst.aws.Bucket("RunsBucket", runsBucketArgs(publicApi?.runsBucketPolicy ?? null));');
@@ -936,6 +936,7 @@ describe("the headers", () => {
 				const got = answer(uri, statusCode, { "content-type": { value: "binary/octet-stream" }, etag: { value: '"abc"' } });
 				expect(got.headers["cache-control"]?.value).toBe(expected.cacheControl);
 				expect(got.headers["access-control-allow-origin"]?.value).toBe(expected.accessControlAllowOrigin);
+				expect(got.headers["access-control-expose-headers"]?.value).toBe("ETag");
 				expect(got.headers["x-content-type-options"]?.value).toBe("nosniff");
 				expect(got.headers["content-security-policy"]?.value).toBe(expected.contentSecurityPolicy as string);
 				expect(got.headers["content-type"]?.value).toBe(expected.contentType ?? "binary/octet-stream");
@@ -1063,13 +1064,18 @@ describe("the shapes of key served", () => {
 		expect(schema.source).toContain(`(?:${API_SCHEMAS.map((entry) => entry.name).join("|")})`);
 	});
 
-	test("serve ahead of the build only shapes no file of the tree has yet (none now); and each benchmark's list of Series and its schema exactly, and nothing near them, at the edge as in the list", () => {
+	test("serve ahead of the build only shapes no file of the tree has yet (the list of findings and its schema now); and each benchmark's list of Series and its schema exactly, and nothing near them, at the edge as in the list", () => {
 		// No file the build writes is of a shape served ahead: not the golden tree's, the schemas it copies or a price file. A shape the build
 		// writes belongs in TREE_KINDS (a schema's name in API_SCHEMAS), which the upload and the check know.
 		const written = [...filesUnder(join(import.meta.dir, "api-golden")), ...API_SCHEMAS.map(({ name }) => `v1/schemas/${name}.schema.json`), "v1/prices/2026-11-19.json"];
 		expect(written.length).toBeGreaterThan(10);
 		for (const path of written) expect([path, SERVED_AHEAD.filter((kind) => kind.path.test(path)).map((kind) => kind.kind)]).toEqual([path, []]);
-		expect(SERVED_AHEAD).toEqual([]);
+		expect(SERVED_AHEAD.map((kind) => kind.kind)).toEqual(["the list of findings", "the schema of the list of findings"]);
+		// The list of findings and its schema exactly, and nothing near them; neither is a shape the build writes yet.
+		for (const key of ["v1/findings.json", "v1/schemas/findings.schema.json"]) {
+			expect([key, isServedKey(key), SERVED_AHEAD.filter((kind) => kind.path.test(key)).length, TREE_KINDS.filter((kind) => kind.path.test(key)).length]).toEqual([key, true, 1, 0]);
+		}
+		for (const key of ["v1/findings.json/", "v1/findings.jsonx", "v1/findings/index.json", "v1/schemas/findings.schema.json.bak", "v1/finding.json", "v1/schemas/findings.json"]) expect([key, isServedKey(key)]).toEqual([key, false]);
 		const longest = `a${"b_9".repeat((BENCHMARK_NAME_CHARACTERS - 1) / 3)}`;
 		expect(longest.length).toBe(BENCHMARK_NAME_CHARACTERS);
 		const served = ["v1/benchmarks/memory_read.json", "v1/benchmarks/a.json", "v1/benchmarks/compressed_memory_read.json", `v1/benchmarks/${longest}.json`, "v1/schemas/benchmark.schema.json"];
