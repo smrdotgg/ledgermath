@@ -614,6 +614,25 @@ describe("the reduced record of a Run's stream, kept between runs", () => {
 		expect(seriesOf(ops.derive(made.files, kept), "net_rtt").points[0]?.bytes_per_second).toBeNull();
 	});
 
+	test("two throughput_bps samples at Number.MAX_VALUE do not overflow their median to Infinity, and the record reads back without throwing", async () => {
+		const stream: OpsStream = {
+			samples: 2,
+			throughputBps: [0, Number.MAX_VALUE, Number.MAX_VALUE],
+			histograms: [{ metric: "get_latency", interval: "counted_samples", times: [100, 200, 300] }],
+		};
+		const record = reduceOps(bytes(opsStream(stream)));
+		expect(record.bytes_per_second).toBe(Number.MAX_VALUE);
+		expect(record.bytes_per_second_from).toBe("throughput_samples");
+		expect(OPS_RECORD.fromJson(JSON.parse(JSON.stringify(OPS_RECORD.toJson(record))))).toEqual(record);
+		const made = new HandMade();
+		opsRun(made, { startedAt: "2026-12-01T10:00:00Z", benchmark: "s3_throughput", stream });
+		const store = memoryRecords();
+		await ops.gather(made.files, made.fetch, { records: store });
+		const kept = await ops.gather(made.files, made.fetch, { records: store });
+		expect(kept.counts).toEqual({ fetched: 0, kept: 1 });
+		expect(seriesOf(ops.derive(made.files, kept), "s3_throughput").points[0]?.bytes_per_second).toBe(Number.MAX_VALUE);
+	});
+
 	test("the record's key: ops, version 1, and the digest of the code that reduces, which is none of another Method's", () => {
 		expect(OPS_RECORD_KEY).toMatch(/^ops-v1-[0-9a-f]{16}$/);
 		const { files } = codeDigest([`${import.meta.dir}/../methods/ops/v1/record.ts`], SCHEMA_FILES);

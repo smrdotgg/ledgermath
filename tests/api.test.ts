@@ -28,6 +28,7 @@ import {
 import { CEILINGS, checkApi, closeSchema, difference } from "../scripts/lib/api-check";
 import { isServedKey } from "../infra/runs/public-blobs";
 import { ADDRESS_PARAM, type ApiFixture, EMPTY_BOOT, FIRST_BOOT, makeApiFixture, OVERFLOW_X } from "./api-fixtures";
+import { makeMethodsFixture } from "./hand-made-methods";
 
 // Deriving the hand-made Runs, and reading a whole tree back, can take longer than bun's five-second default on a loaded machine.
 setDefaultTimeout(60_000);
@@ -798,6 +799,43 @@ describe("the check fails loudly", () => {
 		const base = check(() => {}, { base: "https://staging.example.test" });
 		expect(base).toEqual([`v1/index.json says its address is ${DEFAULT_BASE}/v1/index.json, not https://staging.example.test/v1/index.json: the tree was built for another base`, ...base.slice(1)]);
 		expect(base.length).toBeGreaterThan(1);
+	});
+
+	test("when economics v1's price_files entry omits sha256, checkApi refuses it", async () => {
+		const methods = await makeMethodsFixture();
+		const built = writeTree(
+			buildApi({
+				base: DEFAULT_BASE,
+				docs: "https://example.test/docs",
+				runsV1: methods.runsV1,
+				requests: methods.requests,
+				ops: methods.ops,
+				requestsV2: methods.requestsV2,
+				economics: methods.economics,
+				findings: methods.findings,
+				prices: readPriceFiles(methods.runs),
+				boots: readBootSummaries(methods.runs),
+				bootFiles: readBootFiles(methods.runs),
+				schemas: readApiSchemas(),
+			}),
+		);
+		const missingHash = structuredClone(methods.economics);
+		const first = missingHash.price_files[0] as Json;
+		delete first.sha256;
+		const problems = checkApi({
+			tree: built,
+			runs: methods.runs,
+			base: DEFAULT_BASE,
+			runsV1: methods.runsV1,
+			requests: methods.requests,
+			ops: methods.ops,
+			requestsV2: methods.requestsV2,
+			economics: missingHash,
+			findings: methods.findings,
+		}).problems;
+		expect(problems).toEqual([
+			expect.stringMatching(/^v1\/prices\/2026-11-11\.json has sha256 sha256:[0-9a-f]{64}, but economics v1 read prices\/2026\/11\/11\/aws\.json as absent: the prices its figures cite may not be the prices the tree serves$/),
+		]);
 	});
 
 	test("when a point cites another Run's evidence: the Run file at its path is another Run's, of another boot", () => {

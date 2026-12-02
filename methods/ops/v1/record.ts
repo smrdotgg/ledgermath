@@ -84,8 +84,13 @@ export function reduceOps(stdout: Uint8Array): OpsRecord {
 	const throughputs = countedThroughputs(stream.events);
 	if (throughputs !== null) {
 		if (Array.isArray(throughputs) && throughputs.length > 0) {
-			record.bytes_per_second = median(throughputs);
-			record.bytes_per_second_from = "throughput_samples";
+			const sorted = [...throughputs].sort((a, b) => a - b);
+			const middle = Math.floor(sorted.length / 2);
+			const bps = sorted.length % 2 === 1 ? (sorted[middle] as number) : (sorted[middle - 1] as number) / 2 + (sorted[middle] as number) / 2;
+			if (Number.isFinite(bps)) {
+				record.bytes_per_second = bps;
+				record.bytes_per_second_from = "throughput_samples";
+			}
 		}
 		return record;
 	}

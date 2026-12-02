@@ -1677,15 +1677,17 @@ export function checkApi(sources: CheckSources): CheckResult {
 		}
 	}
 
-	const readByEconomics = new Map((sources.economics?.price_files ?? []).map((file) => [file.path, file.sha256]));
+	const readByEconomics = sources.economics ? new Map(sources.economics.price_files.map((file) => [file.path, file.sha256])) : null;
 	for (const path of checkoutPrices) {
 		const at = priceFile(dateOf(path));
 		if (!held.has(at)) continue;
 		if (!read(at).equals(readFileSync(join(sources.runs, ...path.split("/"))))) problems.push(`${at} is not byte for byte ${path} of the checkout`);
-		const recorded = readByEconomics.get(path);
-		const served = `sha256:${createHash("sha256").update(read(at)).digest("hex")}`;
-		if (recorded !== undefined && recorded !== served) {
-			problems.push(`${at} has sha256 ${served}, but economics v1 read ${path} as ${show(recorded)}: the prices its figures cite may not be the prices the tree serves`);
+		if (readByEconomics !== null && readByEconomics.has(path)) {
+			const recorded = readByEconomics.get(path);
+			const served = `sha256:${createHash("sha256").update(read(at)).digest("hex")}`;
+			if (recorded !== served) {
+				problems.push(`${at} has sha256 ${served}, but economics v1 read ${path} as ${show(recorded)}: the prices its figures cite may not be the prices the tree serves`);
+			}
 		}
 		const value = parse(at);
 		if (value !== undefined) validate(at, value, "prices");
