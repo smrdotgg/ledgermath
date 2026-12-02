@@ -108,6 +108,8 @@ const LAYOUT_2_ABOUT =
 	"every Run's point is in the file of the month it started in, and months says when such a file changes.";
 /** The layout-2 ceilings: what the check refused at layout 2. */
 const LAYOUT_2 = { index: 120_000, list: 1_050_000, series: 1_470_000 };
+/** The table of contents' versioning as layouts 2 and 3 wrote it before v1/findings.json was published. */
+const VERSIONING_BEFORE_FINDINGS = VERSIONING.replace("benchmark, findings, series", "benchmark, series");
 /** The table of contents' figures as layouts 2 and 3 wrote them: the four Methods of 2026-12-02 made them longer. */
 const FIGURES_BEFORE_METHODS = FIGURES.replace(
 	"; a row of a list and the table of contents give some of a Method's figures and words again, chosen (a few metrics, a few prices, the first findings), never changed, and count a Series' findings. ",
@@ -171,7 +173,7 @@ describe("each ceiling layout 2 raised rose by the most layout 2 can add, derive
 			benchmarks: { about: BENCHMARKS, schema_url: `${DEFAULT_BASE}/v1/schemas/benchmark.schema.json`, benchmark_file_url_template: `${DEFAULT_BASE}/v1/benchmarks/{benchmark}.json`, count: MAX, unlisted: MAX, left_out: MAX, list },
 		};
 		const schema = `    {"name":"benchmark","describes":"v1/benchmarks/<benchmark>.json","url":"${DEFAULT_BASE}/v1/schemas/benchmark.schema.json"},\n`.length;
-		const words = bytes(VERSIONING) + bytes(FIGURES_BEFORE_METHODS) - LAYOUT_1_WORDS;
+		const words = bytes(VERSIONING_BEFORE_FINDINGS) + bytes(FIGURES_BEFORE_METHODS) - LAYOUT_1_WORDS;
 		const added = apiJson(after, shapes.index).length - apiJson(before, shapes.index).length + schema + words;
 		expect(added).toBe(19_851);
 		const bound = LAYOUT_1.index + added;
@@ -386,9 +388,10 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		expect([ceiling("the list of Series") >= bound, ceiling("the list of Series") - bound < 2_000]).toEqual([true, true]);
 	});
 
-	test("the table of contents: the Methods, the first findings at their budget, and the longer words", () => {
+	test("the table of contents: the Methods, the first findings at their budget, v1/findings.json links and schema, and the longer words", () => {
 		// The words as they were before: the rounds' failed Runs by requests v1 alone, the months' late Runs by requests v1's through alone, the figures without the summaries.
 		const before = {
+			versioning: VERSIONING_BEFORE_FINDINGS,
 			figures: FIGURES_BEFORE_METHODS,
 			months: MONTHS.replace("the through and group_through_as_of_run of requests v1 and requests v2", "requests v1's through and group_through_as_of_run"),
 			recent_rounds: {
@@ -398,7 +401,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 				).replace("is failed only when that Method does not count it", "is failed only when requests v1 does not count it"),
 			},
 		};
-		expect([before.figures !== FIGURES, before.months !== MONTHS, before.recent_rounds.about !== ROUNDS]).toEqual([true, true, true]);
+		expect([before.versioning !== VERSIONING, before.figures !== FIGURES, before.months !== MONTHS, before.recent_rounds.about !== ROUNDS]).toEqual([true, true, true, true]);
 		// Six Methods at most, each with a count of 16 digits.
 		const methods = ["runs_v1", "requests_v1", "ops_v1", "requests_v2", "economics_v1", "findings_v1"].map((key) => ({ key, method: { name: key.replace(/_v[0-9]+$/, ""), version: 1 }, series: MAX }));
 		// The most entries the budget lets the list give, each written on a line of its own with 8 bytes more than its JSON (6 of indentation, a comma and a line break),
@@ -407,9 +410,17 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		const room = FINDINGS_LISTED_BYTES / FINDINGS_LISTED - 6 - bytes(entry(0));
 		const list = Array.from({ length: FINDINGS_LISTED }, (_, i) => ({ ...entry(i), summary: "s".repeat(room) }));
 		expect(list.reduce((total, one) => total + bytes(one) + 6, 0)).toBe(FINDINGS_LISTED_BYTES);
-		const after = { ...before, figures: FIGURES, months: MONTHS, recent_rounds: { about: ROUNDS }, methods, findings: { about: FINDINGS, count: MAX, unlisted: MAX, list } };
-		const added = written(after, shapes.index) - written(before, shapes.index);
-		expect(added).toBe(25_768);
+		const findingsSchema = `    {"name":"findings","describes":"v1/findings.json","url":"${DEFAULT_BASE}/v1/schemas/findings.schema.json"},\n`.length;
+		const after = {
+			...before,
+			versioning: VERSIONING,
+			figures: FIGURES,
+			months: MONTHS,
+			recent_rounds: { about: ROUNDS },
+			methods,
+			findings: { about: FINDINGS, url: `${DEFAULT_BASE}/v1/findings.json`, schema_url: `${DEFAULT_BASE}/v1/schemas/findings.schema.json`, count: MAX, unlisted: MAX, list },
+		};
+		const added = written(after, shapes.index) - written(before, shapes.index) + findingsSchema;
 		const bound = LAYOUT_3.index + added;
 		expect([ceiling("the table of contents") >= bound, ceiling("the table of contents") - bound < 2_000]).toEqual([true, true]);
 	});

@@ -1064,16 +1064,16 @@ describe("the shapes of key served", () => {
 		expect(schema.source).toContain(`(?:${API_SCHEMAS.map((entry) => entry.name).join("|")})`);
 	});
 
-	test("serve ahead of the build only shapes no file of the tree has yet (the list of findings and its schema now); and each benchmark's list of Series and its schema exactly, and nothing near them, at the edge as in the list", () => {
+	test("serve ahead of the build only shapes no file of the tree has yet (none now); and the list of findings, each benchmark's list of Series and their schemas exactly, and nothing near them, at the edge as in the list", () => {
 		// No file the build writes is of a shape served ahead: not the golden tree's, the schemas it copies or a price file. A shape the build
 		// writes belongs in TREE_KINDS (a schema's name in API_SCHEMAS), which the upload and the check know.
-		const written = [...filesUnder(join(import.meta.dir, "api-golden")), ...API_SCHEMAS.map(({ name }) => `v1/schemas/${name}.schema.json`), "v1/prices/2026-11-19.json"];
+		const written = [...filesUnder(join(import.meta.dir, "api-golden")), ...API_SCHEMAS.map(({ name }) => `v1/schemas/${name}.schema.json`), "v1/prices/2026-11-19.json", "v1/findings.json"];
 		expect(written.length).toBeGreaterThan(10);
 		for (const path of written) expect([path, SERVED_AHEAD.filter((kind) => kind.path.test(path)).map((kind) => kind.kind)]).toEqual([path, []]);
-		expect(SERVED_AHEAD.map((kind) => kind.kind)).toEqual(["the list of findings", "the schema of the list of findings"]);
-		// The list of findings and its schema exactly, and nothing near them; neither is a shape the build writes yet.
+		expect(SERVED_AHEAD).toEqual([]);
+		// The list of findings and its schema now belong to TREE_KINDS and API_SCHEMAS, and nothing near them is served.
 		for (const key of ["v1/findings.json", "v1/schemas/findings.schema.json"]) {
-			expect([key, isServedKey(key), SERVED_AHEAD.filter((kind) => kind.path.test(key)).length, TREE_KINDS.filter((kind) => kind.path.test(key)).length]).toEqual([key, true, 1, 0]);
+			expect([key, isServedKey(key), SERVED_AHEAD.filter((kind) => kind.path.test(key)).length, TREE_KINDS.filter((kind) => kind.path.test(key)).length]).toEqual([key, true, 0, 1]);
 		}
 		for (const key of ["v1/findings.json/", "v1/findings.jsonx", "v1/findings/index.json", "v1/schemas/findings.schema.json.bak", "v1/finding.json", "v1/schemas/findings.json"]) expect([key, isServedKey(key)]).toEqual([key, false]);
 		const longest = `a${"b_9".repeat((BENCHMARK_NAME_CHARACTERS - 1) / 3)}`;

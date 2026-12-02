@@ -91,6 +91,10 @@ const DATA: Readonly<Record<Kind, readonly string[]>> = {
 		"/series/*/target",
 		"/series/*/service",
 	],
+	findings: [
+		// Method findings v1's findings: each names its Series' benchmark and params, as its Runs give them.
+		"/findings",
+	],
 	series: [
 		"/id",
 		"/benchmark",

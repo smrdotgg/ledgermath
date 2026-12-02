@@ -16,6 +16,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 
 import { treeObject, UPLOAD_PHASES } from "../infra/runs/api-bucket";
+import { derive as deriveFindings } from "../methods/findings/v1";
 import { buildApi, DEFAULT_BASE, readApiSchemas } from "../scripts/lib/api";
 import { type ApiStore, type StoredObject, type TreeFile, uploadTree } from "../scripts/lib/api-upload";
 import { makeManyFixture } from "./api-fixtures";
@@ -159,6 +160,14 @@ describe("an upload stopped in any phase, or by any one write, leaves no reachab
 	test("on an ordinary publish that brings a benchmark never seen before", async () => {
 		const ways = await everyStop(await treeOf(["alpha", "beta"]), await treeOf(["alpha", "beta", "gamma"]));
 		expect(ways).toBeGreaterThan(UPLOAD_PHASES.length + 5);
+	});
+
+	test("on the first publish that adds v1/findings.json", async () => {
+		const fixture = await makeManyFixture(["alpha", "beta"].flatMap((benchmark) => [0, 1].map((n) => ({ benchmark, params: { n } }))));
+		const before = buildApi({ base: DEFAULT_BASE, docs: "https://example.test/docs", runsV1: fixture.runsV1, requests: fixture.requests, prices: [], boots: new Map(), bootFiles: [], schemas: readApiSchemas() });
+		const after = buildApi({ base: DEFAULT_BASE, docs: "https://example.test/docs", runsV1: fixture.runsV1, requests: fixture.requests, findings: deriveFindings({ runs: fixture.runsV1 }), prices: [], boots: new Map(), bootFiles: [], schemas: readApiSchemas() });
+		const ways = await everyStop(before, after);
+		expect(ways).toBeGreaterThan(UPLOAD_PHASES.length + 1);
 	});
 
 	test("and the walk sees a hanging link: a list of the template's that is not there", async () => {

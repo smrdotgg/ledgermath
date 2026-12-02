@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 
 import { apiBucketArgs, apiUploadPolicy, TREE_CACHE_CONTROL, TREE_CONTENT_TYPE, TREE_KINDS, TREE_PREFIX, treeObject, UPLOAD_PHASES } from "../infra/runs/api-bucket";
 import { readPolicy } from "../infra/runs/github-role";
+import { derive as deriveFindings } from "../methods/findings/v1";
 import { buildApi, DEFAULT_BASE, readApiSchemas, readBootFiles, readBootSummaries, readPriceFiles } from "../scripts/lib/api";
 import { CEILINGS } from "../scripts/lib/api-check";
 import { API_SCHEMAS } from "../scripts/lib/api-schemas";
@@ -78,6 +79,7 @@ beforeAll(async () => {
 		docs: "https://example.test/docs",
 		runsV1: fixture.runsV1,
 		requests: fixture.requests,
+		findings: deriveFindings({ runs: fixture.runsV1 }),
 		prices: readPriceFiles(fixture.runs),
 		boots: readBootSummaries(fixture.runs),
 		bootFiles: readBootFiles(fixture.runs),
@@ -113,14 +115,16 @@ describe("the tree's objects", () => {
 		}
 	});
 
-	test("are uploaded leaves first and the table of contents last: schemas; month files and price files; Series files; each benchmark's list; the list, whose rows name every benchmark; the table of contents", () => {
-		expect(UPLOAD_PHASES).toEqual(["schemas", "month files and price files", "Series files", "each benchmark's list of Series", "the list of Series", "the table of contents"]);
+	test("are uploaded leaves first and the table of contents last: schemas; month files and price files; Series files; each benchmark's list and the list of findings; the list, whose rows name every benchmark; the table of contents", () => {
+		expect(UPLOAD_PHASES).toEqual(["schemas", "month files and price files", "Series files", "each benchmark's list of Series and the list of findings", "the list of Series", "the table of contents"]);
 		expect(treeObject("v1/schemas/series-month.schema.json").phase).toBe(0);
 		expect(treeObject("v1/schemas/benchmark.schema.json").phase).toBe(0);
+		expect(treeObject("v1/schemas/findings.schema.json").phase).toBe(0);
 		expect(treeObject("v1/series/0cacb5fd6fae/2026-11.json").phase).toBe(1);
 		expect(treeObject("v1/prices/2026-11-19.json").phase).toBe(1);
 		expect(treeObject("v1/series/0cacb5fd6fae.json").phase).toBe(2);
 		expect(treeObject("v1/benchmarks/memory_read.json").phase).toBe(3);
+		expect(treeObject("v1/findings.json").phase).toBe(3);
 		expect(treeObject("v1/series.json").phase).toBe(4);
 		expect(treeObject("v1/index.json").phase).toBe(5);
 	});

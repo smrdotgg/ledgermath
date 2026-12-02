@@ -758,6 +758,7 @@ describe("the check keeps up with the months", () => {
 			["the table of contents", 150_000],
 			["the list of Series", 3_607_000],
 			["a benchmark's list of Series", 256_000],
+			["the list of findings", 1_000_000],
 			["a Series file", 1_470_000],
 			["a month file", 5_000_000],
 			["a price file", 1_000_000],
@@ -812,7 +813,7 @@ describe("the published words name only what a reader can fetch", () => {
 				}
 			}
 		};
-		for (const source of ["schemas/api/v1/index.schema.json", "schemas/api/v1/series-list.schema.json", "schemas/api/v1/benchmark.schema.json", "schemas/api/v1/series.schema.json", "schemas/api/v1/series-month.schema.json", "schemas/prices.schema.json"]) {
+		for (const source of ["schemas/api/v1/index.schema.json", "schemas/api/v1/series-list.schema.json", "schemas/api/v1/benchmark.schema.json", "schemas/api/v1/findings.schema.json", "schemas/api/v1/series.schema.json", "schemas/api/v1/series-month.schema.json", "schemas/prices.schema.json"]) {
 			walk(JSON.parse(readFileSync(join(ROOT, source), "utf8")), source);
 		}
 		expect(found).toEqual([]);
@@ -928,7 +929,7 @@ describe("the schemas of the split", () => {
 
 	test("define a Series' target and service word for word wherever a Series is named, and what a Series is wherever it is given", () => {
 		const defs = (name: string): Json => read(name).$defs as Json;
-		for (const name of ["benchmark", "series", "series-month"]) {
+		for (const name of ["benchmark", "findings", "series", "series-month"]) {
 			for (const shared of ["target", "service"]) expect([name, shared, defs(name)[shared]]).toEqual([name, shared, defs("series-list")[shared]]);
 		}
 		for (const shared of ["series_definition", "key_field"]) expect([shared, defs("index")[shared]]).toEqual([shared, defs("series-list")[shared]]);
@@ -943,7 +944,7 @@ describe("the schemas of the split", () => {
 
 	test("are each a valid JSON Schema, by the 2020-12 meta-schema", () => {
 		const ajv = new Ajv2020({ strict: true });
-		for (const source of ["schemas/api/v1/index.schema.json", "schemas/api/v1/series-list.schema.json", "schemas/api/v1/benchmark.schema.json", "schemas/api/v1/series.schema.json", "schemas/api/v1/series-month.schema.json", "schemas/prices.schema.json"]) {
+		for (const source of ["schemas/api/v1/index.schema.json", "schemas/api/v1/series-list.schema.json", "schemas/api/v1/benchmark.schema.json", "schemas/api/v1/findings.schema.json", "schemas/api/v1/series.schema.json", "schemas/api/v1/series-month.schema.json", "schemas/prices.schema.json"]) {
 			const schema = JSON.parse(readFileSync(join(ROOT, source), "utf8"));
 			expect([source, ajv.validateSchema(schema)]).toEqual([source, true]);
 			expect(() => ajv.compile(schema)).not.toThrow();

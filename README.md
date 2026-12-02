@@ -971,15 +971,14 @@ path: the API has one host, and a wrong host gets the same answer everywhere. Th
 this list to it, and others hold the samples' and the built tree's every address to it.
 The addresses, as the request function matches them:
 
-- a schema: `^\/v1\/schemas\/(?:index|series-list|benchmark|series|series-month|prices|events)\.schema\.json$`
+- a schema: `^\/v1\/schemas\/(?:index|series-list|benchmark|findings|series|series-month|prices|events)\.schema\.json$`
 - a month file: `^\/v1\/series\/[0-9a-f]{12}\/[0-9]{4}-(?:0[1-9]|1[0-2])\.json$`
 - a price file: `^\/v1\/prices\/(?:[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|1[0-9]|2[0-8])|[0-9]{4}-(?:0[13-9]|1[0-2])-(?:29|30)|[0-9]{4}-(?:0[13578]|1[02])-31|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)-02-29)\.json$`
 - a Series file: `^\/v1\/series\/[0-9a-f]{12}\.json$`
 - the list of Series: `^\/v1\/series\.json$`
 - a benchmark's list of Series: `^\/v1\/benchmarks\/[a-z][a-z0-9_]{0,63}\.json$`
-- the table of contents: `^\/v1\/index\.json$`
 - the list of findings: `^\/v1\/findings\.json$`
-- the schema of the list of findings: `^\/v1\/schemas\/findings\.schema\.json$`
+- the table of contents: `^\/v1\/index\.json$`
 - a Run file: `^\/runs\/(?:[0-9]{4}\/(?:0[1-9]|1[0-2])\/(?:0[1-9]|1[0-9]|2[0-8])|[0-9]{4}\/(?:0[13-9]|1[0-2])\/(?:29|30)|[0-9]{4}\/(?:0[13578]|1[02])\/31|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)\/02\/29)\/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$`
 - a boot summary: `^\/boots\/(?:[0-9]{4}\/(?:0[1-9]|1[0-2])\/(?:0[1-9]|1[0-9]|2[0-8])|[0-9]{4}\/(?:0[13-9]|1[0-2])\/(?:29|30)|[0-9]{4}\/(?:0[13578]|1[02])\/31|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)\/02\/29)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$`
 - a blob: `^\/blobs\/sha256\/[0-9a-f]{64}$`
@@ -988,10 +987,8 @@ A new kind of file, or a new shape of id, is served only once it is added there,
 deployed. A kind the build does not write yet is served ahead of it (`SERVED_AHEAD` in
 `infra/runs/api-bucket.ts`), so that the deploy can come before the first tree that links
 such a file ("A new kind of file in the data API", under "Deploy"). Each benchmark's list of
-Series and its schema were the first. Now the list of findings and its schema are: Method
-findings v1's findings are in each Series' file and, the first of them, in the table of
-contents, until production-runs is deployed with these shapes and a later build writes
-`v1/findings.json`.
+Series and the list of findings (`v1/findings.json`), with their schemas, were served ahead
+there and moved into `TREE_KINDS` and `API_SCHEMAS` when the build began writing them.
 
 **Notes for readers.**
 
