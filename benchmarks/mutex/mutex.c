@@ -44,8 +44,8 @@
  * may run on, and 1 when mutual exclusion did not hold (see README.md).
  */
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error "mutex requires Linux x86_64"
+#if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
+#error "mutex requires Linux x86_64 or aarch64"
 #endif
 
 #include "lm.h"
@@ -53,7 +53,13 @@
 
 #include <errno.h>
 #include <gnu/libc-version.h>
+#if defined(__x86_64__)
 #include <immintrin.h>
+#elif defined(__aarch64__)
+static inline void _mm_pause(void) {
+    __asm__ __volatile__("yield" ::: "memory");
+}
+#endif
 #include <inttypes.h>
 #include <pthread.h>
 #include <sched.h>

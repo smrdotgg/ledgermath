@@ -14,8 +14,8 @@
  * The unpack loop is the one the July 2026 proof of concept ran, unchanged.
  */
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error "compressed_memory_read requires Linux x86_64"
+#if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
+#error "compressed_memory_read requires Linux x86_64 or aarch64"
 #endif
 
 #include "lm.h"

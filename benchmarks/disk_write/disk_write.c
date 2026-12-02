@@ -28,8 +28,8 @@
  * fdatasync fails, or what is read back differs from what was written.
  */
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error "disk_write requires Linux x86_64"
+#if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
+#error "disk_write requires Linux x86_64 or aarch64"
 #endif
 
 #include "lm.h"

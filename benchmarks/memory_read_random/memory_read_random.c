@@ -16,8 +16,8 @@
  * random reads, not the latency of one.
  */
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error "memory_read_random requires Linux x86_64"
+#if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
+#error "memory_read_random requires Linux x86_64 or aarch64"
 #endif
 
 #include "lm.h"

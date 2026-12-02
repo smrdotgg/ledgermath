@@ -24,8 +24,8 @@
  * checksum of what was read differs from the pattern's.
  */
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error "disk_read_sequential requires Linux x86_64"
+#if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
+#error "disk_read_sequential requires Linux x86_64 or aarch64"
 #endif
 
 #include "lm.h"

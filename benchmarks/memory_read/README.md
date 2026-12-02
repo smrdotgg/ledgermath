@@ -57,12 +57,12 @@ which says in `left_out` how many it leaves out.
 |---|---|---|
 | `LM_PARAM_SIZE_BYTES` | `1073741824` | Bytes read per repetition; a positive multiple of 8 |
 | `LM_PARAM_THREADS` | `1`, `all` | `1` reads on the main thread, unpinned; `all` reads on one pinned thread per allowed CPU |
-| `LM_PARAM_PATH` | `scalar`, `avx2` | The read loop: `scalar`, a loop of five x86 instructions written in assembly, or `avx2`, four 32-byte loads per step |
+| `LM_PARAM_PATH` | `scalar`, `avx2` (x86_64); `scalar`, `neon` (aarch64) | The read loop: `scalar` (an assembly loop), `avx2` (four 32-byte loads per step on x86_64), or `neon` (four 16-byte loads per step on aarch64) |
 
-Unset, the variables mean 64 MiB, `1` and `avx2`. Any positive multiple of 8 is accepted as
+Unset, the variables mean 64 MiB, `1`, and `avx2` on x86_64 (`neon` on aarch64). Any positive multiple of 8 is accepted as
 a size, with at least one 8-byte word per allowed CPU when `threads` is `all`; `threads`
-takes only `1` or `all`, and `path` only `scalar` or `avx2`. Anything else exits 2. `avx2`
-on a processor without AVX2 exits 1 and says so.
+takes only `1` or `all`, and `path` takes `scalar` or `avx2` on x86_64 (`scalar` or `neon` on aarch64). Anything else — including `avx2` on aarch64 or `neon` on x86_64 — exits 2. `avx2`
+on an x86_64 processor without AVX2 exits 1 and says so.
 
 ## Observed values
 
@@ -70,7 +70,7 @@ on a processor without AVX2 exits 1 and says so.
 |---|---|
 | `bytes_per_repetition` | Bytes the read loops cover in one repetition |
 | `threads_used` | Threads that read |
-| `path_taken` | The read loop that was dispatched: `scalar` or `avx2` |
+| `path_taken` | The read loop that was dispatched: `scalar`, `avx2`, or `neon` |
 
 ## Findings
 

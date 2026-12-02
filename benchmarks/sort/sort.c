@@ -13,8 +13,8 @@
  * of every 512th key of the sorted result, so the sort cannot be dropped.
  */
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error "sort requires Linux x86_64"
+#if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
+#error "sort requires Linux x86_64 or aarch64"
 #endif
 
 #include "lm.h"
