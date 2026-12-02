@@ -31,11 +31,33 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-const ROOT = join(import.meta.dir, "..");
+/**
+ * A path as the file system has it, every symbolic link resolved, even when
+ * the file itself does not exist (its deepest existing directory is
+ * resolved). The compiler lists and reports files so; a checkout reached
+ * through a link (a worktree under a linked directory) would otherwise seem
+ * not to hold them.
+ */
+export function real(path: string): string {
+	const absolute = resolve(path);
+	try {
+		return realpathSync(absolute);
+	} catch {
+		const parent = dirname(absolute);
+		return parent === absolute ? absolute : join(real(parent), basename(absolute));
+	}
+}
+
+/** Where `file` is inside `root`, both taken as the file system has them. */
+function within(root: string, file: string): string {
+	return relative(real(root), real(resolve(root, file)));
+}
+
+const ROOT = real(join(import.meta.dir, ".."));
 const CONFIG = "tsconfig.stack.json";
 /** The files the check is for: every one must be in the program. */
 export const STACK_FILES = ["infra/runs/stack.ts", "infra/runs/public-blobs-stack.ts"] as const;
@@ -58,7 +80,7 @@ export function sortErrors(output: string, root: string): Sorted {
 	for (const line of output.split("\n")) {
 		const located = /^(.+?)\(\d+,\d+\): error TS\d+/.exec(line);
 		if (located !== null) {
-			const file = relative(root, resolve(root, located[1] as string));
+			const file = within(root, located[1] as string);
 			if (file === ".sst" || file.startsWith(".sst/")) sst++;
 			else ours.push(line);
 			inDiagnostic = true;
@@ -133,7 +155,12 @@ function main(): void {
 		console.error(`listing the program's files failed: ${listing.error ?? (listing.signal !== null ? `ended by ${listing.signal}` : `exit ${listing.status}`)}\n${listing.output.slice(0, 2000)}`);
 		process.exit(1);
 	}
-	const listed = new Set(listing.output.split("\n").map((line) => relative(ROOT, line.trim())));
+	const listed = new Set(
+		listing.output
+			.split("\n")
+			.filter((line) => line.trim() !== "")
+			.map((line) => within(ROOT, line.trim())),
+	);
 	const missing = STACK_FILES.filter((file) => !listed.has(file));
 	if (missing.length > 0) {
 		console.error(`${CONFIG} does not hold ${missing.join(", ")}: the check would check nothing of it`);

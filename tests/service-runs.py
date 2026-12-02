@@ -32,6 +32,11 @@ s3_fixtures.
     text          no Service: plain (n=1), and n=6, whose binary prints a line that is
                   not JSON before verified
     undumpable    the runner cannot mark itself not dumpable: no keys are asked for
+    services      every other Service: s3_scratch (n=2), s3_express (n=3, a session
+                  opened with the role's keys), ec2_api (n=4), net_peer_same_az (n=5,
+                  a stand-in peer listening on 127.0.0.1), net_peer_cross_az (n=7,
+                  given no peer: not run)
+    peer-silent   net_peer_same_az (n=5) names a peer nothing listens for: not run
 
 The keys are stand-ins, not credentials; each must still reach the measured
 executions' environment and nowhere else.
@@ -42,11 +47,22 @@ import importlib.util
 import json
 import os
 import resource
+import socket
 import sys
 import tarfile
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CASES = ("keys", "refused", "garbled", "unshaped", "no-values", "text", "undumpable")
+CASES = ("keys", "refused", "garbled", "unshaped", "no-values", "text", "undumpable", "services", "peer-silent")
+
+# What s3api create-session answers: a session's keys, other than the role's.
+SESSION = {"aws_access_key_id": "ASIAQSTANDINSESSION9", "aws_secret_access_key": "stand+in/Session/Secret/Key/9876543210zyxwvu",
+           "aws_session_token": "SessionTokenStandIn+For/S3/Express/SessionMode/ReadWrite/0123456789=="}
+EXPRESS = {"endpoint": "https://lm-test-123456789012--use2-az2--x-s3.s3express-use2-az2.us-east-2.amazonaws.com",
+           "bucket": "lm-test-123456789012--use2-az2--x-s3", "zone_id": "use2-az2", "role": "arn:aws:iam::123456789012:role/ledgermath-test-express"}
+SCRATCH_ROLE = "arn:aws:iam::123456789012:role/ledgermath-test-scratch"
+EC2_ROLE = "arn:aws:iam::123456789012:role/ledgermath-test-ec2"
+EC2_ENDPOINT = "https://ec2.us-east-2.amazonaws.com"
 
 KEY_ID = "ASIAQSTANDINTESTKEY7"
 SECRET = "stand+in/Secret/Access/Key/0123456789abcdefghijk"
@@ -104,8 +120,15 @@ def aws_stub(case, calls):
                                                 "Expiration": "2026-11-11T01:00:00+00:00"}}),
     }.get(case, json.dumps({"Credentials": {"AccessKeyId": KEY_ID, "SecretAccessKey": SECRET, "SessionToken": TOKEN,
                                             "Expiration": "2026-11-11T01:00:00+00:00"}}))
-    lines = ["#!/bin/sh", "printf '%%s\\n' \"$*\" >> '%s'" % calls,
-             '[ "$1 $2" = "sts assume-role" ] || { echo "aws (stub): not stubbed: $*" >&2; exit 2; }']
+    lines = ["#!/bin/sh", "printf '%%s\\n' \"$*\" >> '%s'" % calls]
+    session = json.dumps({"Credentials": {"AccessKeyId": SESSION["aws_access_key_id"], "SecretAccessKey": SESSION["aws_secret_access_key"],
+                                          "SessionToken": SESSION["aws_session_token"], "Expiration": "2026-11-11T00:05:00+00:00"}})
+    # create-session must be made with the role's keys, in its environment alone: the log says whether they were there, never what they are.
+    lines += ['if [ "$1 $2" = "s3api create-session" ]; then',
+              '  if [ "$AWS_ACCESS_KEY_ID" = "%s" ] && [ "$AWS_SESSION_TOKEN" = "%s" ]; then echo "create-session had the role keys" >> \'%s\';'
+              ' else echo "create-session had no role keys" >> \'%s\'; fi' % (KEY_ID, TOKEN, calls, calls),
+              "  cat <<'EOF'", session, "EOF", "  exit 0", "fi",
+              '[ "$1 $2" = "sts assume-role" ] || { echo "aws (stub): not stubbed: $*" >&2; exit 2; }']
     if case == "refused":
         lines += ["echo 'An error occurred (AccessDenied) when calling the AssumeRole operation: User: "
                   "arn:aws:sts::123456789012:assumed-role/BoxRole/i-0123456789abcdef0 is not authorized to perform: "
@@ -138,7 +161,20 @@ def main():
     schedule = {"benchmarks": [dict(entry, params=[{"n": 1}]), dict(entry, params=[{"n": 2}, {"n": 3}], service="s3_fixtures")]}
     if case == "text":
         schedule = {"benchmarks": [dict(entry, params=[{"n": 1}, {"n": 6}])]}
+    if case in ("services", "peer-silent"):
+        schedule = {"benchmarks": [dict(entry, params=[{"n": 1}]), dict(entry, params=[{"n": 2}], service="s3_scratch"),
+                                   dict(entry, params=[{"n": 3}], service="s3_express"), dict(entry, params=[{"n": 4}], service="ec2_api"),
+                                   dict(entry, params=[{"n": 5}], service="net_peer_same_az"), dict(entry, params=[{"n": 7}], service="net_peer_cross_az")]}
     write(os.path.join(directory, "schedule.json"), json.dumps(schedule))
+    # The stand-in peer: a listener on 127.0.0.1 (services), or a port nothing listens on (peer-silent).
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    peer_port = listener.getsockname()[1]
+    if case == "services":
+        listener.listen(8)
+        threading.Thread(target=lambda: [listener.accept()[0].close() for _ in iter(int, 1)], daemon=True).start()
+    else:
+        listener.close()
     # The source archive, as git archive would make it: run.py hashes it, and
     # check-runs.ts reads runner/ from it to check the runner manifest.
     archive = os.path.join(directory, "source.tar.gz")
@@ -164,6 +200,16 @@ def main():
                 "--source-commit", "0" * 40, "--source-archive", archive]
     if case != "no-values":
         sys.argv += ["--fixtures-endpoint", ENDPOINT, "--fixtures-region", "us-east-2", "--fixtures-role", ROLE]
+    for variable in ("SCRATCH_ROLE", "S3EXPRESS_ENDPOINT", "S3EXPRESS_BUCKET", "S3EXPRESS_ZONE_ID", "S3EXPRESS_ROLE", "EC2_ENDPOINT", "EC2_ROLE",
+                     "PEER_SAME_AZ", "PEER_SAME_AZ_ZONE", "PEER_CROSS_AZ", "PEER_CROSS_AZ_ZONE"):
+        os.environ.pop("LEDGERMATH_" + variable, None)
+    if case in ("services", "peer-silent"):
+        sys.argv += ["--scratch-role", SCRATCH_ROLE, "--s3express-endpoint", EXPRESS["endpoint"], "--s3express-bucket", EXPRESS["bucket"],
+                     "--s3express-zone-id", EXPRESS["zone_id"], "--s3express-role", EXPRESS["role"], "--ec2-endpoint", EC2_ENDPOINT,
+                     "--ec2-role", EC2_ROLE, "--peer-same-az", "127.0.0.1", "--peer-same-az-zone", "us-east-2c",
+                     "--peer-port-first", str(peer_port), "--peer-wait-seconds", "2"]
+        with open(os.path.join(directory, "peer-port"), "w") as handle:
+            handle.write(str(peer_port))
 
     # Everything run.py and its children print goes to DIR/log, as on a box.
     log = os.open(os.path.join(directory, "log"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
@@ -181,8 +227,9 @@ def main():
     # What the dump reads of this process, read again now that it is not dumpable.
     readable = {path: run.read_text(path) is not None for path in ("/proc/self/limits", "/proc/self/cgroup", "/proc/self/mountinfo")}
     with open(os.path.join(directory, "result.json"), "w") as handle:
-        json.dump({"status": status, "environ_holds_a_key": any(value in environ for value in SECRETS.values()),
-                   "argv_holds_a_key": any(value in " ".join(sys.argv) for value in SECRETS.values()),
+        every_key = list(SECRETS.values()) + list(SESSION.values())
+        json.dump({"status": status, "environ_holds_a_key": any(value in environ for value in every_key),
+                   "argv_holds_a_key": any(value in " ".join(sys.argv) for value in every_key),
                    "runner_dumpable": ctypes.CDLL(None).prctl(3, 0, 0, 0, 0),
                    "core_limit_unchanged": resource.getrlimit(resource.RLIMIT_CORE) == core_before,
                    "core_limit": list(core_before), "proc_self_readable": readable, "uid": os.getuid()}, handle)

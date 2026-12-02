@@ -3,9 +3,10 @@
 
     python3 provision.py --supervise-seconds 330 --session-file FILE --record FILE
                          --fixture-tool PATH [--instance-type T] [--region R]
+                         [--instance-id I] [--schedule FILE]
 
 runner/box.sh runs it once, after the packages are installed and before
-run.py. It does two things and writes everything it ran, every exit code,
+run.py. It does three things and writes everything it ran, every exit code,
 everything printed and every timing to one record, FILE, which run.py puts in
 every dump as the section `provision`:
 
@@ -44,6 +45,24 @@ every dump as the section `provision`:
    under /var/tmp/ledgermath/disk on the root volume on every type. A Fixture
    not made whole is removed, and the root volume's directory exists only when
    its Fixture was made.
+
+3. The EBS volumes schedule.json gives the box's type (a target's `volumes`,
+   attached at launch by infra/runs/launch-box.ts). For each, EC2 is asked
+   which volume is attached at its device name (describe-instances), and the
+   disk is the one NVMe controller of model "Amazon Elastic Block Store"
+   whose serial is that volume's ID without its hyphen: never the root
+   volume, never a guess by name or number. It must hold exactly the size the
+   schedule says. Then the same pipeline as the instance store's (a node of
+   its own, recorded before it is touched, `blkid -p` empty, held, checked
+   again, `mkfs.xfs` never forced, mounted at /mnt/lm/<name> and verified, or
+   unmounted and removed), and a 1 GiB Fixture on it. Each volume is
+   recorded under `ebs_volumes` (record schema ledgermath.provision/3).
+
+Each disk's entry says whether this provisioning mounted it: `mount_started`
+just before its `mount` command, `mounted_by_us` once that mount succeeded
+(false again once it is unmounted). A refused disk has neither: a mount found
+at its mount point is someone else's and is left as it is, by the undoing
+here and by runner/provision-leftovers.py (mount_is_ours).
 
 The record is written beside FILE and renamed over it when provisioning
 starts, when each step starts (so a step in progress is in it) and when each
@@ -93,14 +112,19 @@ import sys
 import tempfile
 import time
 
-RECORD_SCHEMA = "ledgermath.provision/2"
+RECORD_SCHEMA = "ledgermath.provision/3"
 INSTANCE_STORE_MODEL = "Amazon EC2 NVMe Instance Storage"
+EBS_MODEL = "Amazon Elastic Block Store"
 INSTANCE_STORE_MOUNT = "/mnt/lm/instance-store"
+VOLUME_ROOT = "/mnt/lm"         # a target's EBS volume <name> is mounted at /mnt/lm/<name>
 ROOT_VOLUME_DIR = "/var/tmp/ledgermath/disk"
 NODE_DIR = "/dev/ledgermath"    # /run is mounted nodev on the image: a node there cannot be opened
 FIXTURE_NAME = "ledgermath-fixture-v1"
 INSTANCE_STORE_FIXTURE_BYTES = 32 << 30
 ROOT_VOLUME_FIXTURE_BYTES = 1 << 30
+VOLUME_FIXTURE_BYTES = 1 << 30
+VOLUME_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
+VOLUME_ID = re.compile(r"^vol-[0-9a-f]{8,32}$")
 NAMESPACE = re.compile(r"^nvme[0-9]+n[0-9]+$")
 NUMBER = re.compile(r"^[0-9]+:[0-9]+$")
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
@@ -178,6 +202,17 @@ def instance_store_disks(sys_root="/sys"):
         controller, model, serial, name, dev ("major:minor"), size_bytes,
         partitions (names), holders (names)
     """
+    return nvme_disks(sys_root, INSTANCE_STORE_MODEL)
+
+
+def ebs_disks(sys_root="/sys"):
+    """The same, for every NVMe controller whose model is EBS's: the root
+    volume and every volume attached beside it. An EBS controller's serial is
+    its volume's ID without the hyphen (vol0123...)."""
+    return nvme_disks(sys_root, EBS_MODEL)
+
+
+def nvme_disks(sys_root, wanted_model):
     found = []
     base = os.path.join(sys_root, "class", "nvme")
     try:
@@ -187,7 +222,7 @@ def instance_store_disks(sys_root="/sys"):
     for controller in controllers:
         directory = os.path.join(base, controller)
         model = read_text(os.path.join(directory, "model"))
-        if model != INSTANCE_STORE_MODEL:
+        if model != wanted_model:
             continue
         serial = read_text(os.path.join(directory, "serial"))
         try:
@@ -333,9 +368,10 @@ def catalog_disk_count(catalog_stdout):
 
 # ---- the device node, and the mounted file system: by number ----
 
-def node_path(node_dir, number):
-    """The device node provision.py makes for a device number."""
-    return os.path.join(node_dir, "instance-store-%s" % number.replace(":", "-"))
+def node_path(node_dir, number, kind="instance-store"):
+    """The device node provision.py makes for a device number: instance-store-<major>-<minor>,
+    or ebs-<volume name>-<major>-<minor> for a target's EBS volume."""
+    return os.path.join(node_dir, "%s-%s" % (kind, number.replace(":", "-")))
 
 
 def make_node(path, number):
@@ -461,6 +497,97 @@ def decide(disks, catalog_count, mounted):
     if disk["dev"] in mounted:
         return {"action": "refuse", "reason": "%s (%s) is mounted already" % (disk["name"], disk["dev"]), "disk": disk}
     return {"action": "probe", "reason": "%s (%s) is the one instance-store disk the catalog lists, with no partition, holder or mount" % (disk["name"], disk["dev"]), "disk": disk}
+
+
+def schedule_volumes(schedule_text, instance_type):
+    """The EBS volumes schedule.json says a box of this type is launched with,
+    beside its root volume: [{name, device, type, size_gib, ...}]; [] for a
+    type without volumes or that is not a target. Raises ValueError when the
+    schedule cannot be read, or a volume is not shaped as infra/runs/schedule.ts
+    checks it."""
+    schedule = json.loads(schedule_text)
+    targets = schedule.get("targets") if isinstance(schedule, dict) else None
+    if not isinstance(targets, list):
+        raise ValueError("the schedule has no list of targets")
+    for target in targets:
+        if isinstance(target, dict) and target.get("instance_type") == instance_type:
+            volumes = target.get("volumes", [])
+            if not isinstance(volumes, list):
+                raise ValueError("%s's volumes are not a list" % instance_type)
+            for volume in volumes:
+                if not (isinstance(volume, dict) and isinstance(volume.get("name"), str) and VOLUME_NAME.match(volume["name"])
+                        and isinstance(volume.get("device"), str) and re.match(r"^/dev/sd[f-p]$", volume["device"])
+                        and isinstance(volume.get("size_gib"), int) and volume["size_gib"] > 0):
+                    raise ValueError("%s has a volume that is not { name, device, size_gib }: %r" % (instance_type, volume))
+            return volumes
+    return []
+
+
+def attached_volumes(describe_stdout, instance_id):
+    """The EBS volumes EC2 says are attached to this instance, by device name:
+    {"/dev/sdf": "vol-0123..."}, from `aws ec2 describe-instances`. Raises
+    ValueError when the answer is not one instance of that id."""
+    record = json.loads(describe_stdout)
+    instances = [instance for reservation in record.get("Reservations", []) for instance in reservation.get("Instances", [])]
+    if len(instances) != 1 or instances[0].get("InstanceId") != instance_id:
+        raise ValueError("expected the one instance %s in EC2's answer, got %r" % (instance_id, [i.get("InstanceId") for i in instances]))
+    found = {}
+    for mapping in instances[0].get("BlockDeviceMappings", []):
+        device, volume = mapping.get("DeviceName"), (mapping.get("Ebs") or {}).get("VolumeId")
+        if isinstance(device, str) and isinstance(volume, str) and VOLUME_ID.match(volume):
+            found[device] = volume
+    return found
+
+
+def volume_serial(volume_id):
+    """The serial an EBS volume's NVMe controller reports: its ID without the hyphen."""
+    return volume_id.replace("-", "")
+
+
+def decide_volume(volume, attached, disks, mounted):
+    """Whether to prepare one of the target's EBS volumes, and which disk it is,
+    before anything is run on it.
+
+    volume    the schedule's {name, device, size_gib, ...}
+    attached  attached_volumes(), or None when EC2 could not be asked or read
+    disks     ebs_disks()
+    mounted   mounted_devices()
+
+    Returns {"action": "refuse" | "probe", "reason": ..., "disk": ..., "volume_id": ...}.
+    The disk is the one EBS namespace whose controller's serial is the volume's
+    ID: the root volume, or any other volume, never matches.
+    """
+    name, device = volume["name"], volume["device"]
+    if attached is None:
+        return {"action": "refuse", "reason": "EC2 could not say which volume is attached as %s, so no disk can be known to be %s" % (device, name)}
+    volume_id = attached.get(device)
+    if volume_id is None:
+        return {"action": "refuse", "reason": "EC2 lists no volume attached as %s, where the schedule puts %s" % (device, name)}
+    serial = volume_serial(volume_id)
+    matching = [disk for disk in disks if disk.get("serial") == serial]
+    if not matching:
+        return {"action": "refuse", "reason": "no NVMe controller of model %r has the serial %s of %s (%s)" % (EBS_MODEL, serial, volume_id, device), "volume_id": volume_id}
+    if len(matching) != 1:
+        return {"action": "refuse", "reason": "%d namespaces have the serial %s of %s; this script prepares one" % (len(matching), serial, volume_id), "volume_id": volume_id}
+    disk = matching[0]
+    decision = {"disk": disk, "volume_id": volume_id}
+    if disk.get("unreadable"):
+        return dict(decision, action="refuse", reason="%s: %s" % (disk["name"], "; ".join(disk["unreadable"])))
+    missing = missing_identity(disk)
+    if missing:
+        return dict(decision, action="refuse", reason="sysfs gives %s no %s" % (disk["name"], ", ".join(missing)))
+    if disk["size_bytes"] != volume["size_gib"] << 30:
+        return dict(decision, action="refuse", reason="%s (%s) holds %d bytes; the schedule says %s is %d GiB" % (disk["name"], volume_id, disk["size_bytes"], name, volume["size_gib"]))
+    if disk["partitions"]:
+        return dict(decision, action="refuse", reason="%s has partitions (%s): it is not empty" % (disk["name"], ", ".join(disk["partitions"])))
+    if disk["holders"]:
+        return dict(decision, action="refuse", reason="%s is held by %s: it is in use" % (disk["name"], ", ".join(disk["holders"])))
+    if not NUMBER.match(disk["dev"]):
+        return dict(decision, action="refuse", reason="sysfs gives %s the device number %r, which is not major:minor" % (disk["name"], disk["dev"]))
+    if disk["dev"] in mounted:
+        return dict(decision, action="refuse", reason="%s (%s) is mounted already" % (disk["name"], disk["dev"]))
+    return dict(decision, action="probe", reason="%s (%s) is %s, attached as %s, of the size the schedule says, with no partition, holder or mount"
+                % (disk["name"], disk["dev"], volume_id, device))
 
 
 def after_probe(entry):
@@ -779,9 +906,36 @@ def prepare_instance_store(rec, args):
         raise
 
 
+def mount_is_ours(entry, point):
+    """Whether what is mounted at `point` is this provisioning's own mount, by
+    its record's entry for the disk: never for a refused disk (refused before
+    any mount, so whatever is mounted there was there before); yes when the
+    entry says its mount succeeded (mounted_by_us); yes when it had started to
+    mount (mount_started) and the file system there is the very device it was
+    mounting. An entry from before mounted_by_us (ledgermath.provision/1 and
+    /2) is ours when provisioning made the mount point (made_mount_point).
+    Anything else is not established, and is left mounted.
+    runner/provision-leftovers.py keeps the same rule, independently."""
+    if not isinstance(entry, dict) or entry.get("state") == "refused":
+        return False
+    if "mounted_by_us" not in entry:
+        return entry.get("made_mount_point") is True
+    if entry.get("mounted_by_us") is True:
+        return True
+    if entry.get("mount_started") is True and isinstance(entry.get("device"), str):
+        try:
+            found = os.stat(point).st_dev
+        except OSError:
+            return False
+        return "%d:%d" % (os.major(found), os.minor(found)) == entry["device"]
+    return False
+
+
 def _prepare_instance_store(rec, args):
     mp = args.instance_store_mount
-    state = {"state": "none", "mount_point": mp}
+    # mounted_by_us: True only once this provisioning's own mount succeeded
+    # (mount_is_ours); never for a refusal, which happens before any mount.
+    state = {"state": "none", "mount_point": mp, "mounted_by_us": False}
     rec.record["instance_store"] = state
 
     def finish(how, decision=None):
@@ -793,16 +947,9 @@ def _prepare_instance_store(rec, args):
 
     # A directory at the mount point that is not this boot's mount would let
     # the instance-store sets run on the root volume.
-    if os.path.ismount(mp):
-        return finish("refused", {"action": "refuse", "reason": "something is mounted at %s already; it is left as it is" % mp})
-    if os.path.lexists(mp):
-        ok, _ = rec.action("remove what is at the mount point", ["rmdir", mp], lambda: os.rmdir(mp))
-        if not ok:
-            # Not empty, or not a directory: moved aside, never deleted.
-            aside = "%s.found-at-boot-%d" % (mp, time.time_ns())
-            ok, _ = rec.action("move what is at the mount point aside", ["mv", mp, aside], lambda: os.rename(mp, aside))
-            if not ok:
-                return finish("refused", {"action": "refuse", "reason": "%s exists, is not a mount, and can be neither removed nor moved aside" % mp})
+    cleared = _clear_mount_point(rec, mp, finish, "")
+    if cleared is not None:
+        return cleared
 
     catalog_count = None
     if args.instance_type and args.region:
@@ -827,15 +974,48 @@ def _prepare_instance_store(rec, args):
     decision = decide(disks, catalog_count, mounted_devices(mountinfo))
     if decision["action"] != "probe":
         return finish("none" if decision["action"] == "none" else "refused", decision)
+    return _prepare_by_number(rec, args, Disk("instance_store", "", mp, node_path(args.node_dir, decision["disk"]["dev"])), state, finish, decision, mountinfo)
+
+
+class Disk:
+    """Which disk the by-number pipeline prepares: the name its decisions are
+    recorded under, the prefix of its steps' names ("" for the instance store,
+    "<name>: " for a target's EBS volume), its mount point and its node."""
+
+    def __init__(self, label, prefix, mount_point, node):
+        self.label, self.prefix, self.mount_point, self.node = label, prefix, mount_point, node
+
+
+def _clear_mount_point(rec, mp, finish, prefix):
+    """Leaves nothing at the mount point but what this boot makes: refuses a
+    mount there, removes an empty directory, moves anything else aside (never
+    deleting it). Returns finish()'s result when it refuses, else None."""
+    if os.path.ismount(mp):
+        return finish("refused", {"action": "refuse", "reason": "something is mounted at %s already; it is left as it is" % mp})
+    if os.path.lexists(mp):
+        ok, _ = rec.action(prefix + "remove what is at the mount point", ["rmdir", mp], lambda: os.rmdir(mp))
+        if not ok:
+            # Not empty, or not a directory: moved aside, never deleted.
+            aside = "%s.found-at-boot-%d" % (mp, time.time_ns())
+            ok, _ = rec.action(prefix + "move what is at the mount point aside", ["mv", mp, aside], lambda: os.rename(mp, aside))
+            if not ok:
+                return finish("refused", {"action": "refuse", "reason": "%s exists, is not a mount, and can be neither removed nor moved aside" % mp})
+    return None
+
+
+def _prepare_by_number(rec, args, which, state, finish, decision, mountinfo):
+    """From a decision to probe one disk, to its file system mounted and
+    verified, or a refusal: the same for the instance store and for each EBS
+    volume. From here on the disk is its device number."""
     disk = decision["disk"]
     number = disk["dev"]
     state.update(disk=disk["name"], serial=disk["serial"], device=number)
+    p = which.prefix
 
-    # From here on the disk is its device number.
     problem = identity_problem(disk, device_identity(args.sys, number))
     if problem:
         return finish("refused", {"action": "refuse", "reason": problem, "disk": disk})
-    node = node_path(args.node_dir, number)
+    node = which.node
     state["node"] = node
     # The node's directory must be on a file system that allows device nodes:
     # on the image, /run is mounted nodev, and a node there cannot be opened.
@@ -843,49 +1023,50 @@ def _prepare_instance_store(rec, args):
     if problem:
         return finish("refused", {"action": "refuse", "reason": problem, "disk": disk})
     major, minor = number.split(":")
-    ok, _ = rec.action("make a device node for %s" % number, ["mknod", node, "b", major, minor], lambda: make_node(node, number))
+    ok, _ = rec.action(p + "make a device node for %s" % number, ["mknod", node, "b", major, minor], lambda: make_node(node, number))
     if not ok:
         return finish("refused", {"action": "refuse", "reason": "a device node for %s could not be made at %s (%s)" % (number, node, rec.last_error()), "disk": disk})
     if node_number(node) != number:
         return finish("refused", {"action": "refuse", "reason": "%s is device %s, not %s" % (node, node_number(node), number), "disk": disk})
 
     # Recorded before anything touches it.
-    rec.run("before lsblk", ["lsblk", "-J", "-b", "-O", node])
-    probe = rec.run("before blkid", ["blkid", "-p", node])
-    rec.run("before nvme id-ctrl", ["nvme", "id-ctrl", node, "-o", "json"])
-    rec.run("before nvme id-ns", ["nvme", "id-ns", node, "-H"])
-    rec.run("before nvme amzn stats", ["nvme", "amzn", "stats", node, "-o", "json"])
+    rec.run(p + "before lsblk", ["lsblk", "-J", "-b", "-O", node])
+    probe = rec.run(p + "before blkid", ["blkid", "-p", node])
+    rec.run(p + "before nvme id-ctrl", ["nvme", "id-ctrl", node, "-o", "json"])
+    rec.run(p + "before nvme id-ns", ["nvme", "id-ns", node, "-H"])
+    rec.run(p + "before nvme amzn stats", ["nvme", "amzn", "stats", node, "-o", "json"])
     problem = after_probe(probe)
     if problem:
         return finish("refused", {"action": "refuse", "reason": "%s: %s" % (disk["name"], problem), "disk": disk})
 
     # The device is opened and held from here until its mounted file system is
     # confirmed, so its number cannot come to mean another disk in between.
-    ok, held = rec.action("open the device and hold it open", ["open", node, "O_RDONLY"], lambda: hold_device(node))
+    ok, held = rec.action(p + "open the device and hold it open", ["open", node, "O_RDONLY"], lambda: hold_device(node))
     if not ok:
         return finish("refused", {"action": "refuse", "reason": "%s cannot be opened (%s)" % (node, rec.last_error()), "disk": disk})
     state["held_open"] = True
     try:
-        return _format_and_mount(rec, args, state, finish, decision, disk, node, held)
+        return _format_and_mount(rec, args, which, state, finish, decision, disk, node, held)
     finally:
         held.close()
         state["held_open"] = False
         rec.write()
 
 
-def _format_and_mount(rec, args, state, finish, decision, disk, node, held):
+def _format_and_mount(rec, args, which, state, finish, decision, disk, node, held):
     number = disk["dev"]
-    mp = args.instance_store_mount
+    mp = which.mount_point
+    p = which.prefix
     # Immediately before formatting: everything again, by number, with the device held.
-    probe = rec.run("recheck blkid", ["blkid", "-p", node])
+    probe = rec.run(p + "recheck blkid", ["blkid", "-p", node])
     problem = after_probe(probe)
     if problem is None:
-        ok, data = rec.action("read the first MiB through the held descriptor", ["pread", node, str(PROBE_BYTES)],
+        ok, data = rec.action(p + "read the first MiB through the held descriptor", ["pread", node, str(PROBE_BYTES)],
                               lambda: {"bytes": len(held.read_start())})
         if not ok or data is None or data.get("bytes") != PROBE_BYTES:
             problem = "the first MiB of %s could not be read (%s)" % (node, rec.last_error() or "%s bytes" % (data or {}).get("bytes"))
     if problem is None:
-        ok, seen = rec.action("ask the held descriptor what it is", ["fstat", "BLKGETSIZE64", node],
+        ok, seen = rec.action(p + "ask the held descriptor what it is", ["fstat", "BLKGETSIZE64", node],
                               lambda: {"device": held.number(), "size_bytes": held.size()})
         if not ok or seen is None:
             problem = "the held descriptor of %s cannot say what it is (%s)" % (node, rec.last_error())
@@ -905,47 +1086,54 @@ def _format_and_mount(rec, args, state, finish, decision, disk, node, held):
             problem = "%s (%s) is now mounted" % (disk["name"], number)
     if problem:
         return finish("refused", {"action": "refuse", "reason": "just before formatting, %s" % problem, "disk": disk})
-    rec.decided("instance_store", {"action": "prepare", "reason": decision["reason"] + "; checked again by its device number just before formatting, with the device held open and no signature", "disk": disk})
+    rec.decided(which.label, {"action": "prepare", "reason": decision["reason"] + "; checked again by its device number just before formatting, with the device held open and no signature", "disk": disk})
 
     # mkfs.xfs with its defaults, never -f: it refuses a device that holds a file system.
-    if rec.run("mkfs.xfs", ["mkfs.xfs", node], timeout=900).get("exit") != 0:
+    if rec.run(p + "mkfs.xfs", ["mkfs.xfs", node], timeout=900).get("exit") != 0:
         return finish("failed")
     ready = mounted = False
     try:
         state["made_mount_point"] = True  # recorded before, so whoever undoes a killed run knows
         rec.write()
-        ok, _ = rec.action("make the mount point", ["mkdir", "-p", mp], lambda: os.makedirs(mp))
+        ok, _ = rec.action(p + "make the mount point", ["mkdir", "-p", mp], lambda: os.makedirs(mp))
         if not ok:
             return finish("failed")
-        if rec.run("mount", ["mount", "-t", "xfs", node, mp]).get("exit") != 0:
+        # Recorded before, as made_mount_point is: a run killed during the mount
+        # leaves whoever undoes it the device to recognise its own mount by.
+        state["mount_started"] = True
+        rec.write()
+        if rec.run(p + "mount", ["mount", "-t", "xfs", node, mp]).get("exit") != 0:
             return finish("failed")
         mounted = True
+        state["mounted_by_us"] = True
+        rec.write()
         seen = mounted_number(mp, args.proc)
         state["mounted_device"] = seen
         if seen["stat"] != number or seen["mountinfo"] != number:
-            rec.decided("instance_store mount", {"action": "refuse", "reason": "%s is mounted from device %s by stat and %s by mountinfo, not the checked %s"
+            rec.decided(which.label + " mount", {"action": "refuse", "reason": "%s is mounted from device %s by stat and %s by mountinfo, not the checked %s"
                                                  % (mp, seen["stat"], seen["mountinfo"], number), "disk": disk})
             return finish("failed")
         identity = device_identity(args.sys, number) or {}
         state["mounted_identity"] = {"model": identity.get("model"), "serial": identity.get("serial")}
         if not identity.get("model") or not identity.get("serial") or identity.get("model") != disk["model"] or identity.get("serial") != disk["serial"]:
-            rec.decided("instance_store mount", {"action": "refuse", "reason": "device %s, mounted, has model %r and serial %r, not the checked %r and %r"
+            rec.decided(which.label + " mount", {"action": "refuse", "reason": "device %s, mounted, has model %r and serial %r, not the checked %r and %r"
                                                  % (number, identity.get("model"), identity.get("serial"), disk["model"], disk["serial"]), "disk": disk})
             return finish("failed")
-        rec.run("after xfs_info", ["xfs_info", mp])
-        rec.run("after findmnt", ["findmnt", "-J", mp])
-        rec.run("after lsblk", ["lsblk", "-J", "-b", "-O", node])
+        rec.run(p + "after xfs_info", ["xfs_info", mp])
+        rec.run(p + "after findmnt", ["findmnt", "-J", mp])
+        rec.run(p + "after lsblk", ["lsblk", "-J", "-b", "-O", node])
         ready = True
         return finish("ready")
     finally:
         if not ready:
             state["state"] = "stopped" if sys.exc_info()[0] is Stopped else "failed"
-            if mounted or os.path.ismount(mp):
-                if rec.run("umount", ["umount", mp], cleanup=True).get("exit") != 0:
-                    rec.run("umount lazily", ["umount", "-l", mp], cleanup=True)
+            if mounted or (os.path.ismount(mp) and mount_is_ours(state, mp)):
+                if rec.run(p + "umount", ["umount", mp], cleanup=True).get("exit") != 0:
+                    rec.run(p + "umount lazily", ["umount", "-l", mp], cleanup=True)
             if os.path.lexists(mp):
-                rec.action("remove the mount point", ["rmdir", mp], lambda: os.rmdir(mp), cleanup=True)
+                rec.action(p + "remove the mount point", ["rmdir", mp], lambda: os.rmdir(mp), cleanup=True)
             state["made_mount_point"] = os.path.lexists(mp)
+            state["mounted_by_us"] = state.get("mounted_by_us") is True and os.path.ismount(mp)
             rec.write()
 
 
@@ -977,11 +1165,90 @@ def prepare_root_volume(rec, args):
         rec.write()
 
 
+def prepare_volumes(rec, args):
+    """Step 3: each EBS volume schedule.json gives this box's type, found as
+    the one EBS disk whose serial is the volume EC2 says is attached at its
+    device, then prepared as the instance store is (formatted only when
+    empty, by its device number, held, checked again, mounted at
+    /mnt/lm/<name> and verified), and given a 1 GiB Fixture. Returns False
+    when any was refused or failed; a type without volumes has none and
+    returns True. A stop is recorded on the volume in hand and raised again."""
+    volumes_state = rec.record["ebs_volumes"]
+    try:
+        with open(args.schedule, encoding="utf-8") as handle:
+            volumes = schedule_volumes(handle.read(), args.instance_type)
+    except (OSError, ValueError) as error:
+        rec.decided("ebs volumes", {"action": "refuse", "reason": "the schedule %s cannot say which EBS volumes this type has (%s)" % (args.schedule, error)})
+        return False
+    if not volumes:
+        return True
+    attached = None
+    if args.instance_id and args.region:
+        entry = rec.run("ebs describe-instances", ["aws", "ec2", "describe-instances", "--region", args.region,
+                                                   "--instance-ids", args.instance_id, "--output", "json"],
+                        timeout=60, environment=dict(os.environ, AWS_PAGER=""))
+        if entry.get("exit") == 0:
+            try:
+                attached = attached_volumes(entry["stdout"], args.instance_id)
+            except (ValueError, TypeError, AttributeError) as error:
+                rec.decided("ebs volumes", {"action": "unreadable", "reason": str(error)})
+    else:
+        rec.decided("ebs volumes", {"action": "not asked", "reason": "no instance id or region was given (IMDS did not answer)"})
+    rec.record["ebs_volumes_attached"] = attached
+    all_ready = True
+    for volume in volumes:
+        name = volume["name"]
+        mp = os.path.join(args.volume_root, name)
+        # What the schedule declared of it, so a disk Run can be checked against what EC2 says it is.
+        state = {"state": "none", "name": name, "device_name": volume["device"], "mount_point": mp, "mounted_by_us": False,
+                 **{key: volume[key] for key in ("type", "size_gib", "iops", "throughput_mib_s") if key in volume}}
+        volumes_state.append(state)
+
+        def finish(how, decision=None, state=state, name=name):
+            state["state"] = how
+            if decision is not None:
+                rec.decided("ebs " + name, decision)
+            rec.write()
+            return how
+
+        try:
+            how = _prepare_volume(rec, args, volume, state, finish, attached, mp)
+        except Stopped:
+            state["state"] = "stopped"
+            raise
+        if how == "ready":
+            if not make_fixture(rec, args, name, mp, VOLUME_FIXTURE_BYTES):
+                all_ready = False
+        else:
+            all_ready = False
+    return all_ready
+
+
+def _prepare_volume(rec, args, volume, state, finish, attached, mp):
+    name = volume["name"]
+    cleared = _clear_mount_point(rec, mp, finish, name + ": ")
+    if cleared is not None:
+        return cleared
+    disks = ebs_disks(args.sys)
+    mountinfo = read_text(os.path.join(args.proc, "self", "mountinfo"))
+    if mountinfo is None:
+        return finish("refused", {"action": "refuse", "reason": "/proc/self/mountinfo cannot be read, so what is mounted cannot be told"})
+    decision = decide_volume(volume, attached, disks, mounted_devices(mountinfo))
+    if decision.get("volume_id"):
+        state["volume_id"] = decision["volume_id"]
+    if decision["action"] != "probe":
+        return finish("refused", decision)
+    node = node_path(args.node_dir, decision["disk"]["dev"], "ebs-" + name.replace("_", "-"))
+    return _prepare_by_number(rec, args, Disk("ebs " + name, name + ": ", mp, node), state, finish, decision, mountinfo)
+
+
 def provision(args):
     rec = Recorder(args.record, args.steps_dir or os.path.join(os.path.dirname(os.path.abspath(args.record)), "provision-steps"),
                    args.deadline_seconds, args.kill_grace_seconds)
     rec.install()
     rec.record["instance_type"] = args.instance_type or None
+    rec.record["instance_id"] = args.instance_id or None
+    rec.record["ebs_volumes"] = []
     rec.write()
     status = 0
     try:
@@ -993,7 +1260,9 @@ def provision(args):
             status = 1
         if not prepare_root_volume(rec, args):
             status = 1
-        mounts = [path for path in (args.instance_store_mount,) if os.path.ismount(path)]
+        if not prepare_volumes(rec, args):
+            status = 1
+        mounts = [path for path in [args.instance_store_mount] + [volume["mount_point"] for volume in rec.record["ebs_volumes"]] if os.path.ismount(path)]
         rec.run("free space", ["df", "-B1", "--output=source,fstype,size,used,avail,target", "/", args.root_volume_dir, *mounts]
                 if os.path.isdir(args.root_volume_dir) else ["df", "-B1", "--output=source,fstype,size,used,avail,target", "/", *mounts])
         rec.record["state"] = "done" if status == 0 else "failed"
@@ -1086,16 +1355,19 @@ def undo(args, record):
         except OSError as error:
             done.append({"what": what, "command": command, "exit": 1, "error": str(error)})
 
-    store = record.get("instance_store") or {}
-    mp = args.instance_store_mount
-    if store.get("state") != "ready" and store.get("made_mount_point"):
-        if os.path.ismount(mp):
+    disks = [("instance store", record.get("instance_store") or {}, args.instance_store_mount)]
+    disks += [("EBS volume %s" % volume.get("name"), volume, volume.get("mount_point")) for volume in record.get("ebs_volumes") or []
+              if isinstance(volume, dict) and isinstance(volume.get("mount_point"), str)]
+    for what, state, mp in disks:
+        if state.get("state") == "ready" or not state.get("made_mount_point"):
+            continue
+        if os.path.ismount(mp) and mount_is_ours(state, mp):
             result = run_quietly(["umount", mp], CLEANUP_SECONDS)
-            done.append(dict(result, what="unmount the unverified instance store"))
+            done.append(dict(result, what="unmount the unverified %s" % what))
             if result.get("exit") != 0:
                 done.append(dict(run_quietly(["umount", "-l", mp], CLEANUP_SECONDS), what="unmount it lazily"))
         if os.path.lexists(mp):
-            attempt("remove the mount point", ["rmdir", mp], lambda: os.rmdir(mp))
+            attempt("remove the mount point" if what == "instance store" else "remove the mount point of the %s" % what, ["rmdir", mp], lambda mp=mp: os.rmdir(mp))
     for fixture in record.get("fixtures", []):
         path = fixture.get("path")
         if path and not fixture.get("made") and not fixture.get("existed_before", True) and os.path.lexists(path):
@@ -1110,8 +1382,10 @@ def undo(args, record):
 def child_arguments(args):
     arguments = ["--record", args.record, "--fixture-tool", args.fixture_tool,
                  "--instance-type", args.instance_type, "--region", args.region,
+                 "--instance-id", args.instance_id, "--schedule", args.schedule,
                  "--sys", args.sys, "--proc", args.proc, "--node-dir", args.node_dir,
                  "--instance-store-mount", args.instance_store_mount, "--root-volume-dir", args.root_volume_dir,
+                 "--volume-root", args.volume_root,
                  "--kill-grace-seconds", str(args.kill_grace_seconds),
                  "--fixture-timeout-seconds", str(args.fixture_timeout_seconds)]
     if args.steps_dir:
@@ -1180,6 +1454,10 @@ def main(argv=None):
     parser.add_argument("--fixture-tool", required=True, help="the built runner/fixture.c")
     parser.add_argument("--instance-type", default="", help="this box's instance type, from IMDS")
     parser.add_argument("--region", default="", help="this box's region, from IMDS")
+    parser.add_argument("--instance-id", default="", help="this box's instance id, from IMDS: which EBS volumes EC2 says are attached")
+    parser.add_argument("--schedule", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "schedule.json"),
+                        help="the schedule, which says what EBS volumes this box's type has (default: schedule.json beside runner/)")
+    parser.add_argument("--volume-root", default=VOLUME_ROOT, help=argparse.SUPPRESS)
     parser.add_argument("--supervise-seconds", type=float, help="run as a child in a session of its own, for at most this long")
     parser.add_argument("--supervise-grace-seconds", type=float, default=SUPERVISE_GRACE_SECONDS, help=argparse.SUPPRESS)
     parser.add_argument("--session-file", help="where the supervisor writes the worker's session id (default: provision.session beside the record)")

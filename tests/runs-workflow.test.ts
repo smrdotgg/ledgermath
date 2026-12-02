@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 
@@ -206,23 +206,32 @@ describe("the runs workflow", () => {
 		expect(text.match(/^\s*group:/gm)?.length).toBe(3);
 	});
 
-	test("cuts a tree once after each round of boots has ended, never in the middle of one: after the latest a round's last box can end, before the next round's first boot", () => {
+	test("cuts a tree only between rounds of boots, never in the middle of one: after the latest a round's last box can end, and within six hours of it", () => {
 		// A launch is refused when it is more than LATEST_START_MS late; the reaper, every few minutes, ends any box older than MAX_AGE_MS.
 		const reaper = Number(/const REAP_SCHEDULE = "rate\((\d+) minutes\)";/.exec(readFileSync(join(ROOT, "infra", "runs", "stack.ts"), "utf8"))?.[1]);
 		expect(reaper).toBe(5);
 		const latestEnd = (last: number) => last + (LATEST_START_MS + MAX_AGE_MS) / 60_000 + reaper;
 		const rounds = bootRounds();
-		expect(rounds).toEqual([4, 10, 16, 22].map((hour) => ({ first: hour * 60 + 10, last: hour * 60 + 50 })));
+		// Two waves: the first's rounds at 04:10, 10:10, 16:10 and 22:10 (a box every ten minutes to :50), the second's
+		// at 01:10 (to :30, m6id.2xlarge's one boot), 07:10, 13:10 and 19:10 (to :20), each round three hours from the next.
+		const lastMinute = (hour: number) => (hour === 1 ? 30 : hour % 6 === 1 ? 20 : 50);
+		expect(rounds).toEqual([1, 4, 7, 10, 13, 16, 19, 22].map((hour) => ({ first: hour * 60 + 10, last: hour * 60 + lastMinute(hour) })));
 		const starts = scheduledMinutes();
-		expect(starts.length).toBe(rounds.length);
-		rounds.forEach((round, i) => {
-			const next = (rounds[(i + 1) % rounds.length] as { first: number }).first + (i + 1 === rounds.length ? 1_440 : 0);
-			const inGap = starts.map((start) => (start >= round.first ? start : start + 1_440)).filter((start) => start < next);
-			expect({ round, starts: inGap.length }).toEqual({ round, starts: 1 });
-			// HH+1:55 for a round whose last box is at :50; the cut comes after it.
-			expect(inGap[0] as number).toBeGreaterThan(latestEnd(round.last));
+		expect(starts).toEqual([5, 6 * 60 + 5, 12 * 60 + 5, 18 * 60 + 5]);
+		for (const start of starts) {
+			for (const round of rounds) {
+				// Never from a round's first boot to the latest its last box can end, across midnight too.
+				const during = [start, start + 1_440].some((at) => at >= round.first && at <= latestEnd(round.last));
+				expect({ start, round, during }).toEqual({ start, round, during: false });
+			}
+		}
+		rounds.forEach((round) => {
+			// The next cut after the round has ended by those limits, within six hours of it.
+			const next = Math.min(...starts.map((start) => (start > latestEnd(round.last) % 1_440 ? start : start + 1_440)).map((start) => start - (latestEnd(round.last) % 1_440)));
+			expect({ round, within: next > 0 && next <= 6 * 60 }).toEqual({ round, within: true });
 		});
 		expect(latestEnd(4 * 60 + 50)).toBe(5 * 60 + 55);
+		expect(latestEnd(1 * 60 + 30)).toBe(2 * 60 + 35);
 	});
 
 	test("the words claim no more than the schedule gives: no tree is said to hold whole rounds, and each place names when one can still hold part of a round", () => {
@@ -912,6 +921,34 @@ describe("the stack's type check", () => {
 			expect(done.output).toContain(said);
 		}
 		for (const mode of ["sst", "clean"]) expect((await check(mode)).exitCode).toBe(0);
+	});
+
+	test("holds the stack files and sorts errors alike when the checkout is reached through a symbolic link, as the compiler lists real paths", async () => {
+		const { real, sortErrors } = await import("../scripts/check-stack-types");
+		const directory = mkdtempSync(join(tmpdir(), "stack-types-link-"));
+		const linked = join(directory, "checkout");
+		symlinkSync(real(ROOT), linked);
+		const realStack = join(real(ROOT), "infra/runs/stack.ts");
+		// The compiler names files by their real paths; the root was reached through the link.
+		expect(sortErrors(`${realStack}(1,1): error TS2304: Cannot find name 'x'.\n${real(ROOT)}/.sst/platform/src/missing.ts(1,1): error TS1000: SST's own.`, linked)).toEqual({
+			ours: [`${realStack}(1,1): error TS2304: Cannot find name 'x'.`],
+			sst: 1,
+			unread: [],
+		});
+		const fake = join(directory, "tsc");
+		writeFileSync(
+			fake,
+			[
+				"#!/usr/bin/env bun",
+				`if (process.argv.includes("--listFilesOnly")) { console.log(${JSON.stringify(["infra/runs/stack.ts", "infra/runs/public-blobs-stack.ts"].map((file) => join(real(ROOT), file)).join("\n"))}); }`,
+				"process.exit(0);",
+				"",
+			].join("\n"),
+		);
+		chmodSync(fake, 0o755);
+		const child = Bun.spawn(["bun", join(linked, "scripts", "check-stack-types.ts"), "--tsc", fake], { cwd: linked, stdout: "pipe", stderr: "pipe" });
+		const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+		expect({ exitCode, output: `${stdout}${stderr}` }).toEqual({ exitCode: 0, output: expect.stringContaining("type-checks") });
 	});
 
 	test("checks the stack files, which tsconfig.json leaves out, as strictly as the rest", () => {

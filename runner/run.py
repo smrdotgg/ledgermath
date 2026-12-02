@@ -13,14 +13,21 @@ environment, and it records what happened without judging it: a crash, a
 timeout, and a clean exit all produce a Run. The executions of entries for
 other instance types are listed in the boot summary under left_out.
 
-An entry may name a Service it measures ("service": "s3_fixtures"). Its
-executions then get the Service's inputs as LM_SERVICE_<NAME> beside their
-parameters, and their Runs say which inputs were delivered: the values of
-those that are not secret, the names alone of those that are. The secret ones
-(short-lived keys, from an AssumeRole made once per boot when an entry first
-needs them) go into that execution's environment and nowhere else. When they
-cannot be had, the entry's executions are not run, the boot summary says why
-under not_run, and the rest of the boot goes on.
+An entry may name a Service it measures ("service": "s3_fixtures"; the list is
+infra/runs/schedule.ts's SERVICES). Its executions then get the Service's
+inputs as LM_SERVICE_<NAME> beside their parameters, and their Runs say which
+inputs were delivered: the values of those that are not secret, the names
+alone of those that are. The secret ones (short-lived keys, from an
+AssumeRole of the Service's role made once per boot when an entry first needs
+them, or, for s3_express, a session opened with those keys for each
+execution) go into that execution's environment and nowhere else. A peer
+Service gives the address of a peer box the launch started and the port it
+serves the benchmark on, once the peer answers there. When a Service's
+inputs cannot be had, the entry's executions are not run, the boot summary
+says why under not_run, and the rest of the boot goes on.
+
+With --serve-peers it is a peer box's work instead (serve_peers): it serves
+its type's peer benchmarks until idle, and records nothing.
 
 Everything is written under --out, ready to be copied to the bucket as it is:
 
@@ -46,6 +53,7 @@ import os
 import re
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -658,98 +666,322 @@ class ServiceUnavailable(Exception):
 
 
 S3_FIXTURES = "s3_fixtures"
+S3_SCRATCH = "s3_scratch"
+S3_EXPRESS = "s3_express"
+NET_PEER_SAME_AZ = "net_peer_same_az"
+NET_PEER_CROSS_AZ = "net_peer_cross_az"
+EC2_API = "ec2_api"
+# The Services that need a peer box, and where each peer is (infra/runs/schedule.ts, PEER_SERVICES).
+PEER_SERVICES = {NET_PEER_SAME_AZ: "same_az", NET_PEER_CROSS_AZ: "cross_az"}
+# The first port a peer serves a benchmark on (infra/runs/schedule.ts, PEER_PORT_FIRST).
+PEER_PORT_FIRST = 19700
 KEY_ID = re.compile(r"^[A-Z0-9]{16,128}$")
 
 
-class S3Fixtures:
-    """The s3_fixtures Service: the stage's private bucket of Fixtures
-    (infra/runs/fixtures.ts). Its inputs reach a benchmark as LM_SERVICE_<NAME>:
-    the endpoint and the Region as the stage gave them (the user-data's
-    LEDGERMATH_FIXTURES_*), and three secret ones, short-lived keys from one
-    AssumeRole of the fixtures reader role per boot, made through the aws CLI
-    when an entry first needs them. The keys stay in this object's memory
-    until a binary's environment is built from them; they are never written
-    to a file, a log line or this process's own environment, and never put on
-    a command line. A session assumed from the box's own role (role chaining)
+def peer_benchmarks(schedule, instance_type):
+    """The benchmarks a peer of a box of this type serves, in port order: the
+    names of the entries of a peer Service that are for this type, sorted.
+    infra/runs/schedule.ts's peerPorts() makes the same list."""
+    names = set()
+    for benchmark in schedule.get("benchmarks", []):
+        if benchmark.get("service") in PEER_SERVICES and applies(benchmark, instance_type):
+            names.add(benchmark["name"])
+    return sorted(names)
+
+
+def credentials_of(stdout, command):
+    """The four values of a Credentials object an aws command printed, or
+    ServiceUnavailable. What it printed holds keys: it is read here and never
+    recorded, whatever shape it has."""
+    try:
+        credentials = json.loads(stdout.decode("utf-8"))["Credentials"]
+        values = [credentials[name] for name in ("AccessKeyId", "SecretAccessKey", "SessionToken")]
+        expiration = credentials["Expiration"]
+    except (ValueError, KeyError, TypeError, IndexError):
+        raise ServiceUnavailable("%s printed no Credentials with AccessKeyId, SecretAccessKey, SessionToken and Expiration "
+                                 "(%d bytes, not recorded)" % (command, len(stdout))) from None
+    if not (all(isinstance(value, str) and value for value in values) and KEY_ID.match(values[0])
+            and isinstance(expiration, str)):
+        raise ServiceUnavailable("%s printed Credentials that are not shaped as keys (not recorded)" % command)
+    return values, expiration
+
+
+def aws_json(arguments, environment=None):
+    """Runs an aws command and returns what it printed; ServiceUnavailable when it fails."""
+    try:
+        done = subprocess.run(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=90, env=dict(environment or os.environ, AWS_PAGER=""))
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ServiceUnavailable("%s failed: %s" % (command_key(arguments[:3]), error)) from None
+    if done.returncode != 0:
+        said = done.stderr.decode("utf-8", "replace").strip()[-1000:]
+        raise ServiceUnavailable("%s exited %d: %s" % (command_key(arguments[:3]), done.returncode, said))
+    return done.stdout
+
+
+SECRET_INPUTS = ("aws_access_key_id", "aws_secret_access_key", "aws_session_token")
+
+
+class AssumedRole:
+    """A Service whose secret inputs are short-lived keys from one AssumeRole
+    of the Service's role per boot, made through the aws CLI when an entry
+    first needs them, and whose other inputs are as the stage gave them (the
+    user-data's LEDGERMATH_* values). The keys stay in this object's memory
+    until a binary's environment is built from them; they are never written to
+    a file, a log line or this process's own environment, and never put on a
+    command line. A session assumed from the box's own role (role chaining)
     lasts at most an hour, which outlasts what is left of a boot."""
 
-    SECRET_INPUTS = ("aws_access_key_id", "aws_secret_access_key", "aws_session_token")
-
-    def __init__(self, endpoint, region, role):
-        self.endpoint, self.region, self.role = endpoint, region, role
+    def __init__(self, name, role, region, public):
+        self.name, self.role, self.region, self.public = name, role, region, public
         self.keys = None
         self.failure = None
         self.record = None
 
-    def inputs(self, session_name):
-        """The inputs not secret (as given) and the secret ones (as Secrets),
-        assuming the role the first time; raises ServiceUnavailable, the same
-        reason every time, when they cannot be had."""
+    def role_keys(self, session_name):
+        """The role's keys (as Secrets), assuming it the first time; raises
+        ServiceUnavailable, the same reason every time, when they cannot be had."""
         if self.keys is None and self.failure is None:
             try:
                 self.keys = self._assume(session_name)
-                log("s3_fixtures: assumed %s as %s; its keys expire at %s" % (self.role, session_name, self.record["expires_at"]))
+                log("%s: assumed %s as %s; its keys expire at %s" % (self.name, self.role, session_name, self.record["expires_at"]))
             except ServiceUnavailable as error:
                 self.failure = str(error)
                 self.record = {"failed": self.failure}
         if self.failure is not None:
             raise ServiceUnavailable(self.failure)
-        return {"endpoint": self.endpoint, "region": self.region}, self.keys
+        return self.keys
+
+    def inputs(self, session_name, benchmark=None):
+        """The inputs not secret (as given) and the secret ones (as Secrets)."""
+        return dict(self.public), self.role_keys(session_name)
 
     def _assume(self, session_name):
         arguments = ["aws", "sts", "assume-role", "--role-arn", self.role, "--role-session-name", session_name,
                      "--duration-seconds", "3600", "--region", self.region, "--output", "json"]
         asked_at = time.time_ns()
-        try:
-            done = subprocess.run(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                  timeout=90, env=dict(os.environ, AWS_PAGER=""))
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise ServiceUnavailable("%s failed: %s" % (command_key(arguments[:3]), error)) from None
-        if done.returncode != 0:
-            said = done.stderr.decode("utf-8", "replace").strip()[-1000:]
-            raise ServiceUnavailable("%s exited %d: %s" % (command_key(arguments[:3]), done.returncode, said))
-        # What it printed holds the keys: it is read here and never recorded,
-        # whatever shape it has.
-        try:
-            credentials = json.loads(done.stdout.decode("utf-8"))["Credentials"]
-            values = [credentials[name] for name in ("AccessKeyId", "SecretAccessKey", "SessionToken")]
-            expiration = credentials["Expiration"]
-        except (ValueError, KeyError, TypeError, IndexError):
-            raise ServiceUnavailable("%s printed no Credentials with AccessKeyId, SecretAccessKey, SessionToken and Expiration "
-                                     "(%d bytes, not recorded)" % (command_key(arguments[:3]), len(done.stdout))) from None
-        if not (all(isinstance(value, str) and value for value in values) and KEY_ID.match(values[0])
-                and isinstance(expiration, str)):
-            raise ServiceUnavailable("%s printed Credentials that are not shaped as keys (not recorded)" % command_key(arguments[:3]))
+        values, expiration = credentials_of(aws_json(arguments), command_key(arguments[:3]))
         self.record = {"role_session_name": session_name, "asked_at": rfc3339(asked_at), "expires_at": expiration}
-        return dict(zip(self.SECRET_INPUTS, (Secret(value) for value in values)))
+        return dict(zip(SECRET_INPUTS, (Secret(value) for value in values)))
+
+
+class S3Fixtures(AssumedRole):
+    """The s3_fixtures Service: the stage's private bucket of Fixtures
+    (infra/runs/fixtures.ts): LM_SERVICE_ENDPOINT, LM_SERVICE_REGION, and the
+    fixtures reader role's keys."""
+
+    SECRET_INPUTS = SECRET_INPUTS
+
+    def __init__(self, endpoint, region, role):
+        super().__init__(S3_FIXTURES, role, region, {"endpoint": endpoint, "region": region})
+        self.endpoint = endpoint
+
+
+class S3Express(AssumedRole):
+    """The s3_express Service: the stage's S3 Express One Zone directory bucket.
+    Its inputs are its zonal endpoint, the Region and the zone's ID as the stage
+    gave them, and a session's keys: the S3 Express role's keys (one AssumeRole
+    per boot) open a session on the bucket (s3api create-session, ReadWrite)
+    for each execution, since a session lasts five minutes. The role's keys
+    reach the aws CLI's environment alone; the session's, that execution's."""
+
+    def __init__(self, endpoint, bucket, zone_id, region, role):
+        super().__init__(S3_EXPRESS, role, region, {"endpoint": endpoint, "region": region, "zone_id": zone_id})
+        self.bucket = bucket
+
+    def inputs(self, session_name, benchmark=None):
+        keys = self.role_keys(session_name)
+        arguments = ["aws", "s3api", "create-session", "--bucket", self.bucket, "--session-mode", "ReadWrite",
+                     "--region", self.region, "--output", "json"]
+        environment = dict(os.environ)
+        for name in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
+            environment.pop(name, None)
+        environment.update({name.upper(): value.reveal() for name, value in keys.items()})
+        self.record["sessions_asked"] = self.record.get("sessions_asked", 0) + 1
+        try:
+            values, expiration = credentials_of(aws_json(arguments, environment), command_key(arguments[:3]))
+        except ServiceUnavailable as error:
+            self.record["sessions_failed"] = self.record.get("sessions_failed", 0) + 1
+            self.record["last_session_failure"] = str(error)
+            raise
+        self.record["last_session_expires_at"] = expiration
+        return dict(self.public), dict(zip(SECRET_INPUTS, (Secret(value) for value in values)))
+
+
+class NetPeer:
+    """A peer Service (net_peer_same_az, net_peer_cross_az): the private address
+    of a peer box the launch started, of this box's own type, in this box's zone
+    or the schedule's peer_zone, serving each of this type's peer benchmarks on
+    its port (peer_benchmarks). Its inputs are LM_SERVICE_PEER_HOST and
+    LM_SERVICE_PEER_PORT, and the peer's zone and type; none is secret. Before
+    the first execution on a port it waits, outside any Run, for the peer to
+    answer there (it boots while this box does); a peer that never answers
+    makes that entry's executions not run, and later ones try once more,
+    briefly."""
+
+    def __init__(self, service, host, zone, instance_type, schedule, port_first=PEER_PORT_FIRST, wait_seconds=300):
+        self.service, self.host, self.zone = service, host, zone
+        self.instance_type, self.schedule = instance_type, schedule
+        self.port_first, self.wait_seconds = port_first, wait_seconds
+        self.reached = {}  # port -> True, or why not
+        self.record = None
+
+    def inputs(self, session_name, benchmark=None):
+        variable = "LEDGERMATH_PEER_" + PEER_SERVICES[self.service].upper()
+        if not self.host:
+            raise ServiceUnavailable("the launch gave this box no %s peer (%s): it was not launched, or could not be" % (PEER_SERVICES[self.service], variable))
+        names = peer_benchmarks(self.schedule, self.instance_type)
+        if benchmark not in names:
+            raise ServiceUnavailable("%s is not one of the benchmarks this type's peers serve (%s)" % (benchmark, ", ".join(names)))
+        port = self.port_first + names.index(benchmark)
+        if self.record is None:
+            self.record = {"host": self.host, "zone": self.zone, "ports": {}}
+        if self.reached.get(port) is not True:
+            waited = self._wait(port, self.wait_seconds if port not in self.reached else 2)
+            self.record["ports"][str(port)] = {"benchmark": benchmark, "answered": waited is None, "seconds_waited": self.last_wait}
+            if waited is not None:
+                self.reached[port] = waited
+                raise ServiceUnavailable(waited)
+            self.reached[port] = True
+            log("%s: the peer at %s answered on port %d after %.1fs" % (self.service, self.host, port, self.last_wait))
+        return {"peer_host": self.host, "peer_port": str(port), "peer_zone": self.zone or "", "peer_instance_type": self.instance_type or ""}, {}
+
+    def _wait(self, port, seconds):
+        """None once a TCP connection to the peer's port opens, else why not."""
+        started = time.monotonic()
+        error = None
+        while True:
+            try:
+                with socket.create_connection((self.host, port), timeout=2):
+                    self.last_wait = round(time.monotonic() - started, 1)
+                    return None
+            except OSError as failure:
+                error = failure
+            self.last_wait = round(time.monotonic() - started, 1)
+            if stopping():
+                return "the runner was told to stop while waiting for the peer at %s:%d" % (self.host, port)
+            if self.last_wait >= seconds:
+                return "nothing answered at %s:%d within %d seconds (%s)" % (self.host, port, seconds, error)
+            time.sleep(1)
 
 
 class Services:
     """The Services the stage gave this box, by the name a schedule entry uses.
     No keys are asked for by a runner that could not mark itself not dumpable
-    (mark_not_dumpable): `undumpable` is None, or why it could not."""
+    (mark_not_dumpable): `undumpable` is None, or why it could not. A peer
+    Service has no keys, so it is given all the same."""
 
-    def __init__(self, fixtures_endpoint, fixtures_region, fixtures_role, boot, undumpable=None):
-        given = [fixtures_endpoint, fixtures_region, fixtures_role]
-        self.fixtures = S3Fixtures(*given) if all(given) else None
+    def __init__(self, fixtures_endpoint, fixtures_region, fixtures_role, boot, undumpable=None, given=None):
+        given = given or {}
         self.session_name = ("ledgermath-" + boot)[:64] if boot else "ledgermath-box"
         self.undumpable = undumpable
+        region = fixtures_region or given.get("region")
+        self.services = {}
+        if fixtures_endpoint and fixtures_region and fixtures_role:
+            self.services[S3_FIXTURES] = S3Fixtures(fixtures_endpoint, fixtures_region, fixtures_role)
+        if fixtures_endpoint and region and given.get("scratch_role"):
+            self.services[S3_SCRATCH] = AssumedRole(S3_SCRATCH, given["scratch_role"], region, {"endpoint": fixtures_endpoint, "region": region})
+        if region and all(given.get(key) for key in ("s3express_endpoint", "s3express_bucket", "s3express_zone_id", "s3express_role")):
+            self.services[S3_EXPRESS] = S3Express(given["s3express_endpoint"], given["s3express_bucket"], given["s3express_zone_id"], region, given["s3express_role"])
+        if region and given.get("ec2_endpoint") and given.get("ec2_role"):
+            self.services[EC2_API] = AssumedRole(EC2_API, given["ec2_role"], region, {"endpoint": given["ec2_endpoint"], "region": region})
+        for service, scope in PEER_SERVICES.items():
+            self.services[service] = NetPeer(service, given.get("peer_" + scope), given.get("peer_%s_zone" % scope), given.get("instance_type"),
+                                             given.get("schedule") or {}, given.get("peer_port_first", PEER_PORT_FIRST), given.get("peer_wait_seconds", 300))
+        self.fixtures = self.services.get(S3_FIXTURES)
 
-    def inputs(self, name):
-        if name != S3_FIXTURES:
+    MISSING = {
+        S3_FIXTURES: "the stage gave this box no s3_fixtures values (LEDGERMATH_FIXTURES_ENDPOINT, LEDGERMATH_FIXTURES_REGION and LEDGERMATH_FIXTURES_ROLE)",
+        S3_SCRATCH: "the stage gave this box no s3_scratch values (LEDGERMATH_FIXTURES_ENDPOINT, LEDGERMATH_FIXTURES_REGION and LEDGERMATH_SCRATCH_ROLE)",
+        S3_EXPRESS: "the stage gave this box no s3_express values (LEDGERMATH_S3EXPRESS_ENDPOINT, _BUCKET, _ZONE_ID and _ROLE)",
+        EC2_API: "the stage gave this box no ec2_api values (LEDGERMATH_EC2_ENDPOINT and LEDGERMATH_EC2_ROLE)",
+    }
+
+    def inputs(self, name, benchmark=None):
+        if name not in self.MISSING and name not in PEER_SERVICES:
             raise ServiceUnavailable("this runner knows no Service named %r" % name)
-        if self.undumpable is not None:
+        if name not in PEER_SERVICES and self.undumpable is not None:
             raise ServiceUnavailable("no keys are asked for: this runner could not mark itself not dumpable (%s)" % self.undumpable)
-        if self.fixtures is None:
-            raise ServiceUnavailable("the stage gave this box no s3_fixtures values (LEDGERMATH_FIXTURES_ENDPOINT, "
-                                     "LEDGERMATH_FIXTURES_REGION and LEDGERMATH_FIXTURES_ROLE)")
-        return self.fixtures.inputs(self.session_name)
+        service = self.services.get(name)
+        if service is None:
+            raise ServiceUnavailable(self.MISSING[name])
+        return service.inputs(self.session_name, benchmark)
 
     def records(self):
         """What became of each Service an entry asked for, for the boot summary: never a key."""
-        if self.fixtures is None or self.fixtures.record is None:
-            return {}
-        return {S3_FIXTURES: self.fixtures.record}
+        return {name: service.record for name, service in self.services.items() if service.record is not None}
+
+
+# ---- serving as a peer ----
+
+def established_ports(ports, proc_root="/proc"):
+    """How many established TCP connections (IPv4 and IPv6) have one of these local ports."""
+    count = 0
+    for name in ("tcp", "tcp6"):
+        for line in (read_text(os.path.join(proc_root, "net", name)) or "").splitlines()[1:]:
+            fields = line.split()
+            if len(fields) > 3 and fields[3] == "01":
+                try:
+                    if int(fields[1].rsplit(":", 1)[1], 16) in ports:
+                        count += 1
+                except (IndexError, ValueError):
+                    continue
+    return count
+
+
+def serve_peers(root, schedule, instance_type, idle_seconds, port_first=PEER_PORT_FIRST, poll_seconds=5, proc_root="/proc"):
+    """A peer box's whole work: build each benchmark its type's peers serve
+    (peer_benchmarks) and run `<binary> --serve <port>` for each, on the port
+    peer_ports gives it, until no connection has been open for idle_seconds
+    after the first, or until told to stop. Records nothing: the box's Runs say
+    which peer they reached. Returns 0, or 1 when a benchmark did not build or
+    its server ended by itself."""
+    names = peer_benchmarks(schedule, instance_type)
+    if not names:
+        log("serve-peers: no entry of a peer Service is for %s; nothing to serve" % (instance_type or "a box of a type IMDS did not give"))
+        return 0
+    children = {}
+    status = 0
+    try:
+        for index, name in enumerate(names):
+            directory = os.path.join(root, "benchmarks", name)
+            done = make(directory, "-B", "BUILD=static")
+            path = os.path.join(directory, "build", "static", name)
+            if done.returncode != 0 or not os.path.isfile(path):
+                log("serve-peers: BUILD FAILED: %s: %s" % (name, done.stdout.decode("utf-8", "replace")[-2000:]))
+                status = 1
+                continue
+            port = port_first + index
+            children[port] = (name, subprocess.Popen([path, "--serve", str(port)], stdin=subprocess.DEVNULL))
+            log("serve-peers: serving %s on port %d" % (name, port))
+        if not children:
+            return 1
+        seen = None  # when a connection was last seen open
+        while not stopping():
+            for port, (name, child) in list(children.items()):
+                if child.poll() is not None:
+                    log("serve-peers: %s's server on port %d ended by itself, status %d" % (name, port, child.returncode))
+                    del children[port]
+                    status = 1
+            if not children:
+                return 1
+            if established_ports(set(children), proc_root) > 0:
+                if seen is None:
+                    log("serve-peers: the first connection is open")
+                seen = time.monotonic()
+            elif seen is not None and time.monotonic() - seen >= idle_seconds:
+                log("serve-peers: no connection for %d seconds since the last; done" % idle_seconds)
+                return status
+            time.sleep(poll_seconds)
+        return 128 + Stop.signal
+    finally:
+        for port, (name, child) in children.items():
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
 
 
 # ---- one execution ----
@@ -872,27 +1104,45 @@ def applies(benchmark, instance_type):
 def main():
     parser = argparse.ArgumentParser(description="Run the schedule on this box and write one Run per execution.")
     parser.add_argument("--root", required=True, help="the source tree (holds benchmarks/ and runner/)")
-    parser.add_argument("--out", required=True, help="where runs/, blobs/ and boots/ are written")
+    parser.add_argument("--out", help="where runs/, blobs/ and boots/ are written")
     parser.add_argument("--schedule", help="defaults to schedule.json under --root")
-    parser.add_argument("--source-commit", required=True, help="the git commit the source tree was archived from")
-    parser.add_argument("--source-archive", required=True, help="the archive the source tree was unpacked from")
+    parser.add_argument("--source-commit", help="the git commit the source tree was archived from")
+    parser.add_argument("--source-archive", help="the archive the source tree was unpacked from")
     parser.add_argument("--cpuid", help="the built runner/cpuid.c; without it the dump has no cpuid section")
     parser.add_argument("--provision-record", help="runner/provision.py's record, dumped as the section provision")
     parser.add_argument("--quick", action="store_true", help="developer mode: pass --quick to every binary")
-    # The s3_fixtures Service's values, which the box's user-data exports.
+    # The Services' values, which the box's user-data exports (infra/runs/user-data.ts).
     for name, variable in (("endpoint", "ENDPOINT"), ("region", "REGION"), ("role", "ROLE")):
         parser.add_argument("--fixtures-" + name, default=os.environ.get("LEDGERMATH_FIXTURES_" + variable) or None,
                             help="the s3_fixtures Service's %s (default: $LEDGERMATH_FIXTURES_%s)" % (name, variable))
+    for option, variable in (("scratch-role", "SCRATCH_ROLE"), ("s3express-endpoint", "S3EXPRESS_ENDPOINT"), ("s3express-bucket", "S3EXPRESS_BUCKET"),
+                             ("s3express-zone-id", "S3EXPRESS_ZONE_ID"), ("s3express-role", "S3EXPRESS_ROLE"), ("ec2-endpoint", "EC2_ENDPOINT"),
+                             ("ec2-role", "EC2_ROLE"), ("peer-same-az", "PEER_SAME_AZ"), ("peer-same-az-zone", "PEER_SAME_AZ_ZONE"),
+                             ("peer-cross-az", "PEER_CROSS_AZ"), ("peer-cross-az-zone", "PEER_CROSS_AZ_ZONE")):
+        parser.add_argument("--" + option, default=os.environ.get("LEDGERMATH_" + variable) or None, help="default: $LEDGERMATH_" + variable)
+    parser.add_argument("--peer-port-first", type=int, default=PEER_PORT_FIRST, help=argparse.SUPPRESS)
+    parser.add_argument("--peer-wait-seconds", type=float, default=300, help=argparse.SUPPRESS)
+    # A peer box's work (runner/box.sh, LEDGERMATH_BOX_ROLE=peer).
+    parser.add_argument("--serve-peers", action="store_true", help="serve this type's peer benchmarks, record nothing")
+    parser.add_argument("--instance-type", help="with --serve-peers: this box's instance type")
+    parser.add_argument("--idle-seconds", type=float, default=600, help="with --serve-peers: stop once no connection has been open this long")
     args = parser.parse_args()
+    root = os.path.abspath(args.root)
+    with open(args.schedule or os.path.join(root, "schedule.json"), encoding="utf-8") as handle:
+        schedule = json.load(handle)
+    if args.serve_peers:
+        for stop_signal in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(stop_signal, on_stop)
+        return serve_peers(root, schedule, args.instance_type, args.idle_seconds, args.peer_port_first)
+    for required in ("out", "source_commit", "source_archive"):
+        if getattr(args, required) is None:
+            parser.error("--%s is required" % required.replace("_", "-"))
     # First, before anything could hold a key.
     undumpable = mark_not_dumpable()
     if undumpable is not None:
         log("warning: %s; no Service's keys will be asked for" % undumpable)
 
-    root = os.path.abspath(args.root)
     out = os.path.abspath(args.out)
-    with open(args.schedule or os.path.join(root, "schedule.json"), encoding="utf-8") as handle:
-        schedule = json.load(handle)
 
     for stop_signal in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(stop_signal, on_stop)
@@ -908,7 +1158,17 @@ def main():
         % (boot, json.dumps(provider), args.source_commit, source, runner))
     once = boot_sections(blobs, imds, args.provision_record)
     log("taken once for this boot: %s" % ", ".join("%s %s" % item for item in sorted(once.items())))
-    services = Services(args.fixtures_endpoint, args.fixtures_region, args.fixtures_role, boot, undumpable)
+    services = Services(args.fixtures_endpoint, args.fixtures_region, args.fixtures_role, boot, undumpable, {
+        "region": args.fixtures_region or os.environ.get("AWS_DEFAULT_REGION"),
+        "scratch_role": args.scratch_role,
+        "s3express_endpoint": args.s3express_endpoint, "s3express_bucket": args.s3express_bucket,
+        "s3express_zone_id": args.s3express_zone_id, "s3express_role": args.s3express_role,
+        "ec2_endpoint": args.ec2_endpoint, "ec2_role": args.ec2_role,
+        "peer_same_az": args.peer_same_az, "peer_same_az_zone": args.peer_same_az_zone,
+        "peer_cross_az": args.peer_cross_az, "peer_cross_az_zone": args.peer_cross_az_zone,
+        "instance_type": provider.get("instance_type"), "schedule": schedule,
+        "peer_port_first": args.peer_port_first, "peer_wait_seconds": args.peer_wait_seconds,
+    })
 
     boot_started = time.time_ns()
     summary = {
@@ -987,7 +1247,7 @@ def main():
                         # This execution's environment alone gets the Service's
                         # inputs; the Run records the names of the secret ones.
                         try:
-                            public, secret = services.inputs(service)
+                            public, secret = services.inputs(service, name)
                         except ServiceUnavailable as error:
                             log("NOT RUN %s %s %s: %s" % (name, build_name, json.dumps(params), error))
                             not_run(name, build_name, params, "%s: %s" % (service, error))

@@ -133,17 +133,20 @@ describe("the watched Series", () => {
 		}
 	});
 
-	test("include http_get's five sets on each of the five targets", () => {
+	test("include http_get's eight sets on each target: the study's five, the key pool, and S3 Express's two", () => {
 		const httpGet = watchedSeries(REAL_SCHEDULE).filter((series) => series.benchmark === "http_get");
-		expect(httpGet.length).toBe(5 * TARGETS.length);
+		expect(httpGet.length).toBe(8 * TARGETS.length);
 		for (const target of TARGETS) {
 			const here = httpGet.filter((series) => series.instanceType === target.instance_type);
-			expect(here.map((series) => [series.params.object_bytes, series.params.connection, series.build])).toEqual([
-				[4096, "new", "static"],
-				[4096, "reused", "static"],
-				[131072, "new", "static"],
-				[131072, "reused", "static"],
-				[16777216, "new", "static"],
+			expect(here.map((series) => [series.params.object_bytes, series.params.connection, series.params.auth, series.params.key_pool_size ?? null, series.build])).toEqual([
+				[4096, "new", "sigv4", null, "static"],
+				[4096, "reused", "sigv4", null, "static"],
+				[131072, "new", "sigv4", null, "static"],
+				[131072, "reused", "sigv4", null, "static"],
+				[16777216, "new", "sigv4", null, "static"],
+				[4096, "reused", "sigv4", 64, "static"],
+				[4096, "reused", "s3express", null, "static"],
+				[131072, "reused", "s3express", null, "static"],
 			]);
 		}
 	});

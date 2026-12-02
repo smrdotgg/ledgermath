@@ -30,6 +30,19 @@ import type { PolicyDocument } from "./github-role";
 
 /** The name a schedule entry gives this Service: "service": "s3_fixtures". */
 export const S3_FIXTURES = "s3_fixtures";
+/** The fixtures bucket's scratch/ prefix, written by http_put: keys that write, read and delete there alone. */
+export const S3_SCRATCH = "s3_scratch";
+/** The stage's S3 Express One Zone directory bucket, holding copies of HTTP_GET_FIXTURES and a scratch/ prefix. */
+export const S3_EXPRESS = "s3_express";
+/** A peer box in the target's own zone. */
+export const NET_PEER_SAME_AZ = "net_peer_same_az";
+/** A peer box in the schedule's peer_zone. */
+export const NET_PEER_CROSS_AZ = "net_peer_cross_az";
+/** EC2's API, with keys that may read spot prices and instance type offerings. */
+export const EC2_API = "ec2_api";
+
+/** Where http_put writes, in the fixtures bucket and the directory bucket alike. A lifecycle rule empties it in the fixtures bucket. */
+export const SCRATCH_PREFIX = "scratch/";
 
 export interface Fixture {
 	/** The object's key in the fixtures bucket. */
@@ -48,6 +61,26 @@ export const HTTP_GET_FIXTURES: readonly Fixture[] = [
 	{ key: "http_get/v1/131072", bytes: 131072, sha256: "e9266ae7ba4f7463ec9b3f791b16bce95986f77566d995298bae7be5cf22fa38" },
 	{ key: "http_get/v1/16777216", bytes: 16777216, sha256: "59ab84d1e9ac682e4d54c3b0cb8c06bf3a8b56734fa8178d70751210d5e61de3" },
 ];
+
+/** The key pool's base key and size: http_get's key_pool_size set reads <base>/0000 to <base>/0063. */
+export const HTTP_GET_POOL = { key: "http_get/v1/pool/4096", size: 64 } as const;
+
+/**
+ * The key pool: 64 distinct objects of the same 4096 bytes, so a Run of
+ * key_pool_size 64 asks S3 for objects it has not just served. Each is a copy
+ * of the one blob of http_get/v1/4096: the deploy uploads nothing new for them.
+ */
+export const HTTP_GET_POOL_FIXTURES: readonly Fixture[] = Array.from({ length: HTTP_GET_POOL.size }, (_, index) => ({
+	key: `${HTTP_GET_POOL.key}/${String(index).padStart(4, "0")}`,
+	bytes: 4096,
+	sha256: (HTTP_GET_FIXTURES[0] as Fixture).sha256,
+}));
+
+/** What the s3_fixtures Service's keys read: the Fixtures and the key pool. */
+export const READER_FIXTURES: readonly Fixture[] = [...HTTP_GET_FIXTURES, ...HTTP_GET_POOL_FIXTURES];
+
+/** The objects of the directory bucket, under the same keys: copies of the same blobs. */
+export const S3_EXPRESS_FIXTURES: readonly Fixture[] = HTTP_GET_FIXTURES;
 
 const MASK = (1n << 64n) - 1n;
 const SEED = 0x8d6d2f9d5f9d1b37n;
@@ -134,12 +167,130 @@ export function fixturesReaderTrustPolicy(boxRoleArn: string): PolicyDocument {
 
 /**
  * What the fixtures reader role may do: s3:GetObject on the Fixture objects,
- * each named, and nothing else. Without s3:ListBucket a missing object is a
- * 403, not a 404; either is an event in the Run. SSE-S3 needs no KMS action.
+ * each named (the key pool's too), and nothing else. Without s3:ListBucket a
+ * missing object is a 403, not a 404; either is an event in the Run. SSE-S3
+ * needs no KMS action.
  */
-export function fixturesReaderPolicy(fixturesBucketArn: string, fixtures: readonly Fixture[] = HTTP_GET_FIXTURES): PolicyDocument {
+export function fixturesReaderPolicy(fixturesBucketArn: string, fixtures: readonly Fixture[] = READER_FIXTURES): PolicyDocument {
 	return {
 		Version: "2012-10-17",
 		Statement: [{ Effect: "Allow", Action: ["s3:GetObject"], Resource: fixtures.map((fixture) => `${fixturesBucketArn}/${fixture.key}`) }],
+	};
+}
+
+/**
+ * What the s3_scratch Service's role may do: write, read and delete objects
+ * under scratch/ of the fixtures bucket, nothing else; never list, never touch
+ * a Fixture. The bucket's lifecycle rule deletes what is there after a day.
+ */
+export function fixturesScratchPolicy(fixturesBucketArn: string): PolicyDocument {
+	return {
+		Version: "2012-10-17",
+		Statement: [{ Effect: "Allow", Action: ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"], Resource: [`${fixturesBucketArn}/${SCRATCH_PREFIX}*`] }],
+	};
+}
+
+/**
+ * The zone IDs where S3 Express One Zone has directory buckets, by Region, as
+ * AWS lists them (https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-Endpoints.html).
+ * The deploy refuses a schedule whose s3_express_zone is not one of them
+ * before it makes anything: a zone name is the account's own, so it is
+ * looked up as an ID first (infra/runs/stack.ts). Only the stages' Region is
+ * listed; a stage in another adds its zones from that page. us-east-2c is
+ * use2-az3 in both of the project's accounts, which is why the bucket is not
+ * in the targets' zone.
+ */
+export const S3_EXPRESS_ZONE_IDS: Readonly<Record<string, readonly string[]>> = {
+	"us-east-2": ["use2-az1", "use2-az2"],
+};
+
+/** Why S3 Express cannot have a directory bucket in this zone, or null when it can. */
+export function s3ExpressZoneProblem(region: string, zoneId: string): string | null {
+	const zones = S3_EXPRESS_ZONE_IDS[region];
+	if (zones === undefined) return `S3 Express One Zone has no zone this project knows of in ${region}`;
+	if (!zones.includes(zoneId)) return `S3 Express One Zone has directory buckets in ${zones.join(" and ")} of ${region}, not in ${zoneId}: name another s3_express_zone in schedule.json`;
+	return null;
+}
+
+const ZONE_ID = /^[a-z0-9]+-az[0-9]+$/;
+
+/**
+ * The directory bucket's name, which S3 requires to end in --<zone ID>--x-s3
+ * and to be unique in its zone: the stage and the account make it so. At
+ * most 63 characters, one DNS label (it is the endpoint's first).
+ */
+export function directoryBucketName(stage: string, accountId: string, zoneId: string): string {
+	if (!/^[a-z0-9-]+$/.test(stage)) throw new Error(`a stage's name must be lower case, digits and -, got ${JSON.stringify(stage)}`);
+	if (!/^[0-9]{12}$/.test(accountId)) throw new Error(`not an account ID: ${JSON.stringify(accountId)}`);
+	if (!ZONE_ID.test(zoneId)) throw new Error(`not a zone ID such as use2-az2: ${JSON.stringify(zoneId)}`);
+	const name = `lm-${stage}-${accountId}--${zoneId}--x-s3`;
+	if (name.length > 63) throw new Error(`the directory bucket's name ${name} is ${name.length} characters; S3 takes at most 63`);
+	return name;
+}
+
+/**
+ * The endpoint the s3_express Service gives as LM_SERVICE_ENDPOINT: the
+ * directory bucket's zonal endpoint, virtual-hosted style, so the bucket is
+ * the host's first label (S3's certificate covers one).
+ */
+export function s3ExpressEndpoint(bucket: string, zoneId: string, region: string): string {
+	if (!/^[a-z0-9][a-z0-9-]*--[a-z0-9]+-az[0-9]+--x-s3$/.test(bucket) || bucket.length > 63) {
+		throw new Error(`a directory bucket's name is <base>--<zone ID>--x-s3, one DNS label of at most 63 characters, got ${JSON.stringify(bucket)}`);
+	}
+	if (!ZONE_ID.test(zoneId)) throw new Error(`not a zone ID such as use2-az2: ${JSON.stringify(zoneId)}`);
+	if (!bucket.endsWith(`--${zoneId}--x-s3`)) throw new Error(`the directory bucket ${bucket} is not in ${zoneId}`);
+	if (!/^[a-z]{2}(-[a-z]+)+-[0-9]$/.test(region)) throw new Error(`not a Region: ${JSON.stringify(region)}`);
+	return `https://${bucket}.s3express-${zoneId}.${region}.amazonaws.com`;
+}
+
+/**
+ * What the s3_express Service's role may do: open sessions on the directory
+ * bucket (s3express:CreateSession), read and write, and nothing else. A
+ * session's own keys then do what the bucket's objects allow; they last five
+ * minutes, so runner/run.py opens one for each execution.
+ */
+export function s3ExpressPolicy(directoryBucketArn: string): PolicyDocument {
+	return {
+		Version: "2012-10-17",
+		Statement: [{ Effect: "Allow", Action: ["s3express:CreateSession"], Resource: [directoryBucketArn] }],
+	};
+}
+
+/**
+ * The directory bucket's own policy: S3 Lifecycle (the service principal
+ * lifecycle.s3.amazonaws.com) may open read-write sessions on it, and nothing
+ * else. A directory bucket's lifecycle rules expire nothing without it (the S3
+ * User Guide, on managing the lifecycle of objects in a directory bucket), and
+ * its rule is what empties scratch/, which http_put writes, after a day.
+ */
+export function s3ExpressLifecyclePolicy(directoryBucketArn: string): PolicyDocument {
+	return {
+		Version: "2012-10-17",
+		Statement: [
+			{
+				Effect: "Allow",
+				Principal: { Service: "lifecycle.s3.amazonaws.com" },
+				Action: ["s3express:CreateSession"],
+				Resource: [directoryBucketArn],
+				Condition: { StringEquals: { "s3express:SessionMode": "ReadWrite" } },
+			},
+		],
+	};
+}
+
+/** EC2's endpoint in a Region, which the ec2_api Service gives as LM_SERVICE_ENDPOINT. */
+export function ec2Endpoint(region: string): string {
+	if (!/^[a-z]{2}(-[a-z]+)+-[0-9]$/.test(region)) throw new Error(`not a Region: ${JSON.stringify(region)}`);
+	return `https://ec2.${region}.amazonaws.com`;
+}
+
+/** The read-only EC2 actions ec2_launch_probe's spot_price mode calls; neither takes a resource. */
+export const EC2_PROBE_ACTIONS = ["ec2:DescribeSpotPriceHistory", "ec2:DescribeInstanceTypeOfferings"] as const;
+
+/** What the ec2_api Service's role may do: the two reads, nothing that launches or changes anything. */
+export function ec2ProbePolicy(): PolicyDocument {
+	return {
+		Version: "2012-10-17",
+		Statement: [{ Effect: "Allow", Action: [...EC2_PROBE_ACTIONS], Resource: ["*"] }],
 	};
 }

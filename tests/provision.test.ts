@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -18,13 +18,16 @@ interface Case {
 	actions: string[];
 	moved_aside: string[];
 	exists: { mount_point: boolean; root_volume_dir: boolean; instance_store_fixture: boolean; root_volume_fixture: boolean };
-	instance_store: { state: string; device?: string; node?: string; mounted_device?: unknown } | null;
+	instance_store: { state: string; device?: string; node?: string; mounted_device?: unknown; mounted_by_us?: boolean; mount_started?: boolean } | null;
 	root_volume: { state: string } | null;
 	state: string;
 	held: string[];
 	found: string[];
 	catalog_instance_store_disks: number | null;
 	schema: string;
+	ebs_volumes: Array<{ name: string; state: string; device_name: string; volume_id?: string; mount_point: string; node?: string; device?: string; mounted_device?: unknown; made_mount_point?: boolean; mount_started?: boolean; mounted_by_us?: boolean }>;
+	volume_dirs: Record<string, { mount_point: boolean; fixture: boolean }>;
+	fixtures: Array<{ disk: string; path: string; bytes: number; made: boolean }>;
 }
 
 const scratch = mkdtempSync(join(tmpdir(), "provision-cases-"));
@@ -51,7 +54,7 @@ describe("on an i4i.2xlarge", () => {
 	test("finds the disk by its model, then works on a device node of its own for its number: records, checks again, formats, mounts, fills", () => {
 		const c = get("i4i");
 		expect(c.status).toBe(0);
-		expect(c.schema).toBe("ledgermath.provision/2");
+		expect(c.schema).toBe("ledgermath.provision/3");
 		expect(c.state).toBe("done");
 		expect(c.found).toEqual(["nvme1n1"]);
 		expect(c.catalog_instance_store_disks).toBe(1);
@@ -95,10 +98,15 @@ describe("on an i4i.2xlarge", () => {
 		expect(formats("i4i-numbered-the-other-way")).toEqual([`mkfs.xfs ${NODE}`]);
 	});
 
-	test("never forces mkfs.xfs, and mounts as XFS explicitly", () => {
+	test("never forces mkfs.xfs, and mounts as XFS explicitly, on the instance store and on every EBS volume alike", () => {
+		const volumeNode = /^\$CASE\/dev\/ledgermath\/ebs-([a-z0-9-]+)-259-[0-9]+$/;
 		for (const name of Object.keys(cases)) {
-			for (const command of formats(name)) expect(command).toBe(`mkfs.xfs ${NODE}`);
-			for (const command of mounts(name)) expect(command).toBe(`mount -t xfs ${NODE} ${MOUNT}`);
+			for (const command of formats(name)) expect(command === `mkfs.xfs ${NODE}` || volumeNode.test(command.slice("mkfs.xfs ".length))).toBe(true);
+			for (const command of mounts(name)) {
+				const [, , , node, mountPoint] = command.split(" ");
+				if (node === NODE) expect(command).toBe(`mount -t xfs ${NODE} ${MOUNT}`);
+				else expect(`${volumeNode.exec(node ?? "")?.[1]?.replace("-", "_")}`).toBe(mountPoint?.split("/").at(-1) as string);
+			}
 		}
 	});
 });
@@ -229,6 +237,19 @@ describe("a format or mount that does not succeed leaves no mount point, so no i
 		expect(c.commands.some((command) => command.startsWith("umount"))).toBe(false);
 		expect(c.exists.mount_point).toBe(false);
 		expect(fixtures("mount-fails")).toEqual([ROOT_FIXTURE]);
+		// It started to mount, and the mount did not happen: the record says both.
+		expect(c.instance_store).toMatchObject({ mount_started: true, mounted_by_us: false });
+	});
+
+	test("the record says provisioning mounted a disk only when its own mount succeeded, and never for a refused one", () => {
+		expect(get("i4i").instance_store).toMatchObject({ state: "ready", mount_started: true, mounted_by_us: true });
+		// Mounted, found to be the wrong device, unmounted: no longer mounted by it.
+		expect(get("mounted-device-differs").instance_store).toMatchObject({ state: "failed", mount_started: true, mounted_by_us: false });
+		for (const name of ["mounted", "signature", "mounted-before-format", "mountinfo-unreadable"]) {
+			const store = get(name).instance_store;
+			expect({ name, state: store?.state, mounted_by_us: store?.mounted_by_us, mount_started: store?.mount_started }).toEqual({ name, state: "refused", mounted_by_us: false, mount_started: undefined });
+		}
+		expect(get("m5-large").instance_store).toMatchObject({ state: "none", mounted_by_us: false });
 	});
 
 	for (const name of ["mounted-device-differs", "mountinfo-differs"]) {
@@ -286,5 +307,117 @@ describe("a Fixture not made whole is removed", () => {
 			"rmdir $CASE/var/tmp/ledgermath/disk",
 		]);
 		expect(c.exists).toMatchObject({ root_volume_dir: false, root_volume_fixture: false });
+	});
+});
+
+const ebsDecision = (name: string, volume: string) => get(name).decisions.filter((decision) => decision.what === `ebs ${volume}`).at(-1);
+const VOLUME_NAMES = ["gp3_16k", "io2_16k", "io2_32k"];
+
+describe("a target's EBS volumes", () => {
+	test("each is the one EBS disk whose serial is the volume EC2 attached at its device; formatted, mounted at /mnt/lm/<name> and given a 1 GiB Fixture", () => {
+		const c = get("ebs-volumes");
+		expect(c.status).toBe(0);
+		expect(c.state).toBe("done");
+		expect(c.commands).toContain("aws ec2 describe-instances --region us-east-2 --instance-ids i-0abc --output json");
+		const mounted = { made_mount_point: true, mount_started: true, mounted_by_us: true };
+		expect(c.ebs_volumes).toEqual([
+			{ name: "gp3_16k", state: "ready", device_name: "/dev/sdf", volume_id: "vol-0aaaaaaaaaaaaaaa1", mount_point: "$CASE/mnt/lm/gp3_16k", node: "$CASE/dev/ledgermath/ebs-gp3-16k-259-5", device: "259:5", mounted_device: { stat: "259:5", mountinfo: "259:5" }, ...mounted },
+			{ name: "io2_16k", state: "ready", device_name: "/dev/sdg", volume_id: "vol-0bbbbbbbbbbbbbbb2", mount_point: "$CASE/mnt/lm/io2_16k", node: "$CASE/dev/ledgermath/ebs-io2-16k-259-6", device: "259:6", mounted_device: { stat: "259:6", mountinfo: "259:6" }, ...mounted },
+			{ name: "io2_32k", state: "ready", device_name: "/dev/sdh", volume_id: "vol-0ccccccccccccccc3", mount_point: "$CASE/mnt/lm/io2_32k", node: "$CASE/dev/ledgermath/ebs-io2-32k-259-7", device: "259:7", mounted_device: { stat: "259:7", mountinfo: "259:7" }, ...mounted },
+		]);
+		for (const name of VOLUME_NAMES) {
+			expect(ebsDecision("ebs-volumes", name)?.action).toBe("prepare");
+			expect(c.volume_dirs[name]).toEqual({ mount_point: true, fixture: true });
+		}
+		expect(c.fixtures.filter((fixture) => VOLUME_NAMES.includes(fixture.disk))).toEqual(
+			VOLUME_NAMES.map((name) => ({ disk: name, path: `$CASE/mnt/lm/${name}/ledgermath-fixture-v1`, bytes: 1073741824, made: true })),
+		);
+		// The same pipeline as the instance store's: never forced, by its own node, held from before the recheck to after the mount.
+		expect(formats("ebs-volumes")).toEqual(["mkfs.xfs $CASE/dev/ledgermath/ebs-gp3-16k-259-5", "mkfs.xfs $CASE/dev/ledgermath/ebs-io2-16k-259-6", "mkfs.xfs $CASE/dev/ledgermath/ebs-io2-32k-259-7"]);
+		expect(mounts("ebs-volumes")).toEqual(VOLUME_NAMES.map((name, index) => `mount -t xfs $CASE/dev/ledgermath/ebs-${name.replace("_", "-")}-259-${index + 5} $CASE/mnt/lm/${name}`));
+		expect(c.commands.some((command) => /\/dev\/nvme/.test(command))).toBe(false);
+		const gp3 = c.held.slice(c.held.indexOf("lsblk -J -b -O $CASE/dev/ledgermath/ebs-gp3-16k-259-5"), c.held.indexOf("close") + 1);
+		expect(gp3).toEqual([
+			"lsblk -J -b -O $CASE/dev/ledgermath/ebs-gp3-16k-259-5",
+			"blkid -p $CASE/dev/ledgermath/ebs-gp3-16k-259-5",
+			"open",
+			"blkid -p $CASE/dev/ledgermath/ebs-gp3-16k-259-5",
+			"mkfs.xfs $CASE/dev/ledgermath/ebs-gp3-16k-259-5",
+			"mount -t xfs $CASE/dev/ledgermath/ebs-gp3-16k-259-5 $CASE/mnt/lm/gp3_16k",
+			"xfs_info $CASE/mnt/lm/gp3_16k",
+			"findmnt -J $CASE/mnt/lm/gp3_16k",
+			"lsblk -J -b -O $CASE/dev/ledgermath/ebs-gp3-16k-259-5",
+			"close",
+		]);
+	});
+
+	test("a type without volumes asks EC2 nothing about them, and records none", () => {
+		for (const name of ["i4i", "m5-large"]) {
+			expect(get(name).ebs_volumes).toEqual([]);
+			expect(get(name).commands.some((command) => command.includes("describe-instances"))).toBe(false);
+		}
+	});
+
+	const refusals: Array<[string, string, string]> = [
+		["ebs-not-attached", "io2_32k", "EC2 lists no volume attached as /dev/sdh, where the schedule puts io2_32k"],
+		["ebs-controller-missing", "io2_32k", "no NVMe controller of model 'Amazon Elastic Block Store' has the serial vol0ccccccccccccccc3 of vol-0ccccccccccccccc3 (/dev/sdh)"],
+		["ebs-size-differs", "io2_16k", "nvme2n1 (vol-0bbbbbbbbbbbbbbb2) holds 68719476736 bytes; the schedule says io2_16k is 32 GiB"],
+		["ebs-signature", "gp3_16k", "nvme1n1: blkid -p found a signature on it: it is not empty"],
+		// EC2 names the root volume where a target's volume should be: that disk is never formatted.
+		["ebs-device-is-the-root-volume", "gp3_16k", "nvme0n1 (vol-0123456789abcdef0) holds 8589934592 bytes; the schedule says gp3_16k is 32 GiB"],
+	];
+	for (const [name, volume, reason] of refusals) {
+		test(`${name}: ${volume} is refused, never formatted, and nothing is left at its mount point; the others are prepared`, () => {
+			const c = get(name);
+			expect(c.status).toBe(1);
+			expect(ebsDecision(name, volume)).toMatchObject({ action: "refuse", reason });
+			expect(c.ebs_volumes.find((entry) => entry.name === volume)?.state).toBe("refused");
+			// A refused volume was never mounted by provisioning, and its record never says so.
+			expect(c.ebs_volumes.find((entry) => entry.name === volume)).toMatchObject({ mounted_by_us: false });
+			expect(c.ebs_volumes.find((entry) => entry.name === volume)?.mount_started).toBeUndefined();
+			expect(c.volume_dirs[volume]).toEqual({ mount_point: false, fixture: false });
+			expect(formats(name).some((command) => command.includes(`ebs-${volume.replace("_", "-")}-`))).toBe(false);
+			expect(formats(name).some((command) => command.includes("259-0") || command.includes("nvme0"))).toBe(false);
+			for (const other of VOLUME_NAMES.filter((candidate) => candidate !== volume)) expect(c.volume_dirs[other]).toEqual({ mount_point: true, fixture: true });
+		});
+	}
+
+	test("without EC2's word on what is attached, every volume is refused and nothing is formatted", () => {
+		for (const name of ["ebs-describe-fails", "ebs-no-instance-id"]) {
+			const c = get(name);
+			expect(c.status).toBe(1);
+			expect(c.ebs_volumes.map((entry) => entry.state)).toEqual(["refused", "refused", "refused"]);
+			expect(formats(name)).toEqual([]);
+			for (const volume of VOLUME_NAMES) expect(ebsDecision(name, volume)?.reason).toStartWith("EC2 could not say which volume is attached as");
+		}
+		expect(get("ebs-no-instance-id").commands.some((command) => command.includes("describe-instances"))).toBe(false);
+	});
+
+	test("a schedule that cannot say what volumes the type has is a refusal, recorded", () => {
+		const c = get("ebs-schedule-unreadable");
+		expect(c.status).toBe(1);
+		expect(c.decisions.find((decision) => decision.what === "ebs volumes")?.action).toBe("refuse");
+		expect(formats("ebs-schedule-unreadable")).toEqual([]);
+	});
+
+	test("mount fails: each mount point it made is removed, and no Fixture is written there", () => {
+		const c = get("ebs-mount-fails");
+		expect(c.ebs_volumes.map((entry) => entry.state)).toEqual(["failed", "failed", "failed"]);
+		for (const volume of VOLUME_NAMES) expect(c.volume_dirs[volume]).toEqual({ mount_point: false, fixture: false });
+		expect(fixtures("ebs-mount-fails").some((command) => command.includes("/mnt/lm/"))).toBe(false);
+	});
+
+	test("a Fixture not made whole is removed; the verified mount stays", () => {
+		const c = get("ebs-fixture-fails");
+		expect(c.status).toBe(1);
+		expect(c.ebs_volumes.map((entry) => entry.state)).toEqual(["ready", "ready", "ready"]);
+		expect(c.actions).toContain("rm $CASE/mnt/lm/io2_32k/ledgermath-fixture-v1");
+		expect(c.volume_dirs.io2_32k).toEqual({ mount_point: true, fixture: false });
+	});
+
+	test("box.sh gives provisioning the instance id, and the leftovers check the volumes' root", () => {
+		const box = readFileSync(join(import.meta.dir, "..", "runner", "box.sh"), "utf8");
+		expect(box).toContain('--instance-id "$(imds instance-id)"');
+		expect(box).toMatch(/provision-leftovers\.py" "\$PROVISION_RECORD" "\$PROVISION_SESSION" \/mnt\/lm\/instance-store\s*\\?\s*"\$WORK\/disk" "\$PROVISION_STATUS" \/mnt\/lm/);
 	});
 });

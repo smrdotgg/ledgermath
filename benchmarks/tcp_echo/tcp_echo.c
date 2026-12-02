@@ -13,8 +13,8 @@
  * returns a hash of bytes it read back, so no round trip can be dropped.
  */
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error "tcp_echo requires Linux x86_64"
+#if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
+#error "tcp_echo requires Linux x86_64 or aarch64"
 #endif
 
 #include "lm.h"

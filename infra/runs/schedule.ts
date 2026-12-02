@@ -18,24 +18,50 @@
  *
  * A target is an instance type the stage launches, in a zone, at each of the
  * times of day in boots_utc; vcpus is how many vCPUs one box of it counts
- * against the account's quota (scripts/check-targets.ts compares it with
- * AWS). vcpu_quota is the account's quota of vCPUs for these instances, and
- * how many of them are held outside the schedule (the dev machine). The check
- * keeps every box the schedule launches inside the quota: all targets
- * together fit beside what is reserved, and a target's boots are far enough
- * apart that it never overlaps itself.
+ * against the account's quota (scripts/check-targets.ts compares it, and arch,
+ * with AWS). arch picks the image (x86_64 when absent); volumes are EBS
+ * volumes attached at launch beside the root volume, each prepared by
+ * runner/provision.py at /mnt/lm/<name>. vcpu_quota is the account's quota of
+ * vCPUs for these instances, and how many of them are held outside the
+ * schedule (the dev machine). The check keeps every box the schedule launches
+ * inside the quota: rule A, the most vCPUs up at once (every box, peers
+ * included, counted for BOX_WINDOW_MINUTES from its boot) fit beside what is
+ * reserved; rule B, a target's boots are far enough apart that it never
+ * overlaps itself.
  *
  * A benchmark entry runs on every target unless it names instance_types, in
  * which case it runs only on those. Two entries may share a name, so one
  * benchmark can run different parameter sets on different types. An entry
  * may name a Service its benchmark measures, one of SERVICES; runner/run.py
- * then gives its executions that Service's inputs (LM_SERVICE_*).
+ * then gives its executions that Service's inputs (LM_SERVICE_*). A target
+ * that runs an entry of a peer Service (PEER_SERVICES) boots with a peer box
+ * of its own type for each such Service: in its own zone for
+ * net_peer_same_az, in peer_zone for net_peer_cross_az. The peers serve each
+ * such benchmark, `<binary> --serve <port>`, on the ports peerPorts() gives.
  *
  * Plain data: no SST global and no file access, so the launch Lambda, tests
  * and scripts can import it.
  */
 
 export type ParamValue = string | number | boolean;
+
+/** The CPU architectures a target may have; each has an image of its own (infra/runs/stack.ts). */
+export const ARCHES = ["x86_64", "arm64"] as const;
+export type Arch = (typeof ARCHES)[number];
+
+/** An EBS volume a box of a target is launched with, beside its root volume, and deleted with it. */
+export interface TargetVolume {
+	/** The disk's name: the `disk` of the parameter sets that use it, and its mount point /mnt/lm/<name>. */
+	name: string;
+	/** The device name it is attached as: /dev/sdf to /dev/sdp. */
+	device: string;
+	type: "gp3" | "io2";
+	size_gib: number;
+	/** Provisioned IOPS. */
+	iops: number;
+	/** Provisioned throughput, gp3 only (125 when absent). */
+	throughput_mib_s?: number;
+}
 
 export interface Target {
 	/** An EC2 instance type, in AWS's words. */
@@ -46,6 +72,10 @@ export interface Target {
 	zone: string;
 	/** The times of day, UTC, as HH:MM, at which the stage launches a box of this type. */
 	boots_utc: string[];
+	/** The type's architecture, which picks the image; x86_64 when absent. */
+	arch?: Arch;
+	/** EBS volumes attached at launch, beside the root volume. */
+	volumes?: TargetVolume[];
 }
 
 export interface BenchmarkEntry {
@@ -63,11 +93,43 @@ export interface BenchmarkEntry {
 }
 
 /**
- * The Services runner/run.py can give a benchmark's executions. s3_fixtures:
- * the stage's private bucket of Fixtures (infra/runs/fixtures.ts), as
- * LM_SERVICE_ENDPOINT, LM_SERVICE_REGION and three short-lived keys.
+ * The Services runner/run.py can give a benchmark's executions
+ * (infra/runs/fixtures.ts makes the AWS ones):
+ *
+ *   s3_fixtures        the stage's private bucket of Fixtures: LM_SERVICE_ENDPOINT,
+ *                      LM_SERVICE_REGION and three short-lived keys that read them
+ *   s3_scratch         the same bucket, keys that write, read and delete under scratch/
+ *   s3_express         the stage's S3 Express One Zone directory bucket, in
+ *                      s3_express_zone: its endpoint, the Region, the zone's ID,
+ *                      and a session's keys
+ *   net_peer_same_az   a peer box in the target's zone: LM_SERVICE_PEER_HOST and _PORT
+ *   net_peer_cross_az  a peer box in peer_zone, the same
+ *   ec2_api            EC2's endpoint, the Region, and keys that may read spot prices
+ *                      and instance type offerings
  */
-export const SERVICES = ["s3_fixtures"] as const;
+export const SERVICES = ["s3_fixtures", "s3_scratch", "s3_express", "net_peer_same_az", "net_peer_cross_az", "ec2_api"] as const;
+export type Service = (typeof SERVICES)[number];
+
+/** The Services that need a peer box, and where each peer is. */
+export const PEER_SERVICES = { net_peer_same_az: "same_az", net_peer_cross_az: "cross_az" } as const;
+export type PeerScope = (typeof PEER_SERVICES)[keyof typeof PEER_SERVICES];
+
+/**
+ * The TCP ports a peer serves on: the first, and how many. The stage's
+ * security group lets its own members reach these and nothing else
+ * (infra/runs/stack.ts), so a target's peer Services may name at most
+ * PEER_PORT_COUNT benchmarks.
+ */
+export const PEER_PORT_FIRST = 19700;
+export const PEER_PORT_COUNT = 2;
+
+/** The disks every box has, which a target's volumes may not be named. */
+export const BUILT_IN_DISKS = ["root_volume", "instance_store"] as const;
+
+/** Where runner/provision.py mounts a target's volume. */
+export function volumeDirectory(name: string): string {
+	return `/mnt/lm/${name}`;
+}
 
 /** The account's quota of vCPUs for the instances the schedule launches. */
 export interface VcpuQuota {
@@ -79,6 +141,16 @@ export interface VcpuQuota {
 
 export interface Schedule {
 	vcpu_quota: VcpuQuota;
+	/** The zone of the cross-AZ peers (net_peer_cross_az): another zone of the targets' Region. */
+	peer_zone?: string;
+	/**
+	 * The zone of the S3 Express One Zone directory bucket (s3_express), in the
+	 * targets' Region. S3 Express is in only some zones of a Region (in
+	 * us-east-2, use2-az1 and use2-az2; the deploy checks the zone's ID, see
+	 * infra/runs/fixtures.ts), so it may be another zone than the targets'; the
+	 * Service's inputs then say which.
+	 */
+	s3_express_zone?: string;
 	targets: Target[];
 	benchmarks: BenchmarkEntry[];
 }
@@ -89,22 +161,99 @@ const ZONE = /^[a-z]{2}-[a-z]+-[0-9][a-z]$/;
 const TIME = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 /** A directory name, a build name, or a parameter's key (which becomes LM_PARAM_<KEY>). */
 const WORD = /^[a-z][a-z0-9_]*$/;
+const DEVICE = /^\/dev\/sd[f-p]$/;
 
-const TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc"]);
+const TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc", "arch", "volumes"]);
+const VOLUME_KEYS = new Set(["name", "device", "type", "size_gib", "iops", "throughput_mib_s"]);
 const ENTRY_KEYS = new Set(["name", "builds", "samples", "timeout_seconds", "params", "instance_types", "service"]);
-const SCHEDULE_KEYS = new Set(["vcpu_quota", "targets", "benchmarks"]);
+const SCHEDULE_KEYS = new Set(["vcpu_quota", "peer_zone", "s3_express_zone", "targets", "benchmarks"]);
 const QUOTA_KEYS = new Set(["limit", "reserved_outside_schedule"]);
 
+/** A scheduled launch may start this late, and no later (infra/runs/launch-event.ts, LATEST_START_MS). */
+export const MAX_LATENESS_MINUTES = 10;
+/** A box (or peer) older than this is ended by the reaper (infra/runs/reap-boxes.ts, MAX_AGE_MS). */
+export const MAX_BOX_AGE_MINUTES = 50;
+/** How often the reaper runs (infra/runs/stack.ts, REAP_SCHEDULE). */
+export const REAPER_INTERVAL_MINUTES = 5;
+/** From TerminateInstances until the instance no longer counts against the vCPU quota. */
+export const TERMINATION_MARGIN_MINUTES = 5;
+/**
+ * How long rule A counts a box, and its peers, as up from its scheduled boot:
+ * the latest a launch may start, plus the longest it can then live (its own
+ * 45-minute timer as a rule; the reaper ends it once it is older than
+ * MAX_BOX_AGE_MINUTES, on a run up to REAPER_INTERVAL_MINUTES later), plus the
+ * time a terminated instance still counts. 10 + 50 + 5 + 5 = 70 minutes: a box
+ * scheduled at 01:10 may hold its vCPUs until 02:20, so a boot at 02:10 is
+ * counted beside it. With rule A and rule B no box the schedule launches can
+ * be refused for the quota.
+ */
+export const BOX_WINDOW_MINUTES = MAX_LATENESS_MINUTES + MAX_BOX_AGE_MINUTES + REAPER_INTERVAL_MINUTES + TERMINATION_MARGIN_MINUTES;
 /**
  * Two boots of one target are at least this far apart, across midnight too, so
- * a box has ended before the next of its type starts: a box lives at most 55
- * minutes (its own 45-minute timer as a rule; the reaper ends it after 50, and
- * runs every 5). With this, and every target's vCPUs together fitting the
- * quota beside what is reserved, no box the schedule launches can be refused
- * for the quota, whatever the times.
+ * a box has ended, by the same reckoning, before the next of its type starts.
  */
-export const MIN_BOOT_GAP_MINUTES = 60;
+export const MIN_BOOT_GAP_MINUTES = BOX_WINDOW_MINUTES;
 const MINUTES_PER_DAY = 24 * 60;
+
+/** The architecture of a target: x86_64 when it does not say. */
+export function targetArch(target: Pick<Target, "arch">): Arch {
+	return target.arch ?? "x86_64";
+}
+
+/** The entries of a schedule that run on a box of this type. */
+function entriesFor(schedule: Pick<Schedule, "benchmarks">, instanceType: string): BenchmarkEntry[] {
+	return schedule.benchmarks.filter((entry) => appliesTo(entry, instanceType));
+}
+
+/** Where the peers of a box of this type are: one per peer Service its entries name, in PEER_SERVICES' order. */
+export function peerScopes(schedule: Pick<Schedule, "benchmarks">, instanceType: string): PeerScope[] {
+	const named = new Set(entriesFor(schedule, instanceType).map((entry) => entry.service));
+	return (Object.keys(PEER_SERVICES) as Array<keyof typeof PEER_SERVICES>).filter((service) => named.has(service)).map((service) => PEER_SERVICES[service]);
+}
+
+/**
+ * The benchmarks a peer of a box of this type serves, each on its port: the
+ * names of the entries of a peer Service on that type, sorted, the first on
+ * PEER_PORT_FIRST and each next on the port after. runner/run.py makes the same
+ * list, on the peer to serve and on the box to connect.
+ */
+export function peerPorts(schedule: Pick<Schedule, "benchmarks">, instanceType: string): Array<{ benchmark: string; port: number }> {
+	const names = new Set(entriesFor(schedule, instanceType).filter((entry) => entry.service !== undefined && entry.service in PEER_SERVICES).map((entry) => entry.name));
+	return [...names].sort().map((benchmark, index) => ({ benchmark, port: PEER_PORT_FIRST + index }));
+}
+
+/** The vCPUs one boot of a target holds: its box and its peers, each of its own type. */
+export function bootVcpus(schedule: Pick<Schedule, "benchmarks">, target: Pick<Target, "instance_type" | "vcpus">): number {
+	return target.vcpus * (1 + peerScopes(schedule, target.instance_type).length);
+}
+
+/**
+ * The most vCPUs the schedule's boxes hold at once, and the first minute of
+ * the day (UTC) it happens: each boot holds its box's and its peers' vCPUs from
+ * its minute for BOX_WINDOW_MINUTES, across midnight too.
+ */
+export function peakVcpus(schedule: Pick<Schedule, "benchmarks" | "targets">): { vcpus: number; minute: number; boots: string[] } {
+	const held = new Array<number>(MINUTES_PER_DAY).fill(0);
+	const who: string[][] = Array.from({ length: MINUTES_PER_DAY }, () => []);
+	for (const target of schedule.targets) {
+		const vcpus = bootVcpus(schedule, target);
+		for (const time of target.boots_utc) {
+			const start = minuteOfDay(time);
+			for (let offset = 0; offset < BOX_WINDOW_MINUTES; offset++) {
+				const minute = (start + offset) % MINUTES_PER_DAY;
+				held[minute] = (held[minute] as number) + vcpus;
+				(who[minute] as string[]).push(`${target.instance_type} at ${time}`);
+			}
+		}
+	}
+	let minute = 0;
+	for (let m = 1; m < MINUTES_PER_DAY; m++) if ((held[m] as number) > (held[minute] as number)) minute = m;
+	return { vcpus: held[minute] as number, minute, boots: who[minute] as string[] };
+}
+
+function clock(minute: number): string {
+	return `${String(Math.floor(minute / 60) % 24).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+}
 
 /** Minutes after midnight of an HH:MM time. */
 export function minuteOfDay(time: string): number {
@@ -135,6 +284,67 @@ function unknownKeys(where: string, value: Record<string, unknown>, known: Set<s
 	for (const key of Object.keys(value)) if (!known.has(key)) problems.push(`${where}: unknown key ${show(key)}`);
 }
 
+/**
+ * A target's volumes, as EC2 takes them: gp3 3000 to 16000 IOPS, 125 to 1000
+ * MiB/s and at most 0.25 MiB/s per IOPS, at most 500 IOPS per GiB, 1 to 16384
+ * GiB; io2 100 to 64000 IOPS, at most 1000 IOPS per GiB, 4 to 65536 GiB, and
+ * no throughput of its own.
+ */
+function checkVolumes(where: string, volumes: unknown, problems: string[]): void {
+	if (!Array.isArray(volumes) || volumes.length === 0) {
+		problems.push(`${where}: volumes, when given, must be a non-empty list of { name, device, type, size_gib, iops }`);
+		return;
+	}
+	const names = new Set<string>();
+	const devices = new Set<string>();
+	volumes.forEach((volume: unknown, index) => {
+		const at = `${where}.volumes[${index}]`;
+		if (!isObject(volume)) {
+			problems.push(`${at}: must be an object`);
+			return;
+		}
+		unknownKeys(at, volume, VOLUME_KEYS, problems);
+		const { name, device, type, size_gib: size, iops, throughput_mib_s: throughput } = volume;
+		if (typeof name !== "string" || !WORD.test(name) || (BUILT_IN_DISKS as readonly string[]).includes(name)) {
+			problems.push(`${at}: name must be a disk's name of lower case, digits and _, not ${BUILT_IN_DISKS.join(" or ")}, got ${show(name)}`);
+		} else if (names.has(name)) {
+			problems.push(`${at}: name ${name} is given twice`);
+		} else {
+			names.add(name);
+		}
+		if (typeof device !== "string" || !DEVICE.test(device)) {
+			problems.push(`${at}: device must be /dev/sdf to /dev/sdp, got ${show(device)}`);
+		} else if (devices.has(device)) {
+			problems.push(`${at}: device ${device} is given twice`);
+		} else {
+			devices.add(device);
+		}
+		if (!isCount(size, 1)) problems.push(`${at}: size_gib must be a whole number of GiB, got ${show(size)}`);
+		if (!isCount(iops, 1)) problems.push(`${at}: iops must be a whole number, got ${show(iops)}`);
+		if (type === "gp3") {
+			if (isCount(iops, 1) && (iops < 3000 || iops > 16000)) problems.push(`${at}: a gp3 volume has 3000 to 16000 IOPS, got ${iops}`);
+			if (throughput !== undefined && (!isCount(throughput, 1) || throughput < 125 || throughput > 1000)) {
+				problems.push(`${at}: a gp3 volume's throughput_mib_s is 125 to 1000, got ${show(throughput)}`);
+			} else if (isCount(throughput, 1) && isCount(iops, 1) && throughput * 4 > iops) {
+				problems.push(`${at}: a gp3 volume has at most 0.25 MiB/s per IOPS: ${throughput} MiB/s needs at least ${throughput * 4} IOPS, got ${iops}`);
+			}
+			if (isCount(size, 1) && size > 16384) problems.push(`${at}: a gp3 volume holds 1 to 16384 GiB, got ${size}`);
+			if (isCount(size, 1) && isCount(iops, 1) && size < Math.ceil(iops / 500)) {
+				problems.push(`${at}: a gp3 volume has at most 500 IOPS per GiB: ${iops} IOPS needs at least ${Math.ceil(iops / 500)} GiB, got ${size}`);
+			}
+		} else if (type === "io2") {
+			if (isCount(iops, 1) && (iops < 100 || iops > 64000)) problems.push(`${at}: an io2 volume has 100 to 64000 IOPS, got ${iops}`);
+			if (throughput !== undefined) problems.push(`${at}: an io2 volume has no throughput_mib_s of its own`);
+			if (isCount(size, 1) && (size < 4 || size > 65536)) problems.push(`${at}: an io2 volume holds 4 to 65536 GiB, got ${size}`);
+			if (isCount(size, 1) && isCount(iops, 1) && size < Math.ceil(iops / 1000)) {
+				problems.push(`${at}: an io2 volume has at most 1000 IOPS per GiB: ${iops} IOPS needs at least ${Math.ceil(iops / 1000)} GiB, got ${size}`);
+			}
+		} else {
+			problems.push(`${at}: type must be gp3 or io2, got ${show(type)}`);
+		}
+	});
+}
+
 function checkTarget(where: string, target: unknown, problems: string[]): target is Target {
 	if (!isObject(target)) {
 		problems.push(`${where}: must be an object`);
@@ -151,6 +361,10 @@ function checkTarget(where: string, target: unknown, problems: string[]): target
 	if (typeof target.zone !== "string" || !ZONE.test(target.zone)) {
 		problems.push(`${where}: zone must be an availability zone such as "us-east-2c", got ${show(target.zone)}`);
 	}
+	if (target.arch !== undefined && !(ARCHES as readonly unknown[]).includes(target.arch)) {
+		problems.push(`${where}: arch must be one of ${ARCHES.join(", ")} (x86_64 when absent), got ${show(target.arch)}`);
+	}
+	if (target.volumes !== undefined) checkVolumes(where, target.volumes, problems);
 	const boots = target.boots_utc;
 	if (!Array.isArray(boots) || boots.length === 0) {
 		problems.push(`${where}: boots_utc must be a non-empty list of times such as "22:10"`);
@@ -253,7 +467,27 @@ export function scheduleProblems(value: unknown): string[] {
 		problems.push(`targets: every target must be in one zone, because the stage launches into one subnet; found ${zones.join(", ")}`);
 	}
 
-	// Rule A: every target's box at once fits the quota beside what is reserved.
+	const peerZone = value.peer_zone;
+	if (peerZone !== undefined) {
+		if (typeof peerZone !== "string" || !ZONE.test(peerZone)) {
+			problems.push(`peer_zone must be an availability zone such as "us-east-2b", got ${show(peerZone)}`);
+		} else if (zones.length === 1) {
+			const zone = zones[0] as string;
+			if (peerZone === zone) problems.push(`peer_zone must be another zone than the targets' ${zone}, or a cross-AZ peer would not cross a zone`);
+			else if (peerZone.slice(0, -1) !== zone.slice(0, -1)) problems.push(`peer_zone ${peerZone} must be in the targets' Region, ${zone.slice(0, -1)}`);
+		}
+	}
+	const expressZone = value.s3_express_zone;
+	if (expressZone !== undefined) {
+		if (typeof expressZone !== "string" || !ZONE.test(expressZone)) {
+			problems.push(`s3_express_zone must be an availability zone such as "us-east-2b", got ${show(expressZone)}`);
+		} else if (zones.length === 1 && expressZone.slice(0, -1) !== (zones[0] as string).slice(0, -1)) {
+			problems.push(`s3_express_zone ${expressZone} must be in the targets' Region, ${(zones[0] as string).slice(0, -1)}`);
+		}
+	}
+
+	// Rule A (checked below, once the entries say which targets have peers):
+	// the most vCPUs up at once fit the quota beside what is reserved.
 	const quota = value.vcpu_quota;
 	let quotaValid = false;
 	if (!isObject(quota)) {
@@ -267,24 +501,15 @@ export function scheduleProblems(value: unknown): string[] {
 		}
 		quotaValid = problems.length === before;
 	}
-	const counts = listed.map((target) => (isObject(target) ? target.vcpus : undefined));
-	if (quotaValid && listed.length > 0 && counts.every((count) => isCount(count, 1))) {
-		const { limit, reserved_outside_schedule: reserved } = quota as unknown as VcpuQuota;
-		const sum = (counts as number[]).reduce((total, count) => total + count, 0);
-		if (sum + reserved > limit) {
-			problems.push(
-				`targets: their vCPUs together (${sum}) and the ${reserved} reserved outside the schedule make ${sum + reserved}, over the quota of ${limit}; with every target's box up at once, a launch would be refused`,
-			);
-		}
-	}
-
 	// Rule B: a target never overlaps itself.
+	let overlapsItself = false;
 	for (const target of targets) {
 		const minutes = target.boots_utc.map(minuteOfDay).sort((a, b) => a - b);
 		if (minutes.length < 2) continue;
 		minutes.forEach((minute, index) => {
 			const next = index + 1 < minutes.length ? (minutes[index + 1] as number) : (minutes[0] as number) + MINUTES_PER_DAY;
 			if (next - minute >= MIN_BOOT_GAP_MINUTES) return;
+			overlapsItself = true;
 			const time = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 			problems.push(
 				`targets: ${target.instance_type} boots at ${time(minute)} and ${time(next)}, ${next - minute} minute${next - minute === 1 ? "" : "s"} apart; a target's boots must be at least ${MIN_BOOT_GAP_MINUTES} minutes apart, across midnight too, so one box has ended before the next starts`,
@@ -299,6 +524,59 @@ export function scheduleProblems(value: unknown): string[] {
 	const entries: BenchmarkEntry[] = [];
 	value.benchmarks.forEach((entry: unknown, index) => {
 		if (checkEntry(`benchmarks[${index}]`, entry, listed.length > 0 ? types : null, problems)) entries.push(entry);
+	});
+	const valid = { benchmarks: entries, targets };
+
+	// Rule A: the most vCPUs held at once, peers included, fit beside what is
+	// reserved. Only once every target counts (a target left out would hide its
+	// vCPUs), and once no target overlaps itself (rule B says that, first).
+	if (quotaValid && targets.length > 0 && targets.length === listed.length && !overlapsItself) {
+		const { limit, reserved_outside_schedule: reserved } = quota as unknown as VcpuQuota;
+		const peak = peakVcpus(valid);
+		if (peak.vcpus + reserved > limit) {
+			problems.push(
+				`targets: at ${clock(peak.minute)} UTC the boxes up (${peak.boots.join(", ")}, each with its peers, each counted for ${BOX_WINDOW_MINUTES} minutes from its boot) hold ${peak.vcpus} vCPUs; with the ${reserved} reserved outside the schedule that makes ${peak.vcpus + reserved}, over the quota of ${limit}, so a launch would be refused`,
+			);
+		}
+	}
+
+	if (typeof expressZone !== "string" && entries.some((entry) => entry.service === "s3_express")) {
+		problems.push("an entry names s3_express, so the schedule must name s3_express_zone, the zone of the directory bucket");
+	}
+
+	// A peer Service names a zone to put its peer in, and ports enough for its benchmarks.
+	for (const target of targets) {
+		const scopes = peerScopes(valid, target.instance_type);
+		if (scopes.includes("cross_az") && typeof peerZone !== "string") {
+			problems.push(`targets: ${target.instance_type} runs an entry of net_peer_cross_az, so the schedule must name peer_zone, the zone of its peer`);
+		}
+		const ports = peerPorts(valid, target.instance_type);
+		if (ports.length > PEER_PORT_COUNT) {
+			problems.push(
+				`targets: ${target.instance_type}'s peers would serve ${ports.length} benchmarks (${ports.map((p) => p.benchmark).join(", ")}), and the security group opens ${PEER_PORT_COUNT} ports from ${PEER_PORT_FIRST}`,
+			);
+		}
+	}
+
+	// A parameter set whose `disk` names a target's volume runs only on targets
+	// that have it, in the directory provision.py mounts it at.
+	const volumesOf = new Map(targets.map((target) => [target.instance_type, new Set((target.volumes ?? []).map((volume) => volume.name))]));
+	const allVolumes = new Set(targets.flatMap((target) => (target.volumes ?? []).map((volume) => volume.name)));
+	value.benchmarks.forEach((entry: unknown, index) => {
+		if (!entries.includes(entry as BenchmarkEntry)) return;
+		const checked = entry as BenchmarkEntry;
+		checked.params.forEach((params, set) => {
+			const disk = params.disk;
+			if (typeof disk !== "string" || (BUILT_IN_DISKS as readonly string[]).includes(disk)) return;
+			const at = `benchmarks[${index}].params[${set}]`;
+			if (!allVolumes.has(disk)) {
+				problems.push(`${at}: disk ${show(disk)} is neither ${BUILT_IN_DISKS.join(" nor ")} nor any target's volume`);
+				return;
+			}
+			const lacking = targets.filter((target) => appliesTo(checked, target.instance_type) &&!volumesOf.get(target.instance_type)?.has(disk)).map((target) => target.instance_type);
+			if (lacking.length > 0) problems.push(`${at}: disk ${disk} is a volume that ${lacking.join(", ")} ${lacking.length === 1 ? "does" : "do"} not have; name instance_types that have it`);
+			if (params.dir !== volumeDirectory(disk)) problems.push(`${at}: disk ${disk} is mounted at ${volumeDirectory(disk)}, so dir must be that, got ${show(params.dir)}`);
+		});
 	});
 
 	// A Series is one benchmark, parameter set and build on one instance type;

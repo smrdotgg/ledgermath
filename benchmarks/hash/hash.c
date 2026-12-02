@@ -20,13 +20,26 @@
  * the same input and returns 64 bits of the result, so no hash can be dropped.
  */
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error "hash requires Linux x86_64"
+#if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
+#error "hash requires Linux x86_64 or aarch64"
 #endif
 
 #include "lm.h"
 
+#if defined(__x86_64__)
 #include <immintrin.h>
+#elif defined(__aarch64__)
+#include <arm_acle.h>
+#include <arm_neon.h>
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#ifndef HWCAP_SHA2
+#define HWCAP_SHA2 (1UL << 6)
+#endif
+#ifndef HWCAP_CRC32
+#define HWCAP_CRC32 (1UL << 7)
+#endif
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -61,12 +74,45 @@ static void store_be32(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)v;
 }
 
+#if defined(__x86_64__)
 __attribute__((noinline, target("sse4.2")))
 static uint64_t crc32c_hw64(const uint8_t *data) {
     uint64_t crc = 0;
     for (int i = 0; i < 8; i++) crc = _mm_crc32_u64(crc, load_le64(data + (size_t)i * 8));
     return crc & 0xffffffffULL;
 }
+#elif defined(__aarch64__)
+__attribute__((noinline, target("+crc")))
+static uint64_t crc32c_hw64(const uint8_t *data) {
+    uint32_t crc = 0;
+    size_t i = 0;
+    for (; i + 8 <= HASH_BYTES; i += 8) crc = __crc32cd(crc, load_le64(data + i));
+    for (; i < HASH_BYTES; i++) crc = __crc32cb(crc, data[i]);
+    return (uint64_t)crc;
+}
+
+static uint32_t crc32c_table[256];
+
+static void crc32c_table_init(void) {
+    for (uint32_t i = 0; i < 256U; i++) {
+        uint32_t crc = i;
+        for (int bit = 0; bit < 8; bit++) {
+            uint32_t mask = 0U - (crc & 1U);
+            crc = (crc >> 1) ^ (0x82f63b78U & mask);
+        }
+        crc32c_table[i] = crc;
+    }
+}
+
+__attribute__((noinline))
+static uint64_t crc32c_sw64(const uint8_t *data) {
+    uint32_t crc = 0;
+    for (size_t i = 0; i < HASH_BYTES; i++) {
+        crc = (crc >> 8) ^ crc32c_table[(crc ^ data[i]) & 0xffU];
+    }
+    return (uint64_t)crc;
+}
+#endif
 
 static uint32_t crc32c_scalar(const uint8_t *data, size_t len) {
     uint32_t crc = 0;
@@ -84,6 +130,13 @@ static uint64_t crc32_run(void *arg) {
     hash_ctx_t *ctx = (hash_ctx_t *)arg;
     return crc32c_hw64(ctx->input);
 }
+
+#if defined(__aarch64__)
+static uint64_t crc32_sw_run(void *arg) {
+    hash_ctx_t *ctx = (hash_ctx_t *)arg;
+    return crc32c_sw64(ctx->input);
+}
+#endif
 
 static inline uint64_t rotl64(uint64_t x, int b) {
     return (x << b) | (x >> (64 - b));
@@ -228,6 +281,7 @@ static void sha256_scalar_digest_64(const uint8_t *data, uint8_t digest[32]) {
     sha256_finish_64(sha256_compress_scalar, data, digest);
 }
 
+#if defined(__x86_64__)
 __attribute__((target("sha,sse4.1,ssse3")))
 static void sha256_compress_ni(uint32_t state[8], const uint8_t block[64]) {
     __m128i tmp = _mm_loadu_si128((const __m128i *)(const void *)(state + 0));
@@ -338,6 +392,7 @@ __attribute__((target("sha,sse4.1,ssse3")))
 static void sha256_ni_digest_64(const uint8_t *data, uint8_t digest[32]) {
     sha256_finish_64(sha256_compress_ni, data, digest);
 }
+#endif
 
 __attribute__((noinline))
 static uint64_t sha256_scalar_low64(const uint8_t *data) {
@@ -346,22 +401,115 @@ static uint64_t sha256_scalar_low64(const uint8_t *data) {
     return load_be64(digest + 24);
 }
 
+#if defined(__x86_64__)
 __attribute__((noinline, target("sha,sse4.1,ssse3")))
 static uint64_t sha256_ni_low64(const uint8_t *data) {
     uint8_t digest[32];
     sha256_ni_digest_64(data, digest);
     return load_be64(digest + 24);
 }
+#endif
 
 static uint64_t sha256_scalar_run(void *arg) {
     hash_ctx_t *ctx = (hash_ctx_t *)arg;
     return sha256_scalar_low64(ctx->input);
 }
 
+#if defined(__x86_64__)
 static uint64_t sha256_ni_run(void *arg) {
     hash_ctx_t *ctx = (hash_ctx_t *)arg;
     return sha256_ni_low64(ctx->input);
 }
+#elif defined(__aarch64__)
+__attribute__((target("+sha2")))
+static void sha256_compress_ce(uint32_t state[8], const uint8_t block[64]) {
+    uint32x4_t state0 = vld1q_u32(state + 0);
+    uint32x4_t state1 = vld1q_u32(state + 4);
+    uint32x4_t state0_save = state0;
+    uint32x4_t state1_save = state1;
+
+#if defined(__AARCH64EB__)
+    uint32x4_t msg0 = vreinterpretq_u32_u8(vld1q_u8(block + 0));
+    uint32x4_t msg1 = vreinterpretq_u32_u8(vld1q_u8(block + 16));
+    uint32x4_t msg2 = vreinterpretq_u32_u8(vld1q_u8(block + 32));
+    uint32x4_t msg3 = vreinterpretq_u32_u8(vld1q_u8(block + 48));
+#else
+    uint32x4_t msg0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 0)));
+    uint32x4_t msg1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 16)));
+    uint32x4_t msg2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 32)));
+    uint32x4_t msg3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 48)));
+#endif
+
+#define ROUNDS4_CE(i, msg) do { \
+    uint32x4_t wk = vaddq_u32((msg), vld1q_u32(sha256_k + (i))); \
+    uint32x4_t tmp = state0; \
+    state0 = vsha256hq_u32(state0, state1, wk); \
+    state1 = vsha256h2q_u32(state1, tmp, wk); \
+} while (0)
+
+#define SCHEDULE4_CE(w0, w1, w2, w3) do { \
+    (w0) = vsha256su0q_u32((w0), (w1)); \
+    (w0) = vsha256su1q_u32((w0), (w2), (w3)); \
+} while (0)
+
+    ROUNDS4_CE(0, msg0);
+    SCHEDULE4_CE(msg0, msg1, msg2, msg3);
+    ROUNDS4_CE(4, msg1);
+    SCHEDULE4_CE(msg1, msg2, msg3, msg0);
+    ROUNDS4_CE(8, msg2);
+    SCHEDULE4_CE(msg2, msg3, msg0, msg1);
+    ROUNDS4_CE(12, msg3);
+    SCHEDULE4_CE(msg3, msg0, msg1, msg2);
+
+    ROUNDS4_CE(16, msg0);
+    SCHEDULE4_CE(msg0, msg1, msg2, msg3);
+    ROUNDS4_CE(20, msg1);
+    SCHEDULE4_CE(msg1, msg2, msg3, msg0);
+    ROUNDS4_CE(24, msg2);
+    SCHEDULE4_CE(msg2, msg3, msg0, msg1);
+    ROUNDS4_CE(28, msg3);
+    SCHEDULE4_CE(msg3, msg0, msg1, msg2);
+
+    ROUNDS4_CE(32, msg0);
+    SCHEDULE4_CE(msg0, msg1, msg2, msg3);
+    ROUNDS4_CE(36, msg1);
+    SCHEDULE4_CE(msg1, msg2, msg3, msg0);
+    ROUNDS4_CE(40, msg2);
+    SCHEDULE4_CE(msg2, msg3, msg0, msg1);
+    ROUNDS4_CE(44, msg3);
+    SCHEDULE4_CE(msg3, msg0, msg1, msg2);
+
+    ROUNDS4_CE(48, msg0);
+    ROUNDS4_CE(52, msg1);
+    ROUNDS4_CE(56, msg2);
+    ROUNDS4_CE(60, msg3);
+
+#undef SCHEDULE4_CE
+#undef ROUNDS4_CE
+
+    state0 = vaddq_u32(state0, state0_save);
+    state1 = vaddq_u32(state1, state1_save);
+    vst1q_u32(state + 0, state0);
+    vst1q_u32(state + 4, state1);
+}
+
+__attribute__((target("+sha2")))
+static void sha256_ce_digest_64(const uint8_t *data, uint8_t digest[32]) {
+    sha256_finish_64(sha256_compress_ce, data, digest);
+}
+
+__attribute__((noinline, target("+sha2")))
+static uint64_t sha256_ce_low64(const uint8_t *data) {
+    uint8_t digest[32];
+    sha256_ce_digest_64(data, digest);
+    return load_be64(digest + 24);
+}
+
+static uint64_t sha256_ce_run(void *arg) {
+    hash_ctx_t *ctx = (hash_ctx_t *)arg;
+    return sha256_ce_low64(ctx->input);
+}
+#endif
 
 int main(int argc, char **argv) {
     lm_start(argc, argv);
@@ -375,6 +523,7 @@ int main(int argc, char **argv) {
     hash_ctx_t ctx = {0};
     for (uint32_t i = 0; i < HASH_BYTES; i++) ctx.input[i] = (uint8_t)i;
 
+#if defined(__x86_64__)
     __builtin_cpu_init();
     lm_fn run;
     const char *algorithm_run;
@@ -405,6 +554,45 @@ int main(int argc, char **argv) {
     } else {
         lm_usage("parameter algorithm must be \"crc32\", \"siphash\" or \"sha256\", got \"%s\"", algorithm);
     }
+#elif defined(__aarch64__)
+    unsigned long hwcap = getauxval(AT_HWCAP);
+    lm_fn run;
+    const char *algorithm_run;
+    const char *path_taken;
+    if (strcmp(algorithm, "crc32") == 0) {
+        algorithm_run = "crc32c";
+        if (hwcap & HWCAP_CRC32) {
+            uint64_t crc_hw = crc32c_hw64(ctx.input);
+            if (crc_hw != crc32c_scalar(ctx.input, HASH_BYTES) || crc_hw != 0xf8a5dd8cULL) lm_die("crc32c of the input is wrong");
+            run = crc32_run;
+            path_taken = "armv8-crc";
+        } else {
+            crc32c_table_init();
+            uint64_t crc_sw = crc32c_sw64(ctx.input);
+            if (crc_sw != crc32c_scalar(ctx.input, HASH_BYTES) || crc_sw != 0xf8a5dd8cULL) lm_die("crc32c (software) of the input is wrong");
+            run = crc32_sw_run;
+            path_taken = "software";
+        }
+    } else if (strcmp(algorithm, "siphash") == 0) {
+        if (siphash13_64(ctx.input) != 0xf17997ec4b4a6065ULL) lm_die("siphash-1-3 of the input is wrong");
+        run = siphash_run;
+        algorithm_run = "siphash-1-3";
+        path_taken = "scalar";
+    } else if (strcmp(algorithm, "sha256") == 0) {
+        if (sha256_scalar_low64(ctx.input) != 0x8c447cd1d9151108ULL) lm_die("sha256 (scalar) of the input is wrong");
+        algorithm_run = "sha256";
+        if (hwcap & HWCAP_SHA2) {
+            if (sha256_ce_low64(ctx.input) != sha256_scalar_low64(ctx.input)) lm_die("sha256 (sha2-ce) of the input is wrong");
+            run = sha256_ce_run;
+            path_taken = "sha2-ce";
+        } else {
+            run = sha256_scalar_run;
+            path_taken = "software";
+        }
+    } else {
+        lm_usage("parameter algorithm must be \"crc32\", \"siphash\" or \"sha256\", got \"%s\"", algorithm);
+    }
+#endif
 
     lm_observe_u64("bytes_per_repetition", HASH_BYTES);
     lm_observe_str("algorithm_run", algorithm_run);

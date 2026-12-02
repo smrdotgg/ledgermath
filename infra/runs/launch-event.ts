@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { INSTANCE_TYPE } from "./schedule";
+import { ARCHES, type Arch, INSTANCE_TYPE, MAX_LATENESS_MINUTES } from "./schedule";
 
 /**
  * What the launch Lambda is invoked with, and what it makes of it. No AWS SDK
@@ -31,9 +31,9 @@ const SCHEDULED_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
  * event for a while after throttling or an error of its own, and a box started
  * long after its slot wastes money and could overlap its own target's next
  * boot, which the schedule's times are kept apart to avoid
- * (infra/runs/schedule.ts).
+ * (infra/runs/schedule.ts, whose quota window counts this lateness).
  */
-export const LATEST_START_MS = 10 * 60 * 1000;
+export const LATEST_START_MS = MAX_LATENESS_MINUTES * 60 * 1000;
 
 function field(event: unknown, name: string): unknown {
 	if (typeof event !== "object" || event === null) return undefined;
@@ -104,4 +104,28 @@ export function clientToken(stage: string, event: unknown): string | undefined {
 	const instanceType = requestedInstanceType(event);
 	// 64 hex characters, EC2's limit for a client token.
 	return createHash("sha256").update(`ledgermath-box ${stage} ${instanceType} ${scheduledTime}`).digest("hex");
+}
+
+/**
+ * The client token of one of a scheduled box's peers: from the same slot and
+ * the peer's scope, so a repeated invocation starts each peer at most once,
+ * and a peer's token is never its box's. Undefined for a launch by hand.
+ */
+export function peerClientToken(stage: string, event: unknown, scope: string): string | undefined {
+	const scheduledTime = scheduledTimeOf(event);
+	if (scheduledTime === undefined) return undefined;
+	const instanceType = requestedInstanceType(event);
+	return createHash("sha256").update(`ledgermath-peer ${scope} ${stage} ${instanceType} ${scheduledTime}`).digest("hex");
+}
+
+/**
+ * The architecture a launch by hand names for a type that is not a target,
+ * {"instanceType": "c7g.large", "arch": "arm64"}; undefined when it names
+ * none. A target's own arch (schedule.json) always wins (infra/runs/placement.ts).
+ */
+export function requestedArch(event: unknown): Arch | undefined {
+	const arch = field(event, "arch");
+	if (arch === undefined) return undefined;
+	if (!(ARCHES as readonly unknown[]).includes(arch)) throw new Error(`arch must be one of ${ARCHES.join(", ")}, got ${JSON.stringify(arch)}`);
+	return arch as Arch;
 }

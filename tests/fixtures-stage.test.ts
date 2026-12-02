@@ -6,12 +6,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+	directoryBucketName,
+	ec2Endpoint,
+	ec2ProbePolicy,
 	fixtureBytes,
 	fixturesEndpoint,
 	fixturesReaderPolicy,
 	fixturesReaderTrustPolicy,
+	fixturesScratchPolicy,
 	HTTP_GET_FIXTURES,
+	HTTP_GET_POOL_FIXTURES,
 	s3Checksum,
+	s3ExpressEndpoint,
+	s3ExpressLifecyclePolicy,
+	s3ExpressPolicy,
+	s3ExpressZoneProblem,
+	SCRATCH_PREFIX,
 	writeFixtureFiles,
 } from "../infra/runs/fixtures";
 import { AWS_LC_LOCK, readLock, tlsArchive } from "../infra/runs/tls-archive";
@@ -135,9 +145,120 @@ describe("the Fixture objects", () => {
 		]) {
 			expect(copy).toContain(line);
 		}
-		// Not versioned: no versioning argument at all, and nothing uploaded into it but by copy.
+		// Not versioned: no versioning argument at all, and nothing uploaded into it but by copy:
+		// the Fixtures, the key pool, and the lifecycle rule that empties scratch/.
 		expect(STACK).not.toMatch(/FixturesBucket", \{[^}]*versioning/);
-		expect(STACK.match(/bucket: fixturesBucket\.name/g)?.length).toBe(1);
+		expect(STACK.match(/bucket: fixturesBucket\.name/g)?.length).toBe(3);
+		const pool = STACK.slice(STACK.indexOf("new aws.s3.ObjectCopy(`FixturePool$"), STACK.indexOf("\t\t});", STACK.indexOf("new aws.s3.ObjectCopy(`FixturePool$")));
+		for (const line of ["bucket: fixturesBucket.name,", "key: fixture.key,", "source: $interpolate`${bucket.name}/${blob.key}`,", 'checksumAlgorithm: "SHA256",']) expect(pool).toContain(line);
+		expect(STACK).toContain('rules: [{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } }],');
+	});
+
+	test("are copied into the S3 Express directory bucket from the same blobs, with the same checksum, in its one zone", () => {
+		const start = STACK.indexOf("new aws.s3.ObjectCopy(`S3ExpressFixture${fixture.bytes}`, {");
+		expect(start).toBeGreaterThan(0);
+		const copy = STACK.slice(start, STACK.indexOf("\t\t\t});", start));
+		for (const line of ["bucket: expressBucket.bucket,", "key: fixture.key,", "source: $interpolate`${bucket.name}/${blob.key}`,", 'checksumAlgorithm: "SHA256",', 'storageClass: "EXPRESS_ONEZONE",']) {
+			expect(copy).toContain(line);
+		}
+		expect(STACK).toContain('location: { name: expressZoneId, type: "AvailabilityZone" },');
+		expect(STACK).toContain("bucket: directoryBucketName($app.stage, accountId, expressZoneId),");
+	});
+});
+
+describe("the key pool", () => {
+	test("is 64 keys of one 4096-byte blob: nothing new to upload, every key a Fixture the reader may read", () => {
+		expect(HTTP_GET_POOL_FIXTURES.length).toBe(64);
+		expect(HTTP_GET_POOL_FIXTURES[0]).toEqual({ key: "http_get/v1/pool/4096/0000", bytes: 4096, sha256: HTTP_GET_FIXTURES[0]?.sha256 as string });
+		expect(HTTP_GET_POOL_FIXTURES[63]?.key).toBe("http_get/v1/pool/4096/0063");
+		expect(new Set(HTTP_GET_POOL_FIXTURES.map((fixture) => fixture.key)).size).toBe(64);
+		expect(writeFixtureFiles(join(scratch, "pool"), HTTP_GET_POOL_FIXTURES.slice(0, 2)).map((file) => file.blobKey)).toEqual([
+			`blobs/sha256/${HTTP_GET_FIXTURES[0]?.sha256}`,
+			`blobs/sha256/${HTTP_GET_FIXTURES[0]?.sha256}`,
+		]);
+	});
+});
+
+describe("the S3 Express directory bucket", () => {
+	test("is named <stage>-<account>--<zone ID>--x-s3, one DNS label of at most 63 characters", () => {
+		expect(directoryBucketName("production-runs", "318273660034", "use2-az2")).toBe("lm-production-runs-318273660034--use2-az2--x-s3");
+		expect(directoryBucketName("a".repeat(31), "318273660034", "use2-az2").length).toBe(63);
+		expect(() => directoryBucketName("a".repeat(32), "318273660034", "use2-az2")).toThrow("S3 takes at most 63");
+		expect(() => directoryBucketName("smr-runs", "3182", "use2-az2")).toThrow("not an account ID");
+		expect(() => directoryBucketName("smr-runs", "318273660034", "us-east-2b")).toThrow("not a zone ID");
+	});
+
+	test("has a zonal endpoint, virtual-hosted, as the s3_express Service's LM_SERVICE_ENDPOINT", () => {
+		const bucket = "lm-smr-runs-318273660034--use2-az2--x-s3";
+		expect(s3ExpressEndpoint(bucket, "use2-az2", "us-east-2")).toBe(`https://${bucket}.s3express-use2-az2.us-east-2.amazonaws.com`);
+		expect(() => s3ExpressEndpoint(bucket, "use2-az1", "us-east-2")).toThrow("is not in use2-az1");
+		expect(() => s3ExpressEndpoint("lm.smr", "use2-az2", "us-east-2")).toThrow("one DNS label");
+	});
+
+	test("is only made in a zone S3 Express has: us-east-2c is use2-az3 in both of the project's accounts, which S3 Express lacks", () => {
+		expect(s3ExpressZoneProblem("us-east-2", "use2-az2")).toBeNull();
+		expect(s3ExpressZoneProblem("us-east-2", "use2-az1")).toBeNull();
+		expect(s3ExpressZoneProblem("us-east-2", "use2-az3")).toContain("not in use2-az3");
+		expect(s3ExpressZoneProblem("eu-west-3", "euw3-az1")).toContain("no zone this project knows of");
+		expect(STACK).toContain("const problem = s3ExpressZoneProblem(region, expressZoneId);");
+	});
+
+	test("is reached through a role that may open sessions on it and do nothing else", () => {
+		const arn = "arn:aws:s3express:us-east-2:318273660034:bucket/lm-smr-runs-318273660034--use2-az2--x-s3";
+		expect(s3ExpressPolicy(arn)).toEqual({ Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: ["s3express:CreateSession"], Resource: [arn] }] });
+	});
+
+	test("empties scratch/ after a day, as the fixtures bucket does: a lifecycle rule, and a bucket policy letting S3 Lifecycle open read-write sessions, and nothing else", () => {
+		const arn = "arn:aws:s3express:us-east-2:318273660034:bucket/lm-smr-runs-318273660034--use2-az2--x-s3";
+		expect(s3ExpressLifecyclePolicy(arn)).toEqual({
+			Version: "2012-10-17",
+			Statement: [
+				{
+					Effect: "Allow",
+					Principal: { Service: "lifecycle.s3.amazonaws.com" },
+					Action: ["s3express:CreateSession"],
+					Resource: [arn],
+					Condition: { StringEquals: { "s3express:SessionMode": "ReadWrite" } },
+				},
+			],
+		});
+		const start = STACK.indexOf('new aws.s3.BucketPolicy("S3ExpressLifecycleAccess", {');
+		expect(start).toBeGreaterThan(STACK.indexOf("if (expressBucket !== null) {"));
+		const block = STACK.slice(start, STACK.indexOf("for (const fixture of S3_EXPRESS_FIXTURES)", start));
+		expect(block).toContain("bucket: expressBucket.bucket,\n\t\t\tpolicy: expressBucket.arn.apply((arn) => JSON.stringify(s3ExpressLifecyclePolicy(arn))),");
+		expect(block).toContain('"S3ExpressScratchExpiry",');
+		expect(block).toContain('rules: [{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } }],');
+		expect(block).toContain("{ dependsOn: [expressLifecycleAccess] },");
+		// http_put's scratch keys are under the prefix the rule empties.
+		expect(SCRATCH_PREFIX).toBe("scratch/");
+		expect(readFileSync(join(import.meta.dir, "..", "benchmarks", "http_put", "http_put.c"), "utf8")).toContain('lm_param("key_prefix", "scratch/http_put/v1")');
+	});
+});
+
+describe("the other Services' roles", () => {
+	const bucketArn = "arn:aws:s3:::ledgermath-smr-runs-fixturesbucketbucket-abcdefgh";
+
+	test("s3_scratch: put, get and delete under scratch/ alone, never a Fixture, never a listing", () => {
+		expect(fixturesScratchPolicy(bucketArn)).toEqual({
+			Version: "2012-10-17",
+			Statement: [{ Effect: "Allow", Action: ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"], Resource: [`${bucketArn}/scratch/*`] }],
+		});
+	});
+
+	test("ec2_api: the two reads ec2_launch_probe's spot_price mode calls, nothing that launches or changes anything", () => {
+		expect(ec2ProbePolicy()).toEqual({
+			Version: "2012-10-17",
+			Statement: [{ Effect: "Allow", Action: ["ec2:DescribeSpotPriceHistory", "ec2:DescribeInstanceTypeOfferings"], Resource: ["*"] }],
+		});
+		expect(ec2Endpoint("us-east-2")).toBe("https://ec2.us-east-2.amazonaws.com");
+	});
+
+	test("are the stack's, each trusted by the box's role alone, with sessions of an hour at most", () => {
+		expect(STACK).toContain("assumeRolePolicy: boxRole.arn.apply((arn) => JSON.stringify(fixturesReaderTrustPolicy(arn))),\n\t\t\tmaxSessionDuration: 3600,");
+		for (const name of ['"FixturesScratchRole"', '"S3ExpressRole"', '"Ec2ProbeRole"']) expect(STACK).toContain(name);
+		expect(STACK).toContain("fixturesBucket.arn.apply((arn) => JSON.stringify(fixturesScratchPolicy(arn))),");
+		expect(STACK).toContain("expressBucket.arn.apply((arn) => JSON.stringify(s3ExpressPolicy(arn))),");
+		expect(STACK).toContain("JSON.stringify(ec2ProbePolicy()),");
 	});
 });
 
@@ -170,8 +291,10 @@ describe("the fixtures endpoint", () => {
 
 	test("is built by the launch from the stage's bucket and the function's own Region", () => {
 		const launch = readFileSync(join(ROOT, "infra", "runs", "launch-box.ts"), "utf8");
-		expect(launch).toContain('endpoint: fixturesEndpoint(required("LEDGERMATH_FIXTURES_BUCKET"), region),');
-		expect(launch).toContain('role: required("LEDGERMATH_FIXTURES_ROLE"),');
+		expect(launch).toContain('fixturesBucket: required("LEDGERMATH_FIXTURES_BUCKET"),');
+		expect(launch).toContain('region: required("AWS_REGION"),');
+		expect(launch).toContain("fixtures: { endpoint: fixturesEndpoint(settings.fixturesBucket, settings.region), region: settings.region, role: settings.fixturesRole },");
+		expect(launch).toContain('fixturesRole: required("LEDGERMATH_FIXTURES_ROLE"),');
 		expect(STACK).toContain("LEDGERMATH_FIXTURES_BUCKET: fixturesBucket.name,");
 		expect(STACK).toContain("LEDGERMATH_FIXTURES_ROLE: fixturesRole.arn,");
 	});
@@ -189,18 +312,25 @@ describe("the fixtures reader role", () => {
 		expect(JSON.stringify(fixturesReaderTrustPolicy(boxRole))).not.toContain("*");
 	});
 
-	test("may do one thing: s3:GetObject on each Fixture object, named", () => {
+	test("may do one thing: s3:GetObject on each Fixture object and each key of the pool, named", () => {
 		expect(fixturesReaderPolicy(bucketArn)).toEqual({
 			Version: "2012-10-17",
 			Statement: [
 				{
 					Effect: "Allow",
 					Action: ["s3:GetObject"],
-					Resource: [`${bucketArn}/http_get/v1/4096`, `${bucketArn}/http_get/v1/131072`, `${bucketArn}/http_get/v1/16777216`],
+					Resource: [
+						`${bucketArn}/http_get/v1/4096`,
+						`${bucketArn}/http_get/v1/131072`,
+						`${bucketArn}/http_get/v1/16777216`,
+						...Array.from({ length: 64 }, (_, index) => `${bucketArn}/http_get/v1/pool/4096/${String(index).padStart(4, "0")}`),
+					],
 				},
 			],
 		});
 		expect(JSON.stringify(fixturesReaderPolicy(bucketArn))).not.toContain("*");
+		// An inline policy of a role holds at most 10,240 characters, with a long bucket ARN.
+		expect(JSON.stringify(fixturesReaderPolicy(`arn:aws:s3:::${"x".repeat(63)}`)).length).toBeLessThan(10_240);
 	});
 
 	test("is the stack's: trusted by the box role, sessions of an hour at most", () => {

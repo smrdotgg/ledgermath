@@ -122,6 +122,31 @@ def gets_mounted(world):
 
 LAST_BEFORE = "before nvme amzn stats"
 
+# A target's EBS volumes (schedule.json's volumes), as m6id.2xlarge has them,
+# and the volumes EC2 attached for them.
+GIB_SECTORS = (1 << 30) // 512
+VOLUMES = [
+    {"name": "gp3_16k", "device": "/dev/sdf", "type": "gp3", "size_gib": 32, "iops": 16000, "throughput_mib_s": 1000},
+    {"name": "io2_16k", "device": "/dev/sdg", "type": "io2", "size_gib": 32, "iops": 16000},
+    {"name": "io2_32k", "device": "/dev/sdh", "type": "io2", "size_gib": 64, "iops": 32000},
+]
+ATTACHED = {"/dev/xvda": "vol-0123456789abcdef0", "/dev/sdf": "vol-0aaaaaaaaaaaaaaa1", "/dev/sdg": "vol-0bbbbbbbbbbbbbbb2", "/dev/sdh": "vol-0ccccccccccccccc3"}
+
+
+def with_volumes(sys_root, skip=(), sizes=None):
+    """m5.large's root volume, and an EBS controller for each attached volume, serial its ID without the hyphen."""
+    m5(sys_root)
+    for index, (volume, (device, volume_id)) in enumerate(zip(VOLUMES, list(ATTACHED.items())[1:])):
+        if volume["name"] in skip:
+            continue
+        size = (sizes or {}).get(volume["name"], volume["size_gib"]) * GIB_SECTORS
+        controller(sys_root, "nvme%d" % (index + 1), EBS, volume_id.replace("-", ""), {"nvme%dn1" % (index + 1): {"dev": "259:%d" % (index + 5), "size": size}})
+
+
+def describe_instances(attached):
+    return json.dumps({"Reservations": [{"Instances": [{"InstanceId": "i-0abc", "BlockDeviceMappings": [
+        {"DeviceName": device, "Ebs": {"VolumeId": volume_id, "Status": "attached"}} for device, volume_id in attached.items()]}]}]})
+
 CASES = {
     # name: (instance type, builder, options)
     "i4i": ("i4i.2xlarge", i4i, {}),
@@ -169,13 +194,33 @@ CASES = {
     "mount-point-left-at-boot-with-files": ("i4i.2xlarge", i4i, {"mount_point_before": "files"}),
     "instance-fixture-fails": ("i4i.2xlarge", i4i, {"fixture_fails": {"instance_store"}}),
     "root-fixture-fails": ("m5.large", m5, {"fixture_fails": {"root_volume"}}),
+    # A target's EBS volumes.
+    "ebs-volumes": ("m5.large", with_volumes, {"volumes": VOLUMES}),
+    "ebs-not-attached": ("m5.large", with_volumes, {"volumes": VOLUMES, "attached": {k: v for k, v in ATTACHED.items() if k != "/dev/sdh"}}),
+    "ebs-describe-fails": ("m5.large", with_volumes, {"volumes": VOLUMES, "describe_fails": True}),
+    "ebs-no-instance-id": ("m5.large", with_volumes, {"volumes": VOLUMES, "instance_id": ""}),
+    "ebs-controller-missing": ("m5.large", lambda s: with_volumes(s, skip=("io2_32k",)), {"volumes": VOLUMES}),
+    "ebs-size-differs": ("m5.large", lambda s: with_volumes(s, sizes={"io2_16k": 64}), {"volumes": VOLUMES}),
+    "ebs-signature": ("m5.large", with_volumes, {"volumes": VOLUMES, "blkid": [(0, "/dev/x: TYPE=\"ext4\"\n", "")]}),
+    "ebs-mount-fails": ("m5.large", with_volumes, {"volumes": VOLUMES, "exits": {"mount": 32}}),
+    "ebs-fixture-fails": ("m5.large", with_volumes, {"volumes": VOLUMES, "fixture_fails": {"io2_32k"}}),
+    # EC2 says the root volume is attached where a target's volume should be: its disk is never chosen to format.
+    "ebs-device-is-the-root-volume": ("m5.large", with_volumes, {"volumes": VOLUMES, "attached": dict(ATTACHED, **{"/dev/sdf": "vol-0123456789abcdef0"})}),
+    "ebs-schedule-unreadable": ("m5.large", with_volumes, {"volumes": "not a list"}),
 }
 
 
 def run_case(provision, base, name):
     instance_type, build, options = CASES[name]
     case = os.path.join(base, name)
-    world = {"sys": os.path.join(case, "sys"), "proc": os.path.join(case, "proc"), "node_numbers": {}}
+    world = {"sys": os.path.join(case, "sys"), "proc": os.path.join(case, "proc"), "node_numbers": {}, "sizes": {}}
+    volume_root = os.path.join(case, "mnt", "lm")
+    schedule = os.path.join(case, "schedule.json")
+    # The repository's schedule, unless the case gives its type volumes of its own.
+    if "volumes" in options:
+        write(schedule, json.dumps({"targets": [{"instance_type": instance_type, "volumes": options["volumes"]}]}))
+    else:
+        schedule = os.path.join(ROOT, "schedule.json")
     mount_point = os.path.join(case, "mnt", "lm", "instance-store")
     root_dir = os.path.join(case, "var", "tmp", "ledgermath", "disk")
     node_dir = os.path.join(case, "dev", "ledgermath")
@@ -202,7 +247,12 @@ def run_case(provision, base, name):
         commands.append(" ".join(arguments))
         entry = {"step": step, "command": arguments, "state": "ended", "exit": 0, "stdout": "", "stderr": "", "seconds": 0.0}
         program = os.path.basename(arguments[0])
-        if program == "aws":
+        if program == "aws" and arguments[2] == "describe-instances":
+            if options.get("describe_fails"):
+                entry.update(exit=254, stderr="An error occurred (UnauthorizedOperation)")
+            else:
+                entry["stdout"] = describe_instances(options.get("attached", ATTACHED))
+        elif program == "aws":
             path = os.path.join(EC2, "describe-instance-types-%s.json" % arguments[arguments.index("--instance-types") + 1])
             if options.get("catalog_fails") or not os.path.exists(path):
                 entry.update(exit=254, stderr="An error occurred (UnauthorizedOperation)")
@@ -235,9 +285,19 @@ def run_case(provision, base, name):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         write(path, "")
         world["node_numbers"][path] = options.get("node_number", number)
+        with open(os.path.join(world["sys"], "dev", "block", number, "size")) as handle:
+            world["sizes"][path] = int(handle.read()) * 512
 
+    # What is mounted where: the device whose node was made for that mount (the
+    # instance store's 259:1, or a volume's own), unless the case says otherwise.
     def mounted_number(path, proc_root):
-        return options.get("mounted", {"stat": "259:1", "mountinfo": "259:1"})
+        if "mounted" in options:
+            return options["mounted"]
+        name = os.path.basename(path)
+        for node, number in world["node_numbers"].items():
+            if os.path.basename(node).startswith("ebs-%s-" % name.replace("_", "-")):
+                return {"stat": number, "mountinfo": number}
+        return {"stat": "259:1", "mountinfo": "259:1"}
 
     events = []
 
@@ -245,13 +305,14 @@ def run_case(provision, base, name):
         def __init__(self, path):
             if options.get("hold_fails"):
                 raise PermissionError(13, "Permission denied", path)
+            self.path = path
             events.append("open")
 
         def number(self):
-            return options.get("held_number", world["node_numbers"].get(node_path))
+            return options.get("held_number", world["node_numbers"].get(self.path))
 
         def size(self):
-            return options.get("held_size", 3662109375 * 512)
+            return options.get("held_size", world["sizes"].get(self.path, 3662109375 * 512))
 
         def read_start(self):
             if options.get("read_fails"):
@@ -272,6 +333,7 @@ def run_case(provision, base, name):
     status = provision.main(["--record", record, "--fixture-tool", "/opt/fixture", "--instance-type", instance_type,
                              "--region", "us-east-2" if instance_type else "", "--sys", world["sys"], "--proc", world["proc"],
                              "--node-dir", node_dir, "--instance-store-mount", mount_point, "--root-volume-dir", root_dir,
+                             "--instance-id", options.get("instance_id", "i-0abc"), "--schedule", schedule, "--volume-root", volume_root,
                              "--steps-dir", os.path.join(case, "steps")])
     if options.get("unlistable_block"):
         os.chmod(block, 0o755)
@@ -297,6 +359,14 @@ def run_case(provision, base, name):
         "found": [disk["name"] for disk in written.get("instance_store_disks_found", [])],
         "catalog_instance_store_disks": written.get("catalog_instance_store_disks"),
         "schema": written["schema"],
+        "ebs_volumes": [{key: show(value) if isinstance(value, str) else value for key, value in volume.items()
+                         if key in ("name", "state", "device_name", "volume_id", "mount_point", "node", "device", "mounted_device", "made_mount_point",
+                                    "mount_started", "mounted_by_us")}
+                        for volume in written.get("ebs_volumes", [])],
+        "volume_dirs": {name: {"mount_point": os.path.isdir(os.path.join(volume_root, name)),
+                               "fixture": os.path.exists(os.path.join(volume_root, name, "ledgermath-fixture-v1"))}
+                        for name in ("gp3_16k", "io2_16k", "io2_32k")},
+        "fixtures": [{"disk": f["disk"], "path": show(f["path"]), "bytes": f["bytes"], "made": f["made"]} for f in written.get("fixtures", [])],
     }
 
 

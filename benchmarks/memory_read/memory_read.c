@@ -14,13 +14,17 @@
  * The hot loops are the ones the July 2026 proof of concept ran, unchanged.
  */
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error "memory_read requires Linux x86_64"
+#if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
+#error "memory_read requires Linux x86_64 or aarch64"
 #endif
 
 #include "lm.h"
 
+#if defined(__x86_64__)
 #include <immintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <pthread.h>
 #include <sched.h>
 #include <stdbool.h>
@@ -29,6 +33,7 @@
 
 typedef uint64_t (*read_fn)(const uint64_t *vec, size_t len);
 
+#if defined(__x86_64__)
 __attribute__((noinline))
 static uint64_t memory_read_scalar(const uint64_t *vec, size_t len) {
     const uint64_t *ptr = vec;
@@ -74,6 +79,49 @@ static uint64_t memory_read_avx2(const uint64_t *vec, size_t len) {
     for (; i < len; i++) sum += vec[i];
     return sum;
 }
+#elif defined(__aarch64__)
+__attribute__((noinline))
+static uint64_t memory_read_scalar(const uint64_t *vec, size_t len) {
+    const uint64_t *ptr = vec;
+    size_t remaining = len;
+    uint64_t sum;
+    uint64_t tmp;
+    __asm__ __volatile__(
+        "mov %[sum], xzr\n\t"
+        "cbz %[remaining], 3f\n\t"
+        "2:\n\t"
+        "ldr %[tmp], [%[ptr]], #8\n\t"
+        "add %[sum], %[sum], %[tmp]\n\t"
+        "subs %[remaining], %[remaining], #1\n\t"
+        "b.ne 2b\n\t"
+        "3:"
+        : [ptr] "+r" (ptr), [remaining] "+r" (remaining), [sum] "=&r" (sum), [tmp] "=&r" (tmp)
+        :
+        : "memory", "cc");
+    return sum;
+}
+
+__attribute__((noinline))
+static uint64_t memory_read_neon(const uint64_t *vec, size_t len) {
+    uint64x2_t acc0 = vdupq_n_u64(0);
+    uint64x2_t acc1 = vdupq_n_u64(0);
+    uint64x2_t acc2 = vdupq_n_u64(0);
+    uint64x2_t acc3 = vdupq_n_u64(0);
+    size_t i = 0;
+    for (; i + 8 <= len; i += 8) {
+        acc0 = vaddq_u64(acc0, vld1q_u64(vec + i));
+        acc1 = vaddq_u64(acc1, vld1q_u64(vec + i + 2));
+        acc2 = vaddq_u64(acc2, vld1q_u64(vec + i + 4));
+        acc3 = vaddq_u64(acc3, vld1q_u64(vec + i + 6));
+    }
+    acc0 = vaddq_u64(acc0, acc1);
+    acc2 = vaddq_u64(acc2, acc3);
+    acc0 = vaddq_u64(acc0, acc2);
+    uint64_t sum = vgetq_lane_u64(acc0, 0) + vgetq_lane_u64(acc0, 1);
+    for (; i < len; i++) sum += vec[i];
+    return sum;
+}
+#endif
 
 /* sum(0..count-1), with 64-bit wraparound */
 static uint64_t sum_below(uint64_t count) {
@@ -192,7 +240,11 @@ int main(int argc, char **argv) {
 
     uint64_t size_bytes = lm_param_u64("size_bytes", "67108864");
     const char *threads = lm_param("threads", "1");
+#if defined(__x86_64__)
     const char *path = lm_param("path", "avx2");
+#elif defined(__aarch64__)
+    const char *path = lm_param("path", "neon");
+#endif
 
     if (size_bytes == 0 || size_bytes % sizeof(uint64_t) != 0) {
         lm_usage("parameter size_bytes must be a positive multiple of 8, got %llu", (unsigned long long)size_bytes);
@@ -200,6 +252,7 @@ int main(int argc, char **argv) {
     size_t len = (size_t)(size_bytes / sizeof(uint64_t));
 
     read_fn read;
+#if defined(__x86_64__)
     if (strcmp(path, "scalar") == 0) {
         read = memory_read_scalar;
     } else if (strcmp(path, "avx2") == 0) {
@@ -210,6 +263,18 @@ int main(int argc, char **argv) {
         lm_usage("parameter path must be \"scalar\" or \"avx2\", got \"%s\"", path);
     }
     const char *path_taken = read == memory_read_avx2 ? "avx2" : "scalar";
+#elif defined(__aarch64__)
+    if (strcmp(path, "scalar") == 0) {
+        read = memory_read_scalar;
+    } else if (strcmp(path, "neon") == 0) {
+        read = memory_read_neon;
+    } else if (strcmp(path, "avx2") == 0) {
+        lm_usage("avx2 is not supported on aarch64");
+    } else {
+        lm_usage("parameter path must be \"scalar\" or \"neon\", got \"%s\"", path);
+    }
+    const char *path_taken = read == memory_read_neon ? "neon" : "scalar";
+#endif
     uint64_t expected = sum_below((uint64_t)len);
 
     if (strcmp(threads, "1") == 0) {

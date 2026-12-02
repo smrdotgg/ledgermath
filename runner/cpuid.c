@@ -11,9 +11,7 @@
 
 #define _GNU_SOURCE
 
-#if !defined(__x86_64__) && !defined(__i386__)
-#error "cpuid.c is for x86; another architecture needs its own dump"
-#endif
+#if defined(__x86_64__) || defined(__i386__)
 
 #include <cpuid.h>
 #include <sched.h>
@@ -147,3 +145,67 @@ int main(void) {
     }
     return 0;
 }
+
+#elif defined(__aarch64__)
+
+#include <inttypes.h>
+#include <sched.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/auxv.h>
+
+static int read_sysfs_line(const char *path, char *buf, size_t size) {
+    FILE *f = fopen(path, "r");
+    if (f == NULL) return 0;
+    if (fgets(buf, (int)size, f) == NULL) {
+        fclose(f);
+        return 0;
+    }
+    fclose(f);
+    buf[strcspn(buf, "\r\n")] = '\0';
+    return buf[0] != '\0';
+}
+
+static void show_reg(int cpu, const char *name) {
+    char path[128];
+    char buf[64];
+    snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/regs/identification/%s", cpu, name);
+    if (read_sysfs_line(path, buf, sizeof(buf))) {
+        printf("   %s=%s\n", name, buf);
+        return;
+    }
+    if (cpu != 0) {
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/regs/identification/%s", name);
+        if (read_sysfs_line(path, buf, sizeof(buf))) {
+            printf("   %s=%s\n", name, buf);
+        }
+    }
+}
+
+int main(void) {
+    cpu_set_t allowed;
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) {
+        perror("sched_getaffinity");
+        return 1;
+    }
+    unsigned long hwcap = getauxval(AT_HWCAP);
+#ifdef AT_HWCAP2
+    unsigned long hwcap2 = getauxval(AT_HWCAP2);
+#else
+    unsigned long hwcap2 = 0;
+#endif
+    for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+        if (!CPU_ISSET(cpu, &allowed)) continue;
+        printf("CPU %d:\n", cpu);
+        show_reg(cpu, "midr_el1");
+        show_reg(cpu, "revidr_el1");
+        printf("   hwcap=0x%016" PRIx64 "\n", (uint64_t)hwcap);
+        printf("   hwcap2=0x%016" PRIx64 "\n", (uint64_t)hwcap2);
+    }
+    return 0;
+}
+
+#else
+#error "cpuid.c supports x86 and aarch64; another architecture needs its own dump"
+#endif

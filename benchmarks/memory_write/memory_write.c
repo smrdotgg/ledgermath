@@ -17,14 +17,18 @@
  * load, so the stores cannot be dropped.
  */
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error "memory_write requires Linux x86_64"
+#if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
+#error "memory_write requires Linux x86_64 or aarch64"
 #endif
 
 #include "lm.h"
 
 #include <errno.h>
+#if defined(__x86_64__)
 #include <immintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,6 +70,7 @@ static void shuffle_order(size_t *order, size_t elements) {
     }
 }
 
+#if defined(__x86_64__)
 __attribute__((target("avx2")))
 static void fill_element(memory_element_t *element, uint64_t v) {
     __m256i value = _mm256_set1_epi64x((long long)v);
@@ -102,6 +107,44 @@ static uint64_t memory_write_random(void *arg) {
     }
     return checksum;
 }
+#elif defined(__aarch64__)
+static void fill_element(memory_element_t *element, uint64_t v) {
+    uint64x2_t value = vdupq_n_u64(v);
+    vst1q_u64(&element->w[0], value);
+    vst1q_u64(&element->w[2], value);
+    vst1q_u64(&element->w[4], value);
+    vst1q_u64(&element->w[6], value);
+}
+
+static void initialize_memory(memory_element_t *data, size_t elements) {
+    for (size_t i = 0; i < elements; i++) fill_element(&data[i], 0);
+}
+
+/* One repetition: every element written once, front to back. */
+__attribute__((noinline))
+static uint64_t memory_write_sequential(void *arg) {
+    memory_write_ctx_t *ctx = (memory_write_ctx_t *)arg;
+    uint64_t checksum = 0;
+    for (size_t i = 0; i < ctx->elements; i++) {
+        fill_element(&ctx->data[i], (uint64_t)i);
+        checksum += *(const volatile uint64_t *)&ctx->data[i].w[7];
+    }
+    return checksum;
+}
+
+/* One repetition: every element written once, in the shuffled order. */
+__attribute__((noinline))
+static uint64_t memory_write_random(void *arg) {
+    memory_write_ctx_t *ctx = (memory_write_ctx_t *)arg;
+    uint64_t checksum = 0;
+    for (size_t i = 0; i < ctx->elements; i++) {
+        size_t idx = ctx->order[i];
+        fill_element(&ctx->data[idx], (uint64_t)idx);
+        checksum += *(const volatile uint64_t *)&ctx->data[idx].w[7];
+    }
+    return checksum;
+}
+#endif
 
 static bool order_is_identity(const size_t *order, size_t elements) {
     for (size_t i = 0; i < elements; i++) {
@@ -133,8 +176,10 @@ int main(int argc, char **argv) {
     else if (strcmp(order, "random") == 0) write = memory_write_random;
     else lm_usage("parameter order must be \"sequential\" or \"random\", got \"%s\"", order);
 
+#if defined(__x86_64__)
     __builtin_cpu_init();
     if (!__builtin_cpu_supports("avx2")) lm_die("this CPU does not support AVX2, which the write loop uses");
+#endif
 
     memory_write_ctx_t ctx = {0};
     ctx.elements = (size_t)(size_bytes / ELEMENT_BYTES);

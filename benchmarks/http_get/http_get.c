@@ -40,6 +40,10 @@
 #include <openssl/crypto.h>
 #include <openssl/sha.h>
 
+#if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
+#error "http_get requires Linux on x86_64 or aarch64"
+#endif
+
 #if !defined(LM_AWS_LC_SHA256)
 #error "LM_AWS_LC_SHA256 must be defined from benchmarks/harness/c/vendor/aws-lc.lock"
 #endif
@@ -58,17 +62,20 @@
 enum { SECRET_KEY_ID = 0, SECRET_KEY = 1, SECRET_TOKEN = 2, SECRET_SIGNATURES = 3 };
 
 typedef enum { CONN_NEW, CONN_REUSED } conn_mode;
+typedef enum { AUTH_NONE, AUTH_SIGV4, AUTH_S3EXPRESS } auth_mode;
 
 static struct {
     uint64_t object_bytes;
     const char *key;
+    uint64_t key_pool_size;
+    bool key_pool_size_set;
     conn_mode connection;
     uint64_t gap_mean_ms;
     uint64_t budget_seconds;
     uint64_t timeout_ms;
     const char *ca_file;
     const char *resolv_conf;
-    bool sign;
+    auth_mode auth;
 } P;
 
 static struct {
@@ -184,7 +191,7 @@ static void read_service(void) {
     if (S.port == 443) snprintf(S.host_header, sizeof(S.host_header), "%s", S.host);
     else snprintf(S.host_header, sizeof(S.host_header), "%s:%u", S.host, S.port);
 
-    if (!P.sign) return;
+    if (P.auth == AUTH_NONE) return;
     S.region = env_required("LM_SERVICE_REGION");
     for (const char *p = S.region; *p; p++) {
         if (!(islower((unsigned char)*p) || isdigit((unsigned char)*p) || *p == '-')) lm_usage("LM_SERVICE_REGION must be a Region code such as us-east-2");
@@ -221,6 +228,17 @@ static void read_params(void) {
     if (P.object_bytes == 0 || P.object_bytes > (1ULL << 30)) lm_usage("parameter object_bytes must be 1 to 1073741824");
     P.key = lm_param("key", "http_get/v1/4096");
     if (P.key[0] == '\0' || P.key[0] == '/' || strlen(P.key) > 1024) lm_usage("parameter key must be an object key of 1 to 1024 bytes, not starting with /");
+    const char *pool_env = getenv("LM_PARAM_KEY_POOL_SIZE");
+    if (pool_env != NULL) {
+        char *end = NULL;
+        errno = 0;
+        unsigned long long val = strtoull(pool_env, &end, 10);
+        if (errno != 0 || end == pool_env || *end != '\0' || pool_env[0] == '-' || val > 1000000ULL) {
+            lm_usage("parameter key_pool_size must be a whole number from 0 to 1000000, got \"%s\"", pool_env);
+        }
+        P.key_pool_size = (uint64_t)val;
+        P.key_pool_size_set = true;
+    }
     const char *connection = lm_param("connection", "new");
     if (strcmp(connection, "new") == 0) P.connection = CONN_NEW;
     else if (strcmp(connection, "reused") == 0) P.connection = CONN_REUSED;
@@ -234,9 +252,10 @@ static void read_params(void) {
     P.ca_file = lm_param("ca_file", "/etc/pki/tls/certs/ca-bundle.crt");
     P.resolv_conf = lm_param("resolv_conf", "/etc/resolv.conf");
     const char *auth = lm_param("auth", "sigv4");
-    if (strcmp(auth, "sigv4") == 0) P.sign = true;
-    else if (strcmp(auth, "none") == 0) P.sign = false;
-    else lm_usage("parameter auth must be sigv4 or none, got \"%s\"", auth);
+    if (strcmp(auth, "sigv4") == 0) P.auth = AUTH_SIGV4;
+    else if (strcmp(auth, "s3express") == 0) P.auth = AUTH_S3EXPRESS;
+    else if (strcmp(auth, "none") == 0) P.auth = AUTH_NONE;
+    else lm_usage("parameter auth must be sigv4, s3express, or none, got \"%s\"", auth);
     if (lm_sigv4_encode_path(P.key, S.target + 1, sizeof(S.target) - 1) == 0) lm_usage("parameter key is too long once encoded");
     S.target[0] = '/';
 }
@@ -349,6 +368,7 @@ static bool may_print(const void *data, size_t len) {
 typedef struct {
     char text[16384];
     size_t len;
+    char target[3 * 1024 + 32];
     char amz_date[17];
     char credential_scope[128];
     char signed_headers[1024];
@@ -357,9 +377,18 @@ typedef struct {
 static void build_request(request *rq, unsigned number) {
     char *t = rq->text;
     size_t cap = sizeof(rq->text);
+    if (P.key_pool_size > 0) {
+        char raw[1060];
+        int rn = snprintf(raw, sizeof(raw), "%s/%04" PRIu64, P.key, (uint64_t)number % P.key_pool_size);
+        if (rn < 0 || (size_t)rn >= sizeof(raw)) lm_die("pooled key is too long");
+        if (lm_sigv4_encode_path(raw, rq->target + 1, sizeof(rq->target) - 1) == 0) lm_die("pooled key is too long once encoded");
+        rq->target[0] = '/';
+    } else {
+        snprintf(rq->target, sizeof(rq->target), "%s", S.target);
+    }
     int n;
-    if (!P.sign) {
-        n = snprintf(t, cap, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: " USER_AGENT "\r\nx-amz-checksum-mode: ENABLED\r\n\r\n", S.target, S.host_header);
+    if (P.auth == AUTH_NONE) {
+        n = snprintf(t, cap, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: " USER_AGENT "\r\nx-amz-checksum-mode: ENABLED\r\n\r\n", rq->target, S.host_header);
         if (n < 0 || (size_t)n >= cap) lm_die("the request is too long");
         rq->len = (size_t)n;
         return;
@@ -369,17 +398,19 @@ static void build_request(request *rq, unsigned number) {
     struct tm utc;
     gmtime_r(&wall.tv_sec, &utc);
     strftime(rq->amz_date, sizeof(rq->amz_date), "%Y%m%dT%H%M%SZ", &utc);
+    const char *service = P.auth == AUTH_S3EXPRESS ? "s3express" : "s3";
+    const char *token_hdr = P.auth == AUTH_S3EXPRESS ? "x-amz-s3session-token" : "x-amz-security-token";
     lm_sigv4_header headers[5] = {
         { "host", S.host_header },
         { "x-amz-checksum-mode", "ENABLED" },
         { "x-amz-content-sha256", EMPTY_SHA256 },
         { "x-amz-date", rq->amz_date },
-        { "x-amz-security-token", S.token },
+        { token_hdr, S.token },
     };
     lm_sigv4_request sr = {
-        .method = "GET", .canonical_uri = S.target, .canonical_query = "", .headers = headers,
+        .method = "GET", .canonical_uri = rq->target, .canonical_query = "", .headers = headers,
         .header_count = S.token != NULL ? 5 : 4, .payload_sha256 = EMPTY_SHA256, .amz_date = rq->amz_date,
-        .region = S.region, .service = "s3", .access_key_id = S.key_id, .secret_access_key = S.secret,
+        .region = S.region, .service = service, .access_key_id = S.key_id, .secret_access_key = S.secret,
     };
     static lm_sigv4_result signed_;
     const char *why = lm_sigv4_sign(&sr, &signed_);
@@ -391,8 +422,9 @@ static void build_request(request *rq, unsigned number) {
     snprintf(rq->signed_headers, sizeof(rq->signed_headers), "%s", signed_.signed_headers);
     n = snprintf(t, cap,
                  "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: " USER_AGENT "\r\nx-amz-checksum-mode: ENABLED\r\n"
-                 "x-amz-content-sha256: " EMPTY_SHA256 "\r\nx-amz-date: %s\r\n%s%s%sAuthorization: %s\r\n\r\n",
-                 S.target, S.host_header, rq->amz_date, S.token ? "x-amz-security-token: " : "", S.token ? S.token : "", S.token ? "\r\n" : "",
+                 "x-amz-content-sha256: " EMPTY_SHA256 "\r\nx-amz-date: %s\r\n%s%s%s%sAuthorization: %s\r\n\r\n",
+                 rq->target, S.host_header, rq->amz_date,
+                 S.token ? token_hdr : "", S.token ? ": " : "", S.token ? S.token : "", S.token ? "\r\n" : "",
                  signed_.authorization);
     OPENSSL_cleanse(&signed_, sizeof(signed_));
     if (n < 0 || (size_t)n >= cap) lm_die("the request is too long");
@@ -402,13 +434,14 @@ static void build_request(request *rq, unsigned number) {
 /* The request's headers as sent, except the values that carry a credential. */
 static void request_sent_fields(lm_lines *b, const request *rq) {
     lm_lines_str(b, "method", "GET");
-    lm_lines_str(b, "target", S.target);
+    lm_lines_str(b, "target", rq->target);
     lm_lines_u64(b, "request_bytes", rq->len);
     lm_lines_array(b, "headers");
-    const char *names[] = { "Host", "User-Agent", "x-amz-checksum-mode", "x-amz-content-sha256", "x-amz-date", "x-amz-security-token", "Authorization" };
+    const char *token_hdr = P.auth == AUTH_S3EXPRESS ? "x-amz-s3session-token" : "x-amz-security-token";
+    const char *names[] = { "Host", "User-Agent", "x-amz-checksum-mode", "x-amz-content-sha256", "x-amz-date", token_hdr, "Authorization" };
     const char *values[] = { S.host_header, USER_AGENT, "ENABLED", EMPTY_SHA256, rq->amz_date, "<withheld>", "<withheld>" };
     for (int i = 0; i < 7; i++) {
-        if (!P.sign && i >= 3) break;
+        if (P.auth == AUTH_NONE && i >= 3) break;
         if (i == 5 && S.token == NULL) continue;
         lm_lines_array(b, NULL);
         lm_lines_str(b, NULL, names[i]);
@@ -416,7 +449,7 @@ static void request_sent_fields(lm_lines *b, const request *rq) {
         lm_lines_close(b);
     }
     lm_lines_close(b);
-    if (P.sign) {
+    if (P.auth != AUTH_NONE) {
         lm_lines_object(b, "signing");
         lm_lines_str(b, "algorithm", "AWS4-HMAC-SHA256");
         lm_lines_str(b, "credential_scope", rq->credential_scope);
@@ -1318,6 +1351,7 @@ int main(int argc, char **argv) {
     lm_lines_hex(&g_out, "fixture_sha256", g_fixture_sha256, 32);
     lm_lines_u64(&g_out, "body_buffer_bytes", g_body_cap);
     lm_lines_u64(&g_out, "cpu_clock_read_ns", cpu_clock_read_cost_ns());
+    if (P.key_pool_size_set) lm_lines_u64(&g_out, "key_pool_size", P.key_pool_size);
     lm_lines_end(&g_out);
     lm_lines_flush(&g_out);
 

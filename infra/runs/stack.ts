@@ -26,8 +26,17 @@
  * role that reads those objects and nothing else; runner/run.py does, once
  * per boot, and gives the keys to http_get alone.
  *
+ * The other Services (infra/runs/fixtures.ts) are made here too: the fixtures
+ * bucket's scratch/ (emptied after a day) and a role that writes there; an S3
+ * Express One Zone directory bucket in schedule.json's s3_express_zone,
+ * holding copies of the same blobs, and a role that opens sessions on it; a
+ * role that reads EC2's spot prices. A target's arch picks its image, its
+ * volumes are attached at launch, and its peers (net_peer_*) are launched
+ * beside it, in its subnet or peer_zone's; the security group lets its own
+ * members reach the peer ports and nothing else.
+ *
  * A second Lambda terminates any box of this stage that outlives its own
- * 45-minute timer.
+ * 45-minute timer, and deletes this stage's detached volumes left behind.
  *
  * GitHub's OIDC provider and a role that only this repository's workflows on
  * main can assume let .github/workflows/runs.yml read Runs, boot summaries
@@ -54,11 +63,25 @@ import { join } from "node:path";
 import { apiBucketArgs, apiUploadPolicy } from "./api-bucket";
 import { boxPolicy } from "./box-role";
 import { confirmDeployAccount } from "./deploy-account";
-import { fixturesReaderPolicy, fixturesReaderTrustPolicy, writeFixtureFiles } from "./fixtures";
+import {
+	directoryBucketName,
+	ec2ProbePolicy,
+	fixturesReaderPolicy,
+	fixturesReaderTrustPolicy,
+	fixturesScratchPolicy,
+	HTTP_GET_POOL_FIXTURES,
+	S3_EXPRESS_FIXTURES,
+	s3ExpressLifecyclePolicy,
+	s3ExpressPolicy,
+	s3ExpressZoneProblem,
+	SCRATCH_PREFIX,
+	writeFixtureFiles,
+} from "./fixtures";
 import { GITHUB_OIDC_AUDIENCE, GITHUB_OIDC_URL, readPolicy, trustPolicy } from "./github-role";
-import { scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";
+import { PEER_ZONE, S3_EXPRESS_ZONE, scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";
 import { PUBLIC_API, runsBucketArgs } from "./public-blobs";
 import { preparePublicApi } from "./public-blobs-stack";
+import { PEER_PORT_COUNT, PEER_PORT_FIRST } from "./schedule";
 import { tlsArchive } from "./tls-archive";
 
 /**
@@ -67,6 +90,8 @@ import { tlsArchive } from "./tls-archive";
  * kernel and the compiler, changes only when this line does.
  */
 const IMAGE_ID = "ami-03499a87bbb39a09a";
+/** The same release for arm64 (al2023-ami-2023.12.20260710.0-kernel-6.1-arm64), for the targets whose arch is arm64. */
+const IMAGE_ID_ARM64 = "ami-0c733c932f5acc836";
 const REAP_SCHEDULE = "rate(5 minutes)";
 
 /** SST commands that change nothing in AWS, which may run from a tree that differs from HEAD. */
@@ -112,10 +137,20 @@ export async function runsStack() {
 	// Before anything is declared: the provider must act in the account the
 	// stage's profile reaches (infra/runs/deploy-account.ts).
 	confirmDeployAccount($app.stage, (await aws.getCallerIdentity({})).accountId);
+	// The account, confirmed: the directory bucket's name holds it.
+	const accountId = (await aws.getCallerIdentity({})).accountId;
 	const archive = sourceArchive();
 	// Checked before anything is made: a missing or wrong copy stops the deploy
 	// here, saying how to fetch it.
 	const tls = tlsArchive($cli.paths.root);
+	// The S3 Express zone, by its ID (a zone's name is the account's own), and
+	// checked before anything is made: S3 Express is in only some zones.
+	const region = (await aws.getRegion({})).name;
+	const expressZoneId = S3_EXPRESS_ZONE === null ? null : (await aws.getAvailabilityZone({ name: S3_EXPRESS_ZONE })).zoneId;
+	if (expressZoneId !== null) {
+		const problem = s3ExpressZoneProblem(region, expressZoneId);
+		if (problem !== null) throw new Error(`schedule.json's s3_express_zone ${S3_EXPRESS_ZONE} is ${expressZoneId} in this account: ${problem}`);
+	}
 	// null on every stage but PUBLIC_API.stage, and there while "off". On
 	// that stage it first reads what is deployed and stops a deploy the
 	// transition rules refuse (infra/runs/public-blobs-guard.ts). A setting
@@ -166,13 +201,19 @@ export async function runsStack() {
 		{ retainOnDelete: true },
 	);
 
-	// The s3_fixtures Service (infra/runs/fixtures.ts). Its bucket holds the
-	// Fixtures and nothing else: never versioned, private, SSE-S3 by default,
-	// no CORS, no lifecycle, no logging. Each Fixture's bytes are a blob in the
-	// Runs bucket; S3 copies the blob into the fixtures bucket with a SHA-256
-	// checksum over the whole object, as one part.
+	// The s3_fixtures and s3_scratch Services (infra/runs/fixtures.ts). Its
+	// bucket holds the Fixtures, the key pool, and scratch/, which http_put
+	// writes and a lifecycle rule empties after a day: never versioned,
+	// private, SSE-S3 by default, no CORS, no logging. Each Fixture's bytes are
+	// a blob in the Runs bucket; S3 copies the blob into the fixtures bucket
+	// with a SHA-256 checksum over the whole object, as one part.
 	const fixturesBucket = new sst.aws.Bucket("FixturesBucket", { cors: false });
+	new aws.s3.BucketLifecycleConfiguration("FixturesScratchExpiry", {
+		bucket: fixturesBucket.name,
+		rules: [{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } }],
+	});
 	const fixtureFiles = writeFixtureFiles(join($cli.paths.root, ".sst", "ledgermath-fixtures"));
+	const blobs = new Map<string, aws.s3.BucketObjectv2>();
 	for (const fixture of fixtureFiles) {
 		// A blob too, kept for ever: see TlsArchive.
 		const blob = new aws.s3.BucketObjectv2(
@@ -185,6 +226,7 @@ export async function runsStack() {
 			},
 			{ retainOnDelete: true },
 		);
+		blobs.set(fixture.sha256, blob);
 		new aws.s3.ObjectCopy(`Fixture${fixture.bytes}`, {
 			bucket: fixturesBucket.name,
 			key: fixture.key,
@@ -195,6 +237,67 @@ export async function runsStack() {
 			metadataDirective: "COPY",
 		});
 	}
+	const blobOf = (sha256: string): aws.s3.BucketObjectv2 => {
+		const blob = blobs.get(sha256);
+		if (blob === undefined) throw new Error(`no FixtureBlob holds the bytes of sha256 ${sha256}`);
+		return blob;
+	};
+	// The key pool: 64 copies of http_get/v1/4096's blob, each an object of its own.
+	HTTP_GET_POOL_FIXTURES.forEach((fixture, index) => {
+		const blob = blobOf(fixture.sha256);
+		new aws.s3.ObjectCopy(`FixturePool${String(index).padStart(4, "0")}`, {
+			bucket: fixturesBucket.name,
+			key: fixture.key,
+			source: $interpolate`${bucket.name}/${blob.key}`,
+			checksumAlgorithm: "SHA256",
+			storageClass: "STANDARD",
+			serverSideEncryption: "AES256",
+			metadataDirective: "COPY",
+		});
+	});
+
+	// The s3_express Service: a directory bucket in schedule.json's
+	// s3_express_zone, holding copies of the same blobs under the same keys,
+	// and scratch/ for http_put. The schedule's check requires the zone when
+	// an entry names the Service.
+	const expressBucket =
+		expressZoneId === null
+			? null
+			: new aws.s3.DirectoryBucket("S3ExpressBucket", {
+					bucket: directoryBucketName($app.stage, accountId, expressZoneId),
+					location: { name: expressZoneId, type: "AvailabilityZone" },
+					dataRedundancy: "SingleAvailabilityZone",
+					type: "Directory",
+				});
+	if (expressBucket !== null) {
+		// scratch/ empties after a day here too, as in the fixtures bucket. A
+		// directory bucket's lifecycle needs S3 Lifecycle allowed to open
+		// read-write sessions on it, by the bucket's own policy.
+		const expressLifecycleAccess = new aws.s3.BucketPolicy("S3ExpressLifecycleAccess", {
+			bucket: expressBucket.bucket,
+			policy: expressBucket.arn.apply((arn) => JSON.stringify(s3ExpressLifecyclePolicy(arn))),
+		});
+		new aws.s3.BucketLifecycleConfiguration(
+			"S3ExpressScratchExpiry",
+			{
+				bucket: expressBucket.bucket,
+				rules: [{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } }],
+			},
+			{ dependsOn: [expressLifecycleAccess] },
+		);
+		for (const fixture of S3_EXPRESS_FIXTURES) {
+			const blob = blobOf(fixture.sha256);
+			new aws.s3.ObjectCopy(`S3ExpressFixture${fixture.bytes}`, {
+				bucket: expressBucket.bucket,
+				key: fixture.key,
+				source: $interpolate`${bucket.name}/${blob.key}`,
+				checksumAlgorithm: "SHA256",
+				storageClass: "EXPRESS_ONEZONE",
+				serverSideEncryption: "AES256",
+				metadataDirective: "COPY",
+			});
+		}
+	}
 
 	const vpc = aws.ec2.getVpcOutput({ default: true });
 	const subnet = aws.ec2.getSubnetOutput({
@@ -204,11 +307,36 @@ export async function runsStack() {
 			{ name: "default-for-az", values: ["true"] },
 		],
 	});
+	// The cross-AZ peers' subnet: the default subnet of schedule.json's
+	// peer_zone, when it names one.
+	const peerSubnet =
+		PEER_ZONE === null
+			? null
+			: aws.ec2.getSubnetOutput({
+					filters: [
+						{ name: "vpc-id", values: [vpc.id] },
+						{ name: "availability-zone", values: [PEER_ZONE] },
+						{ name: "default-for-az", values: ["true"] },
+					],
+				});
+	// Egress anywhere; ingress only from the group's own members, only on the
+	// ports a peer serves its benchmarks on (infra/runs/schedule.ts), so a box
+	// reaches its peers and nothing else reaches either. The description is
+	// what it was before the peers: a new one would replace the group, which a
+	// running box holds.
 	const securityGroup = new aws.ec2.SecurityGroup("BoxSg", {
 		vpcId: vpc.id,
 		description: "LedgerMath box - egress only",
 		egress: [{ protocol: "-1", fromPort: 0, toPort: 0, cidrBlocks: ["0.0.0.0/0"], ipv6CidrBlocks: ["::/0"] }],
-		ingress: [],
+		ingress: [
+			{
+				description: "LedgerMath peers: a box to its peers, from this group alone",
+				protocol: "tcp",
+				fromPort: PEER_PORT_FIRST,
+				toPort: PEER_PORT_FIRST + PEER_PORT_COUNT - 1,
+				self: true,
+			},
+		],
 	});
 
 	// The box reads its source and AWS-LC's archive, lists blobs/ (so it
@@ -231,11 +359,45 @@ export async function runsStack() {
 		role: fixturesRole.id,
 		policy: fixturesBucket.arn.apply((arn) => JSON.stringify(fixturesReaderPolicy(arn))),
 	});
+	// The other Services' roles, each assumed by the box's role alone, each
+	// for what its Service is and nothing more (infra/runs/fixtures.ts).
+	const serviceRole = (name: string, description: string, policy: $util.Input<string>) => {
+		const role = new aws.iam.Role(name, {
+			description,
+			assumeRolePolicy: boxRole.arn.apply((arn) => JSON.stringify(fixturesReaderTrustPolicy(arn))),
+			maxSessionDuration: 3600,
+		});
+		new aws.iam.RolePolicy(`${name.replace(/Role$/, "")}Policy`, { role: role.id, policy });
+		return role;
+	};
+	const scratchRole = serviceRole(
+		"FixturesScratchRole",
+		"Assumed by the LedgerMath box's role for http_put: put, get and delete under the fixtures bucket's scratch/, nothing else",
+		fixturesBucket.arn.apply((arn) => JSON.stringify(fixturesScratchPolicy(arn))),
+	);
+	const expressRole =
+		expressBucket === null
+			? null
+			: serviceRole(
+					"S3ExpressRole",
+					"Assumed by the LedgerMath box's role for the s3_express Service: s3express:CreateSession on the directory bucket, nothing else",
+					expressBucket.arn.apply((arn) => JSON.stringify(s3ExpressPolicy(arn))),
+				);
+	const ec2ProbeRole = serviceRole(
+		"Ec2ProbeRole",
+		"Assumed by the LedgerMath box's role for ec2_launch_probe: ec2:DescribeSpotPriceHistory and ec2:DescribeInstanceTypeOfferings, nothing else",
+		JSON.stringify(ec2ProbePolicy()),
+	);
 	new aws.iam.RolePolicy("BoxPolicy", {
 		role: boxRole.id,
-		policy: $resolve({ arn: bucket.arn, fixturesRoleArn: fixturesRole.arn }).apply(({ arn, fixturesRoleArn }) =>
-			JSON.stringify(boxPolicy(arn, archive.key, { tlsArchiveKey: tls.key, fixturesRoleArn })),
-		),
+		policy: $resolve({
+			arn: bucket.arn,
+			fixturesRoleArn: fixturesRole.arn,
+			fixturesScratchRoleArn: scratchRole.arn,
+			// Without the Service, a role that does not exist: nothing can assume it.
+			s3ExpressRoleArn: expressRole?.arn ?? `arn:aws:iam::${accountId}:role/ledgermath-no-s3-express`,
+			ec2ProbeRoleArn: ec2ProbeRole.arn,
+		}).apply(({ arn, ...roles }) => JSON.stringify(boxPolicy(arn, archive.key, { tlsArchiveKey: tls.key, ...roles }))),
 	});
 	const boxProfile = new aws.iam.InstanceProfile("BoxProfile", { role: boxRole.name });
 
@@ -265,12 +427,20 @@ export async function runsStack() {
 			LEDGERMATH_SOURCE_KEY: source.key,
 			LEDGERMATH_SOURCE_COMMIT: archive.commit,
 			LEDGERMATH_IMAGE_ID: IMAGE_ID,
+			LEDGERMATH_IMAGE_ID_ARM64: IMAGE_ID_ARM64,
 			LEDGERMATH_TARGET_INSTANCE_TYPES: scheduledTargetTypes($app.stage),
 			LEDGERMATH_SUBNET_ID: subnet.id,
+			LEDGERMATH_ZONE: ZONE,
+			...(peerSubnet === null || PEER_ZONE === null ? {} : { LEDGERMATH_PEER_SUBNET_ID: peerSubnet.id, LEDGERMATH_PEER_ZONE: PEER_ZONE }),
 			LEDGERMATH_SECURITY_GROUP_ID: securityGroup.id,
 			LEDGERMATH_INSTANCE_PROFILE: boxProfile.name,
 			LEDGERMATH_FIXTURES_BUCKET: fixturesBucket.name,
 			LEDGERMATH_FIXTURES_ROLE: fixturesRole.arn,
+			LEDGERMATH_SCRATCH_ROLE: scratchRole.arn,
+			...(expressBucket === null || expressRole === null || expressZoneId === null
+				? {}
+				: { LEDGERMATH_S3EXPRESS_BUCKET: expressBucket.bucket, LEDGERMATH_S3EXPRESS_ZONE_ID: expressZoneId, LEDGERMATH_S3EXPRESS_ROLE: expressRole.arn }),
+			LEDGERMATH_EC2_ROLE: ec2ProbeRole.arn,
 		},
 		permissions: [
 			{ actions: ["ec2:RunInstances"], resources: ["*"] },
@@ -280,6 +450,15 @@ export async function runsStack() {
 				conditions: [{ test: "StringEquals", variable: "ec2:CreateAction", values: ["RunInstances"] }],
 			},
 			{ actions: ["iam:PassRole"], resources: [boxRole.arn] },
+			// The peers of a box launched by hand that did not launch: only this stage's boxes.
+			{
+				actions: ["ec2:TerminateInstances"],
+				resources: ["*"],
+				conditions: [
+					{ test: "StringEquals", variable: "aws:ResourceTag/ledgermath-box", values: ["true"] },
+					{ test: "StringEquals", variable: "aws:ResourceTag/ledgermath-stage", values: [$app.stage] },
+				],
+			},
 		],
 		nodejs: { install: ["@aws-sdk/client-ec2"] },
 	}, { aliases: launchAliases });
@@ -310,9 +489,9 @@ export async function runsStack() {
 			timeout: "60 seconds",
 			environment: { LEDGERMATH_STAGE: $app.stage },
 			permissions: [
-				{ actions: ["ec2:DescribeInstances"], resources: ["*"] },
+				{ actions: ["ec2:DescribeInstances", "ec2:DescribeVolumes"], resources: ["*"] },
 				{
-					actions: ["ec2:TerminateInstances"],
+					actions: ["ec2:TerminateInstances", "ec2:DeleteVolume"],
 					resources: ["*"],
 					conditions: [
 						{ test: "StringEquals", variable: "aws:ResourceTag/ledgermath-box", values: ["true"] },
@@ -370,8 +549,16 @@ export async function runsStack() {
 			})),
 		})),
 		imageId: IMAGE_ID,
+		imageIdArm64: IMAGE_ID_ARM64,
 		zone: ZONE,
 		subnet: subnet.id,
+		peerZone: PEER_ZONE,
+		peerSubnet: peerSubnet?.id ?? null,
+		s3ExpressBucket: expressBucket?.bucket ?? null,
+		s3ExpressZoneId: expressZoneId,
+		scratchRole: scratchRole.arn,
+		s3ExpressRole: expressRole?.arn ?? null,
+		ec2ProbeRole: ec2ProbeRole.arn,
 		sourceCommit: archive.commit,
 		sourceKey: source.key,
 		tlsArchiveKey: tls.key,

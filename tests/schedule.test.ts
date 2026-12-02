@@ -2,8 +2,26 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { HTTP_GET_FIXTURES } from "../infra/runs/fixtures";
-import { appliesTo, MIN_BOOT_GAP_MINUTES, parseSchedule, type Schedule, scheduleProblems } from "../infra/runs/schedule";
+import { HTTP_GET_FIXTURES, HTTP_GET_POOL_FIXTURES, S3_EXPRESS_FIXTURES, SCRATCH_PREFIX } from "../infra/runs/fixtures";
+import { LATEST_START_MS } from "../infra/runs/launch-event";
+import { MAX_AGE_MS } from "../infra/runs/reap-boxes";
+import {
+	appliesTo,
+	BOX_WINDOW_MINUTES,
+	bootVcpus,
+	MAX_BOX_AGE_MINUTES,
+	MAX_LATENESS_MINUTES,
+	MIN_BOOT_GAP_MINUTES,
+	parseSchedule,
+	peakVcpus,
+	peerPorts,
+	peerScopes,
+	REAPER_INTERVAL_MINUTES,
+	type Schedule,
+	scheduleProblems,
+	TERMINATION_MARGIN_MINUTES,
+	targetArch,
+} from "../infra/runs/schedule";
 
 const ROOT = join(import.meta.dir, "..");
 const FILE = JSON.parse(readFileSync(join(ROOT, "schedule.json"), "utf8")) as Schedule;
@@ -46,7 +64,7 @@ describe("schedule.json", () => {
 	});
 
 	test("launches the five types of step 4, in us-east-2c, four times a day each, keeping today's 22:10 c6i.8xlarge boot", () => {
-		expect(FILE.targets).toEqual([
+		expect(FILE.targets.slice(0, 5)).toEqual([
 			{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["04:10", "10:10", "16:10", "22:10"] },
 			{ instance_type: "m5.large", vcpus: 2, zone: "us-east-2c", boots_utc: ["04:20", "10:20", "16:20", "22:20"] },
 			{ instance_type: "c8i.2xlarge", vcpus: 8, zone: "us-east-2c", boots_utc: ["04:30", "10:30", "16:30", "22:30"] },
@@ -55,25 +73,94 @@ describe("schedule.json", () => {
 		]);
 	});
 
-	test("declares the account's 64-vCPU quota and the dev machine's 4, and its targets fit beside them: 58 + 4 = 62", () => {
+	test("launches three more types in a wave of their own, three hours from the first: two Graviton, and one with EBS volumes once a day", () => {
+		expect(FILE.targets.slice(5)).toEqual([
+			{ instance_type: "c8g.2xlarge", vcpus: 8, zone: "us-east-2c", arch: "arm64", boots_utc: ["01:10", "07:10", "13:10", "19:10"] },
+			{ instance_type: "i4g.2xlarge", vcpus: 8, zone: "us-east-2c", arch: "arm64", boots_utc: ["01:20", "07:20", "13:20", "19:20"] },
+			{
+				instance_type: "m6id.2xlarge",
+				vcpus: 8,
+				zone: "us-east-2c",
+				arch: "x86_64",
+				boots_utc: ["01:30"],
+				volumes: [
+					{ name: "gp3_16k", device: "/dev/sdf", type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000 },
+					{ name: "io2_16k", device: "/dev/sdg", type: "io2", size_gib: 32, iops: 16000 },
+					{ name: "io2_32k", device: "/dev/sdh", type: "io2", size_gib: 64, iops: 32000 },
+				],
+			},
+		]);
+		expect(FILE.peer_zone).toBe("us-east-2b");
+		// S3 Express One Zone is in use2-az1 and use2-az2 of us-east-2; us-east-2c is use2-az3 in both of the project's accounts.
+		expect(FILE.s3_express_zone).toBe("us-east-2b");
+	});
+
+	test("declares the account's 64-vCPU quota and the dev machine's 4; at most 58 vCPUs are up at once (wave A), and 40 in wave B with c8g.2xlarge's two peers", () => {
 		expect(FILE.vcpu_quota).toEqual({ limit: 64, reserved_outside_schedule: 4 });
-		expect(FILE.targets.reduce((sum, target) => sum + target.vcpus, 0)).toBe(58);
+		const peak = peakVcpus(FILE);
+		expect(peak.vcpus).toBe(58);
+		expect(peak.vcpus + FILE.vcpu_quota.reserved_outside_schedule).toBe(62);
+		const waveB = FILE.targets.filter((target) => target.boots_utc.includes("01:10") || target.boots_utc.includes("01:20") || target.boots_utc.includes("01:30"));
+		expect(waveB.map((target) => bootVcpus(FILE, target))).toEqual([24, 8, 8]);
+		expect(peerScopes(FILE, "c8g.2xlarge")).toEqual(["same_az", "cross_az"]);
+		expect(peerPorts(FILE, "c8g.2xlarge")).toEqual([
+			{ benchmark: "net_rtt", port: 19700 },
+			{ benchmark: "net_throughput", port: 19701 },
+		]);
+		// No other target has peers: in wave A, two peers of c8i.2xlarge's 8 vCPUs would make 58 + 16 + 4 = 78.
+		for (const target of FILE.targets.filter((candidate) => candidate.instance_type !== "c8g.2xlarge")) expect(peerScopes(FILE, target.instance_type)).toEqual([]);
+	});
+
+	test("runs memory_read's avx2 sets on the x86_64 targets only, neon on the arm64 ones only, and scalar on all", () => {
+		const paths = (instanceType: string) =>
+			FILE.benchmarks
+				.filter((entry) => entry.name === "memory_read" && appliesTo(entry, instanceType))
+				.flatMap((entry) => entry.params.map((params) => params.path))
+				.filter((path, index, all) => all.indexOf(path) === index)
+				.sort();
+		for (const target of FILE.targets) {
+			expect({ type: target.instance_type, paths: paths(target.instance_type) }).toEqual({
+				type: target.instance_type,
+				paths: targetArch(target) === "arm64" ? ["neon", "scalar"] : ["avx2", "scalar"],
+			});
+		}
+	});
+
+	test("runs mutex's smt_siblings placement only on types with SMT (Graviton has none)", () => {
+		const smt = FILE.benchmarks.find((entry) => entry.name === "mutex" && entry.params.some((params) => params.placement === "smt_siblings"));
+		for (const type of smt?.instance_types ?? []) expect(targetArch(FILE.targets.find((target) => target.instance_type === type) ?? {})).toBe("x86_64");
+	});
+
+	test("caps the bytes a cross-AZ Run may send at 1 GiB, and every net_throughput set's planned bytes fit its cap", () => {
+		for (const entry of FILE.benchmarks.filter((candidate) => candidate.name === "net_throughput")) {
+			for (const params of entry.params) {
+				expect(Number(params.bytes_per_sample) * (entry.samples + 1)).toBeLessThanOrEqual(Number(params.max_total_bytes));
+				if (entry.service === "net_peer_cross_az") expect(params.max_total_bytes).toBeLessThanOrEqual(2 ** 30);
+				expect(params.scope).toBe(entry.service === "net_peer_cross_az" ? "cross_az" : "same_az");
+			}
+		}
 	});
 
 	test("names only benchmarks that have a directory with a Makefile", () => {
 		for (const benchmark of FILE.benchmarks) expect(existsSync(join(ROOT, "benchmarks", benchmark.name, "Makefile"))).toBe(true);
 	});
 
-	test("gives http_get every parameter benchmarks/http_get/README.md lists, and no other", () => {
+	test("gives http_get every parameter benchmarks/http_get/README.md lists, and no other; key_pool_size, which it marks optional, only to the pool's set", () => {
 		const readme = readFileSync(join(ROOT, "benchmarks", "http_get", "README.md"), "utf8");
-		const listed = [...readme.matchAll(/^\| `LM_PARAM_([A-Z_]+)` \|/gm)].map((match) => (match[1] as string).toLowerCase()).sort();
+		const rows = [...readme.matchAll(/^\| `LM_PARAM_([A-Z_]+)` \| ([^|]*) \|/gm)].map((match) => ({ key: (match[1] as string).toLowerCase(), optional: (match[2] as string).includes("optional") }));
+		const listed = rows.map((row) => row.key).sort();
+		const optional = rows.filter((row) => row.optional).map((row) => row.key);
 		expect(listed.length).toBeGreaterThan(0);
+		expect(optional).toEqual(["key_pool_size"]);
 		for (const entry of FILE.benchmarks.filter((candidate) => candidate.name === "http_get")) {
-			for (const params of entry.params) expect(Object.keys(params).sort()).toEqual(listed);
+			for (const params of entry.params) {
+				const keys = Object.keys(params).sort();
+				expect(keys).toEqual(listed.filter((key) => !optional.includes(key) || key in params));
+			}
 		}
 	});
 
-	test("runs http_get last, on every target, static only, against s3_fixtures: the study's five sets", () => {
+	test("runs http_get last, on every target, static only: the study's five sets against s3_fixtures, then the key pool, then S3 Express", () => {
 		const entries = FILE.benchmarks.filter((entry) => entry.name === "http_get");
 		expect(FILE.benchmarks.slice(-entries.length)).toEqual(entries);
 		const common = {
@@ -81,30 +168,55 @@ describe("schedule.json", () => {
 			timeout_ms: 10000,
 			ca_file: "/etc/pki/tls/certs/ca-bundle.crt",
 			resolv_conf: "/etc/resolv.conf",
-			auth: "sigv4",
 		};
-		const set = (size: number, connection: string, budget: number) => ({ object_bytes: size, key: `http_get/v1/${size}`, connection, budget_seconds: budget, ...common });
-		expect(entries.map(({ samples, timeout_seconds, params }) => ({ samples, timeout_seconds, params }))).toEqual([
-			{ samples: 200, timeout_seconds: 300, params: [set(4096, "new", 240), set(4096, "reused", 240), set(131072, "new", 240), set(131072, "reused", 240)] },
-			{ samples: 40, timeout_seconds: 180, params: [set(16777216, "new", 120)] },
+		const set = (size: number, connection: string, budget: number, auth = "sigv4") => ({ object_bytes: size, key: `http_get/v1/${size}`, connection, budget_seconds: budget, ...common, auth });
+		expect(entries.map(({ samples, timeout_seconds, service, params }) => ({ samples, timeout_seconds, service, params }))).toEqual([
+			{ samples: 200, timeout_seconds: 300, service: "s3_fixtures", params: [set(4096, "new", 240), set(4096, "reused", 240), set(131072, "new", 240), set(131072, "reused", 240)] },
+			{ samples: 40, timeout_seconds: 180, service: "s3_fixtures", params: [set(16777216, "new", 120)] },
+			{ samples: 100, timeout_seconds: 180, service: "s3_fixtures", params: [{ ...set(4096, "reused", 120), key: "http_get/v1/pool/4096", key_pool_size: 64 }] },
+			{ samples: 100, timeout_seconds: 180, service: "s3_express", params: [set(4096, "reused", 120, "s3express"), set(131072, "reused", 120, "s3express")] },
 		]);
 		for (const entry of entries) {
 			expect(entry.builds).toEqual(["static"]);
-			expect(entry.service).toBe("s3_fixtures");
 			expect(entry.instance_types).toBeUndefined();
 			// The runner's timeout is the backstop behind the binary's own budget: a minute more at least.
 			for (const params of entry.params) expect(entry.timeout_seconds).toBeGreaterThanOrEqual(Number(params.budget_seconds) + 60);
 		}
 	});
 
-	test("asks http_get only for the Fixtures the stage makes", () => {
-		const keys = FILE.benchmarks.filter((entry) => entry.name === "http_get").flatMap((entry) => entry.params.map((params) => [params.key, params.object_bytes]));
-		expect(keys).toEqual(
-			[4096, 4096, 131072, 131072, 16777216].map((size) => {
-				const fixture = HTTP_GET_FIXTURES.find((candidate) => candidate.bytes === size);
-				return [fixture?.key, fixture?.bytes];
-			}),
-		);
+	test("asks the S3 benchmarks only for the Fixtures the stage makes, in the bucket their Service names", () => {
+		const fixtureKeys = new Map(HTTP_GET_FIXTURES.map((fixture) => [fixture.key, fixture.bytes]));
+		const poolKeys = new Map(HTTP_GET_POOL_FIXTURES.map((fixture) => [fixture.key, fixture.bytes]));
+		const expressKeys = new Map(S3_EXPRESS_FIXTURES.map((fixture) => [fixture.key, fixture.bytes]));
+		for (const entry of FILE.benchmarks.filter((candidate) => ["http_get", "http_head", "s3_throughput"].includes(candidate.name))) {
+			for (const params of entry.params) {
+				const key = String(params.key);
+				const pool = Number(params.key_pool_size ?? 0);
+				const held = entry.service === "s3_express" ? expressKeys : pool > 0 ? poolKeys : fixtureKeys;
+				const wanted = pool > 0 ? Array.from({ length: pool }, (_, index) => `${key}/${String(index).padStart(4, "0")}`) : [key];
+				for (const one of wanted) {
+					expect({ entry: entry.name, service: entry.service, key: one, held: held.has(one) }).toEqual({ entry: entry.name, service: entry.service, key: one, held: true });
+					if (params.object_bytes !== undefined) expect(held.get(one)).toBe(Number(params.object_bytes));
+				}
+			}
+		}
+		// The pool's 64 keys share one blob with http_get/v1/4096: nothing new is uploaded.
+		expect([...new Set(HTTP_GET_POOL_FIXTURES.map((fixture) => fixture.sha256))]).toEqual([HTTP_GET_FIXTURES[0]?.sha256 as string]);
+	});
+
+	test("writes with http_put only under scratch/, which the scratch role may write and a lifecycle rule empties", () => {
+		for (const entry of FILE.benchmarks.filter((candidate) => candidate.name === "http_put")) {
+			expect(["s3_scratch", "s3_express"]).toContain(entry.service as string);
+			for (const params of entry.params) expect(String(params.key_prefix)).toStartWith(`${SCRATCH_PREFIX}`);
+		}
+	});
+
+	test("gives each benchmark only Services it can use: peers to net_rtt and net_throughput, ec2_api to ec2_launch_probe", () => {
+		for (const entry of FILE.benchmarks) {
+			if (entry.service === "net_peer_same_az" || entry.service === "net_peer_cross_az") expect(["net_rtt", "net_throughput"]).toContain(entry.name);
+			if (entry.service === "ec2_api") expect(entry.name).toBe("ec2_launch_probe");
+			if (["net_rtt", "net_throughput"].includes(entry.name)) expect(entry.service).toMatch(/^net_peer_/);
+		}
 	});
 });
 
@@ -124,11 +236,13 @@ describe("the container test's instance-types schedule", () => {
 describe("the container test's http-get schedule", () => {
 	const file = JSON.parse(readFileSync(join(ROOT, "scripts", "box-in-container", "http-get.json"), "utf8")) as Schedule;
 
-	test("is valid, and runs one other benchmark, then http_get's entries as schedule.json has them but for the stand-in's CA and resolver", () => {
+	// The stand-in (tests/http-get/standin.py) is s3_fixtures alone, and serves an object
+	// whose key's last part is its size: not the pool's keys, and no S3 Express.
+	test("is valid, and runs one other benchmark, then http_get's s3_fixtures entries of one key each as schedule.json has them but for the stand-in's CA and resolver", () => {
 		expect(scheduleProblems(file)).toEqual([]);
 		expect(file.benchmarks.filter((entry) => entry.name !== "http_get").map((entry) => entry.name)).toEqual(["syscall"]);
 		const pointed = FILE.benchmarks
-			.filter((entry) => entry.name === "http_get")
+			.filter((entry) => entry.name === "http_get" && entry.service === "s3_fixtures" && entry.params.every((params) => params.key_pool_size === undefined))
 			.map((entry) => ({
 				...entry,
 				params: entry.params.map((params) => ({ ...params, ca_file: "/lm-standin/ca.pem", resolv_conf: "/lm-standin/resolv.conf" })),
@@ -180,7 +294,7 @@ describe("the schedule's check", () => {
 					`targets[1]: boots_utc holds ${JSON.stringify(time)}, which is not a time of day as HH:MM, 00:00 to 23:59`,
 				]);
 			}
-			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["00:00", "23:00"]))).toEqual([]);
+			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["00:00", "22:50"]))).toEqual([]);
 		});
 
 		test("lists each of its times once", () => {
@@ -201,6 +315,91 @@ describe("the schedule's check", () => {
 
 		test("may boot at the same minute as another target", () => {
 			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["04:10"]))).toEqual([]);
+		});
+
+		test("may name its architecture, x86_64 or arm64, and is x86_64 without one", () => {
+			expect(problemsAfter((s) => (target(s, 1).arch = "arm64"))).toEqual([]);
+			expect(problemsAfter((s) => (target(s, 1).arch = "x86_64"))).toEqual([]);
+			expect(problemsAfter((s) => (target(s, 1).arch = "aarch64" as never))).toEqual(['targets[1]: arch must be one of x86_64, arm64 (x86_64 when absent), got "aarch64"']);
+			expect(targetArch({})).toBe("x86_64");
+		});
+	});
+
+	describe("a target's volumes", () => {
+		const volume = (extra: Record<string, unknown> = {}) => ({ name: "gp3_16k", device: "/dev/sdf", type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, ...extra });
+		const withVolumes = (...volumes: Array<Record<string, unknown>>) => problemsAfter((s) => (target(s, 1).volumes = volumes as never));
+
+		test("are EBS volumes EC2 takes: gp3 or io2, within their limits", () => {
+			expect(withVolumes(volume(), volume({ name: "io2_32k", device: "/dev/sdh", type: "io2", size_gib: 64, iops: 32000, throughput_mib_s: undefined }))).toEqual([]);
+			expect(withVolumes(volume({ type: "st1" }))).toEqual(['targets[1].volumes[0]: type must be gp3 or io2, got "st1"']);
+			expect(withVolumes(volume({ iops: 2999, throughput_mib_s: 125 }))).toEqual(["targets[1].volumes[0]: a gp3 volume has 3000 to 16000 IOPS, got 2999"]);
+			expect(withVolumes(volume({ iops: 16001 }))[0]).toBe("targets[1].volumes[0]: a gp3 volume has 3000 to 16000 IOPS, got 16001");
+			expect(withVolumes(volume({ throughput_mib_s: 1001 }))).toEqual(["targets[1].volumes[0]: a gp3 volume's throughput_mib_s is 125 to 1000, got 1001"]);
+			expect(withVolumes(volume({ throughput_mib_s: 124 }))).toEqual(["targets[1].volumes[0]: a gp3 volume's throughput_mib_s is 125 to 1000, got 124"]);
+			expect(withVolumes(volume({ iops: 3000, size_gib: 6, throughput_mib_s: 1000 }))).toEqual([
+				"targets[1].volumes[0]: a gp3 volume has at most 0.25 MiB/s per IOPS: 1000 MiB/s needs at least 4000 IOPS, got 3000",
+			]);
+			expect(withVolumes(volume({ size_gib: 31 }))).toEqual(["targets[1].volumes[0]: a gp3 volume has at most 500 IOPS per GiB: 16000 IOPS needs at least 32 GiB, got 31"]);
+			const io2 = (extra: Record<string, unknown>) => volume({ type: "io2", throughput_mib_s: undefined, ...extra });
+			expect(withVolumes(io2({ iops: 64001, size_gib: 100 }))).toEqual(["targets[1].volumes[0]: an io2 volume has 100 to 64000 IOPS, got 64001"]);
+			expect(withVolumes(io2({ iops: 99 }))).toEqual(["targets[1].volumes[0]: an io2 volume has 100 to 64000 IOPS, got 99"]);
+			expect(withVolumes(io2({ iops: 32000, size_gib: 31 }))).toEqual(["targets[1].volumes[0]: an io2 volume has at most 1000 IOPS per GiB: 32000 IOPS needs at least 32 GiB, got 31"]);
+			expect(withVolumes(io2({ throughput_mib_s: 500 }))).toEqual(["targets[1].volumes[0]: an io2 volume has no throughput_mib_s of its own"]);
+		});
+
+		test("are named as a disk, never as a disk every box has, each once, on a device of their own from /dev/sdf to /dev/sdp", () => {
+			expect(withVolumes(volume({ name: "root_volume" }))[0]).toStartWith("targets[1].volumes[0]: name must be a disk's name");
+			expect(withVolumes(volume({ name: "instance_store" }))[0]).toStartWith("targets[1].volumes[0]: name must be a disk's name");
+			expect(withVolumes(volume({ name: "GP3" }))[0]).toStartWith("targets[1].volumes[0]: name must be a disk's name");
+			expect(withVolumes(volume(), volume({ device: "/dev/sdg" }))).toEqual(["targets[1].volumes[1]: name gp3_16k is given twice"]);
+			expect(withVolumes(volume(), volume({ name: "other" }))).toEqual(["targets[1].volumes[1]: device /dev/sdf is given twice"]);
+			for (const device of ["/dev/sda", "/dev/sdq", "/dev/xvdf", "/dev/nvme1n1"]) expect(withVolumes(volume({ device }))).toEqual([`targets[1].volumes[0]: device must be /dev/sdf to /dev/sdp, got ${JSON.stringify(device)}`]);
+			expect(withVolumes()).toEqual(["targets[1]: volumes, when given, must be a non-empty list of { name, device, type, size_gib, iops }"]);
+			expect(withVolumes(volume({ size: 32 }))).toEqual(['targets[1].volumes[0]: unknown key "size"']);
+		});
+
+		test("are what a parameter set's disk names, only on targets that have them, in the directory provision.py mounts them at", () => {
+			const using = (params: Record<string, unknown>, instanceTypes?: string[]) =>
+				problemsAfter((s) => {
+					target(s, 1).volumes = [volume()] as never;
+					s.benchmarks.push({ name: "disk_read_latency", builds: ["static"], samples: 10, timeout_seconds: 60, params: [params as never], ...(instanceTypes ? { instance_types: instanceTypes } : {}) });
+				});
+			expect(using({ disk: "gp3_16k", dir: "/mnt/lm/gp3_16k" }, ["m5.large"])).toEqual([]);
+			expect(using({ disk: "gp3_16k", dir: "/mnt/lm/gp3_16k" })).toEqual(["benchmarks[2].params[0]: disk gp3_16k is a volume that c6i.8xlarge does not have; name instance_types that have it"]);
+			expect(using({ disk: "gp3_16k", dir: "/mnt/lm/instance-store" }, ["m5.large"])).toEqual([
+				'benchmarks[2].params[0]: disk gp3_16k is mounted at /mnt/lm/gp3_16k, so dir must be that, got "/mnt/lm/instance-store"',
+			]);
+			expect(using({ disk: "io2_16k", dir: "/mnt/lm/io2_16k" }, ["m5.large"])).toEqual(['benchmarks[2].params[0]: disk "io2_16k" is neither root_volume nor instance_store nor any target\'s volume']);
+			expect(using({ disk: "root_volume", dir: "/var/tmp/ledgermath/disk" })).toEqual([]);
+		});
+	});
+
+	describe("the peers' zone, the S3 Express zone and the peer Services", () => {
+		const net = (service: string, instanceTypes = ["m5.large"]) => ({ name: "net_rtt", builds: ["static"], samples: 10, timeout_seconds: 60, params: [{ scope: service }], instance_types: instanceTypes, service: service as never });
+
+		test("peer_zone is another zone of the targets' Region, and a net_peer_cross_az entry needs one", () => {
+			expect(problemsAfter((s) => (s.peer_zone = "us-east-2b"))).toEqual([]);
+			expect(problemsAfter((s) => (s.peer_zone = "us-east-2c"))).toEqual(["peer_zone must be another zone than the targets' us-east-2c, or a cross-AZ peer would not cross a zone"]);
+			expect(problemsAfter((s) => (s.peer_zone = "us-west-2a"))).toEqual(["peer_zone us-west-2a must be in the targets' Region, us-east-2"]);
+			expect(problemsAfter((s) => (s.peer_zone = "use2-az2"))).toEqual(['peer_zone must be an availability zone such as "us-east-2b", got "use2-az2"']);
+			expect(problemsAfter((s) => s.benchmarks.push(net("net_peer_cross_az")))).toEqual([
+				"targets: m5.large runs an entry of net_peer_cross_az, so the schedule must name peer_zone, the zone of its peer",
+			]);
+			expect(problemsAfter((s) => s.benchmarks.push(net("net_peer_same_az")))).toEqual([]);
+		});
+
+		test("s3_express_zone is a zone of the targets' Region, and an s3_express entry needs one", () => {
+			expect(problemsAfter((s) => (s.s3_express_zone = "us-east-2b"))).toEqual([]);
+			expect(problemsAfter((s) => (s.s3_express_zone = "us-east-2c"))).toEqual([]);
+			expect(problemsAfter((s) => (s.s3_express_zone = "eu-west-1a"))).toEqual(["s3_express_zone eu-west-1a must be in the targets' Region, us-east-2"]);
+			expect(problemsAfter((s) => (entry(s, 0).service = "s3_express"))).toEqual(["an entry names s3_express, so the schedule must name s3_express_zone, the zone of the directory bucket"]);
+		});
+
+		test("a target's peers serve at most as many benchmarks as the security group opens ports", () => {
+			const three = (s: Schedule) => {
+				s.benchmarks.push(net("net_peer_same_az"), { ...net("net_peer_same_az"), name: "net_throughput" }, { ...net("net_peer_same_az"), name: "tcp_echo" });
+			};
+			expect(problemsAfter(three)).toEqual(["targets: m5.large's peers would serve 3 benchmarks (net_rtt, net_throughput, tcp_echo), and the security group opens 2 ports from 19700"]);
 		});
 	});
 
@@ -224,11 +423,13 @@ describe("the schedule's check", () => {
 			expect(problemsAfter((s) => (target(s, 1).vcpus = 1.5))[0]).toStartWith("targets[1]: vcpus must be");
 		});
 
-		test("rule A: refuses targets whose vCPUs together, beside what is reserved, exceed the quota", () => {
-			// 58 + 4 = 62 of 64 fits; a sixth target of 4 vCPUs makes 66.
-			const five = (s: Schedule) => {
-				s.targets = FILE.targets.map((t) => ({ ...t, boots_utc: [...t.boots_utc] }));
-			};
+		/** schedule.json's first five targets, as the valid() schedule's. */
+		const five = (s: Schedule) => {
+			s.targets = FILE.targets.slice(0, 5).map((t) => ({ ...t, boots_utc: [...t.boots_utc] }));
+		};
+
+		test("rule A: refuses boxes that, up at once, hold more vCPUs than the quota leaves beside what is reserved", () => {
+			// Wave A: 58 + 4 = 62 of 64 fits; a sixth target of 4 vCPUs in the same hour makes 66.
 			expect(problemsAfter(five)).toEqual([]);
 			expect(
 				problemsAfter((s) => {
@@ -236,33 +437,127 @@ describe("the schedule's check", () => {
 					s.targets.push({ instance_type: "c6i.xlarge", vcpus: 4, zone: "us-east-2c", boots_utc: ["05:00"] });
 				}),
 			).toEqual([
-				"targets: their vCPUs together (62) and the 4 reserved outside the schedule make 66, over the quota of 64; with every target's box up at once, a launch would be refused",
+				`targets: at 05:00 UTC the boxes up (c6i.8xlarge at 04:10, m5.large at 04:20, c8i.2xlarge at 04:30, c8a.2xlarge at 04:40, i4i.2xlarge at 04:50, c6i.xlarge at 05:00, each with its peers, each counted for ${BOX_WINDOW_MINUTES} minutes from its boot) hold 62 vCPUs; with the 4 reserved outside the schedule that makes 66, over the quota of 64, so a launch would be refused`,
 			]);
-			// Whatever the boot times: two 32-vCPU targets that never boot within hours of each other still cannot both be targets.
-			expect(problemsAfter((s) => s.targets.push({ instance_type: "c7i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["12:00"] })).at(-1)).toStartWith(
-				"targets: their vCPUs together (66)",
-			);
-			// Exactly the quota fits.
+			// Exactly the quota fits: c6i.8xlarge and m5.large overlap from 04:20 to 05:20.
 			expect(problemsAfter((s) => (s.vcpu_quota.limit = 38))).toEqual([]);
-			expect(problemsAfter((s) => (s.vcpu_quota.limit = 37))[0]).toStartWith("targets: their vCPUs together (34) and the 4 reserved outside the schedule make 38, over the quota of 37");
+			expect(problemsAfter((s) => (s.vcpu_quota.limit = 37))[0]).toStartWith("targets: at 04:20 UTC the boxes up (c6i.8xlarge at 04:10, m5.large at 04:20,");
+		});
+
+		test("rule A: passes waves that never overlap, however many vCPUs each holds, and refuses them once they do", () => {
+			// Two 32-vCPU targets, three hours apart: never up at once, so 32 + 4 of 64 at most.
+			const apart = (s: Schedule) => {
+				s.targets = [
+					{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["04:10", "16:10"] },
+					{ instance_type: "c7i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["01:10", "13:10"] },
+				];
+				s.benchmarks = [s.benchmarks[0] as Schedule["benchmarks"][number]];
+			};
+			expect(problemsAfter(apart)).toEqual([]);
+			// Sixty-nine minutes apart is still inside one box's window: 64 + 4 = 68.
+			expect(
+				problemsAfter((s) => {
+					apart(s);
+					target(s, 1).boots_utc = ["05:19", "13:10"];
+				}),
+			).toEqual([
+				"targets: at 05:19 UTC the boxes up (c6i.8xlarge at 04:10, c7i.8xlarge at 05:19, each with its peers, each counted for 70 minutes from its boot) hold 64 vCPUs; with the 4 reserved outside the schedule that makes 68, over the quota of 64, so a launch would be refused",
+			]);
+			// Seventy minutes apart: the first box's window has closed.
+			expect(
+				problemsAfter((s) => {
+					apart(s);
+					target(s, 1).boots_utc = ["05:20", "13:10"];
+				}),
+			).toEqual([]);
+		});
+
+		test("rule A's window is the latest a box can still hold its vCPUs: 10 minutes late + 50 to the reaper + 5 between its runs + 5 to stop counting", () => {
+			expect([MAX_LATENESS_MINUTES, MAX_BOX_AGE_MINUTES, REAPER_INTERVAL_MINUTES, TERMINATION_MARGIN_MINUTES]).toEqual([10, 50, 5, 5]);
+			expect(BOX_WINDOW_MINUTES).toBe(70);
+			expect(MIN_BOOT_GAP_MINUTES).toBe(BOX_WINDOW_MINUTES);
+			// Each constant is the one the code it names acts on.
+			expect(LATEST_START_MS).toBe(MAX_LATENESS_MINUTES * 60_000);
+			expect(MAX_AGE_MS).toBe(MAX_BOX_AGE_MINUTES * 60_000);
+			const stack = readFileSync(join(ROOT, "infra", "runs", "stack.ts"), "utf8");
+			expect(stack).toContain(`const REAP_SCHEDULE = "rate(${REAPER_INTERVAL_MINUTES} minutes)";`);
+		});
+
+		test("rule A: starts 60 minutes apart (01:10 and 02:10) overlap: a box launched 10 minutes late lives until 02:20", () => {
+			const sixtyApart = (s: Schedule) => {
+				s.targets = [
+					{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["01:10"] },
+					{ instance_type: "c7i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["02:10"] },
+				];
+				s.benchmarks = [s.benchmarks[0] as Schedule["benchmarks"][number]];
+			};
+			const peak = peakVcpus({ benchmarks: [], targets: [
+				{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["01:10"] },
+				{ instance_type: "c7i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["02:10"] },
+			] });
+			expect(peak).toEqual({ vcpus: 64, minute: 2 * 60 + 10, boots: ["c6i.8xlarge at 01:10", "c7i.8xlarge at 02:10"] });
+			expect(problemsAfter(sixtyApart)).toEqual([
+				"targets: at 02:10 UTC the boxes up (c6i.8xlarge at 01:10, c7i.8xlarge at 02:10, each with its peers, each counted for 70 minutes from its boot) hold 64 vCPUs; with the 4 reserved outside the schedule that makes 68, over the quota of 64, so a launch would be refused",
+			]);
+		});
+
+		test("schedule.json's waves keep the 70-minute windows apart: the first wave's last closes at 06:00, the second wave's next boot is 07:10", () => {
+			const boots = FILE.targets.flatMap((t) => t.boots_utc).map((time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3)));
+			const lastFirstWave = Math.max(...boots.filter((m) => m >= 4 * 60 && m < 5 * 60));
+			expect(lastFirstWave).toBe(4 * 60 + 50);
+			expect(lastFirstWave + BOX_WINDOW_MINUTES).toBe(6 * 60);
+			const nextSecondWave = Math.min(...boots.filter((m) => m > 6 * 60));
+			expect(nextSecondWave).toBe(7 * 60 + 10);
+			expect(nextSecondWave - (lastFirstWave + BOX_WINDOW_MINUTES)).toBe(70);
+			expect(scheduleProblems(FILE)).toEqual([]);
+		});
+
+		test("rule A: counts a window across midnight", () => {
+			expect(
+				problemsAfter((s) => {
+					s.targets = [
+						{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["23:30"] },
+						{ instance_type: "c7i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["00:20"] },
+					];
+					s.benchmarks = [s.benchmarks[0] as Schedule["benchmarks"][number]];
+				})[0],
+			).toStartWith("targets: at 00:20 UTC the boxes up (c6i.8xlarge at 23:30, c7i.8xlarge at 00:20,");
+		});
+
+		test("rule A: counts each peer as a box of its target's type, for as long as the target's box", () => {
+			const peers = (s: Schedule) => {
+				five(s);
+				s.peer_zone = "us-east-2b";
+				s.benchmarks.push(
+					{ name: "net_rtt", builds: ["static"], samples: 10, timeout_seconds: 60, params: [{ scope: "same_az" }], instance_types: ["m5.large"], service: "net_peer_same_az" },
+					{ name: "net_rtt", builds: ["static"], samples: 10, timeout_seconds: 60, params: [{ scope: "cross_az" }], instance_types: ["m5.large"], service: "net_peer_cross_az" },
+				);
+			};
+			// m5.large's two peers add 2 x 2 vCPUs: 62 + 4 = 66.
+			expect(problemsAfter(peers)[0]).toContain("hold 62 vCPUs; with the 4 reserved outside the schedule that makes 66");
+			expect(bootVcpus(FILE, { instance_type: "c8g.2xlarge", vcpus: 8 })).toBe(24);
 		});
 
 		test(`rule B: refuses two boots of one target less than ${MIN_BOOT_GAP_MINUTES} minutes apart`, () => {
-			expect(MIN_BOOT_GAP_MINUTES).toBe(60);
+			expect(MIN_BOOT_GAP_MINUTES).toBe(70);
 			expect(problemsAfter((s) => (target(s, 0).boots_utc = ["04:10", "04:11"]))).toEqual([
-				"targets: c6i.8xlarge boots at 04:10 and 04:11, 1 minute apart; a target's boots must be at least 60 minutes apart, across midnight too, so one box has ended before the next starts",
+				"targets: c6i.8xlarge boots at 04:10 and 04:11, 1 minute apart; a target's boots must be at least 70 minutes apart, across midnight too, so one box has ended before the next starts",
 			]);
 			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["10:20", "04:20", "10:50"]))).toEqual([
-				"targets: m5.large boots at 10:20 and 10:50, 30 minutes apart; a target's boots must be at least 60 minutes apart, across midnight too, so one box has ended before the next starts",
+				"targets: m5.large boots at 10:20 and 10:50, 30 minutes apart; a target's boots must be at least 70 minutes apart, across midnight too, so one box has ended before the next starts",
 			]);
-			expect(problemsAfter((s) => (target(s, 0).boots_utc = ["04:10", "05:10"]))).toEqual([]); // exactly 60
+			// Sixty minutes apart: a box launched ten minutes late could still be up when the next starts.
+			expect(problemsAfter((s) => (target(s, 0).boots_utc = ["04:10", "05:10"]))).toEqual([
+				"targets: c6i.8xlarge boots at 04:10 and 05:10, 60 minutes apart; a target's boots must be at least 70 minutes apart, across midnight too, so one box has ended before the next starts",
+			]);
+			expect(problemsAfter((s) => (target(s, 0).boots_utc = ["04:10", "05:20"]))).toEqual([]); // exactly 70
 		});
 
 		test("rule B: across midnight too", () => {
 			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["23:30", "00:10"]))).toEqual([
-				"targets: m5.large boots at 23:30 and 00:10, 40 minutes apart; a target's boots must be at least 60 minutes apart, across midnight too, so one box has ended before the next starts",
+				"targets: m5.large boots at 23:30 and 00:10, 40 minutes apart; a target's boots must be at least 70 minutes apart, across midnight too, so one box has ended before the next starts",
 			]);
-			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["23:30", "00:30"]))).toEqual([]);
+			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["23:30", "00:40"]))).toEqual([]);
 		});
 	});
 
@@ -299,7 +594,7 @@ describe("the schedule's check", () => {
 		test("may name a Service its benchmark measures, one runner/run.py can give", () => {
 			expect(problemsAfter((s) => (entry(s, 0).service = "s3_fixtures"))).toEqual([]);
 			expect(problemsAfter((s) => (entry(s, 0).service = "s3" as never))).toEqual([
-				'benchmarks[0]: service must be one of s3_fixtures, the Services runner/run.py can give, got "s3"',
+				'benchmarks[0]: service must be one of s3_fixtures, s3_scratch, s3_express, net_peer_same_az, net_peer_cross_az, ec2_api, the Services runner/run.py can give, got "s3"',
 			]);
 			expect(problemsAfter((s) => (entry(s, 0).service = ["s3_fixtures"] as never))[0]).toStartWith("benchmarks[0]: service must be one of");
 			expect(problemsAfter((s) => (entry(s, 0).services = "s3_fixtures"))).toEqual(['benchmarks[0]: unknown key "services"']);

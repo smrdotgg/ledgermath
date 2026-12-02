@@ -36,23 +36,40 @@ under /tmp (or $LM_SCRATCH_DISK_DIR), which must be on a file system that
 does direct I/O, and that directory is mounted at each set's `dir`. Under
 --quick the binaries read at most 64 MiB of a span and write at most 16 MiB,
 so the schedule's sets run against it as they are. The directory is removed
-at the end. disk_read_io_uring runs without Docker's seccomp filter, whose
-default refuses io_uring (the box has no such filter); when this machine's
-kernel refuses io_uring itself (kernel.io_uring_disabled), its sets are
+at the end. disk_read_io_uring and disk_write_io_uring run without Docker's
+seccomp filter, whose default refuses io_uring (the box has no such filter);
+when this machine's kernel refuses io_uring itself (kernel.io_uring_disabled,
+or io_uring_setup refused with no such setting to say so), their sets are
 skipped, held to the same standard: the binary must exit 2 after `started`
-alone, saying `error: io_uring is not available here: ...`.
+alone, saying `error: io_uring is not available here: ...`. A benchmark every
+one of whose sets is skipped so, or as another architecture's (below), is
+reported as skipped: nothing on this machine could show it, and the binary
+said why. Every other benchmark must have at least one set that runs.
 
-A benchmark that measures a Service (http_get) never reaches the real one
-here. tests/http-get/standin.py, a local stand-in for S3 and the resolver
-with a throwaway CA, runs on this machine's loopback; the container shares
+A benchmark that reaches a service over TLS never reaches the real one here.
+A local stand-in with a throwaway CA and a resolver runs on this machine's
+loopback: tests/http-get/standin.py for http_get's sigv4 sets of one key,
+tests/s3-benchmarks/standin.py for the rest of S3 (http_get's key pool and S3
+Express sets, http_head, http_put, s3_throughput), tests/net-and-ec2/standin.py
+for net_region_mesh and ec2_launch_probe (STANDIN_OF). The container shares
 this machine's network (--network host) and is given only the stand-in's CA,
 mounted at the set's `ca_file`, and a resolver file naming the stand-in,
 mounted at its `resolv_conf`, with LM_SERVICE_* pointing at the stand-in and
-test credentials. Each stream must also hold none of those credentials. Its
+test credentials. Each stream must also hold none of those credentials. Their
 sets are the schedule's when the schedule has any, and otherwise
-SERVICE_SETS below, so it is checked before it is scheduled. Building it
+SERVICE_SETS below, so each is checked before it is scheduled. Building them
 needs cmake, a C++ compiler and AWS-LC's source archive, whose path is
-AWS_LC_ARCHIVE (benchmarks/harness/c/vendor/aws-lc.lock).
+AWS_LC_ARCHIVE (benchmarks/harness/c/vendor/aws-lc.lock); AWS-LC is built
+once, into AWS_LC_DIR (benchmarks/http_get/build/aws-lc unless set), for all
+of them. net_rtt and net_throughput are given no peer: under --quick each
+serves itself on the container's loopback.
+
+A set whose entries run only on targets of another architecture than this
+machine (schedule.json's `arch`) is run all the same: it passes as any other
+set (net_rtt's, scheduled on arm64 alone, run anywhere), or it is reported as
+skipped only when the binary refuses it in its own words: exit 2 after
+`started` alone, with a `usage error: ` line (memory_read's neon sets on
+x86_64, its avx2 sets on aarch64). Any other failure fails.
 
 Needs make, a C compiler with the static C library, Docker, and Python 3.
 Exit status 0 when every execution ran and every stream is valid, 1 when not.
@@ -61,6 +78,7 @@ Exit status 0 when every execution ran and every stream is valid, 1 when not.
 import collections
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -69,6 +87,20 @@ import tempfile
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DOCKERFILE = "FROM scratch\nCOPY {name} /bench\nENTRYPOINT [\"/bench\"]\n"
 CPU = "/sys/devices/system/cpu"
+IO_URING = ("disk_read_io_uring", "disk_write_io_uring")
+# schedule.json's arch, in the words platform.machine() uses.
+ARCH_OF_MACHINE = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "arm64", "arm64": "arm64"}
+
+
+def machine_arch():
+    return ARCH_OF_MACHINE.get(platform.machine().lower(), platform.machine().lower())
+
+
+def entry_arches(entry, targets):
+    """The architectures of the targets a schedule entry runs on (every target's
+    without instance_types); x86_64 for a target that names none."""
+    types = entry.get("instance_types")
+    return {target.get("arch", "x86_64") for target in targets if types is None or target.get("instance_type") in types}
 
 
 def param_text(value):
@@ -111,14 +143,39 @@ class Topology:
 
 FIXTURE_BYTES = 64 << 20  # the most a --quick disk binary reads of a span
 
-# The sets of a Service benchmark that has no entry in the schedule yet: the
-# five of the step-5 study (#43), as the box would run them.
-_HTTP_GET = {"gap_mean_ms": 200, "budget_seconds": 240, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt",
-             "resolv_conf": "/etc/resolv.conf", "auth": "sigv4"}
+# The sets of a stand-in benchmark that has no entry in the schedule: http_get's
+# five of the step-5 study (#43), and one or two of each other, as the box would run them.
+_TLS = {"timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf"}
+_HTTP_GET = dict(_TLS, gap_mean_ms=200, budget_seconds=240, auth="sigv4")
+_S3 = dict(_TLS, gap_mean_ms=100, budget_seconds=120)
 SERVICE_SETS = {
     "http_get": [dict(object_bytes=size, key="http_get/v1/%d" % size, connection=connection, **_HTTP_GET)
                  for size, connection in ((4096, "new"), (4096, "reused"), (131072, "new"), (131072, "reused"), (16777216, "new"))],
+    "http_head": [dict(key="http_get/v1/4096", connection=connection, auth=auth, **_S3)
+                  for connection, auth in (("new", "sigv4"), ("reused", "s3express"))],
+    "http_put": [dict(object_bytes=4096, key_prefix="scratch/http_put/v1", condition=condition, connection="reused", auth=auth, **_S3)
+                 for condition, auth in (("none", "sigv4"), ("if_none_match", "sigv4"), ("if_match", "sigv4"), ("none", "s3express"))],
+    "s3_throughput": [dict(object_bytes=16777216, key="http_get/v1/16777216", concurrency=concurrency, duration_ms=3000, auth=auth, **_TLS)
+                      for concurrency, auth in ((1, "sigv4"), (4, "s3express"))],
+    "net_region_mesh": [dict(target_region="eu-west-1", gap_mean_ms=50, budget_seconds=120, **_TLS)],
+    "ec2_launch_probe": [dict(mode="spot_price", target_instance_type="c8g.2xlarge", target_zone="us-east-2c", interval_ms=2000,
+                              launch_timeout_seconds=300, budget_seconds=120, auth="sigv4", **_TLS)],
 }
+
+
+def standin_of(name, params):
+    """Which stand-in a set of a benchmark talks to: "http_get", "s3" or "aws", or None for none."""
+    if name == "http_get":
+        return "http_get" if params.get("auth") == "sigv4" and not params.get("key_pool_size") else "s3"
+    if name in ("http_head", "http_put", "s3_throughput"):
+        return "s3"
+    if name in ("net_region_mesh", "ec2_launch_probe"):
+        return "aws"
+    return None
+
+
+STANDIN_SCRIPTS = {"http_get": ("tests", "http-get", "standin.py"), "s3": ("tests", "s3-benchmarks", "standin.py"),
+                   "aws": ("tests", "net-and-ec2", "standin.py")}
 # Test credentials for the stand-in. Not real; each must still never reach a stream or stderr.
 TEST_KEY_ID = "ASIAQLEDGERMATHTEST1"
 TEST_SECRET = "lmTestSecret/abcdefghijklmnopqrstuvwxyz+0123"
@@ -126,32 +183,35 @@ TEST_TOKEN = "IQoJb3JpZ2luX2VjEPT//////////wEaCXVzLWVhc3QtMiJHMEUCIQLEDGERMATHTE
 
 
 class Standin:
-    """tests/http-get/standin.py on this machine's loopback, until close()."""
+    """One stand-in (STANDIN_SCRIPTS) on this machine's loopback, until close()."""
 
-    def __init__(self):
+    def __init__(self, kind="http_get"):
+        self.kind = kind
         self.directory = tempfile.mkdtemp(prefix="lm-scratch-standin-")
-        self.process = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "tests", "http-get", "standin.py"),
+        self.process = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, *STANDIN_SCRIPTS[kind]),
                                          os.path.join(self.directory, "standin")],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         line = self.process.stdout.readline()
         if not line:
             self.close()
-            sys.exit("the stand-in for S3 did not start")
+            sys.exit("the %s stand-in did not start" % kind)
         self.ports = json.loads(line)
         self.resolv_conf = os.path.join(self.directory, "resolv.conf")
         with open(self.resolv_conf, "w", encoding="ascii") as handle:
             handle.write("nameserver 127.0.0.1:%d\n" % self.ports["dns_port"])
-        print("a stand-in for S3 on 127.0.0.1: DNS on port %d, HTTPS on port %d" % (self.ports["dns_port"], self.ports["https_port"]))
+        print("the %s stand-in on 127.0.0.1: DNS on port %d, HTTPS on port %d" % (kind, self.ports["dns_port"], self.ports["https_port"]))
 
-    def arguments(self, params):
+    def arguments(self, params, name="http_get"):
         """What `docker run` needs for a set: the network, the two files, the Service's variables."""
-        service = {
-            "LM_SERVICE_ENDPOINT": "https://ok.s3.lm.test:%d" % self.ports["https_port"],
-            "LM_SERVICE_REGION": "us-east-2",
-            "LM_SERVICE_AWS_ACCESS_KEY_ID": TEST_KEY_ID,
-            "LM_SERVICE_AWS_SECRET_ACCESS_KEY": TEST_SECRET,
-            "LM_SERVICE_AWS_SESSION_TOKEN": TEST_TOKEN,
-        }
+        host = {"http_get": "ok.s3.lm.test", "s3": "ok.s3.lm.test", "aws": "ec2.lm.test" if name == "ec2_launch_probe" else "region.lm.test"}[self.kind]
+        service = {"LM_SERVICE_ENDPOINT": "https://%s:%d" % (host, self.ports["https_port"])}
+        if name != "net_region_mesh":
+            service.update({
+                "LM_SERVICE_REGION": "us-east-2",
+                "LM_SERVICE_AWS_ACCESS_KEY_ID": TEST_KEY_ID,
+                "LM_SERVICE_AWS_SECRET_ACCESS_KEY": TEST_SECRET,
+                "LM_SERVICE_AWS_SESSION_TOKEN": TEST_TOKEN,
+            })
         found = ["--network", "host", "-v", "%s:%s:ro" % (self.ports["ca_file"], params["ca_file"]),
                  "-v", "%s:%s:ro" % (self.resolv_conf, params["resolv_conf"])]
         for key, value in service.items():
@@ -208,7 +268,7 @@ def make_fixture_directory():
 
 def unmet(name, params, topology):
     """Why this machine cannot provide what the parameter set asks for, or None."""
-    if name == "disk_read_io_uring":
+    if name in IO_URING:
         return io_uring_refused()
     if name != "mutex":
         return None
@@ -230,7 +290,7 @@ def refusal(name, params):
     this machine cannot provide, or None for a benchmark that never does."""
     if name == "mutex":
         return "error: placement %s is impossible here: " % params.get("placement")
-    if name == "disk_read_io_uring":
+    if name in IO_URING:
         return "error: io_uring is not available here: "
     return None
 
@@ -263,12 +323,20 @@ def main():
     with open(os.path.join(ROOT, "schedule.json"), encoding="utf-8") as handle:
         schedule = json.load(handle)
     only = set(sys.argv[1:])
-    # Each benchmark once, with the parameter sets of all its entries, in the schedule's order.
+    arch = machine_arch()
+    targets = schedule.get("targets", [])
+    # Each benchmark once, with the parameter sets of all its entries, in the schedule's order,
+    # and for each set the architectures of the targets it runs on.
     benchmarks = collections.OrderedDict()
+    arches = {}
     for entry in schedule["benchmarks"]:
         if "static" in entry["builds"] and (not only or entry["name"] in only):
             sets = benchmarks.setdefault(entry["name"], [])
-            sets.extend(params for params in entry["params"] if params not in sets)
+            for params in entry["params"]:
+                if params not in sets:
+                    sets.append(params)
+                key = (entry["name"], json.dumps(params, sort_keys=True))
+                arches[key] = arches.get(key, set()) | entry_arches(entry, targets)
     for name, sets in SERVICE_SETS.items():
         if name not in benchmarks and (not only or name in only):
             benchmarks[name] = list(sets)
@@ -277,25 +345,91 @@ def main():
         print("no static build of %s in schedule.json" % ", ".join(sorted(unknown)), file=sys.stderr)
         return 2
 
+    # The TLS benchmarks link AWS-LC, built once for them all (build-aws-lc.sh
+    # keeps a build of the same pinned archive, tools and flags).
+    os.environ.setdefault("AWS_LC_DIR", os.path.join(ROOT, "benchmarks", "http_get", "build", "aws-lc"))
     topology = Topology()
-    print("the CPUs this check may use, and gives the container: %s" % topology.describe())
+    print("the CPUs this check may use, and gives the container: %s; this machine is %s" % (topology.describe(), arch))
     cpuset = ["--cpuset-cpus", cpu_list(topology.cpus)]
     disk = make_fixture_directory() if any(name.startswith("disk_") for name in benchmarks) else None
-    standin = Standin() if any(name in SERVICE_SETS for name in benchmarks) else None
+    kinds = sorted({standin_of(name, params) for name, sets in benchmarks.items() for params in sets} - {None})
+    standins = {}
     try:
-        return check_all(benchmarks, topology, cpuset, disk, standin)
+        for kind in kinds:
+            standins[kind] = Standin(kind)
+        return check_all(benchmarks, topology, cpuset, disk, standins, arch, arches)
     finally:
         if disk is not None:
             shutil.rmtree(disk, ignore_errors=True)
-        if standin is not None:
+        for standin in standins.values():
             standin.close()
 
 
-def check_all(benchmarks, topology, cpuset, disk, standin=None):
+def arch_skip(name, params, arch, arches):
+    """Why a set may not be for this machine's architecture (it runs only on targets
+    of another), or None. A set the schedule does not hold is for any. Such a set
+    is still run: it passes as any other, or is skipped only when the binary
+    refuses it (arch_refusal_problem)."""
+    held = arches.get((name, json.dumps(params, sort_keys=True)))
+    if not held or arch in held:
+        return None
+    return "it runs only on %s targets, and this machine is %s" % (", ".join(sorted(held)), arch)
+
+
+ARCH_REFUSAL = "usage error: "
+
+
+def arch_refusal_problem(returncode, stdout, stderr):
+    """Why a run of a set for another architecture is not the binary refusing it
+    here, or None when it is: exit 2, a stream of `started` and nothing after it,
+    and a usage error on stderr (memory_read: `path must be "scalar" or "avx2",
+    got "neon"`)."""
+    problems = []
+    if returncode != 2:
+        problems.append("it exited %d, not 2" % returncode)
+    lines = stdout.decode("utf-8", "replace").splitlines()
+    try:
+        events = [json.loads(line) for line in lines]
+    except ValueError:
+        events = None
+    if not (events is not None and len(events) == 1 and isinstance(events[0], dict) and events[0].get("event") == "started"):
+        problems.append("its stream is not `started` alone (%d line%s)" % (len(lines), "" if len(lines) == 1 else "s"))
+    if not any(line.startswith(ARCH_REFUSAL) for line in stderr.decode("utf-8", "replace").splitlines()):
+        problems.append("its stderr has no line starting %r" % ARCH_REFUSAL)
+    return "; ".join(problems) or None
+
+
+# Why a set was skipped, each validated by the binary's own refusal (see check_all):
+# the kernel refused io_uring, the set is another architecture's, or this
+# machine lacks the CPUs a placement asks for.
+SKIP_IO_URING, SKIP_ARCH, SKIP_PLACEMENT = "io_uring", "arch", "placement"
+
+
+def benchmark_problem(name, ran, skipped):
+    """Why a benchmark's sets, all run or validly skipped, show nothing, or None.
+    `skipped` is the kind of each set skipped. A benchmark with no set run
+    passes only when every set was skipped because this machine's kernel
+    refused io_uring or because it is another architecture's (each in the
+    binary's own words): nothing here could show it, and the binary said so.
+    A placement this machine lacks is no such reason (mutex's one-thread sets
+    always run), and neither is having no set at all."""
+    if ran > 0:
+        return None
+    if skipped and all(kind in (SKIP_IO_URING, SKIP_ARCH) for kind in skipped):
+        return None
+    return "this machine can run none of its parameter sets, so nothing was shown"
+
+
+def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arches=None, run=None):
+    """`run` stands in for subprocess.run, in tests/check-scratch-cases.py."""
     failures = []
+    standins = standins or {}
+    arch = arch or machine_arch()
+    arches = arches or {}
+    run = run or subprocess.run
     for name, sets in benchmarks.items():
         directory = os.path.join(ROOT, "benchmarks", name)
-        built = subprocess.run(["make", "--no-print-directory", "-C", directory, "-B", "BUILD=static"])
+        built = run(["make", "--no-print-directory", "-C", directory, "-B", "BUILD=static"])
         if built.returncode != 0:
             # make has said why above (for http_get, often that AWS_LC_ARCHIVE is not set); the others still run.
             failures.append(name)
@@ -303,9 +437,10 @@ def check_all(benchmarks, topology, cpuset, disk, standin=None):
             continue
         context = os.path.join(directory, "build", "static")
         image = "lm-scratch-" + name.replace("_", "-")
-        subprocess.run(["docker", "build", "-q", "-t", image, "-f", "-", context],
-                       input=DOCKERFILE.format(name=name).encode(), stdout=subprocess.DEVNULL, check=True)
+        run(["docker", "build", "-q", "-t", image, "-f", "-", context],
+            input=DOCKERFILE.format(name=name).encode(), stdout=subprocess.DEVNULL, check=True)
         ran = 0
+        skipped = []
         for params in sets:
             environment = []
             for key, value in params.items():
@@ -315,13 +450,20 @@ def check_all(benchmarks, topology, cpuset, disk, standin=None):
             extra = []
             if "dir" in params and disk is not None:
                 extra += ["-v", "%s:%s" % (disk, params["dir"])]
-            if name == "disk_read_io_uring":
+            if name in IO_URING:
                 extra += ["--security-opt", "seccomp=unconfined"]
-            if name in SERVICE_SETS:
-                extra += standin.arguments(params)
-            done = subprocess.run(["docker", "run", "--rm", "--tmpfs", "/tmp"] + cpuset + extra + environment + [image, "--quick"],
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            kind = standin_of(name, params)
+            if kind is not None:
+                extra += standins[kind].arguments(params, name)
+            done = run(["docker", "run", "--rm", "--tmpfs", "/tmp"] + cpuset + extra + environment + [image, "--quick"],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             stderr = done.stderr.decode("utf-8", "replace")
+            if reason is None and name in IO_URING and done.returncode == 2 \
+                    and skip_problem(name, params, done.returncode, done.stdout, done.stderr) is None:
+                # kernel.io_uring_disabled said nothing (an older kernel, or the
+                # refusal is a sandbox's around this check), but the kernel refused
+                # io_uring_setup itself, and the binary says so in its own words.
+                reason = "this machine's kernel or sandbox refuses io_uring_setup"
             if reason is not None:
                 problem = skip_problem(name, params, done.returncode, done.stdout, done.stderr)
                 if problem is not None:
@@ -331,9 +473,21 @@ def check_all(benchmarks, topology, cpuset, disk, standin=None):
                     continue
                 said = next(line for line in stderr.splitlines() if line.startswith(refusal(name, params)))
                 print("skip %s: %s; the binary agrees: exit 2 after `started` alone, %s" % (label, reason, said))
+                skipped.append(SKIP_IO_URING if name in IO_URING else SKIP_PLACEMENT)
+                continue
+            other_arch = arch_skip(name, params, arch, arches)
+            if other_arch is not None and done.returncode != 0:
+                problem = arch_refusal_problem(done.returncode, done.stdout, done.stderr)
+                if problem is not None:
+                    failures.append(label)
+                    print("FAIL %s: %s, and the binary did not refuse it in its own words: %s\n%s" % (label, other_arch, problem, stderr))
+                    continue
+                said = next(line for line in stderr.splitlines() if line.startswith(ARCH_REFUSAL))
+                print("skip %s: %s; the binary refuses it here: exit 2 after `started` alone, %s" % (label, other_arch, said))
+                skipped.append(SKIP_ARCH)
                 continue
             ran += 1
-            if name in SERVICE_SETS:
+            if kind is not None:
                 leaked = secrets_in(done.stdout.decode("utf-8", "replace") + stderr)
                 if leaked:
                     failures.append(label)
@@ -343,17 +497,21 @@ def check_all(benchmarks, topology, cpuset, disk, standin=None):
                 failures.append(label)
                 print("FAIL %s: exit %d\n%s" % (label, done.returncode, stderr))
                 continue
-            check = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "check-events.py"), "--quick"],
-                                   input=done.stdout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            check = run([sys.executable, os.path.join(ROOT, "scripts", "check-events.py"), "--quick"],
+                        input=done.stdout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if check.returncode != 0:
                 failures.append(label)
                 print("FAIL %s: the stream is not valid\n%s" % (label, check.stdout.decode("utf-8", "replace")))
                 continue
             print("ok   %s: %s" % (label, check.stdout.decode().strip()))
-        if ran == 0:
+        problem = benchmark_problem(name, ran, skipped)
+        if problem is not None:
             failures.append(name)
-            print("FAIL %s: this machine can run none of its parameter sets, so nothing was shown" % name)
-        subprocess.run(["docker", "rmi", "-f", image], stdout=subprocess.DEVNULL, check=False)
+            print("FAIL %s: %s" % (name, problem))
+        elif ran == 0:
+            print("skip %s: every parameter set was skipped (%s), each refused by the binary in its own words; nothing here could show it"
+                  % (name, ", ".join(sorted(set(skipped)))))
+        run(["docker", "rmi", "-f", image], stdout=subprocess.DEVNULL, check=False)
 
     if failures:
         print("%d of the executions failed" % len(failures), file=sys.stderr)
