@@ -478,7 +478,7 @@ describe("a benchmark's list of Series", () => {
 			reached++;
 		}
 		expect(reached).toBe(3);
-		expect(ceiling(benchmarkPath("memory_read"))).toBe(256_000);
+		expect(ceiling(benchmarkPath("memory_read"))).toBe(1_024_000);
 	});
 
 	test("leaves out, and counts, a Series of a benchmark whose name the address does not take, or whose row is too long; neither stops the build or the check, and every Series keeps its row and its file", () => {
