@@ -31,7 +31,7 @@ The benchmark's Series and their figures, once it is scheduled, are listed at
 
 | Variable | Meaning |
 |---|---|
-| `LM_PARAM_DISK` | `root_volume` or `instance_store`: the Series' name for the disk; never read here |
+| `LM_PARAM_DISK` | `root_volume`, `instance_store`, or a target's EBS volume (`gp3_16k`, `io2_16k`, `io2_32k`, at `/mnt/lm/<name>`): the Series' name for the disk; never read here |
 | `LM_PARAM_DIR` | The directory holding the Fixture |
 | `LM_PARAM_REQUEST_BYTES` | Bytes per read; a multiple of 512, at most 64 MiB |
 | `LM_PARAM_SPAN_BYTES` | Bytes of the Fixture the reads cover, from its start; a whole number of requests |

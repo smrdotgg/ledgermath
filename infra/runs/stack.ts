@@ -26,8 +26,17 @@
  * role that reads those objects and nothing else; runner/run.py does, once
  * per boot, and gives the keys to http_get alone.
  *
+ * The other Services (infra/runs/fixtures.ts) are made here too: the fixtures
+ * bucket's scratch/ (emptied after a day) and a role that writes there; an S3
+ * Express One Zone directory bucket in schedule.json's s3_express_zone,
+ * holding copies of the same blobs, and a role that opens sessions on it; a
+ * role that reads EC2's spot prices. A target's arch picks its image, its
+ * volumes are attached at launch, and its peers (net_peer_*) are launched
+ * beside it, in its subnet or peer_zone's; the security group lets its own
+ * members reach the peer ports and nothing else.
+ *
  * A second Lambda terminates any box of this stage that outlives its own
- * 45-minute timer.
+ * 45-minute timer, and deletes this stage's detached volumes left behind.
  *
  * GitHub's OIDC provider and a role that only this repository's workflows on
  * main can assume let .github/workflows/runs.yml read Runs, boot summaries
@@ -126,8 +135,9 @@ function sourceArchive(): SourceArchive {
 export async function runsStack() {
 	// Before anything is declared: the provider must act in the account the
 	// stage's profile reaches (infra/runs/deploy-account.ts).
+	confirmDeployAccount($app.stage, (await aws.getCallerIdentity({})).accountId);
+	// The account, confirmed: the directory bucket's name holds it.
 	const accountId = (await aws.getCallerIdentity({})).accountId;
-	confirmDeployAccount($app.stage, accountId);
 	const archive = sourceArchive();
 	// Checked before anything is made: a missing or wrong copy stops the deploy
 	// here, saying how to fetch it.

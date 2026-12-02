@@ -35,7 +35,7 @@ The benchmark's Series and their figures, once it is scheduled, are listed at
 
 | Variable | Meaning |
 |---|---|
-| `LM_PARAM_DISK` | `root_volume` or `instance_store`: the Series' name for the disk; never read here |
+| `LM_PARAM_DISK` | `root_volume`, `instance_store`, or a target's EBS volume (`gp3_16k`, `io2_16k`, `io2_32k`, at `/mnt/lm/<name>`): the Series' name for the disk; never read here |
 | `LM_PARAM_DIR` | The directory the scratch file is made in |
 | `LM_PARAM_ACCESS` | `sequential`: consecutive blocks from the file's start, wrapping. `random`: a seeded permutation of its blocks (`disk_read_random`'s seed) |
 | `LM_PARAM_REQUEST_BYTES` | Bytes per write; a multiple of 512, at most 16 MiB |

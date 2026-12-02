@@ -41,6 +41,37 @@ function listPortedBenchmarks(): string[] {
 	return names.sort();
 }
 
+/** The harness's sources a benchmark's Makefile builds it with, beside lm.c. */
+function harnessSourcesOf(name: string): string[] {
+	const makefile = readFileSync(join(ROOT, "benchmarks", name, "Makefile"), "utf8");
+	return [...new Set([...makefile.matchAll(/\$\(HARNESS\)\/(lm_[a-z0-9_]+\.c)/g)].map((match) => match[1] as string))];
+}
+
+/** Whether a benchmark links AWS-LC (its Makefile builds it). */
+function linksAwsLc(name: string): boolean {
+	return readFileSync(join(ROOT, "benchmarks", name, "Makefile"), "utf8").includes("AWS_LC_LIBS");
+}
+
+/**
+ * AWS-LC's headers, for the TLS benchmarks' syntax check: a build's
+ * (AWS_LC_DIR, or http_get's build directory), else unpacked from
+ * AWS_LC_ARCHIVE; null when neither is here.
+ */
+function awsLcInclude(): string | null {
+	const built = [process.env.AWS_LC_DIR, join(ROOT, "benchmarks", "http_get", "build", "aws-lc")]
+		.filter((dir): dir is string => typeof dir === "string" && dir !== "")
+		.map((dir) => join(dir, "src", "include"))
+		.find((dir) => existsSync(join(dir, "openssl", "crypto.h")));
+	if (built) return built;
+	const archive = process.env.AWS_LC_ARCHIVE ?? "";
+	const root = /^AWS_LC_ARCHIVE_ROOT := (\S+)$/m.exec(readFileSync(join(HARNESS_DIR, "vendor", "aws-lc.lock"), "utf8"))?.[1];
+	if (archive === "" || !existsSync(archive) || !root) return null;
+	const into = join(scratch, "aws-lc-headers");
+	mkdirSync(into, { recursive: true });
+	const unpacked = runCmd("tar", ["-xzf", archive, "-C", into, `${root}/include`]);
+	return unpacked.status === 0 ? join(into, root, "include") : null;
+}
+
 function baselineRef(): string {
 	const check = spawnSync("git", ["rev-parse", "--verify", "origin/main"], { cwd: ROOT, encoding: "utf8" });
 	return check.status === 0 ? "origin/main" : "HEAD";
@@ -65,17 +96,27 @@ function checkEventsQuick(stdout: string): void {
 describe("ARM64 source guards", () => {
 	const benchmarks = listPortedBenchmarks();
 
-	test("discovers all ported benchmarks", () => {
+	test("discovers all ported benchmarks, and every benchmark wave 1 added, which the arm64 targets run too", () => {
 		expect(benchmarks).toEqual([
 			"compressed_memory_read",
+			"disk_read_latency",
 			"disk_read_random",
 			"disk_read_sequential",
 			"disk_write",
+			"disk_write_io_uring",
+			"disk_write_latency",
+			"ec2_launch_probe",
 			"hash",
+			"http_head",
+			"http_put",
 			"memory_read",
 			"memory_read_random",
 			"memory_write",
 			"mutex",
+			"net_region_mesh",
+			"net_rtt",
+			"net_throughput",
+			"s3_throughput",
 			"sort",
 			"syscall",
 			"tcp_echo",
@@ -203,11 +244,9 @@ describe("ARM64 compilation / syntax sanity", () => {
 		test("cross-compiles all ported benchmarks and runner/cpuid.c with aarch64-linux-gnu-gcc", () => {
 			const outDir = join(scratch, "aarch64");
 			mkdirSync(outDir, { recursive: true });
-			for (const name of benchmarks) {
-				const extra: string[] = [];
-				if (name === "mutex") extra.push("lm_event.c");
-				if (name === "disk_read_random" || name === "disk_write") extra.push("lm_disk.c", "lm_event.c");
-				if (name === "disk_read_sequential") extra.push("lm_disk.c", "lm_event.c", "lm_fixed.c");
+			// The TLS benchmarks link AWS-LC, which is not cross-built here; the syntax check below covers them.
+			for (const name of benchmarks.filter((candidate) => !linksAwsLc(candidate))) {
+				const extra = harnessSourcesOf(name);
 				const sources = [join(ROOT, "benchmarks", name, `${name}.c`), join(HARNESS_DIR, "lm.c"), ...extra.map((s) => join(HARNESS_DIR, s))];
 				const built = runCmd("aarch64-linux-gnu-gcc", [
 					"-O3",
@@ -270,7 +309,12 @@ describe("ARM64 compilation / syntax sanity", () => {
 				].join("\n"),
 			);
 
-			for (const name of benchmarks) {
+			// The TLS benchmarks need AWS-LC's headers and the pin's two strings; without the headers here, they are left
+			// out, unless the TLS tests are required (LM_HTTP_GET_REQUIRED=1, as in CI), when that fails.
+			const include = awsLcInclude();
+			if (include === null && process.env.LM_HTTP_GET_REQUIRED === "1") throw new Error("AWS-LC's headers are not here (no AWS_LC_DIR build, no AWS_LC_ARCHIVE)");
+			for (const name of benchmarks.filter((candidate) => include !== null || !linksAwsLc(candidate))) {
+				const tls = linksAwsLc(name) ? ["-I", include as string, '-DLM_AWS_LC_VERSION="5.14.0"', '-DLM_AWS_LC_SHA256="0"'] : [];
 				let srcPath = join(ROOT, "benchmarks", name, `${name}.c`);
 				if (name === "hash") {
 					// Host x86 gcc does not recognize ARM64 target("+crc") / target("+sha2") attributes.
@@ -295,6 +339,7 @@ describe("ARM64 compilation / syntax sanity", () => {
 					stubDir,
 					"-I",
 					HARNESS_DIR,
+					...tls,
 					srcPath,
 				]);
 				expect(checked.status, `aarch64 syntax check failed for ${name}:\n${checked.stderr}`).toBe(0);

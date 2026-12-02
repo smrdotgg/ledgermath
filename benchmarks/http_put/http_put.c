@@ -22,6 +22,10 @@
 #include <openssl/crypto.h>
 #include <openssl/sha.h>
 
+#if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
+#error "http_put requires Linux on x86_64 or aarch64"
+#endif
+
 #if !defined(LM_AWS_LC_SHA256)
 #error "LM_AWS_LC_SHA256 must be defined from benchmarks/harness/c/vendor/aws-lc.lock"
 #endif

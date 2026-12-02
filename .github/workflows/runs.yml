@@ -60,9 +60,11 @@ name: runs
 
 on:
   schedule:
-    # Once after each round of boots, never during one. Rounds start at 04:10,
-    # 10:10, 16:10 and 22:10 UTC, a box every ten minutes to :50
-    # (schedule.json). A launch more than ten minutes late is refused
+    # Between rounds of boots, never during one. The first wave's rounds start
+    # at 04:10, 10:10, 16:10 and 22:10 UTC, a box every ten minutes to :50; the
+    # second wave's at 01:10 (to 01:30), 07:10, 13:10 and 19:10 (to :20) (schedule.json), so
+    # a tree holds the second wave's round and the first's that follows it, both
+    # ended. A launch more than ten minutes late is refused
     # (infra/runs/launch-event.ts), and the reaper, every five minutes, asks EC2
     # to end any box older than 50 minutes (infra/runs/reap-boxes.ts), so by
     # those limits the last box of a round has ended by HH+1:55; the run is

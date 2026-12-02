@@ -81,8 +81,8 @@ the instance store's `"disk": "instance_store", "dir": "/mnt/lm/instance-store"`
 
 | Variable | Scheduled | Meaning |
 |---|---|---|
-| `LM_PARAM_DISK` | `root_volume`, `instance_store` | The Series' name for the disk; never read here |
-| `LM_PARAM_DIR` | `/var/tmp/ledgermath/disk`, `/mnt/lm/instance-store` | The directory holding the Fixture |
+| `LM_PARAM_DISK` | `root_volume`, `instance_store`, `gp3_16k`, `io2_16k`, `io2_32k` | The Series' name for the disk (the last three a target's EBS volumes); never read here |
+| `LM_PARAM_DIR` | `/var/tmp/ledgermath/disk`, `/mnt/lm/instance-store`, `/mnt/lm/<volume>` | The directory holding the Fixture |
 | `LM_PARAM_ACCESS` | `sequential`, `random` | `sequential`: consecutive requests from the start of the span, wrapping at its end. `random`: the requests of a seeded permutation of the span's blocks (`disk_read_random`'s seed), each at most once until it is used up |
 | `LM_PARAM_REQUEST_BYTES` | `32768` with `sequential`, `4096` with `random` | Bytes per read; a multiple of 512, at most 16 MiB |
 | `LM_PARAM_QUEUE_DEPTH` | `64` | Reads the binary keeps submitted and not yet reaped; 1 to 4096 |
