@@ -24,12 +24,15 @@ export const IO2_TIERS: ReadonlyArray<{ group: "EBS IOPS" | "EBS IOPS Tier 2" | 
 	{ group: "EBS IOPS Tier 3", from: 64000, to: Number.POSITIVE_INFINITY },
 ];
 
-/** An EBS volume attached to the box beside its root volume, named as a disk benchmark's `disk` param names it. */
+/** The EBS volume types whose prices volumeMonthly reads. */
+export const PRICED_VOLUME_TYPES: readonly string[] = ["gp3", "io2"];
+
+/** An EBS volume's provisioning, as a Run recorded it: its type (AWS's VolumeType), size, IOPS and, where AWS gives one, throughput. */
 export interface VolumeSpec {
-	type: "gp3" | "io2";
+	type: string;
 	size_gib: number;
 	iops: number;
-	/** gp3 only. */
+	/** Where AWS gives one (gp3). */
 	throughput_mib_s?: number;
 }
 
@@ -140,10 +143,11 @@ const money = (value: number): string => `${value}`;
  * What a volume costs a month: storage, and provisioned IOPS and throughput
  * above what the volume type includes. gp3 includes 3,000 IOPS and 125 MiB/s;
  * io2 includes none, and prices its IOPS in three tiers. AWS bills a
- * volume's GiB at its price per GB-month.
+ * volume's GiB at its price per GB-month. Any other type is not covered.
  */
 export function volumeMonthly(files: readonly IndexedPriceFile[], region: string, name: string, volume: VolumeSpec): Figure {
 	const where = `volume ${name} (${volume.type}, ${volume.size_gib} GiB, ${volume.iops} IOPS${volume.throughput_mib_s === undefined ? "" : `, ${volume.throughput_mib_s} MiB/s`})`;
+	if (!PRICED_VOLUME_TYPES.includes(volume.type)) return uncovered(`${where}: the EBS volume type ${volume.type} is not one this Method prices (${PRICED_VOLUME_TYPES.join(" and ")} only)`);
 	for (const [field, value] of [
 		["size_gib", volume.size_gib],
 		["iops", volume.iops],

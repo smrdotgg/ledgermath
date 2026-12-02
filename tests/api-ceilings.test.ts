@@ -324,7 +324,13 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 
 	test("the list of Series: every row an economics v1 and a findings v1 summary, a row of operations an ops v1 one, a row of requests v2 its one, for the Series of schedule.json, and each Method's words once", async () => {
 		const fixture = await makeMethodsFixture();
-		// Each Method's words, as the list writes them: fixed by its version, but for economics v1's volumes (the schedule's) and Regions (one: every target is in us-east-2).
+		// Each Method's words, as the list writes them: fixed by its version, but for economics v1's volumes and Regions (one: every target is in us-east-2).
+		// The volumes are those the Runs recorded: for the schedule as it is, at most a root volume for each target and each target's attached volumes, each
+		// a spec of its own, written at its widest (the longest EBS type's name, and EBS's largest size, IOPS and throughput).
+		const targets = (JSON.parse(readFileSync(join(import.meta.dir, "..", "schedule.json"), "utf8")) as { targets: Array<{ volumes?: Array<{ name: string }> }> }).targets;
+		const widest = (name: string) => ({ name, type: "standard", size_gib: 65536, iops: 256000, throughput_mib_s: 4000 });
+		const volumes = targets.flatMap((target) => [widest("root_volume"), ...(target.volumes ?? []).map((volume) => widest(volume.name))]);
+		expect(volumes.length).toBe(11);
 		const words = {
 			ops_v1: { method: fixture.ops.method, definitions: fixture.ops.definitions, percentiles: fixture.ops.percentiles, histogram: fixture.ops.histogram, split_on: fixture.ops.split_on, left_out: fixture.ops.left_out },
 			requests_v2: {
@@ -337,15 +343,15 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 				split_on: fixture.requestsV2.split_on,
 				left_out: fixture.requestsV2.left_out,
 			},
-			economics_v1: { method: fixture.economics.method, definitions: fixture.economics.definitions, constants: fixture.economics.constants, volumes: fixture.economics.volumes, regions: fixture.economics.regions },
+			economics_v1: { method: fixture.economics.method, definitions: fixture.economics.definitions, constants: fixture.economics.constants, volumes, regions: fixture.economics.regions },
 			findings_v1: { method: fixture.findings.method, definitions: fixture.findings.definitions, thresholds: fixture.findings.thresholds, inputs: fixture.findings.inputs },
 		};
 		expect(fixture.economics.regions.map((region) => region.region)).toEqual(["us-east-2"]);
 		const headers = written({ methods: { runs_v1: {}, ...words } }, shapes["series-list"]) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
-		expect(headers).toBe(34_507);
+		expect(headers).toBe(36_268);
 		const perRow = adds({ economics_v1: summaries.economics_v1 }) + adds({ findings_v1: summaries.findings_v1 });
 		const bound = LAYOUT_3.list + SCHEDULED.series * perRow + SCHEDULED.ops.series * adds({ ops_v1: summaries.ops_v1 }) + SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) + headers;
-		expect(bound).toBe(2_258_518);
+		expect(bound).toBe(2_260_279);
 		expect([ceiling("the list of Series") >= bound, ceiling("the list of Series") - bound < 2_000]).toEqual([true, true]);
 	});
 

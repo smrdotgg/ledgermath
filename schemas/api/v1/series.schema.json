@@ -938,19 +938,22 @@
           }
         },
         "volume": {
-          "description": "The attached EBS volume the benchmark used, when it used one: the spec every volume figure is made from; null otherwise.",
+          "description": "The EBS volume a disk benchmark measured (root_volume, or an attached volume; not instance_store), as every counted Run of the newest group that recorded it agrees: the spec every volume figure is made from. Null for any other benchmark, for the instance store, and when the Runs recorded different specs or none, the volume figures then not covered, with why.",
           "anyOf": [
             {
-              "description": "An attached EBS volume, as the schedule given to the Method names it: the Runs do not record it, so a schedule that changes it reprices the Series.",
+              "description": "An EBS volume, as the Runs recorded it in their before-dumps: the EC2 API's description of it (section ec2_volumes), the root volume found by the instance's root device name (ec2_instance), an attached one by its entry in the record of preparing the disks (provision). Never read from a schedule.",
               "type": "object",
               "required": ["name", "type", "size_gib", "iops", "source"],
               "properties": {
-                "name": { "description": "The name a disk benchmark's disk param gives it.", "type": "string" },
-                "type": { "description": "The EBS volume type.", "enum": ["gp3", "io2"] },
+                "name": { "description": "The disk param that names it: root_volume, or an attached volume's name.", "type": "string" },
+                "type": { "description": "The EBS volume type, AWS's VolumeType: gp3 and io2 are priced, any other is not covered.", "type": "string", "pattern": "^[a-z0-9]+$" },
                 "size_gib": { "description": "Its size, in GiB.", "type": "number" },
                 "iops": { "description": "Its provisioned IOPS.", "type": "number" },
-                "throughput_mib_s": { "description": "Its provisioned throughput, in MiB/s: gp3 only.", "type": "number" },
-                "source": { "description": "Where the spec was read: schedule, the schedule given to the Method.", "const": "schedule" }
+                "throughput_mib_s": { "description": "Its provisioned throughput, in MiB/s, where AWS gives one (gp3).", "type": "number" },
+                "source": {
+                  "description": "Where the spec was read: ec2_volumes when any Run's ec2_volumes section described the volume, what AWS bills; provision when only the provision record's declared spec could be read.",
+                  "enum": ["ec2_volumes", "provision"]
+                }
               }
             },
             { "type": "null" }
@@ -976,9 +979,9 @@
           "required": ["usd_per_hour", "volume_usd_per_month", "volume_usd_per_hour", "total_usd_per_hour", "usd_per_gb_s", "usd_per_tb_transferred", "usd_per_10k_iops", "usd_per_10k_iops_month", "usd_per_1m_ops", "compute_usd_per_1m_ops", "transfer_usd_per_gb", "internet_egress_usd_per_gb"],
           "properties": {
             "usd_per_hour": { "description": "The On-Demand price per hour of the instance type in its Region.", "$ref": "#/$defs/figure" },
-            "volume_usd_per_month": { "description": "The attached volume's price per month; null when the benchmark used none.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
-            "volume_usd_per_hour": { "description": "The attached volume's price per hour; null when the benchmark used none.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
-            "total_usd_per_hour": { "description": "What the box costs per hour while the benchmark runs: the instance, and its attached volume when it used one.", "$ref": "#/$defs/figure" },
+            "volume_usd_per_month": { "description": "The price per month of the EBS volume a disk benchmark measured, the root volume or an attached one; null for the instance store and any benchmark on no disk.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+            "volume_usd_per_hour": { "description": "The same volume's price per hour, its price per month divided by 730; null for the instance store and any benchmark on no disk.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+            "total_usd_per_hour": { "description": "What the box costs per hour while the benchmark runs: the instance's On-Demand price, plus the EBS volume a disk benchmark measured (root or attached); the instance alone for the instance store, which its price includes, and any benchmark on no disk.", "$ref": "#/$defs/figure" },
             "usd_per_gb_s": { "description": "The price per hour of one GB/s of the benchmark's sustained rate; null when its rate is no sustained rate.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
             "usd_per_tb_transferred": { "description": "What the box's time costs to move 10^12 bytes at that rate; null when its rate is no sustained rate.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
             "usd_per_10k_iops": { "description": "The price per hour of 10,000 IOPS; null when a repetition is not one I/O.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },

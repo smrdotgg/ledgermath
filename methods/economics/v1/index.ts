@@ -2,23 +2,26 @@
  * Method economics, version 1: unit economics for every Series, each figure
  * citing the AWS prices it was made from.
  *
- *     const file = derive({ runs, prices, volumes });   // pure
+ *     const evidence = await gather(files, runs, fetchBlob);   // the only I/O: dump blobs by hash
+ *     const file = derive({ runs, prices, evidence });         // pure
  *     writeFileSync(out, serialize(file));
  *
  * Its input is Method runs v1's Derivations (the figures of every Series),
  * the daily price files (prices/<yyyy>/<mm>/<dd>/aws.json, each as loaded,
  * with its path and the SHA-256 of its bytes, which the file records, so a
  * reader can tell the prices cited from any other file at that path), the
- * EBS volumes the disk benchmarks name (the schedule's), and, optionally,
- * the files of other Methods (ops, requests), which it reads only to say
- * which of them derived each Series. Nothing else: no clock, no network.
+ * EBS volume each Run of a disk benchmark's newest group recorded in its
+ * dump (gather(), evidence.ts), and, optionally, the files of other Methods
+ * (ops, requests), which it reads only to say which of them derived each
+ * Series. Nothing else: no clock, no network, no schedule.
  *
  * For each Series: the newest split-fact group (the group of its newest
  * counted Run) and that group's median time per repetition and bytes per
  * second, as runs v1 gives them; the On-Demand price of the Series' instance
  * type in the Region of its Availability Zone, from the newest price file
- * that holds it; for a disk benchmark on an attached volume, the volume's
- * price too; and from those, the ratios that apply to its benchmark (a price
+ * that holds it; for a disk benchmark on an EBS volume (its root volume or
+ * an attached one), the volume's price too, as its Runs recorded the volume;
+ * and from those, the ratios that apply to its benchmark (a price
  * per GB/s, per 10,000 IOPS, per million operations, per GB transferred).
  * A price no file holds (an instance type a file was not cut for, a product
  * an older rule set did not select) is reported as not covered, with why,
@@ -31,6 +34,8 @@
 import { canonicalJson, compareText } from "../../run";
 import type { DerivationsFile as RunsFile, SeriesDerivation as RunsSeries } from "../../runs/v1/output";
 import { type CitedRun, compareSeries, type SeriesIdentity } from "../../series";
+import { type Basis, basisOf } from "./basis";
+import { isEbsDisk, type VolumeEvidence, type VolumeSource, volumeOfGroup } from "./evidence";
 import {
 	citationOf,
 	type IndexedPriceFile,
@@ -62,6 +67,9 @@ import {
 
 export type { Citation, LoadedPriceFile, PriceFileLike } from "./prices";
 export { loadPriceFile, SHA256, sha256Of } from "./prices";
+export type { Basis } from "./basis";
+export type { Gathered, GatherOptions, ObservedVolume, RunVolume, VolumeEvidence, VolumeSections, VolumeSource } from "./evidence";
+export { gather, isEbsDisk, volumeOfGroup, volumeOfRun } from "./evidence";
 export type { Figure, Profile, VolumeSpec } from "./ratios";
 
 export interface MethodName {
@@ -86,18 +94,24 @@ export const DEFINITIONS: Record<string, string> = {
 		"the SKU, the rate code, the USD price as AWS wrote it, AWS's unit, and the rule that selected the SKU. The Method's file records the " +
 		"SHA-256 of each price file it read (price_files), and the data API serves those files, byte for byte, at v1/prices/<yyyy-mm-dd>.json.",
 	volume:
-		"For a disk benchmark whose disk param names an attached EBS volume: the volume's type, size, IOPS and throughput as the schedule given " +
-		"to the Method names them (source: schedule), which every volume figure is made from. The Runs do not record a volume's provisioning, so " +
-		"a schedule that changes a volume reprices its Series' Runs, old ones too, at the next derivation; the volume a figure used is always beside it.",
+		"For a disk benchmark whose disk param names an EBS volume (root_volume, the volume the instance boots from, or an attached one; not instance_store): " +
+		"the volume's type, size, IOPS and throughput as the counted Runs of the newest group recorded them, which every volume figure is made from. " +
+		"Each Run's before-dump holds what the EC2 API described of the volumes attached (section ec2_volumes) and, taken at the same boot, the instance " +
+		"(ec2_instance: the root volume is the one at its root device name) and the record of preparing the disks (provision: an attached volume is the " +
+		"entry of the disk param's name). source is ec2_volumes when any Run's ec2_volumes described the volume, what AWS bills; provision when only the " +
+		"provision record's spec, the one the volume was launched with, could be read. When the Runs recorded different specs, or none recorded one, " +
+		"volume is null and the volume figures are not covered, with why: a volume is never read from anywhere else.",
 	usd_per_hour: "The On-Demand price per hour of the Series' instance type in its Region: Linux, shared tenancy, no pre-installed software, no licence, no capacity reservation.",
 	volume_usd_per_month:
-		"For a disk benchmark whose disk is an attached EBS volume: the volume's storage (its GiB at the price per GB-month) plus its provisioned IOPS and " +
+		"For a disk benchmark whose disk is an EBS volume, the root volume or an attached one: the volume's storage (its GiB at the price per GB-month) plus its provisioned IOPS and " +
 		"throughput above what its type includes. gp3 includes 3,000 IOPS and 125 MiB/s, and its throughput price per GiBps-month is divided by 1,024 for " +
-		"each MiB/s. io2 includes none, and prices the first 32,000 IOPS of a volume, the next 32,000, and every IOPS above 64,000 at three rates.",
+		"each MiB/s. io2 includes none, and prices the first 32,000 IOPS of a volume, the next 32,000, and every IOPS above 64,000 at three rates. " +
+		"A volume of any other type is not covered. Null for any other benchmark, and for the instance store, which is in the instance's price.",
 	volume_usd_per_hour: "The volume's price per month divided by 730 hours.",
 	total_usd_per_hour:
-		"What the box costs while the benchmark runs: the instance's price per hour, plus the attached volume's per hour for a benchmark on one. Every " +
-		"ratio below is made from it. The root volume and the instance store are not priced apart: an instance store is in the instance's price.",
+		"What the box costs while the benchmark runs: the instance's price per hour, plus, for a disk benchmark on an EBS volume (the root volume or an " +
+		"attached one), that volume's per hour: the instance and the medium measured. For a benchmark on the instance store, and any benchmark that " +
+		"measures no disk, the instance's price alone: an instance store is in the instance's price. Every ratio below is made from it.",
 	usd_per_gb_s:
 		"For a benchmark whose bytes per second is a sustained rate (memory read and write, a sequential disk read, an S3 or network throughput): " +
 		"the total price per hour divided by the bytes per second in units of 10^9: what one GB/s of that rate costs for an hour.",
@@ -135,21 +149,10 @@ export interface EconomicsInput {
 	runs: RunsFile;
 	/** Every price file to read, as loaded, each with its path. */
 	prices: readonly LoadedPriceFile[];
-	/** The attached EBS volumes, by the name a disk benchmark's `disk` param gives them. */
-	volumes?: Readonly<Record<string, VolumeSpec>>;
+	/** What each Run of the newest group of a Series on an EBS disk recorded of its volume, as gather() read it; none gathered, none recorded. */
+	evidence?: VolumeEvidence;
 	/** Other Methods' files (ops, requests), read only for which Series each derived. */
 	others?: readonly OtherDerivations[];
-}
-
-/** What every figure of a Series is made from. */
-export interface Basis {
-	time_per_repetition_ns: number | null;
-	bytes_per_second: number | null;
-	operations_per_repetition: number;
-	/** 10^9 × operations per repetition / time per repetition. */
-	operations_per_second: number | null;
-	/** 10^9 / time per repetition, for a benchmark whose repetition is one I/O. */
-	iops: number | null;
 }
 
 export interface Ratios {
@@ -183,7 +186,7 @@ export interface SeriesEconomics {
 	/** The other Methods given that derived this Series too. */
 	derived_by: Array<{ name: string; version: number }>;
 	profile: Profile;
-	/** The attached volume the benchmark used, when it used one, as the schedule gave it: what its volume figures are made from. */
+	/** The EBS volume the benchmark measured, when it measured one, as its Runs recorded it: what its volume figures are made from. Null when the Runs disagree or recorded none. */
 	volume: SeriesVolume | null;
 	basis: Basis;
 	/** Whether the instance's price is covered: false when no file holds it, with why. */
@@ -192,8 +195,8 @@ export interface SeriesEconomics {
 	ratios: Ratios;
 }
 
-/** An attached volume as a Series used it: its name (the disk param), its spec, and where the spec was read (the schedule given to the Method). */
-export type SeriesVolume = VolumeSpec & { name: string; source: "schedule" };
+/** An EBS volume as a Series measured it: its name (the disk param), its spec, and where its Runs' spec was read (evidence.ts). */
+export type SeriesVolume = VolumeSpec & { name: string; source: VolumeSource };
 
 export interface PriceFileRead {
 	path: string;
@@ -226,43 +229,11 @@ export interface EconomicsFile {
 	};
 	/** The price files read, newest first. */
 	price_files: PriceFileRead[];
-	/** The attached volumes given, by name. */
+	/** The distinct EBS volumes the Series measured, as their Runs recorded them, sorted by name, then spec. */
 	volumes: Array<VolumeSpec & { name: string }>;
 	/** Each Region of a Series: its prices for data out to the internet and between Availability Zones. */
 	regions: RegionReference[];
 	derivations: SeriesEconomics[];
-}
-
-/** The basis of a Series: its newest group's medians, and the Runs behind them. */
-function basisOf(series: RunsSeries, profile: Profile): { basis: Basis; group: string | null; groupRuns: number; seriesRuns: number; runs: CitedRun[] } {
-	let newest: string | null = null;
-	for (const point of series.points) if (point.counted && point.time_per_repetition_ns !== null) newest = point.group;
-	const seriesRuns = series.percentiles.time_per_repetition_ns?.count ?? 0;
-	const group = newest === null ? undefined : series.groups.find((candidate) => candidate.id === newest);
-	const time = group?.percentiles.time_per_repetition_ns ?? null;
-	const bytes = group?.percentiles.bytes_per_second ?? null;
-	const t = time?.p50 ?? null;
-	const ops = profile.operations_per_repetition;
-	const cited = new Map(series.runs.map((run) => [run.id, run]));
-	const runs = (time?.runs ?? []).flatMap((id) => {
-		const run = cited.get(id);
-		return run === undefined ? [] : [run];
-	});
-	const positive = (value: number | null): value is number => value !== null && Number.isFinite(value) && value > 0;
-	const finite = (value: number): number | null => (Number.isFinite(value) ? value : null);
-	return {
-		basis: {
-			time_per_repetition_ns: t,
-			bytes_per_second: bytes?.p50 ?? null,
-			operations_per_repetition: ops,
-			operations_per_second: positive(t) ? finite((1e9 * ops) / t) : null,
-			iops: profile.iops && positive(t) ? finite(1e9 / t) : null,
-		},
-		group: newest,
-		groupRuns: time?.count ?? 0,
-		seriesRuns,
-		runs,
-	};
 }
 
 /** The reason a figure that needs another is not covered: the other's reason. */
@@ -276,7 +247,7 @@ function lookupFigure(found: ReturnType<typeof instanceHourly>, scale: number, u
 function deriveSeries(
 	series: RunsSeries,
 	files: readonly IndexedPriceFile[],
-	volumes: Readonly<Record<string, VolumeSpec>>,
+	evidence: VolumeEvidence | undefined,
 	derivedBy: ReadonlyMap<string, Array<{ name: string; version: number }>>,
 ): SeriesEconomics {
 	const identity = series.series;
@@ -285,7 +256,9 @@ function deriveSeries(
 	const { basis, group, groupRuns, seriesRuns, runs } = basisOf(series, profile);
 	const instanceType = target.provider === "aws" ? (target.instance_type ?? null) : null;
 	const region = target.provider === "aws" ? regionOfZoneId(target.availability_zone_id) : null;
-	const volume: SeriesVolume | null = profile.disk !== null && Object.hasOwn(volumes, profile.disk) ? { name: profile.disk, ...(volumes[profile.disk] as VolumeSpec), source: "schedule" } : null;
+	const ebs = isEbsDisk(profile.disk) ? profile.disk : null;
+	const measured = ebs === null || target.provider !== "aws" ? null : volumeOfGroup(ebs, runs.map((run) => run.id), evidence);
+	const volume: SeriesVolume | null = ebs !== null && measured?.volume ? { name: ebs, ...measured.volume } : null;
 
 	let instance: Figure;
 	if (target.provider !== "aws") instance = uncovered(`the Series ran on provider ${target.provider}, and only AWS's prices are read`);
@@ -295,8 +268,11 @@ function deriveSeries(
 
 	let volumeMonth: Figure | null = null;
 	let volumeHour: Figure | null = null;
-	if (volume !== null) {
-		volumeMonth = region === null ? uncovered("the Region of the Series' Availability Zone cannot be read") : volumeMonthly(files, region, volume.name, volume);
+	if (ebs !== null) {
+		if (target.provider !== "aws") volumeMonth = uncovered(`the Series ran on provider ${target.provider}, and only AWS's prices are read`);
+		else if (volume === null) volumeMonth = uncovered(measured?.reason ?? `volume ${ebs}'s provisioning was not read`);
+		else if (region === null) volumeMonth = uncovered("the Region of the Series' Availability Zone cannot be read");
+		else volumeMonth = volumeMonthly(files, region, volume.name, { type: volume.type, size_gib: volume.size_gib, iops: volume.iops, ...(volume.throughput_mib_s === undefined ? {} : { throughput_mib_s: volume.throughput_mib_s }) });
 		volumeHour = volumeMonth.covered
 			? figure(volumeMonth.value / HOURS_PER_MONTH, "USD per hour", `(${volumeMonth.formula}) ÷ ${HOURS_PER_MONTH} hours`, volumeMonth.citations)
 			: because(volumeMonth);
@@ -444,9 +420,8 @@ function regionReference(files: readonly IndexedPriceFile[], region: string): Re
  */
 export function derive(input: EconomicsInput): EconomicsFile {
 	const files = newestFirst(input.prices);
-	const volumes = input.volumes ?? {};
 	const derivedBy = derivedByIndex(input.others ?? []);
-	const derivations = input.runs.derivations.map((series) => deriveSeries(series, files, volumes, derivedBy)).sort((a, b) => compareSeries(a.series, b.series));
+	const derivations = input.runs.derivations.map((series) => deriveSeries(series, files, input.evidence, derivedBy)).sort((a, b) => compareSeries(a.series, b.series));
 	const regions = [...new Set(derivations.flatMap((derivation) => (derivation.region === null ? [] : [derivation.region])))].sort(compareText);
 	return {
 		schema: "ledgermath.derivations/1",
@@ -460,26 +435,23 @@ export function derive(input: EconomicsInput): EconomicsFile {
 			operations_per_repetition: { ...OPERATIONS_PER_REPETITION },
 		},
 		price_files: files.map((file) => ({ path: file.path, sha256: file.sha256, fetched_at: file.fetched_at, rules: file.rules, region: file.region, instance_types: file.instance_types })),
-		volumes: Object.keys(volumes)
-			.sort(compareText)
-			.map((name) => ({ name, ...(volumes[name] as VolumeSpec) })),
+		volumes: volumesMeasured(derivations),
 		regions: regions.map((region) => regionReference(files, region)),
 		derivations,
 	};
 }
 
-/** The attached EBS volumes a schedule names, by name: each target's `volumes`, the first of a name kept. */
-export function volumesFromSchedule(schedule: { targets: ReadonlyArray<{ volumes?: ReadonlyArray<{ name: string } & VolumeSpec> }> }): Record<string, VolumeSpec> {
-	const volumes: Record<string, VolumeSpec> = {};
-	for (const target of schedule.targets) {
-		for (const volume of target.volumes ?? []) {
-			if (Object.hasOwn(volumes, volume.name)) continue;
-			const spec: VolumeSpec = { type: volume.type, size_gib: volume.size_gib, iops: volume.iops };
-			if (volume.throughput_mib_s !== undefined) spec.throughput_mib_s = volume.throughput_mib_s;
-			volumes[volume.name] = spec;
-		}
+/** The distinct volumes the Series measured, each once, sorted by name, then type, size, IOPS and throughput. */
+function volumesMeasured(derivations: readonly SeriesEconomics[]): Array<VolumeSpec & { name: string }> {
+	const seen = new Map<string, VolumeSpec & { name: string }>();
+	for (const { volume } of derivations) {
+		if (volume === null) continue;
+		const one: VolumeSpec & { name: string } = { name: volume.name, type: volume.type, size_gib: volume.size_gib, iops: volume.iops, ...(volume.throughput_mib_s === undefined ? {} : { throughput_mib_s: volume.throughput_mib_s }) };
+		seen.set(JSON.stringify([one.name, one.type, one.size_gib, one.iops, one.throughput_mib_s ?? null]), one);
 	}
-	return volumes;
+	return [...seen.values()].sort(
+		(a, b) => compareText(a.name, b.name) || compareText(a.type, b.type) || a.size_gib - b.size_gib || a.iops - b.iops || (a.throughput_mib_s ?? -1) - (b.throughput_mib_s ?? -1),
+	);
 }
 
 /** The file's bytes: JSON, two-space indented, with a final newline. */

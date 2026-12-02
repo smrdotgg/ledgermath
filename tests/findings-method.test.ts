@@ -404,7 +404,10 @@ describe("best_value", () => {
 			makeSeries({ benchmark: "disk_read_random", params: { disk: "root_volume" }, instanceType: "i4i.2xlarge", runs: [{ ns: 125000 }] }),
 			makeSeries({ benchmark: "hash", params: { algorithm: "crc32" }, instanceType: "m5.large", runs: [{ ns: 20 }] }),
 		];
-		return { series, file: deriveEconomics({ runs: runsFile(series), prices: [loaded(V1_PATH, V1)] }) };
+		// Each disk Series' Runs recorded their root volume, 8 GiB of gp3 at its included IOPS and throughput: priced with the instance.
+		const root = { volume: { type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" as const }, reason: null };
+		const evidence = { runs: Object.fromEntries(series.filter((one) => one.series.params.disk === "root_volume").flatMap((one) => one.points.map((point) => [point.run, root]))) };
+		return { series, file: deriveEconomics({ runs: runsFile(series), prices: [loaded(V1_PATH, V1)], evidence }) };
 	}
 
 	test("the lowest price per GB/s of the instance types priced, the runner-up, the advantage and the citations", () => {
@@ -435,8 +438,8 @@ describe("best_value", () => {
 		);
 		const disk = values[1] as ValueFinding;
 		expect(disk.leader.instance_type).toBe("m5.large");
-		expect(disk.leader.value).toBeCloseTo(0.096 / 0.4, 14);
-		expect(disk.runner_up.value).toBeCloseTo(0.686 / 0.8, 14);
+		expect(disk.leader.value).toBeCloseTo((0.096 + (8 * 0.08) / 730) / 0.4, 14);
+		expect(disk.runner_up.value).toBeCloseTo((0.686 + (8 * 0.08) / 730) / 0.8, 14);
 	});
 
 	test("the box's time per million operations, a fraction of a cent written in exponent form", () => {

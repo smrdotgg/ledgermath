@@ -22,8 +22,9 @@
  *   --ops-out FILE      Method ops v1's Derivations
  *   --requests-v2-out FILE  Method requests v2's Derivations
  *   --economics-out FILE  Method economics v1's: made from runs v1's (so --out is needed),
- *                       the price files and the EBS volumes schedule.json names; it names the
- *                       other Methods asked for that derived each Series
+ *                       the price files and the EBS volume each disk Series' newest Runs
+ *                       recorded in their dumps (the dump blobs, read as the other blobs
+ *                       are); it names the other Methods asked for that derived each Series
  *   --prices-dir DIR    where the price files are, as prices/<yyyy>/<mm>/<dd>/aws.json are in
  *                       the Runs repository (DIR holds <yyyy>/<mm>/<dd>/aws.json); default
  *                       DIR/prices of --runs when there is one, else no price file
@@ -60,7 +61,8 @@
  * each is not fetched; without, each Method reads every stream. Economics v1
  * and findings v1 read no stream: they are made from the Derivations of runs
  * v1 (and findings v1 from economics v1's) as a reader of those files has
- * them, parsed from their bytes, after those Methods ran. Only a Run file that validates against the Run schema
+ * them, parsed from their bytes, after those Methods ran; economics v1 reads
+ * the dump sections that record each disk Series' EBS volume too. Only a Run file that validates against the Run schema
  * is asked for its stream; any other is listed as unreadable by each Method.
  * The same Runs and blobs give the same bytes, records kept or not, so a
  * Derivation can be recomputed and compared with cmp.
@@ -79,7 +81,6 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { dirname, join, relative, sep } from "node:path";
 import { parseArgs } from "node:util";
 
-import { SCHEDULE } from "../infra/runs/placement";
 import * as economics from "../methods/economics/v1";
 import * as findings from "../methods/findings/v1";
 import * as ops from "../methods/ops/v1";
@@ -359,7 +360,8 @@ async function main(): Promise<void> {
 				const runs = runsFile as RunsFile | null;
 				if (runs === null) throw new Error(`it is made from Method runs v1's Derivations, which failed (${failurePath(values.out as string)})`);
 				const prices = readPriceDirectory(pricesDir);
-				const file = economics.derive({ runs, prices, volumes: economics.volumesFromSchedule(SCHEDULE), others });
+				const evidence = await economics.gather(files, runs, fetchBlob, { concurrency: READS_IN_FLIGHT });
+				const file = economics.derive({ runs, prices, evidence, others });
 				const text = economics.serialize(file);
 				economicsFile = JSON.parse(text) as economics.EconomicsFile;
 				const covered = file.derivations.filter((d) => d.covered).length;
@@ -367,7 +369,7 @@ async function main(): Promise<void> {
 					text,
 					summary:
 						`method ${file.method.name} v${file.method.version}: ${file.derivations.length} Series, ${covered} priced, ${file.derivations.length - covered} not covered; ` +
-						`${prices.length} price files read from ${pricesDir} -> ${out}`,
+						`${prices.length} price files read from ${pricesDir}; ${evidence.blobs_read} dump blobs read for ${Object.keys(evidence.runs).length} Runs' EBS volumes -> ${out}`,
 				};
 			})) && ok;
 	}

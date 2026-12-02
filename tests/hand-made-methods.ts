@@ -31,7 +31,6 @@ import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { SCHEDULE } from "../infra/runs/placement";
 import * as economics from "../methods/economics/v1";
 import * as findings from "../methods/findings/v1";
 import * as ops from "../methods/ops/v1";
@@ -283,7 +282,7 @@ export async function makeMethodsFixture(options: { lateHead?: boolean } = {}): 
 	const requestsV2File = JSON.parse(requestsV2.serialize(requestsV2.derive(files, await requestsV2.gather(files, made.fetch)))) as requestsV2.DerivationsFile;
 	const others = [requestsV1, opsFile, requestsV2File];
 	const economicsFile = JSON.parse(
-		economics.serialize(economics.derive({ runs: runsV1, prices: readPriceDirectory(join(runs, "prices")), volumes: economics.volumesFromSchedule(SCHEDULE), others })),
+		economics.serialize(economics.derive({ runs: runsV1, prices: readPriceDirectory(join(runs, "prices")), evidence: await economics.gather(files, runsV1, made.fetch), others })),
 	) as economics.EconomicsFile;
 	const findingsFile = JSON.parse(findings.serialize(findings.derive({ runs: runsV1, economics: economicsFile, others }))) as findings.FindingsFile;
 
