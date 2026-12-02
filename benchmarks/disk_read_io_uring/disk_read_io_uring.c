@@ -26,19 +26,27 @@
  * binary. Reads are IORING_OP_READ into buffers of the process's own, on a
  * ring made with no setup flags.
  *
+ * Each read's time from submission to reap is timed too: the clock is read
+ * once before each io_uring_enter that submits reads, and once after each
+ * completion is taken, two reads per repetition in all. The times of the
+ * completions reaped in the counted samples make the op_histogram
+ * (io_uring_read_latency); see times_per_epoch for how they are told from the
+ * warmup samples' without a hook in lm_measure.
+ *
  * Exit status 2 when this kernel or its sandbox refuses io_uring; 1 when the
  * Fixture is missing or wrong, a read fails or comes back short, or the checksum
  * of what was read differs from the pattern's.
  */
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error "disk_read_io_uring requires Linux x86_64"
+#if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
+#error "disk_read_io_uring requires Linux on x86_64 or aarch64"
 #endif
 
 #include "lm.h"
 #include "lm_disk.h"
 #include "lm_event.h"
 #include "lm_fixture.h"
+#include "lm_hist.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -56,6 +64,8 @@
 #define QUICK_SPAN_BYTES (64ULL << 20)
 #define MAX_REQUEST_BYTES (16ULL << 20)
 #define MAX_QUEUE_DEPTH 4096
+#define LM_QUICK_SAMPLES 3 /* lm.c's counted samples under --quick when LM_SAMPLES is unset */
+#define EPOCHS 64
 
 typedef struct {
     int ring_fd;
@@ -89,7 +99,22 @@ typedef struct {
     uint64_t enters;         /* io_uring_enter calls */
     uint64_t waits;          /* of them, the ones that waited for a completion */
     uint64_t sum;            /* the first word of every block read */
+    uint64_t *submit_ns;     /* per slot: the clock before the io_uring_enter that submitted its read */
+    unsigned *pending_slots; /* the slots of the SQEs prepared but not yet submitted */
+    bool timing;             /* while lm_measure runs */
+    uint64_t timed;          /* completions reaped while timing: the next one's index */
+    lm_hist *epochs;         /* EPOCHS histograms; see times_per_epoch */
 } ctx_t;
+
+/* The histogram a completion of index i (from 0, while timing) is added to:
+ * epoch k >= 2 holds the indexes [2^(k-1), 2^k), epoch 1 holds 0 and 1.
+ * lm_measure's warmup samples take 1, 1, 2, 4, ... R repetitions, one
+ * completion each, so its counted samples start at index 2R, a power of two:
+ * the start of an epoch. After measuring, R follows from the completions
+ * counted and LM_SAMPLES, and the epochs from 2R on are merged. */
+static inline unsigned times_per_epoch(uint64_t i) {
+    return 64u - (unsigned)__builtin_clzll(i | 1);
+}
 
 static int ring_setup(unsigned entries, struct io_uring_params *p) {
     return (int)syscall(__NR_io_uring_setup, entries, p);
@@ -164,6 +189,7 @@ static inline void prepare(ctx_t *c, unsigned slot) {
     sqe->len = (uint32_t)c->request;
     sqe->off = offset_of(c, c->submitted);
     sqe->user_data = slot;
+    c->pending_slots[c->pending] = slot;
     r->sq_array[index] = index;
     r->sq_tail_local = tail + 1;
     atomic_store_explicit(r->sq_tail, tail + 1, memory_order_release);
@@ -173,6 +199,10 @@ static inline void prepare(ctx_t *c, unsigned slot) {
 
 /* Submits what is pending and, when asked, waits for at least one completion. */
 static inline void enter(ctx_t *c, bool wait) {
+    if (c->pending) {
+        uint64_t now = lm_now_ns();
+        for (unsigned i = 0; i < c->pending; i++) c->submit_ns[c->pending_slots[i]] = now;
+    }
     for (;;) {
         int n = ring_enter(c->ring.ring_fd, c->pending, wait ? 1 : 0, wait ? IORING_ENTER_GETEVENTS : 0);
         c->enters++;
@@ -202,6 +232,11 @@ static inline unsigned reap(ctx_t *c) {
     unsigned slot = (unsigned)cqe->user_data;
     int res = cqe->res;
     atomic_store_explicit(r->cq_head, head + 1, memory_order_release);
+    if (c->timing) {
+        uint64_t now = lm_now_ns();
+        lm_hist_add(&c->epochs[times_per_epoch(c->timed)], now - c->submit_ns[slot]);
+        c->timed++;
+    }
     if (__builtin_expect(res < 0, 0)) lm_die("a read failed: %s", strerror(-res));
     if (__builtin_expect((uint64_t)res != c->request, 0)) lm_die("a read returned %d of %" PRIu64 " bytes", res, c->request);
     c->in_flight--;
@@ -244,6 +279,21 @@ static uint32_t *permutation(uint64_t blocks) {
     return order;
 }
 
+/* The counted samples' completions, from the epochs (see times_per_epoch):
+ * lm_measure took (S + 2) R of them, R a power of two, S its counted samples. */
+static void counted_latency(lm_hist *out, const ctx_t *c) {
+    const char *text = getenv("LM_SAMPLES");
+    uint64_t samples = text != NULL ? strtoull(text, NULL, 10) : LM_QUICK_SAMPLES; /* lm_start() checked it */
+    uint64_t n = c->timed;
+    uint64_t r = n / (samples + 2);
+    lm_hist_init(out);
+    if (r == 0 || n != (samples + 2) * r || (r & (r - 1)) != 0)
+        lm_die("%" PRIu64 " completions while measuring are not lm_measure's (LM_SAMPLES + 2) x R for a power of two R", n);
+    for (unsigned k = times_per_epoch(2 * r); k < EPOCHS; k++) lm_hist_merge(out, &c->epochs[k]);
+    if (out->count != samples * r) lm_die("the counted samples' histogram holds %" PRIu64 " times, not %" PRIu64, out->count, samples * r);
+    out->interval = "counted_samples";
+}
+
 int main(int argc, char **argv) {
     lm_start(argc, argv);
 
@@ -267,6 +317,10 @@ int main(int argc, char **argv) {
     int fd = lm_fixture_open(dir, O_RDONLY | O_DIRECT | O_CLOEXEC, path, sizeof(path));
     ctx_t c = { .fd = fd, .random = random, .request = request, .blocks = blocks };
     c.buffers = lm_alloc(4096, depth * request);
+    c.submit_ns = lm_alloc(64, depth * sizeof(uint64_t));
+    c.pending_slots = lm_alloc(64, depth * sizeof(unsigned));
+    c.epochs = lm_alloc(64, EPOCHS * sizeof(lm_hist));
+    for (unsigned k = 0; k < EPOCHS; k++) lm_hist_init(&c.epochs[k]); /* touches every page before measuring */
     lm_fixture_check(fd, span, request, c.buffers);
     if (random) c.order = permutation(blocks);
     ring_init(&c.ring, (unsigned)depth);
@@ -296,7 +350,9 @@ int main(int argc, char **argv) {
     uint64_t submitted_before = c.submitted, completed_before = c.completed, enters_before = c.enters, waits_before = c.waits;
     lm_disk_stat before, after;
     lm_disk_stat_read(&d, &before);
+    c.timing = true;
     lm_measure(complete_one, &c);
+    c.timing = false;
     lm_disk_stat_read(&d, &after);
     uint64_t measured_completions = c.completed - completed_before;
     uint64_t measured_enters = c.enters - enters_before, measured_waits = c.waits - waits_before;
@@ -318,6 +374,10 @@ int main(int argc, char **argv) {
     lm_event_u64(&e, "bytes_read", c.completed * request);
     lm_event_u64(&e, "span_passes", c.submitted / blocks);
     lm_event_emit(&e);
+
+    static lm_hist latency;
+    counted_latency(&latency, &c);
+    lm_hist_emit("io_uring_read_latency", &latency);
 
     /* The elision guard: every read submitted completed, and the first word of
      * every block read, summed, equals what the pattern says those blocks hold. */

@@ -20,11 +20,11 @@ LINK_static  := -static
 LINK_dynamic :=
 
 OUT := build/$(BUILD)/$(NAME)
-SOURCES := $(NAME).c $(HARNESS)/lm.c $(HARNESS)/lm_event.c $(HARNESS)/lm_disk.c
+SOURCES := $(NAME).c $(HARNESS)/lm.c $(HARNESS)/lm_event.c $(HARNESS)/lm_disk.c $(HARNESS)/lm_hist.c
 
 build: $(OUT)
 
-$(OUT): $(SOURCES) $(HARNESS)/lm.h $(HARNESS)/lm_event.h $(HARNESS)/lm_disk.h $(HARNESS)/lm_fixture.h
+$(OUT): $(SOURCES) $(HARNESS)/lm.h $(HARNESS)/lm_event.h $(HARNESS)/lm_disk.h $(HARNESS)/lm_fixture.h $(HARNESS)/lm_hist.h
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(LINK_$(BUILD)) -I$(HARNESS) -o $@ $(SOURCES)
 

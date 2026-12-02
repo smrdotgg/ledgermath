@@ -28,7 +28,8 @@ one repetition in nanoseconds (`time_per_repetition_ns`): the median, over the R
 counted samples, of a sample's time divided by its repetitions, so of the samples' mean
 time per completed read. 10^9 divided by it is the completion rate, reads per second. A Run
 it does not count gives none. The harness reads the clock once at each edge of a sample,
-around the whole loop of its repetitions, and never inside that loop. Before the counted
+around the whole loop of its repetitions; inside it, the binary reads it twice per
+repetition to time each read for the `op_histogram`. Before the counted
 samples it runs warmup samples, doubling the repetitions until a sample lasts at least a
 second; each of the 10 counted samples the schedule asks for then runs that many
 repetitions. Bytes per second (`bytes_per_second`) is `bytes_per_repetition` × 10^9
@@ -48,7 +49,8 @@ one disk, on one instance type: the inverse of the completion rate.
 - Each sample gives its time divided by the completions it reaped; the Run's figure is the
   median of those. Neither is the time between two completions, which nothing times (a
   completion may already be waiting when a repetition starts), nor the latency of one
-  read.
+  read. The `op_histogram` holds each read's time from submission to reap, which includes
+  any time its completion waited in the ring: not the device's own service time.
 - `queue_depth` counts reads submitted and not yet reaped, not reads the device held at
   any instant.
 - With `disk` `root_volume` the sets read the root EBS volume, not the instance's own
@@ -149,6 +151,16 @@ store's random set: 6,291,475 device reads of 4 KiB for 6,291,456 completions me
 `submitted_before_measuring`, `completed_during_measuring`, `in_flight_after_measuring`,
 `enters_during_measuring` and `waits_during_measuring` (the `io_uring_enter` calls, and of
 them those that waited for a completion), `bytes_read`, `span_passes`.
+
+**`op_histogram`** (`metric` `io_uring_read_latency`): for every read reaped in the counted
+samples, the time from just before the `io_uring_enter` that submitted it to just after its
+completion was taken, binned as Method `requests` v1 bins times (64 bins per doubling), as
+`[lower_ns, upper_ns, count]` with `count`, `min_ns`, `max_ns` and `sum_ns`. Timing costs two
+clock reads per repetition inside the measured loop (`clock_read_ns` in `started` each),
+which the time per completion includes. `lm_measure`'s warmup samples take 1, 1, 2, 4, ... R
+repetitions, so its counted samples start at completion 2R, a power of two: each time goes to
+a histogram for its completion's power-of-two range, and after measuring the ranges from 2R
+on are merged, so `count` is `LM_SAMPLES` x R.
 
 ### Elision guard
 
