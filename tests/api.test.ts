@@ -410,7 +410,7 @@ describe("a benchmark's list of Series", () => {
 		// No published words promise the same rows without saying when.
 		for (const name of ["index", "series-list", "benchmark"]) expect([name, JSON.stringify(schema(name))]).not.toEqual([name, expect.stringMatching(/value for value and byte for byte, in the same order, by the same definition|byte for byte as they are here, so/)]);
 		expect(flat(readFileSync(join(ROOT, "docs", "adr", "0030-the-data-api-is-static-files-cut-from-the-derivations.md"), "utf8"))).toContain(rule);
-		expect(flat(readFileSync(join(ROOT, "README.md"), "utf8"))).toContain(rule);
+		expect(flat(readFileSync(join(ROOT, "docs", "operations.md"), "utf8"))).toContain(rule);
 	});
 
 	test("holds its benchmark's rows of the list, each row byte for byte the list's and in its order, under the list's head; the table of contents gives each with its counts, and a row's name reaches its list at the template's address", () => {

@@ -4,7 +4,7 @@ LedgerMath runs small benchmarks on real cloud machines several times a day and 
 execution as a Run, a record that is never edited. Numbers are worked out afterwards from
 the Runs by a versioned Method. The working rules are in GitHub issue #36 ("Build plan:
 record every Run, judge afterwards"); the words used here (Run, Series, Method, Derivation)
-are defined in the [glossary](site/content/docs/glossary.md). The [README](README.md) says how every part works;
+are defined in the [glossary](site/content/docs/glossary.md). The [operator manual](docs/operations.md) says how every part works;
 this guide says where to make each kind of change and what a pull request needs.
 
 What you can add without access to the AWS accounts: a benchmark, a parameter set, a target
@@ -74,7 +74,7 @@ The directory holds the source, a `Makefile` and a `README.md`:
   another page of the documentation is its full address. Write for a reader who has only the
   page: no path of your own machine, and nothing only the project's history explains.
   `tests/benchmark-pages.test.ts` checks the headings and the link to the list, and the
-  site's build checks every link, failing the `site` workflow on one with no target (README,
+  site's build checks every link, failing the `site` workflow on one with no target (`docs/operations.md`,
   "The documentation", under "The website"). Every page says who wrote it: add the README to
   [`site/src/docs/pages.ts`](site/src/docs/pages.ts) with how much of it AI wrote (from
   `human`, written without AI, to `ai-written`), or the build fails.
@@ -91,18 +91,18 @@ every Series on, so say so in the pull request.
 
 [`schedule.json`](schedule.json) says what each box runs: one entry per benchmark (its
 `name` is the directory's), with `builds`, `samples`, `timeout_seconds`, the parameter sets
-under `params`, and optionally `instance_types` to run it on some targets only. The README's
-section ["Targets, boot times, and which types an entry runs on"](README.md#targets-boot-times-and-which-types-an-entry-runs-on)
+under `params`, and optionally `instance_types` to run it on some targets only. The operator manual's
+section ["Targets, boot times, and which types an entry runs on"](docs/operations.md#targets-boot-times-and-which-types-an-entry-runs-on)
 has the format and everything the check (`infra/runs/schedule.ts`) refuses. Each boot has a
 35-minute budget for the whole schedule, so say how long one execution takes.
 
 A benchmark that needs something prepared at boot, such as a Fixture on a disk, needs
-[`runner/provision.py`](runner/provision.py) to make it; see the README's section
-["The disks"](README.md#the-disks).
+[`runner/provision.py`](runner/provision.py) to make it; see the operator manual's section
+["The disks"](docs/operations.md#the-disks).
 
 ## Add an instance type or a boot time
 
-Both are lines in `schedule.json`'s `targets`; the same README section says how, and what
+Both are lines in `schedule.json`'s `targets`; the same section says how, and what
 the check refuses (a second zone, boots less than 60 minutes apart, a total beyond the
 account's vCPU quota). A new instance type's price is in the next day's price file without
 further work: the price rules select each scheduled type. The maintainer checks the
