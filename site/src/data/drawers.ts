@@ -49,13 +49,69 @@ export function drawerFiles(tree: Pick<Tree, "base" | "index" | "seriesList" | "
 	return drawerSeries(data).map((row) => ({ row, url: row.url, path: treePath(row.url, tree.base, { file: tree.paths.seriesList, path: `series (${row.id}).url` }) }));
 }
 
+/** What of the tree's publication a Series file must agree with besides its row: the newest price file's path in the tree (index.json's prices.newest.path). */
+export type Publication = { priceFile?: string };
+
+/** The Publication a table of contents gives: its newest price file's path, when it gives one. */
+export function publicationOf(index: { prices?: { newest?: object } }): Publication {
+	const path = (index.prices?.newest as Loose | undefined)?.path;
+	return typeof path === "string" ? { priceFile: path } : {};
+}
+
+/** The Methods whose summary a Series list row and its file both give, and a drawer shows. */
+const SUMMARISED = ["runs_v1", "ops_v1", "requests_v1", "requests_v2"];
+
+const groupCount = (groups: unknown): unknown => (Array.isArray(groups) ? groups.length : groups);
+
+/**
+ * Why the summary in FILE's derivations is not the one ROW's give, or null: each Method both name
+ * counts the same Runs (counted, failed, groups), and gives the same medians (runs v1's
+ * percentiles, the pool's tallies), and each economics v1 figure the row gives is the value of
+ * the file's ratio of that name. A file cached at the edge from an earlier publication of the same
+ * Runs differs here, if nowhere else.
+ */
+function summaryProblem(file: Loose, row: Loose): string | null {
+	const ours = (row.derivations ?? {}) as Loose;
+	const theirs = (file.derivations ?? {}) as Loose;
+	const differs = (a: unknown, b: unknown) => a !== undefined && b !== undefined && a !== b;
+	for (const name of SUMMARISED) {
+		const r = ours[name];
+		const f = theirs[name];
+		if (!r || typeof r !== "object" || !f || typeof f !== "object") continue;
+		for (const key of ["counted_runs", "failed_runs"]) if (differs(r[key], f[key])) return `its ${name} ${key} is not the Series list's: it is of another publication`;
+		if (differs(groupCount(r.groups), groupCount(f.groups))) return `its ${name} groups are not the Series list's: it is of another publication`;
+		for (const [metric, t] of Object.entries((r.percentiles ?? {}) as Loose)) {
+			if (differs(t?.p50, f.percentiles?.[metric]?.p50)) return `its ${name} median of ${metric} is not the Series list's: it is of another publication`;
+		}
+		for (const [section, key] of [["metrics", "p50_ns"], ["phases", "p50"]] as const) {
+			for (const [tally, t] of Object.entries((r.pool?.[section] ?? {}) as Loose)) {
+				if (differs(t?.[key], f.pool?.[section]?.[tally]?.[key])) return `its ${name} median of ${tally} is not the Series list's: it is of another publication`;
+			}
+		}
+		if (differs(r.pool?.bytes_per_second?.p50, f.pool?.bytes_per_second?.p50)) return `its ${name} median bytes per second is not the Series list's: it is of another publication`;
+	}
+	const figures = ours.economics_v1?.figures;
+	const ratios = theirs.economics_v1?.ratios;
+	if (figures && typeof figures === "object" && ratios && typeof ratios === "object") {
+		for (const [key, value] of Object.entries(figures as Loose)) {
+			if (typeof value !== "number") continue;
+			const ratio = (ratios as Loose)[key];
+			if (ratio && typeof ratio === "object" && typeof ratio.value === "number" && ratio.value !== value) return `its economics v1 ${key} is not the Series list's: it is of another publication`;
+		}
+	}
+	return null;
+}
+
 /**
  * Why JSON is not the Series file of ROW as the Series list gives it, or null when it is: it must
  * say it is a Series file, be ROW's (its id and address), and be of the same publication (its
- * newest Run is ROW's, and so is its count of Runs), so that a drawer never shows figures the
- * table beside it does not.
+ * newest Run is ROW's, and so are its count of Runs, each Method's counts and medians, and its
+ * economics figures; and the price file its economics v1 ratios cite is the tree's newest,
+ * PUBLICATION.priceFile, when that is given), so that a drawer never shows figures the table
+ * beside it does not. A file refused is fetched from the API by its drawer instead: refusing one
+ * of the right publication costs a fetch, keeping one of another shows wrong figures.
  */
-export function seriesFileProblem(json: unknown, row: Pick<SeriesRow, "id" | "url" | "runs"> & { newest_run_started_at?: unknown }): string | null {
+export function seriesFileProblem(json: unknown, row: Pick<SeriesRow, "id" | "url" | "runs"> & { newest_run_started_at?: unknown; derivations?: unknown }, publication: Publication = {}): string | null {
 	if (!json || typeof json !== "object" || Array.isArray(json)) return "it is not a JSON object";
 	const file = json as Loose;
 	if (file.schema !== SERIES_SCHEMA) return `its schema is not ${SERIES_SCHEMA}`;
@@ -64,6 +120,14 @@ export function seriesFileProblem(json: unknown, row: Pick<SeriesRow, "id" | "ur
 	if (file.runs !== row.runs) return "its count of Runs is not the Series list's: it is of another publication";
 	if (row.newest_run_started_at !== undefined && file.newest_run_started_at !== row.newest_run_started_at) return "its newest Run is not the Series list's: it is of another publication";
 	if (!file.derivations || typeof file.derivations !== "object") return "it has no derivations";
+	const summary = summaryProblem(file, row as Loose);
+	if (summary) return summary;
+	if (publication.priceFile !== undefined) {
+		for (const [key, ratio] of Object.entries((file.derivations.economics_v1?.ratios ?? {}) as Loose)) {
+			const cited = Array.isArray(ratio?.citations) ? ratio.citations[0]?.price_file : undefined;
+			if (cited !== undefined && cited !== publication.priceFile) return `its economics v1 ${key} cites the price file ${cited}, not the tree's newest, ${publication.priceFile}: it is of another publication`;
+		}
+	}
 	return null;
 }
 
@@ -77,7 +141,7 @@ const pick = (from: unknown, keys: readonly string[]): Loose => {
 /** What a drawer reads of one tally: an ops v1 metric (…_ns) or a requests phase. */
 const TALLY = ["count", "runs", "histogram", "p50", "p90", "p95", "p99", "p99.9", "min", "max", "p50_ns", "p90_ns", "p95_ns", "p99_ns", "p99_9_ns", "min_ns", "max_ns"];
 /** What a drawer reads of one of a Method's newest points (Inspector's NewestRuns and OverTime, Provenance's newest Run). */
-const POINT = ["run", "started_at", "evidence", "counted", "failure", "group", "time_per_repetition_ns", "bytes_per_second", "succeeded", "failed", "failures"];
+const POINT = ["run", "started_at", "evidence", "counted", "failure", "group", "path_taken", "time_per_repetition_ns", "bytes_per_second", "succeeded", "failed", "failures"];
 /**
  * What a drawer reads of a Method's Derivation besides its groups, pool and points. Not its
  * split_on (what tells groups apart: a third of the pack, and no drawer shows it).
@@ -124,14 +188,14 @@ function derivation(name: string, d: unknown): Loose | undefined {
  * Of a Series file, what the drawers of `/` and `/regions` read (src/home/Inspector.tsx and
  * ./Provenance.tsx), and the operation pages' charts (src/op/charts.tsx, src/op/Page.tsx), which
  * take a file from the pack when the tab holds it, and nothing else: its id, address and what fixed it (benchmark, build,
- * target, Service, params); of each Method that gives a drawer its figures (runs v1, ops v1,
+ * target, Service, params) and the code path it took (path_taken, which picks Provenance's excerpt); of each Method that gives a drawer its figures (runs v1, ops v1,
  * requests v1 and v2) its counts, groups (their count), pool (its tallies, with their
  * histograms) and every newest point (without its samples; of its own tallies, only the P50s); and of economics v1 the ratios a row
  * may show, with the price file their first citation names. The tests hold the drawers to it
  * (src/home/drawers.test.ts).
  */
 export function trimSeries(file: Loose): Loose {
-	const out = pick(file, ["id", "url", "benchmark", "build", "target", "service", "params"]);
+	const out = pick(file, ["id", "url", "benchmark", "build", "target", "service", "params", "path_taken"]);
 	const derivations: Loose = {};
 	const from = (file.derivations ?? {}) as Loose;
 	for (const name of ["runs_v1", "ops_v1", "requests_v1", "requests_v2"]) {

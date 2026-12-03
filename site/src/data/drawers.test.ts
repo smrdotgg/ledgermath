@@ -48,6 +48,50 @@ describe("seriesFileProblem", () => {
 		expect(seriesFileProblem({ ...file, newest_run_started_at: "2026-11-20T00:00:00Z" }, row)).toContain("another publication");
 		expect(seriesFileProblem({ ...file, derivations: undefined }, row)).toBe("it has no derivations");
 	});
+
+	// A file cached at the edge from an earlier publication of the same Runs: its newest Run and count agree, its summary does not.
+	const summary = {
+		runs_v1: { counted_runs: 3, failed_runs: 0, groups: 1, percentiles: { time_per_repetition_ns: { p50: 51.5 } } },
+		ops_v1: { counted_runs: 3, failed_runs: 0, groups: 1, pool: { metrics: { op_ns: { p50_ns: 40 } }, bytes_per_second: { p50: 5e9 } } },
+		requests_v1: { counted_runs: 3, failed_runs: 0, groups: 1, pool: { phases: { total: { p50: 1234 } } } },
+		economics_v1: { figures: { usd_per_hour: 1.36, usd_per_gb_s: 0.0686, usd_per_10k_iops: null } },
+	};
+	const cite = (price_file: string) => ({ covered: true, value: 1.36, citations: [{ price_file }, { price_file: "prices/2026/01/01/aws.json" }] });
+	const fresh = {
+		...file,
+		derivations: {
+			runs_v1: { ...summary.runs_v1, groups: [{ id: "A" }], percentiles: { time_per_repetition_ns: { p5: 50, p50: 51.5, p95: 52 } } },
+			ops_v1: summary.ops_v1,
+			requests_v1: summary.requests_v1,
+			economics_v1: { ratios: { usd_per_hour: cite("prices/2026/11/19/aws.json"), usd_per_gb_s: { covered: true, value: 0.0686 } } },
+		},
+	};
+	const listed = { ...row, derivations: summary };
+	const publication = { priceFile: "prices/2026/11/19/aws.json" };
+	const set = (path: string[], value: unknown) => {
+		const copy = structuredClone(fresh) as Loose;
+		path.slice(0, -1).reduce((o, k) => o[k], copy)[path.at(-1)!] = value;
+		return copy;
+	};
+
+	test("takes a file whose summary and price file are the Series list's and the tree's", () => {
+		expect(seriesFileProblem(fresh, listed, publication)).toBeNull();
+		expect(seriesFileProblem(fresh, listed)).toBeNull();
+	});
+
+	test("refuses a file of another publication by its counts, medians, economics figures or price file", () => {
+		expect(seriesFileProblem(set(["derivations", "runs_v1", "counted_runs"], 2), listed, publication)).toBe("its runs_v1 counted_runs is not the Series list's: it is of another publication");
+		expect(seriesFileProblem(set(["derivations", "runs_v1", "failed_runs"], 1), listed, publication)).toContain("runs_v1 failed_runs");
+		expect(seriesFileProblem(set(["derivations", "runs_v1", "groups"], [{ id: "A" }, { id: "B" }]), listed, publication)).toContain("runs_v1 groups");
+		expect(seriesFileProblem(set(["derivations", "runs_v1", "percentiles", "time_per_repetition_ns", "p50"], 51.6), listed, publication)).toContain("median of time_per_repetition_ns");
+		expect(seriesFileProblem(set(["derivations", "ops_v1", "pool", "metrics", "op_ns", "p50_ns"], 41), listed, publication)).toContain("ops_v1 median of op_ns");
+		expect(seriesFileProblem(set(["derivations", "ops_v1", "pool", "bytes_per_second", "p50"], 4e9), listed, publication)).toContain("ops_v1 median bytes per second");
+		expect(seriesFileProblem(set(["derivations", "requests_v1", "pool", "phases", "total", "p50"], 1300), listed, publication)).toContain("requests_v1 median of total");
+		expect(seriesFileProblem(set(["derivations", "economics_v1", "ratios", "usd_per_gb_s", "value"], 0.07), listed, publication)).toBe("its economics v1 usd_per_gb_s is not the Series list's: it is of another publication");
+		expect(seriesFileProblem(set(["derivations", "economics_v1", "ratios", "usd_per_hour"], cite("prices/2026/11/18/aws.json")), listed, publication)).toBe(
+			"its economics v1 usd_per_hour cites the price file prices/2026/11/18/aws.json, not the tree's newest, prices/2026/11/19/aws.json: it is of another publication",
+		);
+	});
 });
 
 // ---------------------------------------------------------------- what the drawers read
@@ -213,6 +257,19 @@ describe("trimSeries", () => {
 		expect(trimmed.derivations.requests_v1.newest_points[0].phases).toEqual({ total: { p50: 1234 } });
 		expect(trimmed.derivations.ops_v1.newest_points[0].metrics).toEqual({ op_ns: { p50_ns: 40 }, wait_ns: { p50_ns: 7 } });
 		expect(text.length).toBeLessThan(JSON.stringify(FILE).length / 3);
+	});
+
+	test("keeps the code path each Run took, on the Series and on each newest point, which picks Provenance's excerpt", () => {
+		const withPaths = structuredClone(FILE);
+		withPaths.path_taken = "avx512";
+		withPaths.derivations.runs_v1.newest_points.forEach((p: Loose, i: number) => (p.path_taken = i % 2 ? "avx512" : "avx2"));
+		withPaths.derivations.ops_v1.newest_points[0].path_taken = "neon";
+		const kept = trimSeries(withPaths);
+		expect(kept.path_taken).toBe("avx512");
+		expect(kept.derivations.runs_v1.newest_points.map((p: Loose) => p.path_taken)).toEqual(withPaths.derivations.runs_v1.newest_points.map((p: Loose) => p.path_taken));
+		expect(kept.derivations.ops_v1.newest_points[0].path_taken).toBe("neon");
+		expect("path_taken" in trimmed).toBe(false);
+		expect("path_taken" in trimmed.derivations.runs_v1.newest_points[0]).toBe(false);
 	});
 
 	test("a Series derived by runs v1 alone keeps only it and its ratios", () => {

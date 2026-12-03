@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixtureSeriesFiles } from "../fixtures/series-files";
 import { readTree } from "../src/data/tree";
-import { drawerLines, fetchTree, INDEX_URL } from "./fetch-tree";
+import { drawerLines, fetchTree, INDEX_URL, retryAfterMs, THROTTLE_RETRIES } from "./fetch-tree";
 
 const FIXTURE = join(import.meta.dir, "..", "fixtures", "tree");
 const BASE = "https://api.ledgermath.com/";
@@ -222,6 +222,59 @@ describe("the drawers' Series files", () => {
 		const tree = await fetchTree(fresh(), { get: api(served(), asked), drawers: false });
 		expect(asked).toHaveLength(3);
 		expect(tree.drawers).toEqual({ wanted: 0, fetched: 0, missing: [], skipped: "--no-drawers" });
+	});
+});
+
+describe("a 403 or 429 from the API's firewall", () => {
+	/** A stand-in that answers STATUS to the first TIMES requests for URL, with HEADERS. */
+	const throttling = (url: string, status: number, times: number, headers: Record<string, string> = {}, asked: string[] = []) => {
+		let left = times;
+		return async (u: string, init: RequestInit) => {
+			if (u === url && left > 0) {
+				left--;
+				asked.push(u);
+				return new Response("slow down", { status, headers });
+			}
+			return api(served(), asked)(u, init);
+		};
+	};
+
+	test("makes the reader wait, longer each time, and ask again: the tree is written", async () => {
+		for (const status of [403, 429]) {
+			const waits: number[] = [];
+			const asked: string[] = [];
+			const url = `${BASE}v1/series.json`;
+			const tree = await fetchTree(fresh(), { get: throttling(url, status, 2, {}, asked), throttleWaitMs: 5, onThrottle: (u, s, w) => waits.push(w) });
+			expect(tree.drawers.fetched).toBe(DRAWERS.length);
+			expect(asked.filter((u) => u === url)).toHaveLength(3);
+			expect(waits).toEqual([5, 10]);
+		}
+	});
+
+	test("waits what Retry-After asks", async () => {
+		const waits: number[] = [];
+		await fetchTree(fresh(), { get: throttling(DRAWERS[0]!.url, 429, 1, { "retry-after": "0" }), throttleWaitMs: 5_000, onThrottle: (u, s, w) => waits.push(w) });
+		expect(waits).toEqual([0]);
+		expect(retryAfterMs("7")).toBe(7_000);
+		expect(retryAfterMs(new Date(Date.UTC(2026, 0, 1, 0, 0, 30)).toUTCString(), Date.UTC(2026, 0, 1))).toBe(30_000);
+		expect(retryAfterMs("soon")).toBeNull();
+		expect(retryAfterMs(null)).toBeNull();
+	});
+
+	test("that stays, past the last retry, is a file that cannot be had", async () => {
+		const asked: string[] = [];
+		const url = DRAWERS[0]!.url;
+		const tree = await fetchTree(fresh(), { get: throttling(url, 403, 100, {}, asked), throttleWaitMs: 1 });
+		expect(asked.filter((u) => u === url)).toHaveLength(THROTTLE_RETRIES + 1);
+		expect(tree.drawers.missing.map((m) => m.why)).toEqual([`${url} answered 403, not 200`]);
+		await expect(fetchTree(fresh(), { get: throttling(`${BASE}v1/series.json`, 429, 100), throttleWaitMs: 1, throttleRetries: 1 })).rejects.toThrow(`${BASE}v1/series.json answered 429, not 200`);
+	});
+
+	test("an answer of another status is not asked for again", async () => {
+		const asked: string[] = [];
+		const url = DRAWERS[0]!.url;
+		await fetchTree(fresh(), { get: throttling(url, 500, 100, {}, asked), throttleWaitMs: 1 });
+		expect(asked.filter((u) => u === url)).toHaveLength(1);
 	});
 });
 

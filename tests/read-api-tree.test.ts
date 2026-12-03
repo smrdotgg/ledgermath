@@ -253,6 +253,16 @@ describe("the command line", () => {
 		expect((await script(["--bucket", "", "--out", out()])).stderr).toContain("is the repository variable API_BUCKET set?");
 	});
 
+	test("--no-drawers reads only the three files, and says the drawers' files were not read", async () => {
+		const dir = out();
+		const done = await script(["--bucket", BUCKET, "--out", dir, "--endpoint", standin.url, "--no-drawers"]);
+		expect(done.code).toBe(0);
+		expect(done.stdout).toContain("the drawers' Series files were not read: --no-drawers");
+		expect(existsSync(join(dir, "v1/index.json"))).toBe(true);
+		expect(existsSync(join(dir, "v1/series"))).toBe(false);
+		expect((await script(["--bucket", BUCKET, "--out", out(), "--endpoint", standin.url, "--no-drawers=yes"])).code).toBe(2);
+	});
+
 	test("prints no value refused from a file and no message of S3's: it names the file, the field, the key, the status and a known code", async () => {
 		const index = json("v1/index.json");
 		const cases: Array<[string, () => void, string]> = [

@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SiteData } from "../src/data";
-import { drawerFiles, seriesFileProblem, trimSeries } from "../src/data/drawers";
+import { drawerFiles, publicationOf, seriesFileProblem, trimSeries } from "../src/data/drawers";
 import type { Tree } from "../src/data/tree";
 
 export type DrawersPack = {
@@ -46,7 +46,7 @@ export function drawersPack(tree: Tree, data: Pick<SiteData, "series" | "timetab
 			notes.push(`${path} is not JSON: Series ${row.id} is left out of the drawers pack, and its drawer fetches it from the API`);
 			continue;
 		}
-		const problem = seriesFileProblem(json, row);
+		const problem = seriesFileProblem(json, row, publicationOf(tree.index));
 		if (problem) {
 			notes.push(`${path}: ${problem}: Series ${row.id} is left out of the drawers pack, and its drawer fetches it from the API`);
 			continue;

@@ -17,27 +17,61 @@ const HIGH_LIMIT = 10;
 const packs = new Map<string, Promise<Map<string, Loose>>>();
 
 /**
- * The drawers pack at URL, fetched once for the tab (same origin): its files by the address each
- * gives as its own (`url`), which is the address a drawer asks for. One that fails is empty, and
- * forgotten, so that the next page asks again.
+ * How long the drawers pack may take, its headers and its body, before the tab gives up on it and
+ * every drawer fetches its file from the API: a pack that stalls must not leave a drawer loading.
  */
-export function loadPack(url: string, get: Fetch = fetch): Promise<Map<string, Loose>> {
+export const PACK_TIMEOUT_MS = 6_000;
+
+/**
+ * Whether ENTRY of a pack is a Series file a drawer can read: an object with its address and its
+ * derivations, each Method's newest points (when it gives them) a list. One that is not is left
+ * out, and its drawer fetches its file from the API.
+ */
+export function packEntryOk(entry: unknown): entry is Loose {
+	if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return false;
+	const file = entry as Loose;
+	if (typeof file.url !== "string") return false;
+	if (typeof file.derivations !== "object" || file.derivations === null || Array.isArray(file.derivations)) return false;
+	for (const d of Object.values(file.derivations as Loose)) {
+		if (d && typeof d === "object" && "newest_points" in d && !Array.isArray((d as Loose).newest_points)) return false;
+	}
+	return true;
+}
+
+/**
+ * The drawers pack at URL, fetched once for the tab (same origin): its files by the address each
+ * gives as its own (`url`), which is the address a drawer asks for, each that packEntryOk takes. One
+ * that fails, or is not all in within TIMEOUT milliseconds, is empty, and forgotten, so that the
+ * next page asks again.
+ */
+export function loadPack(url: string, get: Fetch = fetch, timeout: number = PACK_TIMEOUT_MS): Promise<Map<string, Loose>> {
 	let pack = packs.get(url);
 	if (!pack) {
-		pack = get(url, { credentials: "same-origin" })
-			.then((response) => {
-				if (!response.ok) throw new Error(`${response.status}`);
-				return response.json() as Promise<Record<string, Loose>>;
-			})
+		const controller = new AbortController();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		// The deadline covers the body too: abort ends a real fetch's read, and the race ends one that ignores it.
+		const deadline = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => {
+				controller.abort();
+				reject(new Error(`the drawers pack took over ${timeout} ms`));
+			}, timeout);
+		});
+		const read = get(url, { credentials: "same-origin", signal: controller.signal }).then((response) => {
+			if (!response.ok) throw new Error(`${response.status}`);
+			return response.json() as Promise<Record<string, unknown>>;
+		});
+		pack = Promise.race([read, deadline])
 			.then((json) => {
 				const byUrl = new Map<string, Loose>();
-				for (const file of Object.values(json ?? {})) if (file && typeof file.url === "string") byUrl.set(file.url, file);
+				if (json && typeof json === "object" && !Array.isArray(json)) for (const file of Object.values(json)) if (packEntryOk(file)) byUrl.set(file.url, file);
 				return byUrl;
 			})
 			.catch(() => {
 				packs.delete(url);
 				return new Map<string, Loose>();
-			});
+			})
+			.finally(() => clearTimeout(timer));
+		read.catch(() => {}); // after the deadline, its failure is nobody's
 		packs.set(url, pack);
 	}
 	return pack;
@@ -65,9 +99,10 @@ export const forgetPacks = () => packs.clear();
  * nothing goes to the API: a drawer asked for meanwhile waits for it, and only a file the pack does
  * not hold (or every file, if the pack fails) is then fetched from the API. `ensure` and `prefetch`
  * warm the pack themselves if asked first. With `ifHeld`, the pack is used only when the tab has
- * already asked for it; otherwise every file comes from the API, as without one.
+ * already asked for it; otherwise every file comes from the API, as without one. A pack not in
+ * within PACK_TIMEOUT_MS (or `packTimeout`) counts as failed.
  */
-export function createLoader(pack?: string | null, get: Fetch = fetch, options: { ifHeld?: boolean } = {}) {
+export function createLoader(pack?: string | null, get: Fetch = fetch, options: { ifHeld?: boolean; packTimeout?: number } = {}) {
 	// ifHeld (an operation page): the pack only if this tab has already asked for it (on / or
 	// /regions); a page that does not show every drawer never fetches it for itself.
 	if (options.ifHeld && pack && !packs.has(pack)) pack = null;
@@ -120,7 +155,7 @@ export function createLoader(pack?: string | null, get: Fetch = fetch, options: 
 	};
 	const warm = (): Promise<void> => {
 		if (!pack) return Promise.resolve();
-		packing ??= loadPack(pack, get).then((byUrl) => {
+		packing ??= loadPack(pack, get, options.packTimeout).then((byUrl) => {
 			const add: Record<string, Load> = {};
 			for (const [url, file] of byUrl) {
 				if (held.has(url)) continue;

@@ -473,7 +473,8 @@ export function checkOutput(
 		}
 	}
 	// The drawers pack: named by scripts only, and the one the site has.
-	const packs = files(dir).map((file) => relative(dir, file).split(sep).join("/")).filter((file) => /^assets\/drawers-[^/]*\.json$/.test(file));
+	const packs = files(dir).map((file) => relative(dir, file).split(sep).join("/")).filter((file) => /^assets\/drawers-[^/]*\.json$/.test(file))
+		.sort(); // never the order readdir happens to give
 	const named = new Set<string>();
 	for (const path of files(dir)) {
 		const text = /\.(m?js|html|css)$/.test(path) ? readFileSync(path, "utf8") : "";
@@ -482,7 +483,7 @@ export function checkOutput(
 			else named.add(m[1]!);
 		}
 	}
-	for (const file of named) if (!packs.includes(file)) problems.push(`a script names the drawers pack /${file}, which the site lacks`);
+	for (const file of [...named].sort()) if (!packs.includes(file)) problems.push(`a script names the drawers pack /${file}, which the site lacks`);
 	for (const file of packs) if (!named.has(file)) problems.push(`${file} is a drawers pack no script names`);
 	if (packs.length > 1) problems.push(`the site has ${packs.length} drawers packs (${packs.join(", ")}), not one`);
 	let drawers: Result["drawers"] = null;

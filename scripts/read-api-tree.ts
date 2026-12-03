@@ -2,7 +2,7 @@
  * Reads, from the API bucket itself, the files the website is built from, into a new directory
  * laid out as the API serves them: a tree for `bun run build --tree DIR` in site/ (ADR-0035).
  *
- *     bun scripts/read-api-tree.ts --bucket NAME --out DIR [--region us-east-2] [--endpoint URL]
+ *     bun scripts/read-api-tree.ts --bucket NAME --out DIR [--region us-east-2] [--endpoint URL] [--no-drawers]
  *
  * The bucket is what the public API serves, and what it holds is what is published: the runs
  * workflow's `publish` job writes it, and https://api.ledgermath.com serves it through a cache
@@ -25,7 +25,8 @@
  * With them, as fetch-tree does, it reads the Series files the drawers of `/` and `/regions` open
  * (drawerFiles in site/src/data/drawers.ts), by the keys their rows' links in the Series list give,
  * DRAWER_CONCURRENCY at a time, for the build's drawers pack; one it cannot read is left out and
- * said, in the same words as any failure here, and its drawer fetches it from the API.
+ * said, in the same words as any failure here, and its drawer fetches it from the API. --no-drawers
+ * leaves them all out, as it does for fetch-tree.
  *
  * What it says when it fails names the file, the field of it that was refused, the key, the
  * HTTP status and S3's error code when it is a known one (ReadFailed): never a value refused
@@ -130,12 +131,12 @@ export async function readApiTree(bucket: string, dir: string, options: ReadOpti
 	}
 }
 
-const USAGE = "usage: bun scripts/read-api-tree.ts --bucket NAME --out DIR [--region REGION] [--endpoint URL]";
+const USAGE = "usage: bun scripts/read-api-tree.ts --bucket NAME --out DIR [--region REGION] [--endpoint URL] [--no-drawers]";
 
 async function main(): Promise<void> {
-	let values: { bucket?: string; out?: string; region?: string; endpoint?: string };
+	let values: { bucket?: string; out?: string; region?: string; endpoint?: string; "no-drawers"?: boolean };
 	try {
-		({ values } = parseArgs({ options: { bucket: { type: "string" }, out: { type: "string" }, region: { type: "string" }, endpoint: { type: "string" } } }));
+		({ values } = parseArgs({ options: { bucket: { type: "string" }, out: { type: "string" }, region: { type: "string" }, endpoint: { type: "string" }, "no-drawers": { type: "boolean" } } }));
 	} catch {
 		console.error(USAGE);
 		process.exit(2);
@@ -149,6 +150,7 @@ async function main(): Promise<void> {
 		const tree = await readApiTree(bucket, out, {
 			...(region === undefined ? {} : { region }),
 			...(endpoint === undefined ? {} : { endpoint }),
+			...(values["no-drawers"] ? { drawers: false } : {}),
 			onMismatch: (attempt, mismatches) => console.error(`attempt ${attempt}: the files are of two publications (they differ in ${mismatchNames(mismatches).join("; ")}); reading them again`),
 		});
 		for (const file of tree.files) if (!file.path.startsWith("v1/series/")) console.log(`${file.path}  ${file.bytes.toLocaleString("en")} bytes  from s3://${bucket}/${file.path}`);

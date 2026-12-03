@@ -2,7 +2,7 @@
 // else from the data API, each once. Against a stand-in fetch; no network. Run with `bun test` in site/.
 
 import { beforeEach, describe, expect, test } from "bun:test";
-import { createLoader, forgetPacks } from "./loader";
+import { createLoader, forgetPacks, loadPack, packEntryOk } from "./loader";
 
 const PACK = "/assets/drawers-0123456789ab.json";
 const API = "https://api.ledgermath.com/v1/series/";
@@ -94,6 +94,67 @@ describe("with a drawers pack", () => {
 		await settle();
 		expect(s.api()).toEqual([url]);
 		expect(loader.files()[url]).toMatchObject({ state: "ok", file: { whole: true } });
+	});
+
+	test("a pack that stalls, before its headers or in its body, times out: the drawer waiting on it fetches its file from the API", async () => {
+		for (const stall of ["headers", "body"] as const) {
+			forgetPacks();
+			const asked: string[] = [];
+			let signal: AbortSignal | undefined;
+			const get = (url: string, init?: RequestInit) => {
+				asked.push(url);
+				if (url !== PACK) return Promise.resolve(Response.json({ id: "aaa", url, whole: true, derivations: {} }));
+				signal = init?.signal ?? undefined;
+				if (stall === "headers") return new Promise<Response>(() => {});
+				return Promise.resolve(new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode('{"aaa":')) })));
+			};
+			const loader = createLoader(PACK, get, { packTimeout: 20 });
+			const url = PACKED[0]!.url;
+			loader.ensure(url);
+			expect(loader.files()[url]).toEqual({ state: "loading" });
+			await loader.warm();
+			await settle();
+			await settle();
+			expect(signal?.aborted, stall).toBe(true);
+			expect(asked, stall).toEqual([PACK, url]);
+			expect(loader.files()[url], stall).toMatchObject({ state: "ok", file: { whole: true } });
+		}
+	});
+
+	test("a malformed entry of the pack is left out, and its drawer fetches its file from the API; the rest are held", async () => {
+		const asked: string[] = [];
+		const good = PACKED[0]!;
+		const bad = {
+			nul: null,
+			text: "x",
+			list: [good],
+			nourl: { id: "n", derivations: {} },
+			noderivations: { id: "d", url: `${API}ddd.json` },
+			derivationsnull: { id: "e", url: `${API}eee.json`, derivations: null },
+			points: { id: "p", url: `${API}ppp.json`, derivations: { runs_v1: { newest_points: { 0: {} } } } },
+		};
+		const get = (url: string) => {
+			asked.push(url);
+			return Promise.resolve(url === PACK ? Response.json({ aaa: good, ...bad }) : Response.json({ id: "x", url, whole: true, derivations: {} }));
+		};
+		const pack = await loadPack(PACK, get);
+		expect([...pack.keys()]).toEqual([good.url]);
+		forgetPacks();
+		const loader = createLoader(PACK, get);
+		await loader.warm();
+		loader.ensure(`${API}ppp.json`);
+		loader.ensure(good.url);
+		await settle();
+		await settle();
+		expect(asked.filter((u) => u.startsWith(API))).toEqual([`${API}ppp.json`]);
+		expect(loader.files()[`${API}ppp.json`]).toMatchObject({ state: "ok", file: { whole: true } });
+		expect(loader.files()[good.url]).toEqual({ state: "ok", file: good });
+	});
+
+	test("packEntryOk takes a Series file's shape and nothing else", () => {
+		expect(packEntryOk(PACKED[0])).toBe(true);
+		expect(packEntryOk({ url: "u", derivations: { runs_v1: { newest_points: [] }, economics_v1: { ratios: {} } } })).toBe(true);
+		for (const no of [null, undefined, 1, "s", [], { url: 1, derivations: {} }, { url: "u" }, { url: "u", derivations: [] }, { url: "u", derivations: { runs_v1: { newest_points: "x" } } }]) expect(packEntryOk(no)).toBe(false);
 	});
 
 	test("every page's loader shares the tab's one pack", async () => {
