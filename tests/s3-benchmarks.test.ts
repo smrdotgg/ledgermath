@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect as connectTls } from "node:tls";
 
+import { readRequests as readHttpOps } from "../methods/requests/v2/requests";
 import { streamProblems } from "../methods/runs/v1/stream";
 import { describeErrors, loadValidators } from "../scripts/check-runs";
 import { checkOpHistogram } from "./op-histogram";
@@ -201,6 +202,22 @@ function verifySigV4(req: Logged, service: "s3" | "s3express"): void {
 const of = (r: Run, name: string): Event[] => r.events.filter((e) => e.event === name);
 const opening = (r: Run): Record<string, unknown> => (of(r, "observed")[0] as Event).values as Record<string, unknown>;
 const closing = (r: Run): Record<string, unknown> => (of(r, "observed")[of(r, "observed").length - 1] as Event).values as Record<string, unknown>;
+
+const MiB = 1024 * 1024;
+type Progress = { step_bytes: number; anchor: string; points: Array<[number, number]> };
+
+/** The points of a progress object (benchmarks/harness/c/lm_progress.h): byte counts as given, ns in time order. */
+function progressPoints(progress: Progress | undefined, step: number, anchor: string): Array<[number, number]> {
+	expect(progress).toBeDefined();
+	expect((progress as Progress).step_bytes).toBe(step);
+	expect((progress as Progress).anchor).toBe(anchor);
+	let previous = 0;
+	for (const [ns] of (progress as Progress).points) {
+		expect(ns).toBeGreaterThanOrEqual(previous);
+		previous = ns;
+	}
+	return (progress as Progress).points;
+}
 
 describe.if(AVAILABLE)("Makefile targets for new S3 benchmarks", () => {
 	for (const name of ["http_head", "http_put", "s3_throughput"]) {
@@ -528,7 +545,15 @@ describe.if(AVAILABLE)("http_put", () => {
 		for (const op of ops) {
 			expect(op.status).toBe(200);
 			expect(op.bytes_sent).toBe(16777216);
+			// The body is written 1 MiB at a time: a point after each piece, at each MiB exactly, ns from sample_started.
+			const points = progressPoints(op.progress as Progress, MiB, "sample_started");
+			expect(points.map(([, bytes]) => bytes)).toEqual(Array.from({ length: 16 }, (_, i) => (i + 1) * MiB));
+			const start = of(r, "sample_started").find((e) => e.sample === op.request) as Event;
+			expect(start.t + (points.at(-1) as [number, number])[0]).toBeLessThanOrEqual((of(r, "request_sent").find((e) => e.request === op.request) as Event).t);
 		}
+		const read = readHttpOps(r.events);
+		expect(read.problems).toEqual([]);
+		expect(read.succeeded.length).toBe(2);
 		const reqs = standinLog().slice(before);
 		expect(reqs.length).toBe(3);
 		const nonce = opening(r).run_nonce as string;
@@ -655,6 +680,33 @@ describe.if(AVAILABLE)("http_put", () => {
 		expect(of(conflict, "http_op_ended").some((e) => e.status === 412)).toBe(true);
 	});
 
+	test("a 2 MiB PUT over new connections: progress from connection_secured, two points", () => {
+		const r = runBin("http_put", {
+			...baseServiceEnv("ok", "sigv4"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: String(2 * MiB),
+			LM_PARAM_KEY_PREFIX: "scratch/http_put/v1",
+			LM_PARAM_CONDITION: "none",
+			LM_PARAM_CONNECTION: "new",
+			LM_PARAM_GAP_MEAN_MS: "1",
+			LM_PARAM_BUDGET_SECONDS: "60",
+			LM_PARAM_TIMEOUT_MS: "10000",
+		});
+		expect(r.status).toBe(0);
+		checkStream(r, 1);
+		const ops = of(r, "http_op_ended");
+		expect(ops.length).toBe(2);
+		for (const op of ops) {
+			const points = progressPoints(op.progress as Progress, MiB, "connection_secured");
+			expect(points.map(([, bytes]) => bytes)).toEqual([MiB, 2 * MiB]);
+			// connection_secured names its connection; request_sent names the request and that connection.
+			const sent = of(r, "request_sent").find((e) => e.request === op.request) as Event;
+			const secured = of(r, "connection_secured").find((e) => e.connection === sent.connection) as Event;
+			expect(secured.t + (points.at(-1) as [number, number])[0]).toBeLessThanOrEqual(sent.t);
+		}
+		expect(readHttpOps(r.events).problems).toEqual([]);
+	});
+
 	test("large payload (131072 B, split header+body path) and --quick succeed", () => {
 		const r = runBin("http_put", {
 			...baseServiceEnv("ok", "sigv4"),
@@ -670,6 +722,8 @@ describe.if(AVAILABLE)("http_put", () => {
 		expect(r.status).toBe(0);
 		checkStream(r, 1);
 		expect(closing(r).bytes_sent_total).toBe(2 * 131072);
+		// Under 1 MiB: no progress.
+		expect(r.events.filter((e) => "progress" in e)).toEqual([]);
 
 		const q = runBin("http_put", baseServiceEnv("ok", "sigv4"), ["--quick"]);
 		expect(q.status).toBe(0);
@@ -695,6 +749,7 @@ describe.if(AVAILABLE)("s3_throughput", () => {
 		expect(opening(r).bytes_per_repetition).toBe(65536);
 		expect(opening(r).concurrency).toBe(1);
 		expect(opening(r).stream_buffer_bytes).toBe(65536);
+		expect(of(r, "transfer_progress")).toEqual([]); // under 1 MiB: no request is traced
 		const samples = of(r, "throughput_sample");
 		expect(samples.length).toBe(3); // 1 warmup + 2 counted
 		for (const s of samples) {
@@ -713,6 +768,138 @@ describe.if(AVAILABLE)("s3_throughput", () => {
 		const counted = samples.slice(1).reduce((sum, s) => sum + (s.requests_ok as number), 0);
 		expect(h.count).toBe(counted);
 		expect(h.count).toBeGreaterThanOrEqual(2);
+	});
+
+	/** Each sample's transfer_progress events, which lie between its sample_started and its throughput_sample. */
+	function tracesBySample(r: Run): Event[][] {
+		const bySample: Event[][] = [];
+		let open: Event[] | null = null;
+		let seenThroughput = false;
+		for (const e of r.events) {
+			if (e.event === "sample_started") {
+				open = [];
+				seenThroughput = false;
+			} else if (e.event === "throughput_sample") seenThroughput = true;
+			else if (e.event === "sample_ended" && open !== null) {
+				bySample.push(open);
+				open = null;
+			} else if (e.event === "transfer_progress") {
+				expect(open).not.toBeNull();
+				expect(seenThroughput).toBe(false);
+				open?.push(e);
+			}
+		}
+		return bySample;
+	}
+
+	/** One traced request: its points inside it (after its header block, before its end), each count past its step by less than one read. */
+	function expectTrace(e: Event, objectBytes: number): Array<[number, number]> {
+		const points = progressPoints(e as unknown as Progress, MiB, "request_start");
+		expect(e.head_ns as number).toBeLessThanOrEqual(e.end_ns as number);
+		points.forEach(([ns, bytes], i) => {
+			expect(ns).toBeGreaterThanOrEqual(e.head_ns as number);
+			expect(ns).toBeLessThanOrEqual(e.end_ns as number);
+			expect(bytes).toBeGreaterThanOrEqual((i + 1) * MiB);
+			expect(bytes).toBeLessThan((i + 1) * MiB + 65536);
+			expect(bytes).toBeLessThanOrEqual(e.bytes as number);
+		});
+		expect(Math.floor((e.bytes as number) / MiB)).toBe(points.length);
+		expect(e.bytes as number).toBeLessThanOrEqual(objectBytes);
+		return points;
+	}
+
+	test("2 MiB objects, concurrency=1: up to 16 traced requests per sample, each with a point per MiB, in the order they started", () => {
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("ok", "none"),
+			LM_SAMPLES: "2",
+			LM_PARAM_OBJECT_BYTES: String(2 * MiB),
+			LM_PARAM_KEY: `http_get/v1/${2 * MiB}`,
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_DURATION_MS: "200",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(r.status).toBe(0);
+		checkStream(r, 2);
+		const samples = of(r, "throughput_sample");
+		const traces = tracesBySample(r);
+		expect(traces.length).toBe(3);
+		traces.forEach((sample, s) => {
+			expect(sample.length).toBe(Math.min(16, (samples[s] as Event).requests_ok as number));
+			let previous = 0;
+			for (const e of sample) {
+				expect(e).toMatchObject({ sample: s, worker: 0, status: 200, outcome: "verified", bytes: 2 * MiB });
+				expect(e.t).toBeGreaterThanOrEqual(previous);
+				previous = e.t;
+				expect(expectTrace(e, 2 * MiB).map(([, bytes]) => bytes).at(-1)).toBe(2 * MiB);
+			}
+		});
+	});
+
+	test("1 MiB objects, concurrency=20: the first 16 workers trace their first request of each sample, the others none", () => {
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("ok", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: String(MiB),
+			LM_PARAM_KEY: `http_get/v1/${MiB}`,
+			LM_PARAM_CONCURRENCY: "20",
+			LM_PARAM_DURATION_MS: "200",
+			LM_PARAM_TIMEOUT_MS: "10000",
+		});
+		expect(r.status).toBe(0);
+		checkStream(r, 1);
+		for (const sample of tracesBySample(r)) {
+			expect(sample.length).toBe(16);
+			expect(sample.map((e) => e.worker as number).sort((a, b) => a - b)).toEqual(Array.from({ length: 16 }, (_, i) => i));
+			for (const e of sample) expect(expectTrace(e, MiB)).toHaveLength(1);
+		}
+	});
+
+	test("20 bodyless 503s (Content-Length: 0) first take no trace slot: the verified GETs after them are traced", () => {
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("busy503", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: String(2 * MiB),
+			LM_PARAM_KEY: `http_get/v1/${2 * MiB}`,
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_DURATION_MS: "300",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		checkStream(r, 1);
+		const samples = of(r, "throughput_sample");
+		const traces = tracesBySample(r);
+		expect(traces.length).toBe(2);
+		// The stand-in's first 20 GETs (all in the warmup sample) are the 503s.
+		const warmup = samples[0] as Event;
+		expect(warmup.requests_failed).toBe(20);
+		expect(warmup.requests_ok as number).toBeGreaterThan(0);
+		traces.forEach((sample, s) => {
+			expect(sample.length).toBe(Math.min(16, (samples[s] as Event).requests_ok as number));
+			for (const e of sample) {
+				expect(e).toMatchObject({ sample: s, worker: 0, status: 200, outcome: "verified", bytes: 2 * MiB });
+				expect(expectTrace(e, 2 * MiB).map(([, bytes]) => bytes).at(-1)).toBe(2 * MiB);
+			}
+		});
+	});
+
+	test("a traced request cut off at the hard deadline is written with the points it reached (none) and outcome cut", () => {
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("trickle", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: String(MiB),
+			LM_PARAM_KEY: `http_get/v1/${MiB}`,
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_DURATION_MS: "100",
+			LM_PARAM_TIMEOUT_MS: "1000",
+		});
+		expect(r.status).toBe(4);
+		checkStream(r, 1);
+		for (const sample of tracesBySample(r)) {
+			expect(sample.length).toBe(1);
+			const [e] = sample as [Event];
+			expect(e).toMatchObject({ worker: 0, status: 200, outcome: "cut", points: [] });
+			expect(e.bytes as number).toBeLessThan(MiB);
+			expectTrace(e, MiB);
+		}
 	});
 
 	test("concurrency=4 with s3express & kept connections", () => {

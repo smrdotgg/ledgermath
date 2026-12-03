@@ -51,7 +51,9 @@ sinks to itself on `127.0.0.1`.
 | `peer_address`, `peer_port`, `local_address` | The addresses connected |
 
 A `tcp_info` event after each sample holds every stream's retransmissions, congestion
-window, path MTU and RTT; `work` holds `total_bytes_sent` and `streams_completed`.
+window, path MTU and RTT; `work` holds `total_bytes_sent` and `streams_completed`. A stream
+whose share is 1 MiB or more also has a `transfer_progress` event after each sample (see
+"How it works").
 
 ## Findings
 
@@ -64,6 +66,30 @@ of the stream's own. The sink hashes what it reads as it reads it (a four-lane w
 fast enough not to be the bottleneck) and replies `[u64 bytes received][u64 hash]`. Every
 reply is compared with the hash computed before the first sample; a mismatch exits 1, and
 the replies are folded into `verified`.
+
+Each stream is a new connection, so its sample holds its TCP slow start. A stream whose
+share of the sample is 1 MiB or more records progress points as it sends
+(`benchmarks/harness/c/lm_progress.h`): after each `chunk_bytes` send, when its bytes
+(after the 16-byte header) reach the next whole step, one read of the clock
+(`CLOCK_MONOTONIC_RAW`). The step is 1 MiB below 65 MiB, then the least power of two times
+1 MiB that keeps the points at 64 or fewer: the scheduled 256 MiB on one stream has a step of
+4 MiB, 64 MiB on each of four streams 1 MiB, 64 points each. After the sample's `tcp_info`,
+one event per stream:
+
+```json
+{"event":"transfer_progress","t":…,"sample":2,"stream":0,"bytes":268435456,
+ "step_bytes":4194304,"anchor":"sample_started","points":[[ns,4194304],[ns,8388608],…]}
+```
+
+`bytes` is the stream's share; each point is `[ns, bytes]`, `ns` from the sample's
+`sample_started` (`anchor`), so no point is past its `sample_ended`. A point is when `send`
+returned, its bytes in the kernel's send buffer: the points lead the sink's reading by at
+most the send buffer, and the sample's end, the sink's reply, comes after the last. The cost
+inside the sample is one comparison per send and one clock read at each step, into a fixed
+array of 64 points in the stream's own struct, touched before the first sample; nothing is
+allocated. A failed stream ends the Run (exit 1), so no failed transfer is written. Size:
+about 130 B plus about 23 B a point, at most about 1.6 KB per stream per sample, about 40 KB
+for the scheduled four streams over five counted samples and the warmup.
 
 ## Building and testing
 

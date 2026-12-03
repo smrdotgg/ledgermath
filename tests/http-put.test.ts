@@ -102,6 +102,21 @@ describe.if(AVAILABLE)("http_put: an exchange's absolute deadline", () => {
 		const failed = events.filter((e) => e.event === "http_op_failed");
 		expect(failed.length).toBeGreaterThan(0);
 		for (const f of failed) expect(f).toEqual(expect.objectContaining({ error: "timeout", phase: "send" }));
+		// The body's progress points up to the cut (benchmarks/harness/c/lm_progress.h): each MiB the
+		// kernel took before the receiver stopped keeping up, ns from sample_started, never the whole body.
+		for (const f of failed) {
+			const progress = f.progress as { step_bytes: number; anchor: string; points: Array<[number, number]> };
+			expect(progress).toMatchObject({ step_bytes: 1024 * 1024, anchor: "sample_started" });
+			const start = events.find((e) => e.event === "sample_started" && e.sample === f.request) as Event;
+			let previous = 0;
+			progress.points.forEach(([ns, bytes], i) => {
+				expect(bytes).toBe((i + 1) * 1024 * 1024);
+				expect(ns).toBeGreaterThanOrEqual(previous);
+				previous = ns;
+			});
+			expect(progress.points.length).toBeLessThan(16);
+			expect(start.t + previous).toBeLessThanOrEqual(f.t);
+		}
 		expect(events.some((e) => e.event === "http_op_ended")).toBe(false);
 		// Each failed exchange ended within timeout_ms (and a little) of its sample's start.
 		const started = new Map(events.filter((e) => e.event === "sample_started").map((e) => [e.sample as number, e.t]));

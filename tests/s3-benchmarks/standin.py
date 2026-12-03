@@ -128,6 +128,11 @@ SLOW_AFTER = 2
 SLOW_SECONDS = 0.9
 _slow_counts = {"dns": 0, "handshake": 0, "get": 0}
 
+# "busy503": the first BUSY_FIRST GETs of the scenario are answered 503 with
+# Content-Length: 0 (a response that ends at its headers), every later one as "ok".
+BUSY_FIRST = 20
+_busy_count = [0]
+
 SLOWREAD_BYTES = 16384
 SLOWREAD_SECONDS = 0.05
 
@@ -367,6 +372,15 @@ def handle_request(conn, req, log_path):
         return what != "close"
 
     # GET
+    if what == "busy503":
+        with _state_lock:
+            _busy_count[0] += 1
+            busy = _busy_count[0] <= BUSY_FIRST
+        if busy:
+            conn.sendall(("HTTP/1.1 503 Slow Down\r\nx-amz-request-id: %s\r\nx-amz-id-2: c3RhbmQtaW4=\r\n"
+                          "Date: %s\r\nContent-Length: 0\r\nServer: ledgermath-s3-standin\r\n\r\n"
+                          % (request_id, http_date())).encode("ascii"))
+            return True
     if what == "slowreconnect":
         if slow_turn("get") > 1:
             what = "close"

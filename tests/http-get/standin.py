@@ -42,7 +42,7 @@ close (Connection: close on every response), idleclose (the connection closed
 
 More, for the reviews of step 5:
 - split-<kind>-<delivery>: one response of a kind (ok, okchunked, oktrailers,
-  short, shortchunked, badchunk, chunkcrlf, chunkbarelf, chunklong,
+  short, shortchunked, badchunk, chunkcrlf, chunkbarelf, wholechunkcrlf, chunklong,
   trailerfold, trailercolon, bodybig, bodybigchunked, errbadchunk), written
   in one write (one, as few records as possible), in two (two, split inside
   the header block) or one byte per record (bytes).
@@ -387,6 +387,9 @@ def split_response(kind, size):
         "badchunk": (head(chunked_=True), chunked(body[:200])[:-5] + b"zz\r\n"),
         "chunkcrlf": (head(chunked_=True), b"%x\r\n" % min(size, 100) + body[:100] + b"XY"),
         "chunkbarelf": (head(chunked_=True), b"%x\n" % min(size, 100) + body[:100]),
+        # The whole body in one chunk, then a line XY where its CRLF goes: the read that brings
+        # the body's last bytes (a record of them) brings the framing error too.
+        "wholechunkcrlf": (head(chunked_=True), b"%x\r\n" % size + body + b"XY\r\n"),
         "chunklong": (head(chunked_=True), b"64;" + b"e" * 1100 + b"\r\n"),
         "trailerfold": (head(chunked_=True), whole[:-2] + b"x-a: 1\r\n folded\r\n\r\n"),
         "trailercolon": (head(chunked_=True), whole[:-2] + b"no colon here\r\n\r\n"),

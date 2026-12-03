@@ -28,6 +28,11 @@
  * reads as it reads it (lm_net.h's stream hash, fast enough not to be the
  * bottleneck), and every reply is compared with the hash computed here before
  * the first sample. A mismatch ends the Run with exit 1.
+ *
+ * A stream whose share is 1 MiB or more records progress points as it sends
+ * (lm_progress.h): after each send of a chunk, a point when its payload bytes
+ * reach the next step. Each stream's points are written after the sample, in
+ * a transfer_progress event, ns from the sample's sample_started.
  */
 
 #if !defined(__linux__) || (!defined(__x86_64__) && !defined(__aarch64__))
@@ -38,6 +43,7 @@
 #include "lm_event.h"
 #include "lm_fixture.h"
 #include "lm_net.h"
+#include "lm_progress.h"
 
 #include <errno.h>
 #include <netinet/in.h>
@@ -131,6 +137,7 @@ typedef struct {
     const char *phase;
     int error;
     uint64_t got_bytes, got_hash;
+    lm_progress progress;      /* the payload's progress points in the sample */
 } stream;
 
 static stream g_stream[MAX_STREAMS];
@@ -208,6 +215,7 @@ static void transfer(stream *s) {
             return;
         }
         left -= n;
+        lm_progress_note(&s->progress, s->bytes - left);
     }
     s->phase = "reply";
     unsigned char reply[16];
@@ -276,6 +284,7 @@ int main(int argc, char **argv) {
         }
         s->expected = expected_hash(s->chunk, P.chunk, s->bytes);
         s->fd = -1;
+        memset(&s->progress, 0, sizeof(s->progress)); /* touched before any sample */
     }
     if (pthread_barrier_init(&g_start, NULL, P.streams + 1) != 0 || pthread_barrier_init(&g_end, NULL, P.streams + 1) != 0) lm_die("pthread_barrier_init failed");
     for (unsigned i = 0; i < P.streams; i++) {
@@ -305,6 +314,7 @@ int main(int argc, char **argv) {
         if (sent_total + P.bytes_per_sample > P.max_total) lm_die("sample %u would pass max_total_bytes; stopping", sample);
         for (unsigned i = 0; i < P.streams; i++) g_stream[i].fd = connect_stream(sample, i);
         if (local_text[0] == '\0') lm_net_local_text(g_stream[0].fd, local_text, sizeof(local_text));
+        for (unsigned i = 0; i < P.streams; i++) lm_progress_init(&g_stream[i].progress, g_stream[i].bytes);
 
         uint64_t t0 = lm_now_ns();
         pthread_barrier_wait(&g_start);
@@ -335,6 +345,15 @@ int main(int argc, char **argv) {
         for (unsigned i = 0; i < P.streams; i++) lm_net_tcp_info(&e, NULL, g_stream[i].fd);
         lm_event_close(&e);
         lm_event_emit(&e);
+        for (unsigned i = 0; i < P.streams; i++) {
+            if (!lm_progress_on(&g_stream[i].progress)) continue;
+            lm_event_begin(&e, "transfer_progress", lm_now_ns());
+            lm_event_u64(&e, "sample", sample);
+            lm_event_u64(&e, "stream", i);
+            lm_event_u64(&e, "bytes", g_stream[i].bytes);
+            lm_progress_event(&e, NULL, &g_stream[i].progress, "sample_started", t0);
+            lm_event_emit(&e);
+        }
         for (unsigned i = 0; i < P.streams; i++) {
             close(g_stream[i].fd);
             g_stream[i].fd = -1;
