@@ -13,8 +13,8 @@ export type Pct = "p50" | "p99" | "p99_9";
 /** The measures, as their pills say them. */
 export const MEASURES: readonly { id: Measure; pill: string }[] = [
 	{ id: "throughput", pill: "S3 Throughput" },
-	{ id: "warm", pill: "S3 Warm GET" },
-	{ id: "aged", pill: "S3 48h-Aged GET" },
+	{ id: "warm", pill: "S3 Repeated-key GET" },
+	{ id: "aged", pill: "S3 Aged Read-once GET" },
 	{ id: "tcp", pill: "TCP RTT" },
 	{ id: "tls", pill: "TLS 1.3 Handshake" },
 ];

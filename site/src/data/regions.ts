@@ -60,7 +60,7 @@ const S3_GET = (connection: "reused" | "new"): MatrixDef => ({
 	to: (destination) => ({ service: s3FixturesService(destination) }),
 });
 
-/** A GET of an object written two days before, each key read once: what a cold read costs. */
+/** A GET of an object seeded two UTC dates earlier, each key read once. */
 const S3_GET_AGED = (connection: "reused" | "new"): MatrixDef => ({
 	key: `s3-get-aged-${connection}`,
 	def: {

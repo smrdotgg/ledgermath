@@ -246,6 +246,15 @@ describe("checkFigures refuses", () => {
 		const ps = checkFigures(tampered, fixture.tree, "regions/index.html", { home: false, regions: true }).problems;
 		expect(ps.some((p) => p.includes("/regions us-east-2 → us-east-2 title is"))).toBe(true);
 	});
+
+	test("a Same AZ vs cross AZ card whose two columns are not Same AZ then Cross AZ", () => {
+		const check = (html: string) => checkFigures(html, fixture.tree, "regions/index.html", { home: false, regions: true }).problems;
+		const twice = fixture.regionsHtml.replace('<th scope="col">Same AZ</th>', '<th scope="col">Cross AZ</th>');
+		expect(twice).not.toBe(fixture.regionsHtml);
+		expect(check(twice)).toEqual(['regions/index.html: /regions card columns are ["Cross AZ","Cross AZ"]; expected ["Same AZ","Cross AZ"]']);
+		const one = fixture.regionsHtml.replace('<th scope="col">Same AZ</th>', "");
+		expect(check(one)).toEqual(['regions/index.html: /regions card columns are ["Cross AZ"]; expected ["Same AZ","Cross AZ"]']);
+	});
 });
 
 describe("the operation pages", () => {

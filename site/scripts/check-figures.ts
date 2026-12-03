@@ -22,7 +22,7 @@
  *    - Header note: the matrix machine type and AWS.
  *    - Matrix (`table.mx`): all 7×7 AWS Region pairs for the default view (S3 throughput,
  *      16 connections), every figure and dash title matching the tree's Series.
- *    - Same AZ vs cross AZ (`table.az-table`): every row (RTT P50 and P99, throughput by
+ *    - Same AZ vs cross AZ (`table.az-table`): its two column headers, Same AZ then Cross AZ; every row (RTT P50 and P99, throughput by
  *      streams, the transfer price) linking to its operation page, each scope's figure and title
  *      (or dash and its reason) the tree's, and the note's Region and machine types.
  *  - Each operation page (`op/<benchmark>/index.html`, checkOpFigures): one for each benchmark of
@@ -542,6 +542,10 @@ export function checkFigures(
 			if (!note || normalizeSpace(textOf(note)) !== expectedNote) say(`/regions card note is ${JSON.stringify(note ? normalizeSpace(textOf(note)) : "")}; expected ${JSON.stringify(expectedNote)}`);
 			else claim(note);
 			const table = elements(section, (e) => e.tag === "table" && hasClass(e, "az-table"))[0];
+			// The two columns are told apart by their headers alone: both must be there, in this order.
+			const thead = table ? elements(table, (e) => e.tag === "thead")[0] : undefined;
+			const heads = (thead ? elements(thead, (e) => e.tag === "th") : []).map((th) => normalizeSpace(textOf(th)));
+			if (JSON.stringify(heads) !== JSON.stringify(["Same AZ", "Cross AZ"])) say(`/regions card columns are ${JSON.stringify(heads)}; expected ["Same AZ","Cross AZ"]`);
 			const tbody = table ? elements(table, (e) => e.tag === "tbody")[0] : undefined;
 			const trs = tbody ? children(tbody, "tr") : [];
 			const rows = azRows(card);

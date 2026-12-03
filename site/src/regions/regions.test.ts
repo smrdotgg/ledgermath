@@ -48,7 +48,7 @@ describe("cells carry P99.9 and ops v1's own rate", () => {
 
 describe("the /regions matrices", () => {
 	test("five measures, every matrix a choice of the controls can reach", () => {
-		expect(MEASURES.map((m) => m.pill)).toEqual(["S3 Throughput", "S3 Warm GET", "S3 48h-Aged GET", "TCP RTT", "TLS 1.3 Handshake"]);
+		expect(MEASURES.map((m) => m.pill)).toEqual(["S3 Throughput", "S3 Repeated-key GET", "S3 Aged Read-once GET", "TCP RTT", "TLS 1.3 Handshake"]);
 		const reached = new Set(MEASURES.flatMap((m) => ([16, 64] as const).flatMap((conns) => (["reused", "new"] as const).map((c) => matrixKey(m.id, conns, c)))));
 		expect([...reached].sort()).toEqual(MATRICES.map((m) => m.key).sort());
 	});
@@ -63,6 +63,15 @@ describe("the /regions matrices", () => {
 		expect([tcp.p50, tls.p50]).toEqual([70e6, 75e6]);
 	});
 
+	test("a P99.9 the Method gives is shown, its title every digit of it", () => {
+		const mesh = series("net_region_mesh", { target_region: "eu-west-1" }, { ops_v1: { counted_runs: 2, failed_runs: 0, pool: { metrics: { tcp_rtt: tally(70e6, 72e6, 74e6), tls_rtt: tally(75e6, 80e6, 91.5e6) } } } });
+		const m = regionMatrices([mesh]).matrices.find((x) => x.key === "tls-rtt")!;
+		const c = m.cells[0]![AWS_REGIONS.indexOf("eu-west-1")] as TimetableCell;
+		expect(c.p99_9).toBe(91.5e6);
+		expect(cellShown("tls", m.row, c, "p99_9")).not.toBeNull();
+		expect(cellTitle("tls", m.row, "us-east-2", "eu-west-1", c, "p99_9")).toBe("us-east-2 → eu-west-1: 91.5 ms (the data: 91500000 ns)");
+	});
+
 	test("a P99.9 the Method does not give yet is a dash, and its title says why", () => {
 		const mesh = series("net_region_mesh", { target_region: "eu-west-1" }, { ops_v1: { counted_runs: 2, failed_runs: 0, pool: { metrics: { tcp_rtt: tally(70e6, 72e6, null), tls_rtt: tally(75e6, 80e6, null) } } } });
 		const m = regionMatrices([mesh]).matrices.find((x) => x.key === "tls-rtt")!;
@@ -73,7 +82,7 @@ describe("the /regions matrices", () => {
 		expect(caption("tls", m.row, "p99_9")).toBe("TLS 1.3 handshake · P99.9");
 	});
 
-	test("48h-aged GETs: the aged Series and no other, and a dash that says why until a Run counts", () => {
+	test("aged read-once GETs: the aged Series and no other, and a dash that says why until a Run counts", () => {
 		const params = { auth: "sigv4", connection: "reused", object_bytes: 4096, key: "http_get/v1/aged/4096", key_pool_size: 51, aged_days: 2 };
 		const aged = series("http_get", params, { requests_v1: { counted_runs: 1, failed_runs: 0, pool: { phases: { total: null } } } }, { service: "s3_fixtures" });
 		const warm = series("http_get", { auth: "sigv4", connection: "reused", object_bytes: 4096, key: "http_get/v1/4096", gap_mean_ms: 100 }, {}, { service: "s3_fixtures" });
