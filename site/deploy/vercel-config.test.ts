@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ACCEPTS_MARKDOWN, documentationPages, HASHED_ASSET, IMMUTABLE, vercelConfig } from "./vercel-config";
+import { ACCEPTS_MARKDOWN, documentationPages, HASHED_ASSET, IMMUTABLE, RUN_PAGE, RUN_PAGE_ADDRESS, vercelConfig } from "./vercel-config";
 
 const made: string[] = [];
 afterEach(() => {
@@ -81,6 +81,34 @@ describe("vercelConfig", () => {
 		for (const path of ["/", "/index.html", "/llms.txt", "/assets/app.js", "/assets/drawers.json", "/assets/drawers-abc.json", "/third-party-notices.txt", "/docs/glossary.md", "/assets/sub/app-BrRYM0eU.js", "/x/assets/app-BrRYM0eU.js"]) {
 			expect([path, hashed.test(path)]).toEqual([path, false]);
 		}
+	});
+});
+
+describe("the Run inspector: every Run's address answered with its one page", () => {
+	const run = "01a23888-9a92-7b99-89f3-1daeb662c2e5";
+	test("only when the site has runs/index.html: a rewrite, last, that stops there, the static pages and their routes untouched", () => {
+		const docs = [{ address: "/docs/", markdown: "/docs/index.md" }];
+		const without = vercelConfig(docs);
+		const withRuns = vercelConfig(docs, true);
+		expect(without.routes.some((route) => route.dest === RUN_PAGE)).toBe(false);
+		expect(withRuns.routes.slice(0, -1)).toEqual(without.routes);
+		expect(withRuns.routes.at(-1)).toEqual({ src: RUN_PAGE_ADDRESS, dest: "/runs/index.html" });
+		expect(vercelConfig([], true).routes).toEqual([{ src: HASHED_ASSET, headers: { "Cache-Control": IMMUTABLE }, continue: true }, { src: RUN_PAGE_ADDRESS, dest: RUN_PAGE }]);
+	});
+
+	test("takes /runs/<version 7 UUID>, with a slash after it or not, and nothing else", () => {
+		const re = new RegExp(RUN_PAGE_ADDRESS);
+		for (const path of [`/runs/${run}`, `/runs/${run}/`]) expect([path, re.test(path)]).toEqual([path, true]);
+		for (const path of ["/runs", "/runs/", "/runs/index.html", `/runs/${run.toUpperCase()}`, `/runs/${run.replace("-7b99", "-4b99")}`, `/runs/${run}/x`, `/runs/${run}.json`, `/x/runs/${run}`, "/runs/2026/12/02/x.json", "/machines/c8i.2xlarge", "/"]) {
+			expect([path, re.test(path)]).toEqual([path, false]);
+		}
+	});
+
+	test("the deploy writes it when the built site has the page", () => {
+		const dir = site(["runs/index.html", "docs/index.html", "docs/index.md"]);
+		const { pages } = documentationPages(dir);
+		expect(vercelConfig(pages, true).routes.at(-1)).toEqual({ src: RUN_PAGE_ADDRESS, dest: RUN_PAGE });
+		expect(pages).toEqual([{ address: "/docs/", markdown: "/docs/index.md" }]);
 	});
 });
 

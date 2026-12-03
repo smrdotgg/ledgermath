@@ -8,6 +8,7 @@
 import { For, Show } from "solid-js";
 import { COST_UNITS, formatCount, type TimetableCell, type TimetableRow } from "../data";
 import { regionOf } from "../data/tree";
+import { RUN_ID, runPath } from "../runs/address";
 import { CODE } from "virtual:ledgermath-excerpts";
 import { excerptId, isArm, pathTaken } from "./excerpts";
 import { usd } from "./format";
@@ -38,9 +39,15 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 	const target = () => (props.file().target ?? {}) as Loose;
 	const region = () => (target().region as string | undefined) ?? regionOf({ target: target() } as never);
 	const params = () => (props.file().params ?? {}) as Loose;
-	const newest = () => {
+	const newestPoint = () => {
 		const pts = ((derivation()?.newest_points ?? runsV1()?.newest_points ?? []) as Loose[]).filter((p) => p.evidence);
-		return pts.length ? (pts[pts.length - 1]!.evidence as string) : null;
+		return pts.length ? pts[pts.length - 1]! : null;
+	};
+	const newest = () => (newestPoint()?.evidence as string | undefined) ?? null;
+	/** The newest Run in the inspector (/runs/<id>), a page change in place. */
+	const newestRun = () => {
+		const run = newestPoint()?.run;
+		return typeof run === "string" && RUN_ID.test(run) ? runPath(run) : null;
 	};
 	const priceFile = () => priceFileUrl(((ratio()?.citations ?? []) as Loose[])[0]?.price_file);
 	const code = () => {
@@ -93,6 +100,7 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 				<span class="pv-links">
 					<a href={props.docs}>Benchmark docs</a>
 					<a href={props.cell().url}>Series JSON</a>
+					<Show when={newestRun()}>{(u) => <a href={u()}>Latest run</a>}</Show>
 					<Show when={newest()}>{(u) => <a href={u()}>Latest run JSON</a>}</Show>
 					<Show when={priceFile()}>{(u) => <a href={u()}>AWS price file</a>}</Show>
 				</span>

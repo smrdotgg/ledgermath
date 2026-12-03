@@ -9,7 +9,8 @@
 // rendered from). The documentation's pages are routes of the same application, each page's body
 // (its HTML, rendered from its Markdown at build time) a lazy() component in a chunk of its own
 // (virtual:ledgermath-docs, ADR-0037). So are `/`, `/regions`, each operation page (/op/<benchmark>),
-// the showdowns (/compare, /compare/<slug>) and the machine pages (/machines, /machines/<type>), each its figures in its own chunk
+// the showdowns (/compare, /compare/<slug>), the machine pages (/machines, /machines/<type>) and the
+// Run inspector (/runs, /runs/<id>), each its figures in its own chunk
 // (virtual:ledgermath-pages). The router loads those chunks ahead: every link's on the
 // page once it has loaded and the browser is idle (eagerPreload, which a reader who asks to save
 // data, or is on a 2g connection, is spared), and a link's at once when the pointer rests on it,
@@ -33,7 +34,7 @@ import { MACHINE_TYPES, OP_BENCHMARKS, PAGE_BODIES, PAGE_LOADED } from "virtual:
 import type { PageData } from "./data";
 import DocsShell from "./docs/Page";
 import type { DocMeta } from "./docs/sections";
-import { COMPARE_PAGES, HOME, machinePage, MACHINES, opPage, PAGES, REGIONS, type SitePage } from "./pages.text";
+import { COMPARE_PAGES, HOME, machinePage, MACHINES, opPage, PAGES, REGIONS, RUNS, type SitePage } from "./pages.text";
 
 /** What the pages render: scripts/build.ts compiles it in (Vite's `define`) from the tree the site is built from. */
 declare const __PAGE_DATA__: PageData;
@@ -41,6 +42,7 @@ const data: PageData = __PAGE_DATA__;
 
 const HomeRoute = PAGE_BODIES[HOME.path]!;
 const RegionsRoute = PAGE_BODIES[REGIONS.path]!;
+const RunsRoute = PAGE_BODIES[RUNS.path]!;
 
 /** Each benchmark's operation page (/op/<benchmark>), its body the lazy() component of its own chunk. */
 export const OP_PAGES: readonly SitePage[] = OP_BENCHMARKS.map(opPage);
@@ -76,6 +78,10 @@ export const Router = createRouter({
 			const Body = PAGE_BODIES[page.path]!;
 			return route(page, () => <Body data={data} />);
 		}),
+		// The Run inspector: one route, and one page the host serves for every Run (runs/index.html,
+		// deploy/vercel-config.ts), so that a Run's address hydrates the page the build rendered
+		// (src/runs/Page.tsx reads the Run's ID from the address once it has).
+		{ path: [RUNS.path, `/${RUNS.file}`, `${RUNS.path}/:runId`], component: () => <RunsRoute data={data} />, info: { page: RUNS } },
 		// The documentation: one layout, the header, the navigation and the footer, which stays while
 		// the reader goes from page to page, around each page's body.
 		{ path: "/docs", component: (props: { children?: JSX.Element }) => <DocsShell data={data}>{props.children}</DocsShell>, children: DOC_PAGES.map(docRoute) },

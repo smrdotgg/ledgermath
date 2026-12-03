@@ -5,7 +5,8 @@
  *    (so it reads with JavaScript off, which proves the prerender): the pages of src/pages.text.ts,
  *    the operation pages (op/<benchmark>/index.html, src/pages.text.ts's opPage), the showdowns
  *    (compare/index.html and compare/<slug>/index.html, src/pages.text.ts's COMPARE_PAGES), the machine pages
- *    (machines/index.html and machines/<type>/index.html, src/pages.text.ts's MACHINES and machinePage), and the documentation's, read back from the site's llms.txt (scripts/site-pages.ts), whose
+ *    (machines/index.html and machines/<type>/index.html, src/pages.text.ts's MACHINES and machinePage), the Run inspector
+ *    (runs/index.html, src/pages.text.ts's RUNS; a link to a Run's address, /runs/<id>, goes to it, as the host serves it), and the documentation's, read back from the site's llms.txt (scripts/site-pages.ts), whose
  *    fixed words are the header's and footer's, their title and their description;
  *  - the documentation hangs together (checkDocs): llms.txt lists every documentation page and
  *    nothing else, each by its Markdown, which the site has beside the page and whose title is the
@@ -63,7 +64,8 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
-import { API_ORIGIN, COMPARE_PAGES, OUTSIDE_LINKS, PAGES, REPOSITORY_FILES } from "../src/pages.text";
+import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../deploy/vercel-config";
+import { API_ORIGIN, COMPARE_PAGES, OUTSIDE_LINKS, PAGES, REPOSITORY_FILES, RUNS } from "../src/pages.text";
 import { readLlmsTxt, SITE_ORIGIN } from "./docs";
 import { docsPages, LLMS_TXT, machinePages, opPages } from "./site-pages";
 
@@ -108,9 +110,11 @@ export const CHUNK_BUDGET_BYTES = 40_000;
  * badges and the charts' notes: raised to 490,000, for the room a day's new Series takes. 485,300
  * bytes on 3 December 2026 with the machine pages (/machines and a profile for each of 8 machine
  * types: 1,700 to 4,800 bytes each, and their component), against 454,100 without: raised to
- * 530,000, the same room again for a day's new Series.
+ * 530,000, the same room again for a day's new Series. 506,500 bytes on 3 December 2026 with the
+ * Run inspector (/runs: its chunk 13,400 bytes, the newest Run of each benchmark among it), against
+ * 491,700 without: raised to 545,000, the same room again.
  */
-export const AHEAD_BUDGET_BYTES = 530_000;
+export const AHEAD_BUDGET_BYTES = 545_000;
 /**
  * The most the drawers pack may weigh, compressed: what `/` and `/regions` fetch once they have
  * loaded, for every drawer at once. 237,700 bytes (1,446,000 raw) for 382 Series on 3 December
@@ -299,7 +303,8 @@ function target(dir: string, from: string, reference: string): { file: string; f
 	try {
 		bare = decodeURIComponent(raw);
 	} catch {}
-	const path = bare.startsWith("/") ? join(dir, bare) : resolve(dirname(from), bare);
+	// A Run's address is the Run inspector's page, as the host answers it (deploy/vercel-config.ts).
+	const path = bare.startsWith("/") ? join(dir, new RegExp(RUN_PAGE_ADDRESS).test(bare) ? RUN_PAGE : bare) : resolve(dirname(from), bare);
 	const file = existsSync(path) && statSync(path).isDirectory() ? join(path, "index.html") : path;
 	return { file, fragment };
 }
@@ -378,7 +383,7 @@ export function checkOutput(
 	if (pages === undefined) {
 		const docs = docsPages(dir);
 		problems.push(...docs.problems);
-		pages = [...PAGES, ...opPages(dir), ...COMPARE_PAGES, ...machinePages(dir), ...docs.pages];
+		pages = [...PAGES, ...opPages(dir), ...COMPARE_PAGES, ...machinePages(dir), RUNS, ...docs.pages];
 	}
 
 	let application = 0;
@@ -547,7 +552,7 @@ if (import.meta.main) {
 		}
 		process.exit(1);
 	}
-	const words = [...PAGES, ...opPages(resolve(root)), ...COMPARE_PAGES, ...machinePages(resolve(root)), ...pages].length;
+	const words = [...PAGES, ...opPages(resolve(root)), ...COMPARE_PAGES, ...machinePages(resolve(root)), RUNS, ...pages].length;
 	const heaviest = [...weights].sort((a, b) => b.bytes - a.bytes).slice(0, 3);
 	const largest = [...chunks].sort((a, b) => b.bytes - a.bytes)[0];
 	console.log(

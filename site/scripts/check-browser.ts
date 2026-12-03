@@ -38,6 +38,18 @@
  *     the first card's showdown → its first entry's operation page, with no new document, and no
  *     request to the data API before the operation page (where the pointer, resting on a row after
  *     the click, may prefetch its Series file: refused without counting, as in 5).
+ *  9. When DIR has the Run inspector (runs/index.html), at both sizes, against a data API played
+ *     by the check (every request to it answered here, from FIXTURE_RUN and its blobs; nothing
+ *     reaches the network): /runs/<id> of a Run whose file is on the day after its ID's (as for a
+ *     Run launched a moment before midnight) finds it there, shows its facts, its compiler and its
+ *     parameters; "Show events" shows the stream's summary with its failure flagged and its lines;
+ *     "Show environment dump" lists the sections, "Expand all" opens them with their sources, and
+ *     the filter narrows them; at 390 px nothing scrolls sideways; no console error but the
+ *     browser's words for the 403 and 404 the API is played to answer, no uncaught error. A Run the
+ *     API has on no day says so, with Retry, which finds it once the API has it; a network failure
+ *     says so too, with Retry. At desktop size, from /runs: the lookup takes a pasted Run ID to its
+ *     page, and a recent Run's link changes the page in place (no new document), asking nothing of
+ *     the data API before the click.
  *  8. At desktop size, the machine pages change the page in place: / → the header's "Machines" →
  *     a click on c8i.2xlarge's row (not its link: the row itself leads there) → its profile's first
  *     operation's page, with no new document and no request to the data API before the operation
@@ -48,6 +60,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright";
+import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../deploy/vercel-config";
 import { MEASURES, PCTS } from "../src/regions/said";
 
 const PATHS = ["/", "/regions", "/docs/"];
@@ -57,6 +70,8 @@ const OP_PATHS = ["/op/disk_read_io_uring", "/op/http_get", "/op/hash"];
 const COMPARE_PATHS = ["/compare", "/compare/nvme-vs-ebs", "/compare/s3", "/compare/network", "/compare/x86-vs-arm"];
 /** The machine pages loaded when DIR has them: the directory, a profile with every group measured, and one with no Series yet. */
 const MACHINE_PATHS = ["/machines", "/machines/c8i.2xlarge", "/machines/m6id.2xlarge"];
+/** The Run inspector's page, loaded when DIR has it: with no Run, it asks the data API for nothing. */
+const RUNS_PATHS = ["/runs"];
 const API = "https://api.ledgermath.com";
 /** The drawers pack's address, and the pages that fetch it. */
 const PACK = /^\/assets\/drawers-[0-9a-f]{12}\.json$/;
@@ -80,7 +95,7 @@ const SIZES = [
 	{ name: "phone", viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true },
 ];
 
-/** Serves ROOT as a static host would: a directory's index.html for the directory, 404 for anything else. */
+/** Serves ROOT as a static host would: a directory's index.html for the directory, the Run inspector's page for a Run's address (deploy/vercel-config.ts), 404 for anything else. */
 function serve(root: string) {
 	const server = Bun.serve({
 		port: 0,
@@ -89,6 +104,7 @@ function serve(root: string) {
 			let path: string;
 			try {
 				path = decodeURIComponent(new URL(request.url).pathname);
+				if (new RegExp(RUN_PAGE_ADDRESS).test(path)) path = RUN_PAGE;
 			} catch {
 				return new Response("Bad request", { status: 400 });
 			}
@@ -150,6 +166,94 @@ const overlappingTicks = (page: Page) =>
 		}),
 	);
 
+// ---------------------------------------------------------------- the data API, played for the Run inspector (9)
+
+/** A Run whose ID's day (2026-12-02) is not its file's: the file is on 2026-12-03, as for a Run launched a moment before midnight. */
+const FIXTURE_ID = "01a23888-9a92-7b99-89f3-1daeb662c2e5";
+/** The days its file is asked for, in order: the ID's day (404), then the day after (found). */
+const FIXTURE_FILES = [`${API}/runs/2026/12/02/${FIXTURE_ID}.json`, `${API}/runs/2026/12/03/${FIXTURE_ID}.json`];
+/** A Run the played API lacks until a test lets it have it (and then serves FIXTURE_RUN for it). */
+const MISSING_ID = "01a23888-9a92-7b99-89f3-000000000001";
+const hex = (c: string) => c.repeat(64);
+const FIXTURE_LINES = [
+	{ event: "started", t: 0, schema: "ledgermath.events/1", wall_utc: "2026-12-03T00:00:00.000000000Z", clock: "CLOCK_MONOTONIC_RAW", clock_read_ns: 20 },
+	{ event: "sample_started", t: 1, sample: 0, warmup: true, repetitions: 1 },
+	{ event: "sample_ended", t: 2, sample: 0 },
+	{ event: "sample_started", t: 3, sample: 1, warmup: false, repetitions: 1 },
+	{ event: "request_failed", t: 4, request: 1, phase: "connect", error: "refused", detail: "ECONNREFUSED" },
+	{ event: "sample_ended", t: 5, sample: 1 },
+	{ event: "sample_started", t: 6, sample: 2, warmup: false, repetitions: 1 },
+	{ event: "sample_ended", t: 7, sample: 2 },
+	{ event: "verified", t: 8, checksum: "0x0123456789abcdef" },
+	{ event: "finished", t: 9 },
+];
+const FIXTURE_RUN = {
+	schema: "ledgermath.run/1",
+	id: FIXTURE_ID,
+	boot: "53cbed37-f318-4931-94c2-83de67ae5bd1",
+	started_at: "2026-12-03T00:00:00.000100000Z",
+	ended_at: "2026-12-03T00:00:01.500100000Z",
+	benchmark: "hash",
+	params: { size_bytes: 4096, algorithm: "xxh3" },
+	samples: 2,
+	source_commit: "3832aa95cea7d118b3c682c943722277d9b5bf8d",
+	source: `sha256:${hex("1")}`,
+	binary: { blob: `sha256:${hex("2")}`, build: "static", compiler: "cc (GCC) 11.5.0 20240719 (Red Hat 11.5.0-5)", command: "cc -O3 -march=native -static -o build/static/hash hash.c", resolved_flags: `sha256:${hex("3")}` },
+	provider: { name: "aws", instance_type: "c8i.2xlarge", region: "us-east-1", availability_zone: "us-east-1a", availability_zone_id: "use1-az4", image_id: "ami-0", instance_id: "i-0" },
+	environment: { before: `sha256:${hex("4")}`, after: `sha256:${hex("5")}` },
+	runner: `sha256:${hex("6")}`,
+	exit: { code: 0 },
+	stdout: `sha256:${hex("7")}`,
+	stdout_bytes: 0,
+	stdout_lines: FIXTURE_LINES.length,
+	stderr: "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+};
+const FIXTURE_BLOBS: Record<string, string> = {
+	[hex("3")]: "-march=  cooperlake\n",
+	[hex("4")]: JSON.stringify({ schema: "ledgermath.dump/1", taken_at: "2026-12-03T00:00:00.000000000Z", sections: { lscpu: `sha256:${hex("8")}`, kernel: `sha256:${hex("9")}` } }),
+	[hex("5")]: JSON.stringify({ schema: "ledgermath.dump/1", taken_at: "2026-12-03T00:00:01.600000000Z", sections: { lscpu: `sha256:${hex("8")}`, kernel: `sha256:${hex("a")}` } }),
+	[hex("7")]: `${FIXTURE_LINES.map((l) => JSON.stringify(l)).join("\n")}\n`,
+	[hex("8")]: JSON.stringify({ "$ lscpu -J": { exit: 0, stdout: '{"lscpu": []}', stderr: "" } }),
+	[hex("9")]: JSON.stringify({ "$ uname -a": { exit: 0, stdout: "Linux fixture 6.1.0 x86_64\n", stderr: "" }, "/proc/sys/kernel/missing": null }),
+	[hex("a")]: JSON.stringify({ "$ uname -a": { exit: 0, stdout: "Linux fixture 6.1.0 x86_64 (after)\n", stderr: "" } }),
+};
+
+/**
+ * Plays the data API on PAGE: FIXTURE_RUN's file on the day after its ID's (under any ID ALIAS maps
+ * to it, and MISSING_ID's unless MISSING holds it), its blobs, and 403 for anything else, as the
+ * private bucket answers; or a network failure for everything while DOWN. Records what was asked.
+ */
+function playApi(page: Page) {
+	const state = { asked: [] as string[], missing: new Set<string>(), alias: new Map<string, string>(), down: false };
+	void page.route(`${API}/**`, (route) => {
+		const url = route.request().url();
+		state.asked.push(url);
+		if (state.down) return route.abort("internetdisconnected");
+		const cors = { "access-control-allow-origin": "*" };
+		const run = /\/runs\/(\d{4}\/\d{2}\/\d{2})\/([0-9a-f-]{36})\.json$/.exec(url);
+		if (run) {
+			const id = run[2]!;
+			const known = id === FIXTURE_ID || state.alias.has(id) || (id === MISSING_ID && !state.missing.has(id));
+			if (known && (run[1] === "2026/12/03" || state.alias.has(id))) return route.fulfill({ status: 200, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify({ ...FIXTURE_RUN, id }) });
+			if (known && run[1] === "2026/12/02") return route.fulfill({ status: 404, headers: cors, body: "" });
+		}
+		const blob = /\/blobs\/sha256\/([0-9a-f]{64})$/.exec(url);
+		if (blob && FIXTURE_BLOBS[blob[1]!] !== undefined) return route.fulfill({ status: 200, headers: { ...cors, "content-type": "binary/octet-stream" }, body: FIXTURE_BLOBS[blob[1]!]! });
+		return route.fulfill({ status: 403, headers: { ...cors, "content-type": "application/xml" }, body: "<Error><Code>AccessDenied</Code></Error>" });
+	});
+	return state;
+}
+
+/** Problems on PAGE for the Run inspector's checks: console errors (but the browser's words for a 4xx or a failed fetch of the played API), uncaught errors, failed same-origin requests. */
+function watchRuns(page: Page, origin: string): string[] {
+	const problems: string[] = [];
+	page.on("console", (m) => m.type() === "error" && !/^Failed to load resource/.test(m.text()) && problems.push(`console error: ${m.text()}`));
+	page.on("pageerror", (e) => problems.push(`uncaught error: ${e.message}`));
+	page.on("requestfailed", (r) => new URL(r.url()).origin === origin && problems.push(`request failed: ${r.url()} (${r.failure()?.errorText})`));
+	page.on("response", (r) => new URL(r.url()).origin === origin && r.status() >= 400 && problems.push(`${r.status()} for ${r.url()}`));
+	return problems;
+}
+
 const hydrated = (page: Page) => page.waitForFunction(() => performance.getEntriesByName("hydrated", "mark").length > 0, undefined, { timeout: 15000 });
 
 export async function checkBrowser(dir: string): Promise<{ name: string; problems: string[] }[]> {
@@ -160,7 +264,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 	const results: { name: string; problems: string[] }[] = [];
 	const pack = hasPack(root);
 	try {
-		const paths = [...PATHS, ...opPaths(root), ...[...COMPARE_PATHS, ...MACHINE_PATHS].filter((path) => existsSync(join(root, path.slice(1), "index.html")))];
+		const paths = [...PATHS, ...opPaths(root), ...[...COMPARE_PATHS, ...MACHINE_PATHS, ...RUNS_PATHS].filter((path) => existsSync(join(root, path.slice(1), "index.html")))];
 		for (const size of SIZES) {
 			for (const path of paths) {
 				const name = `${path} at ${size.name} size`;
@@ -381,6 +485,115 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "/ → /compare → a showdown → an operation page in place", problems: seen.problems });
 			await context.close();
+		}
+
+		// The Run inspector, against a data API played here.
+		if (existsSync(join(root, "runs", "index.html"))) {
+			for (const size of SIZES) {
+				const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
+				const page = await context.newPage();
+				const api = playApi(page);
+				const problems = watchRuns(page, origin);
+				try {
+					await page.goto(`${origin}/runs/${FIXTURE_ID}`);
+					await hydrated(page);
+					if ((await page.evaluate(() => document.documentElement.dataset.run)) !== "") problems.push("a Run's address did not set data-run on <html> before the page was taken over");
+					await page.locator("article.rn-run").waitFor({ timeout: 10000 });
+					const asked = api.asked.filter((u) => u.includes("/runs/"));
+					if (asked.join(" ") !== FIXTURE_FILES.join(" ")) problems.push(`the Run file was asked for at ${asked.join(", ")}, not its ID's day and then the day after`);
+					// The boot summary is looked for on three days, each a request the played API answers 403.
+					await page.locator(".rn-boot").filter({ hasText: /Boot summary|no boot summary/ }).waitFor({ timeout: 10000 });
+					const text = (await page.locator("article.rn-run").textContent()) ?? "";
+					for (const want of ["hash on c8i.2xlarge", "exited 0", FIXTURE_RUN.binary.compiler, "size_bytes", "= 4096", "cc -O3 -march=native", "use1-az4", "no boot summary held"]) if (!text.includes(want)) problems.push(`/runs/<id> does not show ${JSON.stringify(want)}`);
+					if ((await page.locator('a[href="/op/hash"]').count()) === 0 && existsSync(join(root, "op", "hash", "index.html"))) problems.push("the benchmark is not a link to /op/hash");
+					await page.getByRole("button", { name: "Show events" }).click();
+					await page.locator(".rn-lines li").first().waitFor({ timeout: 10000 });
+					const events = (await page.locator(".rn-events").textContent()) ?? "";
+					if (!/flagged\s*1/.test(events) || !events.includes("request_failed: connect, refused")) problems.push("the events do not flag the stream's request_failed");
+					if (!/samples\s*2 of 2 asked, and 1 warmup/.test(events)) problems.push(`the events' summary does not count 2 samples of 2 and 1 warmup: ${events.slice(0, 200)}`);
+					if ((await page.locator(".rn-lines li").count()) !== FIXTURE_LINES.length) problems.push(`the events show ${await page.locator(".rn-lines li").count()} lines, not ${FIXTURE_LINES.length}`);
+					await page.getByRole("button", { name: "Show environment dump" }).click();
+					await page.locator(".rn-section").first().waitFor({ timeout: 10000 });
+					const names = await page.locator(".rn-section").evaluateAll((els) => els.map((el) => el.getAttribute("data-section")));
+					if (names.join(",") !== "lscpu,kernel") problems.push(`the dump lists ${names.join(",")}, not lscpu,kernel`);
+					await page.getByRole("button", { name: "Expand all" }).click();
+					await page.locator('.rn-section[data-section="kernel"] .rn-src').first().waitFor({ timeout: 10000 });
+					const kernel = (await page.locator('.rn-section[data-section="kernel"]').textContent()) ?? "";
+					if (!kernel.includes("$ uname -a") || !kernel.includes("Linux fixture")) problems.push("the kernel section does not show its source and what it printed");
+					if ((await page.locator('.rn-section[data-section="kernel"] .rn-tag.code').count()) !== 1) problems.push("the kernel section, whose bytes differ after, is not marked changed");
+					await page.getByLabel("Filter sections").fill("uname");
+					if ((await page.locator(".rn-section").count()) !== 1) problems.push(`filtering for "uname" leaves ${await page.locator(".rn-section").count()} sections, not 1`);
+					await page.getByLabel("Filter sections").fill("");
+					await page.getByRole("button", { name: "Collapse all" }).click();
+					if ((await page.locator(".rn-section[open]").count()) !== 0) problems.push("Collapse all leaves sections open");
+					if (size.name === "phone") {
+						await page.getByRole("button", { name: "Expand all" }).click();
+						const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
+						if (over > 0) problems.push(`/runs/<id> with its events and dump open scrolls sideways by ${over} px at 390 px wide`);
+					}
+					if ((await page.title()) !== "hash Run 01a23888: LedgerMath") problems.push(`the tab's title is ${JSON.stringify(await page.title())}`);
+
+					// A Run the API has on no day, then has; and a network failure.
+					api.missing.add(MISSING_ID);
+					await page.goto(`${origin}/runs/${MISSING_ID}`);
+					await page.locator(".rn-error").waitFor({ timeout: 10000 });
+					if (!((await page.locator(".rn-error").textContent()) ?? "").includes("No Run file of this ID")) problems.push("a Run the API lacks does not say there is no Run file of its ID");
+					api.missing.delete(MISSING_ID);
+					await page.getByRole("button", { name: "Retry" }).click();
+					await page.locator("article.rn-run").waitFor({ timeout: 10000 });
+					api.down = true;
+					await page.goto(`${origin}/runs/${MISSING_ID}`);
+					await page.locator(".rn-error").waitFor({ timeout: 10000 });
+					if (!((await page.locator(".rn-error").textContent()) ?? "").includes("could not be loaded")) problems.push("a network failure does not say the Run could not be loaded");
+					api.down = false;
+					await page.getByRole("button", { name: "Retry" }).click();
+					await page.locator("article.rn-run").waitFor({ timeout: 10000 });
+				} catch (error) {
+					problems.push(`the Run inspector failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				results.push({ name: `/runs/<id>: facts, events, dump sections, not found and network failure with Retry, at ${size.name} size`, problems });
+				await context.close();
+			}
+
+			// From /runs: the lookup, and a recent Run's link, in place.
+			{
+				const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+				const page = await context.newPage();
+				const api = playApi(page);
+				const problems = watchRuns(page, origin);
+				let documents = 0;
+				page.on("request", (r) => r.isNavigationRequest() && r.frame() === page.mainFrame() && documents++);
+				try {
+					await page.goto(`${origin}/runs`);
+					await hydrated(page);
+					if (api.asked.length > 0) problems.push(`/runs asked the data API for ${api.asked.join(", ")} before anything was asked of it`);
+					await page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
+					await page.getByLabel("Paste a Run ID or Run JSON URL").fill(`https://api.ledgermath.com/runs/${FIXTURE_FILES[1]!.split("/runs/")[1]}`);
+					await page.getByRole("button", { name: "Inspect" }).click();
+					await page.waitForURL((url) => url.pathname === `/runs/${FIXTURE_ID}`, { timeout: 10000 });
+					await page.locator("article.rn-run").waitFor({ timeout: 10000 });
+					if (!page.url().includes("date=")) problems.push("a pasted Run file's address did not carry its day to the Run's page (?date=)");
+					await page.locator(".rn-kicker a").click();
+					await page.waitForURL((url) => url.pathname === "/runs", { timeout: 10000 });
+					const first = page.locator(".rn-recent-list a").first();
+					if ((await first.count()) > 0) {
+						const href = (await first.getAttribute("href")) ?? "";
+						const id = href.slice("/runs/".length);
+						if (!/^\/runs\/[0-9a-f-]{36}$/.test(href)) throw new Error(`the first recent Run leads to ${href}`);
+						api.alias.set(id, FIXTURE_ID);
+						await first.click();
+						await page.waitForURL((url) => url.pathname === href, { timeout: 10000 });
+						await page.locator("article.rn-run").waitFor({ timeout: 10000 });
+					}
+					const kept = await page.evaluate(() => (window as unknown as { __smoke?: number }).__smoke === 1);
+					if (!kept) problems.push(`${page.url()} was loaded as a new document, not changed in place`);
+					if (documents !== 1) problems.push(`${documents} documents were loaded; only the first should be`);
+				} catch (error) {
+					problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				results.push({ name: "/runs → the lookup → a Run → /runs → a recent Run, in place", problems });
+				await context.close();
+			}
 		}
 
 		// In-app navigation, through the machine pages.

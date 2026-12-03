@@ -156,6 +156,19 @@ export const MACHINES: SitePage = {
 	text: [...HEADER_AND_FOOTER, "Machines", "Arch", "Local NVMe", "Sort", "Machine", "vCPU", "RAM", "Local disk", "$/hr", "Spot", "Memory", "NVMe", "S3"],
 };
 
+/**
+ * The Run inspector (src/runs/Page.tsx): one page, which the host serves at /runs and at every
+ * /runs/<Run ID> (deploy/vercel-config.ts); its words are the lookup's, which the build renders
+ * (the page reads the address, and asks the data API for a Run, only in the browser).
+ */
+export const RUNS: SitePage = {
+	path: "/runs",
+	file: "runs/index.html",
+	title: "Run inspector: LedgerMath",
+	description: "Open any Run LedgerMath recorded: what ran, where, how it was built, the box's environment before and after, and every event it printed.",
+	text: [...HEADER_AND_FOOTER, "Run inspector", "Paste a Run ID or Run JSON URL", "Inspect", "Recent Runs"],
+};
+
 /** The words every machine profile has, whatever its type. */
 export const MACHINE_TEXT: readonly string[] = ["← All machines", "Architecture", "vCPU", "Memory", "Local disk", "On-Demand", "Spot", "Zones", "Series", ...PROFILE_GROUPS.map((g) => g.title)];
 
