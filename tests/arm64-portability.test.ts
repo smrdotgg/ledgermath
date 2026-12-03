@@ -13,12 +13,18 @@ const RUN_TIMEOUT_MS = 60_000;
 /** Benchmarks intentionally left untouched by Wave 1D (owned by other waves). */
 const UNTOUCHED_BENCHMARKS = new Set(["disk_read_io_uring", "http_get"]);
 
-/** Benchmarks with architecture-specific code paths verified for byte-identical x86_64 output. */
-const ARCH_BENCHMARKS: Array<{ name: string; extraSources: string[] }> = [
-	{ name: "memory_read", extraSources: [] },
-	{ name: "memory_write", extraSources: [] },
-	{ name: "hash", extraSources: [] },
-	{ name: "mutex", extraSources: ["lm_event.c"] },
+/**
+ * Benchmarks with architecture-specific code paths, built for x86_64 here. The preserved ones are
+ * verified byte-identical to the baseline's. hash (any size_bytes) and memory_write (threads "all")
+ * have grown since the port, so they are built and run but not compared: tests/hash.test.ts holds
+ * hash's answers on both architectures, and both keep their July 2026 loops for the sizes and the
+ * thread count their older Series measure.
+ */
+const ARCH_BENCHMARKS: Array<{ name: string; extraSources: string[]; preserved: boolean }> = [
+	{ name: "memory_read", extraSources: [], preserved: true },
+	{ name: "memory_write", extraSources: [], preserved: false },
+	{ name: "hash", extraSources: [], preserved: false },
+	{ name: "mutex", extraSources: ["lm_event.c"], preserved: true },
 ];
 
 const scratch = mkdtempSync(join(tmpdir(), "arm64-portability-"));
@@ -200,7 +206,17 @@ describe("x86_64 build, quick runs, and byte-identical preservation", () => {
 	mkdirSync(oldDir, { recursive: true });
 	mkdirSync(newDir, { recursive: true });
 
-	for (const { name, extraSources } of ARCH_BENCHMARKS) {
+	for (const { name, extraSources } of ARCH_BENCHMARKS.filter((benchmark) => !benchmark.preserved)) {
+		test(`${name}: builds statically for x86_64 with -Wall -Wextra and no warning`, () => {
+			const harnessSources = [join(HARNESS_DIR, "lm.c"), ...extraSources.map((s) => join(HARNESS_DIR, s))];
+			const compileFlags = ["-O3", "-march=native", "-std=c11", "-Wall", "-Wextra", "-D_GNU_SOURCE", "-static", "-I", HARNESS_DIR];
+			const built = runCmd("gcc", [...compileFlags, "-o", join(newDir, name), join(ROOT, "benchmarks", name, `${name}.c`), ...harnessSources, "-pthread"]);
+			expect(built.status, built.stderr).toBe(0);
+			expect(built.stderr).toBe("");
+		}, RUN_TIMEOUT_MS);
+	}
+
+	for (const { name, extraSources } of ARCH_BENCHMARKS.filter((benchmark) => benchmark.preserved)) {
 		test(`${name}: preprocessed x86_64 output and static binary are 100% byte-identical to ${ref}`, () => {
 			const relPath = `benchmarks/${name}/${name}.c`;
 			const oldSrcPath = join(oldDir, `${name}.c`);
@@ -260,9 +276,14 @@ describe("x86_64 build, quick runs, and byte-identical preservation", () => {
 			{ bin: "memory_read", env: { LM_PARAM_SIZE_BYTES: "65536", LM_PARAM_THREADS: "1", LM_PARAM_PATH: "avx2" } },
 			{ bin: "memory_write", env: { LM_PARAM_SIZE_BYTES: "65536", LM_PARAM_THREADS: "1", LM_PARAM_ORDER: "sequential" } },
 			{ bin: "memory_write", env: { LM_PARAM_SIZE_BYTES: "65536", LM_PARAM_THREADS: "1", LM_PARAM_ORDER: "random" } },
+			{ bin: "memory_write", env: { LM_PARAM_SIZE_BYTES: "65536", LM_PARAM_THREADS: "all", LM_PARAM_ORDER: "sequential" } },
+			{ bin: "memory_write", env: { LM_PARAM_SIZE_BYTES: "65536", LM_PARAM_THREADS: "all", LM_PARAM_ORDER: "random" } },
 			{ bin: "hash", env: { LM_PARAM_ALGORITHM: "crc32", LM_PARAM_SIZE_BYTES: "64" } },
 			{ bin: "hash", env: { LM_PARAM_ALGORITHM: "siphash", LM_PARAM_SIZE_BYTES: "64" } },
 			{ bin: "hash", env: { LM_PARAM_ALGORITHM: "sha256", LM_PARAM_SIZE_BYTES: "64" } },
+			{ bin: "hash", env: { LM_PARAM_ALGORITHM: "crc32", LM_PARAM_SIZE_BYTES: "1048576" } },
+			{ bin: "hash", env: { LM_PARAM_ALGORITHM: "siphash", LM_PARAM_SIZE_BYTES: "1048576" } },
+			{ bin: "hash", env: { LM_PARAM_ALGORITHM: "sha256", LM_PARAM_SIZE_BYTES: "1048576" } },
 			{ bin: "mutex", env: { LM_PARAM_THREADS: "1", LM_PARAM_PLACEMENT: "one_cpu" } },
 		];
 

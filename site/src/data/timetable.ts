@@ -95,8 +95,11 @@ const NVME = ["i4i.2xlarge", "i4g.2xlarge", "m6id.2xlarge"];
 const PEER = ["c8g.2xlarge", "c8i.2xlarge"];
 const S3 = ["c8i.2xlarge", "c8g.2xlarge", "c6i.8xlarge"];
 const GIB = 1073741824;
+const MIB = 1048576;
 const SCRATCH = "/var/tmp/ledgermath/disk";
 const STORE = "/mnt/lm/instance-store";
+/** Why a row added with its parameter set has no Series until the boxes have run it. */
+const NEW = "newly scheduled: no box has run it yet";
 
 export const TIMETABLE_ROWS: readonly RowDef[] = [
 	// ---------------------------------------------------------------- CPU & memory
@@ -111,6 +114,19 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: "compute_usd_per_1m_ops",
 		badges: ["64 B", "1 thread"],
 		ref: X86_ARM,
+	},
+	{
+		key: "hash-sha256-1mib",
+		subsystem: "cpu",
+		label: "SHA-256 of 1 MiB",
+		benchmark: "hash",
+		params: { algorithm: "sha256", size_bytes: MIB },
+		per: "1 MiB hash",
+		rate: true,
+		cost: "compute_usd_per_1m_ops",
+		badges: ["1 MiB", "1 thread"],
+		ref: X86_ARM,
+		pending: NEW,
 	},
 	{
 		key: "memory-read-random",
@@ -149,6 +165,19 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		ref: X86_ARM,
 	},
 	{
+		key: "memory-write-all",
+		subsystem: "cpu",
+		label: "Sequential write, all cores",
+		benchmark: "memory_write",
+		params: { size_bytes: GIB, threads: "all", order: "sequential" },
+		per: "1 GiB pass",
+		rate: true,
+		cost: "usd_per_gb_s",
+		badges: ["1 GiB", "all threads", "SIMD"],
+		ref: X86_ARM,
+		pending: NEW,
+	},
+	{
 		key: "compressed-memory-read",
 		subsystem: "cpu",
 		label: "Decode bit-packed integers",
@@ -171,6 +200,19 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: "compute_usd_per_1m_ops",
 		badges: ["1 MiB", "1 thread"],
 		ref: X86_ARM,
+	},
+	{
+		key: "sort-64mib",
+		subsystem: "cpu",
+		label: "Sort 64 MiB",
+		benchmark: "sort",
+		params: { size_bytes: 64 * MIB },
+		per: "64 MiB sort",
+		rate: true,
+		cost: "compute_usd_per_1m_ops",
+		badges: ["64 MiB", "1 thread", "past the caches"],
+		ref: X86_ARM,
+		pending: NEW,
 	},
 	// ---------------------------------------------------------------- operating system
 	{
@@ -282,6 +324,19 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		badges: ["buffered", "8 KiB", "page cache dropped"],
 		ref: NVME,
 	},
+	{
+		key: "nvme-sequential-256k",
+		subsystem: "nvme",
+		label: "Sequential read, io_uring, 256 KiB",
+		benchmark: "disk_read_io_uring",
+		params: { disk: "instance_store", dir: STORE, access: "sequential", request_bytes: 262144, queue_depth: 64 },
+		metric: "io_uring_read_latency",
+		rate: true,
+		cost: "usd_per_gb_s",
+		badges: ["O_DIRECT", "QD=64", "256 KiB"],
+		ref: NVME,
+		pending: NEW,
+	},
 	// ---------------------------------------------------------------- EBS
 	{
 		key: "ebs-read",
@@ -317,6 +372,32 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: "usd_per_10k_iops",
 		badges: ["root gp3 3k", "O_DIRECT", "QD=64", "4 KiB"],
 		ref: ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "m5.large"],
+	},
+	{
+		key: "ebs-sequential-256k",
+		subsystem: "ebs",
+		label: "Sequential read, io_uring, 256 KiB",
+		benchmark: "disk_read_io_uring",
+		params: { disk: "root_volume", dir: SCRATCH, access: "sequential", request_bytes: 262144, queue_depth: 64 },
+		metric: "io_uring_read_latency",
+		rate: true,
+		cost: "usd_per_gb_s",
+		badges: ["root gp3 125 MiB/s", "O_DIRECT", "QD=64", "256 KiB"],
+		ref: ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "m5.large"],
+		pending: NEW,
+	},
+	{
+		key: "ebs-gp3-16k-sequential",
+		subsystem: "ebs",
+		label: "Sequential read, gp3 1000 MiB/s",
+		benchmark: "disk_read_io_uring",
+		params: { disk: "gp3_16k", access: "sequential", request_bytes: 262144, queue_depth: 64 },
+		metric: "io_uring_read_latency",
+		rate: true,
+		cost: "usd_per_gb_s",
+		badges: ["gp3 16k", "1000 MiB/s", "O_DIRECT", "QD=64", "256 KiB"],
+		ref: ["m6id.2xlarge"],
+		pending: "scheduled on m6id.2xlarge, which has reported no Run yet",
 	},
 	{
 		key: "ebs-gp3-16k-qd64",
@@ -493,6 +574,18 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: "usd_per_1m_ops",
 		badges: ["Standard", "If-None-Match", "4 KiB"],
 		ref: S3,
+	},
+	{
+		key: "s3-put-16mib",
+		subsystem: "s3",
+		label: "S3 Standard PUT 16 MiB",
+		benchmark: "http_put",
+		service: "s3_scratch",
+		params: { auth: "sigv4", connection: "reused", condition: "none", object_bytes: 16 * MIB },
+		cost: "usd_per_1m_ops",
+		badges: ["Standard", "reused", "16 MiB", "one connection"],
+		ref: S3,
+		pending: NEW,
 	},
 	{
 		key: "s3-throughput-64",

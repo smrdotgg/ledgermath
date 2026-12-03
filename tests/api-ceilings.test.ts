@@ -256,12 +256,13 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
 /**
  * The Series schedule.json made on 2026-12-02, when the four Methods were first published: in all, those of a benchmark whose stream tallies
  * op_histograms (the disk latency and io_uring benchmarks, s3_throughput, net_rtt, net_region_mesh, ec2_launch_probe), and those whose
- * requests end in http_op_ended (http_head, http_put). The list's ceiling is derived for these.
+ * requests end in http_op_ended (http_head, http_put). The list's ceiling is derived for these. Raised since with schedule.json: by #130's
+ * 7x7 meshes to 967, and on 2026-12-03 by 74 more (hash, memory_write, sort, http_put and 256 KiB disk_read_io_uring variants) to 1,041.
  */
 const SCHEDULED = {
-	series: 967,
-	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_throughput"], series: 432 },
-	requestsV2: { benchmarks: ["http_head", "http_put"], series: 30 },
+	series: 1041,
+	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_throughput"], series: 446 },
+	requestsV2: { benchmarks: ["http_head", "http_put"], series: 34 },
 };
 
 describe("each ceiling the four Methods raised rose by the most they can add, derived from the writer", () => {
@@ -365,7 +366,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 					: [],
 			),
 		);
-		expect(volumes.length).toBe(122);
+		expect(volumes.length).toBe(133);
 		const words = {
 			ops_v1: { method: fixture.ops.method, definitions: fixture.ops.definitions, percentiles: fixture.ops.percentiles, histogram: fixture.ops.histogram, split_on: fixture.ops.split_on, left_out: fixture.ops.left_out },
 			requests_v2: {
@@ -383,10 +384,10 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		};
 		expect(fixture.economics.regions.map((region) => region.region)).toEqual(["us-east-2"]);
 		const headers = written({ methods: { runs_v1: {}, ...words } }, shapes["series-list"]) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
-		expect(headers).toBe(48_315);
+		expect(headers).toBe(49_458);
 		const perRow = adds({ economics_v1: summaries.economics_v1 }) + adds({ findings_v1: summaries.findings_v1 });
 		const bound = LAYOUT_3.list + SCHEDULED.series * perRow + SCHEDULED.ops.series * adds({ ops_v1: summaries.ops_v1 }) + SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) + headers;
-		expect(bound).toBe(3_606_247);
+		expect(bound).toBe(3_726_016);
 		expect([ceiling("the list of Series") >= bound, ceiling("the list of Series") - bound < 2_000]).toEqual([true, true]);
 	});
 

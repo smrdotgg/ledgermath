@@ -31,6 +31,16 @@ latency in nanoseconds (`time_per_repetition_ns`). Each request records full pha
 The benchmark's Series and their figures are listed at
 [https://api.ledgermath.com/v1/benchmarks/http_put.json](https://api.ledgermath.com/v1/benchmarks/http_put.json).
 
+The schedule runs it on `c8i.2xlarge` and `c8g.2xlarge`, over a reused connection, to the
+scratch bucket (`s3_scratch`, S3 Standard) and the S3 Express One Zone bucket
+(`s3_express`): 4 KiB objects under each `condition` (`if_match` on S3 Standard only), 50
+counted requests each; and 16 MiB objects (`object_bytes` 16777216, `condition` `none`),
+20 counted requests each, with `timeout_ms` 30000 and `budget_seconds` 90. A 16 MiB
+request's time is mostly the upload itself, so its figure is close to the time to send
+16 MiB to S3 on one connection; dividing 16 MiB by it gives one connection's upload rate.
+A Run of 16 MiB uploads 21 objects (336 MiB) under `scratch/`, which a lifecycle rule
+empties.
+
 | Variable | Quick default | Meaning |
 |---|---|---|
 | `LM_PARAM_OBJECT_BYTES` | `4096` | Payload size in bytes (1 to 1,073,741,824), filled with the Fixture pattern |
