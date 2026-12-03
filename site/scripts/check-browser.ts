@@ -8,7 +8,9 @@
  * browser) at desktop size (1440×900) and phone size (390×844):
  *
  *  1. No console error, no uncaught error, no request that fails or answers 400 or more, and no
- *     request to another origin (each is refused, and counted).
+ *     request to another origin (each is refused, and counted), but the data API's: the pages
+ *     fetch Series files ahead (src/home/Inspector.tsx, createLoader's prefetch), and each such
+ *     request is answered here, with an empty JSON object, so the check needs no network.
  *  2. The application takes the page over: the performance mark "hydrated" (src/app.tsx).
  *  3. At 390 px wide, no horizontal scroll of the page (a wide table may scroll in its own box).
  *  4. At desktop size, the header's links change the page in place: / → /regions → /docs/ → /,
@@ -19,6 +21,7 @@
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright";
+import { API_ORIGIN } from "../src/pages.text";
 
 const PATHS = ["/", "/regions", "/docs/"];
 const SIZES = [
@@ -50,10 +53,14 @@ function serve(root: string) {
 
 /** Records on PAGE console errors, uncaught errors, failed requests, and requests to another origin (refused), and counts documents. */
 async function watch(page: Page, origin: string) {
-	const seen = { problems: [] as string[], documents: 0 };
+	const seen = { problems: [] as string[], documents: 0, api: 0 };
 	await page.route("**/*", (route) => {
 		const url = route.request().url();
 		if (/^(data|blob|about):/i.test(url) || new URL(url).origin === origin) return route.continue();
+		if (new URL(url).origin === new URL(API_ORIGIN).origin) {
+			seen.api++;
+			return route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: "{}" });
+		}
 		seen.problems.push(`request to another origin: ${url}`);
 		return route.abort("blockedbyclient");
 	});
