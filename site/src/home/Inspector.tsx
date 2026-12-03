@@ -5,6 +5,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { binLower, binWidth } from "../../../methods/requests/v1/numbers";
 import { type CostKey, COST_UNITS, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
+import { Provenance } from "./Provenance";
 import { duration, exactly, logShare, rate, said, usd } from "./format";
 
 type Loose = Record<string, any>;
@@ -155,7 +156,9 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 								</Show>
 							</div>
 						</div>
-						<MethodProvenanceBar row={row} cell={props.cell} host={props.host} file={f} docs={props.docs} />
+						<Show when={PROVENANCE_ROWS.has(row.key)} fallback={<MethodProvenanceBar row={row} cell={props.cell} host={props.host} file={f} docs={props.docs} />}>
+							<Provenance row={row} cell={props.cell} file={f} docs={props.docs} />
+						</Show>
 					</>
 				)}
 			</Show>
@@ -907,6 +910,9 @@ function CostSummary(props: { costKey: CostKey; economics: () => Loose | undefin
 
 // ---------------------------------------------------------------- compact footer + collapsible provenance
 
+/** The rows whose drawer shows the full Provenance (./Provenance.tsx), a prototype; every other keeps this bar. */
+const PROVENANCE_ROWS: ReadonlySet<string> = new Set(["s3-throughput-cross"]);
+
 export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => TimetableCell; host?: () => PageMachine; file: () => Loose; docs: string }) {
 	const derivation = () => props.file().derivations?.[props.cell().method] as Loose | undefined;
 	const runsV1 = () => props.file().derivations?.runs_v1 as Loose | undefined;
@@ -923,19 +929,6 @@ export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => Time
 		return pts.length ? pts[pts.length - 1]! : null;
 	};
 	const [showDetails, setShowDetails] = createSignal(false);
-	const [copied, setCopied] = createSignal(false);
-	const copy = () => {
-		const url = props.cell().url;
-		const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
-		if (!clip) return;
-		clip.writeText(url).then(
-			() => {
-				setCopied(true);
-				setTimeout(() => setCopied(false), 1800);
-			},
-			() => {},
-		);
-	};
 	return (
 		<div class="prov-wrap">
 			<div class="prov">
@@ -951,9 +944,6 @@ export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => Time
 				<span class="prov-actions">
 					<a href={props.docs}>How it works</a>
 					<a href={props.cell().url}>JSON</a>
-					<button type="button" class="link" onClick={copy}>
-						{copied() ? "Copied" : "Copy URL"}
-					</button>
 					<button type="button" class="link" aria-expanded={showDetails() ? "true" : "false"} onClick={() => setShowDetails((v) => !v)}>
 						{showDetails() ? "▾ Details" : "▸ Details"}
 					</button>
