@@ -149,7 +149,6 @@ function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; fil
 	const [chosen, setChosen] = createSignal<string | null>(null);
 	const [log, setLog] = createSignal(true);
 	const current = () => tallies().find((x) => x.name === chosen()) ?? tallies()[0] ?? null;
-	const isPhase = (name: string) => PHASES.includes(name);
 
 	return (
 		<Show when={props.cell().method !== "runs_v1"} fallback={<RunsSpread row={props.row} cell={props.cell} file={props.file} />}>
@@ -188,7 +187,6 @@ function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; fil
 											<For each={tallies()}>
 												{(x) => (
 													<button type="button" aria-pressed={cur().name === x.name ? "true" : "false"} onClick={() => setChosen(x.name)}>
-														{isPhase(x.name) && <span class={`tab-dot ph-${x.name}`} aria-hidden="true" />}
 														{labelOf(x.name)}
 													</button>
 												)}
@@ -208,7 +206,7 @@ function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; fil
 								</div>
 							</div>
 							<Show when={Array.isArray(t().histogram) && t().histogram.length > 0} fallback={<p class="muted">No histogram for {labelOf(cur().name)}.</p>}>
-								<LatencyHistogram bins={t().histogram as [number, number][]} marks={marks()} log={log()} accent={isPhase(cur().name) ? cur().name : undefined} />
+								<LatencyHistogram bins={t().histogram as [number, number][]} marks={marks()} log={log()} />
 							</Show>
 							<p class="ins-facts">
 								<span>
@@ -256,13 +254,7 @@ function logTicks(lo: number, hi: number): number[] {
 const W = 1000;
 const H = 180;
 
-function markTone(name: string): string {
-	if (name === "P50") return "m-p50";
-	if (name === "P99" || name === "P99.9") return "m-tail";
-	return "";
-}
-
-export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[]; log?: boolean; accent?: string }) {
+export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[]; log?: boolean }) {
 	const isLog = () => props.log ?? true;
 	const bars = () => props.bins.map(([bin, count]) => ({ lo: binLower(bin), hi: binLower(bin) + binWidth(bin), count }));
 	const domain = () => {
@@ -307,11 +299,11 @@ export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[
 		<figure class="hist">
 			<div class="hist-plot">
 				<svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
-					<path class={`hist-bars${props.accent ? ` bar-${props.accent}` : ""}`} d={path()} />
+					<path class="hist-bars" d={path()} />
 				</svg>
 				<For each={props.marks}>
 					{(m, i) => (
-						<span class={`hist-mark row${i() % 3} ${markTone(m.name)}`} style={{ left: `${(x(m.ns) * 100).toFixed(3)}%` }}>
+						<span class={`hist-mark row${i() % 3}`} style={{ left: `${(x(m.ns) * 100).toFixed(3)}%` }}>
 							<span>{m.name}</span>
 						</span>
 					)}
@@ -329,7 +321,7 @@ export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[
 			<figcaption class="hist-legend">
 				<For each={props.marks}>
 					{(m) => (
-						<span class={markTone(m.name)} title={exactly(formatDuration(m.ns))}>
+						<span title={exactly(formatDuration(m.ns))}>
 							<b>{m.name}</b> {said(formatDuration(m.ns))}
 						</span>
 					)}
@@ -387,7 +379,7 @@ function RunsSpread(props: { row: TimetableRow; cell: () => TimetableCell; file:
 					</For>
 					<For each={quantiles()}>
 						{(q) => (
-							<span class={`spread-mark ${markTone(q.name)}`} style={{ left: `${x(q.v).toFixed(3)}%` }} aria-hidden="true">
+							<span class="spread-mark" style={{ left: `${x(q.v).toFixed(3)}%` }} aria-hidden="true">
 								<span>{q.name}</span>
 							</span>
 						)}
@@ -396,7 +388,7 @@ function RunsSpread(props: { row: TimetableRow; cell: () => TimetableCell; file:
 				<p class="hist-legend">
 					<For each={quantiles()}>
 						{(q) => (
-							<span class={markTone(q.name)} title={exactly(duration(q.v, props.row))}>
+							<span title={exactly(duration(q.v, props.row))}>
 								<b>{q.name}</b> {said(duration(q.v, props.row))}
 							</span>
 						)}
@@ -495,7 +487,7 @@ function CostSummary(props: { costKey: CostKey; economics: () => Loose | undefin
 			<section class="econ">
 				<h3>Cost</h3>
 				<p title={`${usd(ratio()!.value).full} ${ratio()!.unit}`}>
-					<span class="cost-val">${usd(ratio()!.value).short}</span> <span class="muted">{COST_UNITS[props.costKey].short}</span>
+					${usd(ratio()!.value).short} <span class="muted">{COST_UNITS[props.costKey].short}</span>
 				</p>
 			</section>
 		</Show>

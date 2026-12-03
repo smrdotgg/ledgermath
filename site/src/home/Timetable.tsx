@@ -94,7 +94,7 @@ function ScaleRuler(props: { rows: readonly TimetableRow[]; machineCount: number
 			<div class="ruler-marks" style={{ "--lanes": String(maxLanes()) }}>
 				<For each={marks()}>
 					{(m) => (
-						<span class={{ "ruler-mark": true, right: m.right }} data-sub={m.row.subsystem} style={{ left: `${(m.at * 100).toFixed(3)}%`, "--lane": String(m.lane) }}>
+						<span class={{ "ruler-mark": true, right: m.right }} style={{ left: `${(m.at * 100).toFixed(3)}%`, "--lane": String(m.lane) }}>
 							<button type="button" class="ruler-label" title={m.title} onClick={() => props.onPick(m.row)}>
 								<span>{m.label}</span>
 								<span class="muted">{m.value}</span>
@@ -260,12 +260,9 @@ export function Timetable(props: { data: PageData }) {
 					<For each={SUBSYSTEMS}>
 						{(s) => (
 							<tbody hidden={filter() !== "all" && filter() !== s.id}>
-								<tr class="section" data-sub={s.id}>
+								<tr class="section">
 									<th scope="rowgroup" colspan={money() ? 6 : 5}>
-										<span>
-											<span class="sub-dot" aria-hidden="true" />
-											{s.title}
-										</span>
+										<span>{s.title}</span>
 									</th>
 								</tr>
 								<For each={rows.filter((row) => row.subsystem === s.id)}>{(row) => <Row row={row} />}</For>
