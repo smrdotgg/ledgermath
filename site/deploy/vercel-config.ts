@@ -14,6 +14,11 @@
  * assets/drawers-<hash>.json), Cache-Control: immutable for a year: a file of new content has a new
  * name, so a browser need never ask again for one it holds. Vercel's own default asks every time.
  *
+ * And the Run inspector: every Run's address, /runs/<id> (a version 7 UUID, the Run schema's id,
+ * with or without a slash after it), answered with the inspector's one page, runs/index.html
+ * (RUN_PAGE_ADDRESS), which reads the Run's ID from the address in the browser. Only when the site
+ * has that page; nothing else under /runs/ is rewritten, so any other address there is 404.
+ *
  * One route per page, read from the files: a page's address may end in a slash or not, and only
  * the files say which Markdown is its. A page without its Markdown would answer an agent's request
  * with 404, so a documentation page without one stops the deploy (exit 1). An earlier experiment on
@@ -66,6 +71,11 @@ const MARKDOWN_TYPE = "text/markdown; charset=utf-8";
 export const HASHED_ASSET = "^/assets/[^/]{1,200}-[A-Za-z0-9_-]{8,64}\\.(?:js|css|woff2|json)$";
 export const IMMUTABLE = "public, max-age=31536000, immutable";
 
+/** A Run's address on the site: /runs/<id>, the id a version 7 UUID (schemas/run.schema.json), a slash after it or not. */
+export const RUN_PAGE_ADDRESS = "^/runs/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/?$";
+/** The Run inspector's page, which every Run's address is answered with. */
+export const RUN_PAGE = "/runs/index.html";
+
 type Route = Record<string, unknown>;
 
 /** A string as a regular expression that matches it alone. */
@@ -99,8 +109,8 @@ const forms = (address: string) => {
 	return `${literal(bare)}(?:/|/index\\.html)?`;
 };
 
-/** The config.json for the documentation's PAGES. */
-export function vercelConfig(pages: readonly { address: string; markdown: string }[]): { version: 3; routes: Route[] } {
+/** The config.json for the documentation's PAGES, and, when RUN_PAGE says the site has it, the Run inspector's addresses. */
+export function vercelConfig(pages: readonly { address: string; markdown: string }[], runPage = false): { version: 3; routes: Route[] } {
 	const routes: Route[] = [];
 	if (pages.length > 0) {
 		routes.push({ src: "^/docs/.+\\.md$", headers: { "Content-Type": MARKDOWN_TYPE }, continue: true });
@@ -115,6 +125,7 @@ export function vercelConfig(pages: readonly { address: string; markdown: string
 		}
 	}
 	routes.push({ src: HASHED_ASSET, headers: { "Cache-Control": IMMUTABLE }, continue: true });
+	if (runPage) routes.push({ src: RUN_PAGE_ADDRESS, dest: RUN_PAGE });
 	return { version: 3, routes };
 }
 
@@ -129,5 +140,5 @@ if (import.meta.main) {
 		console.error(`these documentation pages have no Markdown beside them, and would answer Accept: text/markdown with 404: ${missing.join(", ")}`);
 		process.exit(1);
 	}
-	console.log(JSON.stringify(vercelConfig(pages), null, 2));
+	console.log(JSON.stringify(vercelConfig(pages, existsSync(join(site, RUN_PAGE))), null, 2));
 }

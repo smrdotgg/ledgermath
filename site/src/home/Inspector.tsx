@@ -6,6 +6,7 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import { binLower, binWidth } from "../../../methods/requests/v1/numbers";
 import { type CostKey, COST_UNITS, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
 import { opPath } from "../data/ops";
+import { RUN_ID, runPath } from "../runs/address";
 import type { Load, Loader } from "./loader";
 import { Provenance } from "./Provenance";
 import { duration, exactly, logShare, rate, said, usd } from "./format";
@@ -862,7 +863,8 @@ function NewestRuns(props: { row: TimetableRow; cell: () => TimetableCell; file:
 							const groupTip = p.group ? ` · group ${p.group}` : "";
 							return (
 								<li>
-									<a href={p.evidence} title={`${at.full}${groupTip} · Run ${p.run}`}>
+									{/* The Run in the inspector (/runs/<id>), a page change in place; its file is linked from there. */}
+									<a href={typeof p.run === "string" && RUN_ID.test(p.run) ? runPath(p.run) : p.evidence} title={`${at.full}${groupTip} · Run ${p.run}`}>
 										{shortDateTime(p.started_at)}
 									</a>
 									{result(p)}
