@@ -279,6 +279,7 @@ tbody:first-of-type .section th { padding-top: 0; }
 .fail { text-decoration: underline dotted; text-underline-offset: .25em; cursor: help; }
 .prov-wrap { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--off); }
 .prov { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .4rem 1.25rem; color: var(--muted); font-size: .75rem; }
+.prov-toggle { margin-right: 1rem; color: var(--fg); white-space: nowrap; }
 .prov-actions { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .4rem 1rem; }
 /* A drawer's Provenance (home/Provenance.tsx): proof links, the measured code, what the Series fixed, one plain line. */
 .pv { margin-top: 1rem; padding-top: .85rem; border-top: 1px solid var(--off); font-size: .75rem; }

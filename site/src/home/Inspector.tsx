@@ -1007,13 +1007,20 @@ export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => Time
 		return pts.length ? pts[pts.length - 1]! : null;
 	};
 	const showDetails = () => props.open();
-	/** This row's toggle opens the full Provenance (./Provenance.tsx) instead of Details. */
+	/** This row's toggle opens Code & config (./Provenance.tsx) instead of Details. */
 	const full = PROVENANCE_ROWS.has(props.row.key);
-	const toggleLabel = full ? "Provenance" : "Details";
+	const toggleLabel = full ? "Code & config" : "Details";
+	const toggle = () => (
+		<button type="button" class={{ link: true, "prov-toggle": full }} aria-expanded={showDetails() ? "true" : "false"} onClick={props.onToggle}>
+			{showDetails() ? `▾ ${toggleLabel}` : `▸ ${toggleLabel}`}
+		</button>
+	);
 	return (
 		<div class="prov-wrap">
 			<div class="prov">
 				<span class="prov-meta">
+					{/* Code & config leads the strip, on the left; Details stays with the links on the right. */}
+					{full && toggle()}
 					{props.cell().az ? `${props.cell().az}` : props.host?.().instanceType ?? ""}
 					{props.cell().newestRunStartedAt ? (
 						<>
@@ -1025,9 +1032,7 @@ export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => Time
 				<span class="prov-actions">
 					<a href={props.docs}>How it works</a>
 					<a href={props.cell().url}>JSON</a>
-					<button type="button" class="link" aria-expanded={showDetails() ? "true" : "false"} onClick={props.onToggle}>
-						{showDetails() ? `▾ ${toggleLabel}` : `▸ ${toggleLabel}`}
-					</button>
+					{!full && toggle()}
 				</span>
 			</div>
 			<Show when={showDetails() && full}>

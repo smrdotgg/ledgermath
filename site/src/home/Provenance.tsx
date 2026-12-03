@@ -73,9 +73,9 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 	};
 
 	return (
-		<section class="pv" aria-label="Provenance">
+		<section class="pv" aria-label="Code & config">
 			<div class="pv-head">
-				<h3>Provenance</h3>
+				<h3>Code &amp; config</h3>
 				<span class="pv-links">
 					<a href={props.docs}>Benchmark docs</a>
 					<a href={props.cell().url}>Series JSON</a>
