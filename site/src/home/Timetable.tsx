@@ -145,8 +145,9 @@ function Destinations(props: { from: string; regions: readonly string[]; cells: 
 
 // ---------------------------------------------------------------- the table
 
-export function Timetable(props: { data: PageData }) {
-	const { timetable: rows, machines } = props.data;
+export function Timetable(props: { data: PageData; timetable: readonly TimetableRow[] }) {
+	const { machines } = props.data;
+	const rows = props.timetable;
 	/** -1: the Reference stack; else an index into machines. */
 	const [slice, setSlice] = createSignal(-1);
 	const [filter, setFilter] = createSignal<Subsystem | "all">("all");

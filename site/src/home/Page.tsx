@@ -13,7 +13,7 @@
 //
 // What the tree may lack, the page leaves out rather than fill: without recent_rounds there is
 // no "Latest runs"; a cell whose Series is missing shows a dash, with why in its title.
-import { formatCount, formatMoment, type PageData } from "../data";
+import { formatCount, formatMoment, type PageData, type TimetableRow } from "../data";
 import { Footer, Header } from "../chrome";
 import { NAPKIN_MATH } from "../pages.text";
 import { HeadlineArt } from "./art";
@@ -53,7 +53,7 @@ function Latest(props: { data: PageData }) {
 
 // ---------------------------------------------------------------- the page
 
-export default function HomePage(props: { data: PageData }) {
+export default function HomePage(props: { data: PageData; timetable: readonly TimetableRow[] }) {
 	const data = props.data;
 	const { links } = data;
 
@@ -80,7 +80,7 @@ export default function HomePage(props: { data: PageData }) {
 					{data.rounds && <Latest data={data} />}
 				</div>
 
-				<Timetable data={data} />
+				<Timetable data={data} timetable={props.timetable} />
 
 				{/* Behind the flag `napkin` (../pages.text.ts): in the HTML, and shown when the address has ?napkin. */}
 				<div class="closing">

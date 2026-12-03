@@ -338,15 +338,13 @@ export type PageCell = {
 export type PageRow = { choice: HeadlineChoice; cells: PageCell[] };
 
 /**
- * Everything the pages render, and nothing else, as plain JSON (rule 5 above): the build renders
- * every page from it and compiles the same JSON into the application the browser loads.
+ * Everything the shared application shell renders across pages, as plain JSON: the build compiles
+ * it into the application, while `/` (`timetable`) and `/regions` (`regions`) each carry their own
+ * figure tables in their route's chunk so documentation pages never load them.
  */
 export type PageData = {
 	machines: PageMachine[];
-	headline: PageRow[];
 	rounds: Round[] | null;
-	timetable: TimetableRow[];
-	regions: RegionsData;
 	/** When the tree's newest Run started, and the newest price file's date. */
 	newestRunStartedAt: string | null;
 	priceDate: string;
@@ -354,7 +352,7 @@ export type PageData = {
 	links: Pick<SiteLinks, "home" | "numbers" | "regions" | "licences" | "docs" | "index" | "prices">;
 };
 
-/** What the pages render of DATA, as plain JSON: JSON.parse(JSON.stringify(pageData(data))) is the same value. */
+/** What the application shell renders of DATA, as plain JSON: JSON.parse(JSON.stringify(pageData(data))) is the same value. */
 export function pageData(data: SiteData): PageData {
 	const machine = (m: Machine): PageMachine => ({
 		instanceType: m.instanceType,
@@ -366,13 +364,7 @@ export function pageData(data: SiteData): PageData {
 	const { home, numbers, regions, licences, docs, index, prices } = data.links;
 	return {
 		machines: data.machines.map(machine),
-		headline: data.headline.map((row) => ({
-			choice: row.choice,
-			cells: row.cells.map((cell) => ({ machine: machine(cell.machine), seriesUrl: cell.series ? data.links.seriesFile(cell.series) : null, figure: cell.figure, absent: cell.absent })),
-		})),
 		rounds: data.rounds ? data.rounds.map((round) => ({ ...round })) : null,
-		timetable: data.timetable.map((row) => ({ ...row })),
-		regions: data.regions,
 		newestRunStartedAt: data.newestRunStartedAt,
 		priceDate: data.priceDate,
 		region: data.region,
