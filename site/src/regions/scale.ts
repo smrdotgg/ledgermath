@@ -8,10 +8,8 @@
 // theme has its own ramp: near-white to light tints under black text in the light scheme, near-black
 // to deep tints under white text in the dark; the unit beside a figure is a grey chosen for the same
 // contrast. The tests (./regions.test.ts) hold every point of both ramps to WCAG AA (4.5:1) against
-// both, and to the sRGB gamut. Drawing only: no figure here is shown but the matrix's own, and the
-// legend's midpoint, the geometric mean of its two ends, said as a cell would say it.
-import type { TimetableRow } from "../data";
-import { type Measure, shownOf } from "./said";
+// both, and to the sRGB gamut. Drawing only: the cells' own figures carry the scale.
+import type { Measure } from "./said";
 
 export type Theme = "light" | "dark";
 export type Oklch = { l: number; c: number; h: number };
@@ -64,30 +62,8 @@ export function speedScale(values: readonly (number | null)[], measure: Measure)
 	return { fast: up ? hi : lo, slow: up ? lo : hi, mid: Math.sqrt(lo * hi), t };
 }
 
-/** The custom properties a cell (or the legend) is drawn with: its colour in each theme. */
+/** The custom properties a cell is drawn with: its colour in each theme. */
 export const cellColours = (t: number | null) => (t === null ? undefined : { "--cd": css(ramp(t, "dark")), "--cl": css(ramp(t, "light")) });
-
-/** The legend bar's gradient in each theme: its two ends and the midpoint, interpolated in OKLab (the default for these colours), which is each arm exactly. */
-export const gradient = () => {
-	const g = (theme: Theme) => `linear-gradient(90deg, ${[0, 0.5, 1].map((t) => css(ramp(t, theme))).join(", ")})`;
-	return { "--gd": g("dark"), "--gl": g("light") };
-};
-
-/** The legend's three figures as the page says them: the fastest, the midpoint, the slowest; ONE when every figure is the same, which has no scale to draw. */
-export type Legend = { fast: string; mid: string; slow: string; one: boolean };
-
-export function legendOf(measure: Measure, row: Pick<TimetableRow, "perCount">, values: readonly (number | null)[]): Legend | null {
-	const s = speedScale(values, measure);
-	if (!s) return null;
-	const say = (v: number) => {
-		const x = shownOf(measure, row, v);
-		return `${x.short} ${x.unit}`;
-	};
-	return { fast: say(s.fast), mid: say(Math.round(s.mid)), slow: say(s.slow), one: s.fast === s.slow };
-}
-
-/** The legend's text, its spaces collapsed: what the build's check of the figures holds the page to. */
-export const legendText = (l: Legend) => (l.one ? `Every figure ${l.fast}` : `Faster ${l.fast} ${l.mid} ${l.slow} Slower · log scale`);
 
 // ---------------------------------------------------------------- colour science, for the tests
 

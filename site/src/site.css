@@ -343,16 +343,12 @@ tbody:first-of-type .section th { padding-top: 0; }
 .rg-opts { display: flex; flex-wrap: wrap; gap: .75rem 2.5rem; min-height: 1.75rem; }
 .rg-what { margin-top: 2rem; color: var(--muted); font-size: .8125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rg-view { display: flow-root; }
-.rg-key { display: flex; align-items: center; min-height: 1.6rem; margin-top: .6rem; color: var(--muted); font-size: .75rem; }
-.rg-legend { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .75rem; }
-.rg-legend b, .rg-readout, .rg-count { color: var(--fg); font-weight: normal; font-variant-numeric: tabular-nums; }
-.rg-bar { flex: 1 1 8rem; max-width: 22rem; height: 1.3rem; display: flex; align-items: center; justify-content: center; background: var(--gd); border: 1px solid var(--off); }
+.rg-readout, .rg-count { color: var(--fg); font-weight: normal; font-variant-numeric: tabular-nums; }
 .rg-chart { margin-top: .75rem; }
 .rg-explain, .rg-readout, .rg-foot { max-width: 50rem; color: var(--muted); font-size: .75rem; line-height: 1.5; }
 .rg-readout { min-height: 3em; margin-top: .4rem; }
 /* One line, whatever it says, so that the plot below it never moves. */
 .rg-count { height: 1.5em; margin-top: .25rem; font-size: .75rem; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rg-swatch { flex: none; width: 1.3rem; height: 1.3rem; background: var(--cd); border: 1px solid var(--off); }
 .rg-foot { margin-top: .6rem; }
 .rg-plot { margin-top: .5rem; overflow: hidden; }
 .rg-plot svg { display: block; max-width: 100%; height: auto; font-size: 11px; }
@@ -401,7 +397,7 @@ tbody:first-of-type .section th { padding-top: 0; }
 .mx-cell:disabled { cursor: default; }
 .mx td.same .mx-cell { box-shadow: inset 0 0 0 1px var(--rule); }
 .mx td.same .mx-cell[aria-pressed="true"] { box-shadow: none; }
-@media (prefers-color-scheme: light) { .mx-cell { background: var(--cl, none); } .rg-bar { background: var(--gl); } .rg-swatch { background: var(--cl); } }
+@media (prefers-color-scheme: light) { .mx-cell { background: var(--cl, none); } }
 .rg-detail { margin-top: 1.5rem; }
 .az { margin-top: 2.5rem; max-width: 34rem; }
 .az-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .25rem 1.5rem; }
@@ -428,7 +424,6 @@ tbody:first-of-type .section th { padding-top: 0; }
   /* Two lines whatever the caption says, and the options side by side on one row (each name above
      its pills), so that switching measure moves nothing below the controls on a phone either. */
   .rg-what { white-space: normal; min-height: 3em; line-height: 1.5; }
-  .rg-key { min-height: 2.9rem; }
   .rg-opts { flex-wrap: nowrap; gap: 1.5rem; overflow-x: auto; }
   .rg-opts .control { flex: none; flex-direction: column; align-items: flex-start; gap: .5rem; }
   .rg-opts .control-name { width: auto; }

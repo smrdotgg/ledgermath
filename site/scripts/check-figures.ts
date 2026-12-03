@@ -22,9 +22,6 @@
  *    - Header note: the matrix machine type and AWS.
  *    - Matrix (`table.mx`): all 7×7 AWS Region pairs for the default view (S3 throughput,
  *      16 connections), every figure and dash title matching the tree's Series.
- *    - The colour scale's legend (`.rg-legend`): the matrix's fastest and slowest figure, and the
- *      geometric midpoint between them, as src/regions/scale.ts's legendOf says them (or no legend
- *      when the matrix has no figure).
  *    - Same AZ vs cross AZ (`table.az-table`): its two column headers, Same AZ then Cross AZ; every row (RTT P50 and P99, throughput by
  *      streams, the transfer price) linking to its operation page, each scope's figure and title
  *      (or dash and its reason) the tree's, and the note's Region and machine types.
@@ -96,8 +93,7 @@ import { DIRECTORY_FIGURES, isMachineCell, machinePath, machinesData, PROFILE_GR
 import { archLabel, type Cell as MachineSaidCell, dashTitle, DIRECTORY_CAPTION, directoryCell, isFig as isMachineFig, knownDirectoryWords, knownProfileWords, priceFig, probeFig, probeLine, profileCells, seriesCount, spotWhy } from "../src/machines/said";
 import { compareCards, compareData, entryRow } from "../src/data/compare";
 import { COLUMN_HEAD, entryCells, knownIndexWords, knownWords, ladderTitle, ladderValues, primaryOf, sectionRows, statusWords, sweepChecked, sweepFilter } from "../src/compare/said";
-import { azNote, azRows, caption, cellTitle, cellValue, CONTROL_WORDS } from "../src/regions/said";
-import { legendOf, legendText } from "../src/regions/scale";
+import { azNote, azRows, caption, cellTitle, CONTROL_WORDS } from "../src/regions/said";
 import { NO_TREE, REPOSITORY, treeArgument } from "./build";
 import { decodeEntities } from "./check-output";
 import { aboutOf, readmeOf } from "./op-pages";
@@ -568,23 +564,6 @@ export function checkFigures(
 					}
 				});
 			});
-		}
-	}
-
-	// ---------------------------------------------------------------- /regions: the colour scale's legend
-	if (regions) {
-		const matrix = data.regions.matrices.find((m) => m.key === "s3-throughput-16")!;
-		const want = legendOf("throughput", matrix.row, matrix.cells.flat().map((c) => cellValue("throughput", isCell(c) ? c : null, "p50")));
-		const legends = elements(body, (e) => hasClass(e, "rg-legend"));
-		if (!want && legends.length) say("/regions has a colour legend, but its matrix has no figure");
-		if (want && legends.length !== 1) say(`/regions has ${legends.length} colour legends; expected 1`);
-		for (const legend of legends) {
-			const text = children(legend, "span").map((part) => normalizeSpace(textOf(part))).join(" ");
-			if (!want || text !== legendText(want)) say(`/regions colour legend says ${JSON.stringify(text)}; expected ${JSON.stringify(want ? legendText(want) : "")}`);
-			else {
-				claim(legend);
-				figures += 2;
-			}
 		}
 	}
 
