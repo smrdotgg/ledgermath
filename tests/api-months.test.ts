@@ -209,7 +209,7 @@ describe("a month file's bytes change only for the four causes", () => {
 		expect(schema("index").properties.layout.description).toContain("for a given layout, those four are the only causes");
 		expect(schema("index").properties.layout.description).toContain("Editing a schema's words does not change it");
 		expect(flat(readFileSync(join(ROOT, "docs", "adr", "0030-the-data-api-is-static-files-cut-from-the-derivations.md"), "utf8"))).toContain(contract);
-		expect(flat(readFileSync(join(ROOT, "README.md"), "utf8"))).toContain(contract);
+		expect(flat(readFileSync(join(ROOT, "docs", "operations.md"), "utf8"))).toContain(contract);
 		// And no published words still say a past month never changes.
 		for (const name of ["index", "series-list", "series", "series-month"]) expect([name, JSON.stringify(schema(name))]).not.toEqual([name, expect.stringMatching(/once a month has passed|stays the same|does not change once/)]);
 	});

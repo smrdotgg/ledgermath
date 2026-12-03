@@ -35,7 +35,7 @@
 # page shows what the public API holds (ADR-0035). Its failure is its own red
 # job, and ledgermath.com keeps the build it had until a step deploys.
 #
-# It needs, in this repository's settings (README, "The Runs repository, the
+# It needs, in this repository's settings (docs/operations.md, "The Runs repository, the
 # Method and the page"):
 #   variable RUNS_AWS_ROLE_ARN     the scheduled stage's runsReaderRole output
 #   variable RUNS_BUCKET           the scheduled stage's bucket output
@@ -44,7 +44,7 @@
 #   secret   TELEGRAM_BOT_TOKEN    the bot the alarm's Telegram message is sent
 #   secret   TELEGRAM_CHAT_ID      from, and the maintainer's chat with it;
 #                                  while either is unset, no message is sent
-# and, once the scheduled stage is deployed with an API bucket (README, "The
+# and, once the scheduled stage is deployed with an API bucket (docs/operations.md, "The
 # data API", "The API bucket"):
 #   variable API_BUCKET            the scheduled stage's apiBucket output; while
 #                                  it is not set, the publish job is skipped and
@@ -55,7 +55,7 @@
 #   variable SITE_AWS_ROLE_ARN     the production-site stage's deploy role
 #   variable SITE_BUCKET           its bucket
 #   variable SITE_DISTRIBUTION_ID  its distribution, ledgermath.com's
-# infra/runs/stages.ts names the scheduled stage; the README ("Moving the
+# infra/runs/stages.ts names the scheduled stage; docs/operations.md ("Moving the
 # schedule to the production account") says when the variables change.
 name: runs
 
@@ -94,7 +94,7 @@ on:
       # alarm_drill makes the alarm, after its ordinary pass, post one comment
       # on its issue (opening it if none is open) saying it is a drill and
       # that nothing is wrong, and send one Telegram message saying the same,
-      # so the maintainer sees whether its notification arrives (README,
+      # so the maintainer sees whether its notification arrives (docs/operations.md,
       # "Turning it on", step 0). It reads nothing and changes no state the
       # alarm reads back. Only by hand: a scheduled run has no inputs. The
       # publish job never sees it.

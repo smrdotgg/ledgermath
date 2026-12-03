@@ -14,8 +14,8 @@
  *  - every other site/content/docs/**.md, at the address its path gives.
  *
  * Every page says who wrote it (src/docs/sections.ts, AUTHORSHIP), as src/docs/pages.ts declares
- * for its source: the page shows it above its body (src/docs/Page.tsx), and its served Markdown
- * ends with it, after a rule. A page src/docs/pages.ts marks aiOnly is written for agents alone:
+ * for its source: the page's HTML shows it just below its title (render, a tag of class
+ * doc-authorship after the <h1>), and its served Markdown ends with it, after a rule. A page src/docs/pages.ts marks aiOnly is written for agents alone:
  * the build serves its Markdown, and llms.txt and /docs/index.md list it by its Markdown, MARKDOWN_ONLY
  * first in its description; but it has no HTML page, no route and no chunk, and neither the list of
  * pages nor /docs/ as the site shows it names it. A link to it from a page the site shows leads to
@@ -389,7 +389,12 @@ const tableWords = (table: Tokens.Table): string => {
 	return words.length > 100 ? `${words.slice(0, 99)}…` : words;
 };
 
-/** Renders PAGE's tokens to HTML, with its links rewritten (LINKS) and its headings' ids. */
+/**
+ * Renders PAGE's tokens to HTML, with its links rewritten (LINKS) and its headings' ids; and, just
+ * below its title (the one `# Title`, its first line), who wrote it (AUTHORSHIP), where the eye goes
+ * after the title. In the body, so that it comes with the page: with JavaScript off, and swapped with
+ * the body when the reader goes to another page.
+ */
 function render(page: Lexed, links: ReadonlyMap<Token, Rewritten>): string {
 	const marked = new Marked({ gfm: true });
 	const align = (value: Tokens.TableCell["align"]) => (value ? ` class="align-${value}"` : "");
@@ -401,11 +406,16 @@ function render(page: Lexed, links: ReadonlyMap<Token, Rewritten>): string {
 		named.set(words, count);
 		return `Table: ${words}${count > 1 ? ` (${count})` : ""}`;
 	};
+	// The page's title: its first block, a `# Title` (lex). Only it is followed by who wrote the page,
+	// never a heading inside another block (a `> # Quoted heading`).
+	const first = page.tokens.find((token) => token.type !== "space");
+	const title = first?.type === "heading" && (first as Tokens.Heading).depth === 1 ? first : undefined;
 	marked.use({
 		renderer: {
 			heading(token) {
 				const id = page.ids.get(token as Token);
-				return `<h${token.depth}${id ? ` id="${escapeHtml(id)}"` : ""}>${this.parser.parseInline(token.tokens)}</h${token.depth}>\n`;
+				const authorship = token === title ? `<p class="doc-authorship">${escapeHtml(AUTHORSHIP[page.source.authorship])}</p>\n` : "";
+				return `<h${token.depth}${id ? ` id="${escapeHtml(id)}"` : ""}>${this.parser.parseInline(token.tokens)}</h${token.depth}>\n${authorship}`;
 			},
 			link(token) {
 				const to = links.get(token as Token) ?? { href: token.href };

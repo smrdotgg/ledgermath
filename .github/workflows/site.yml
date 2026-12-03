@@ -29,7 +29,7 @@
 # when it skips the deploy and passes, and the newer commit's own run, waiting
 # in the same queue, deploys after it or already has. The runs workflow's site
 # job, which rebuilds the site after every publish, deploys production in the
-# same queue by the same rule (runs.yml; README, "Where it is deployed";
+# same queue by the same rule (runs.yml; docs/operations.md, "Where it is deployed";
 # ADR-0035). A pull request from a branch of this repository gets a public
 # preview, https://pr-<number>.preview.ledgermath.com/, from `deploy-preview`:
 # the build job's artifact uploaded under pr-<number>/ in the previews' bucket.

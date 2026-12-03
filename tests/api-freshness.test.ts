@@ -247,9 +247,9 @@ describe("the rule: raised by the first check made more than 14 hours after the 
 		}
 	});
 
-	test("the README states the threshold the code and these tests read", () => {
-		const readme = readFileSync(join(ROOT, "README.md"), "utf8").replace(/\s+/g, " ");
-		expect(readme).toContain(`first check made more than ${MAX_PUBLISH_AGE_MS / HOUR} hours after the last successful publish`);
+	test("docs/operations.md states the threshold the code and these tests read", () => {
+		const ops = readFileSync(join(ROOT, "docs", "operations.md"), "utf8").replace(/\s+/g, " ");
+		expect(ops).toContain(`first check made more than ${MAX_PUBLISH_AGE_MS / HOUR} hours after the last successful publish`);
 	});
 });
 

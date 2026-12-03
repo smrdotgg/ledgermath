@@ -20,13 +20,21 @@ export const SECTIONS: readonly { id: SectionId; title: string }[] = [
  */
 export type Authorship = "human" | "ai-edited" | "ai-assisted" | "ai-written";
 
-/** What each page says of who wrote it: on the page, above its body, and at the end of its Markdown. */
+/** What each page says of who wrote it: on the page, just below its title, and at the end of its Markdown. */
 export const AUTHORSHIP: Readonly<Record<Authorship, string>> = {
 	human: "Written by a person, without AI",
 	"ai-edited": "Written by a person; AI helped with formatting and small edits",
 	"ai-assisted": "Written with significant help from AI",
 	"ai-written": "Written entirely by AI",
 };
+
+/** What "Copy page" (src/docs/Page.tsx) is doing, one at a time: offered (the only state it can be clicked in), copying, and what the copy came to. */
+export type CopyState = "offered" | "copying" | "copied" | "failed";
+export const COPY_STATES: readonly CopyState[] = ["offered", "copying", "copied", "failed"];
+/** The button's words in each state. */
+export const COPY_LABELS: Readonly<Record<CopyState, string>> = { offered: "Copy page", copying: "Copying", copied: "Copied", failed: "Copy failed" };
+/** How long "Copied" or "Copy failed" stays before the button offers itself again, in ms. */
+export const COPY_SHOWN_FOR = 2000;
 
 /** The documentation's first page. */
 export const DOCS_HOME = "/docs/";

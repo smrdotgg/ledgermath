@@ -298,7 +298,7 @@ describe("the runs workflow", () => {
 	test("the words claim no more than the schedule gives: no tree is said to hold whole rounds, and each place names when one can still hold part of a round", () => {
 		const places = {
 			"runs.yml": readFileSync(join(ROOT, ".github", "workflows", "runs.yml"), "utf8").split("\n  workflow_dispatch:")[0] as string,
-			README: readFileSync(join(ROOT, "README.md"), "utf8").split("### The workflow")[1]?.split("It checks out this")[0] ?? "",
+			"docs/operations.md": readFileSync(join(ROOT, "docs", "operations.md"), "utf8").split("### The workflow")[1]?.split("It checks out this")[0] ?? "",
 			"ADR-0035": readFileSync(join(ROOT, "docs", "adr", "0035-the-home-page-is-rebuilt-after-every-publish.md"), "utf8"),
 		};
 		for (const [place, raw] of Object.entries(places)) {
