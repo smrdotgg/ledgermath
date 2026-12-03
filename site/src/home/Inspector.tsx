@@ -101,6 +101,8 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 			for (const url of urls) props.loader.ensure(url);
 		},
 	);
+	/** Whether Details (or Provenance) is open: held here, so that it stays open while another machine's or Region's file loads. */
+	const [details, setDetails] = createSignal(false);
 	const load = (): Load => props.loader.files()[props.cell().url] ?? { state: "loading" };
 	const file = (): Loose | null => {
 		const l = load();
@@ -156,9 +158,7 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 								</Show>
 							</div>
 						</div>
-						<Show when={PROVENANCE_ROWS.has(row.key)} fallback={<MethodProvenanceBar row={row} cell={props.cell} host={props.host} file={f} docs={props.docs} />}>
-							<Provenance row={row} cell={props.cell} file={f} docs={props.docs} />
-						</Show>
+						<MethodProvenanceBar row={row} cell={props.cell} host={props.host} file={f} docs={props.docs} open={details} onToggle={() => setDetails((v) => !v)} />
 					</>
 				)}
 			</Show>
@@ -910,10 +910,10 @@ function CostSummary(props: { costKey: CostKey; economics: () => Loose | undefin
 
 // ---------------------------------------------------------------- compact footer + collapsible provenance
 
-/** The rows whose drawer shows the full Provenance (./Provenance.tsx), a prototype; every other keeps this bar. */
+/** The rows whose footer opens the full Provenance (./Provenance.tsx) rather than Details: a prototype. */
 const PROVENANCE_ROWS: ReadonlySet<string> = new Set(["s3-throughput-cross"]);
 
-export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => TimetableCell; host?: () => PageMachine; file: () => Loose; docs: string }) {
+export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => TimetableCell; host?: () => PageMachine; file: () => Loose; docs: string; open: () => boolean; onToggle: () => void }) {
 	const derivation = () => props.file().derivations?.[props.cell().method] as Loose | undefined;
 	const runsV1 = () => props.file().derivations?.runs_v1 as Loose | undefined;
 	const economics = () => props.file().derivations?.economics_v1 as Loose | undefined;
@@ -928,7 +928,10 @@ export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => Time
 		const pts = ((derivation()?.newest_points ?? runsV1()?.newest_points ?? []) as Loose[]).filter((p) => p.evidence);
 		return pts.length ? pts[pts.length - 1]! : null;
 	};
-	const [showDetails, setShowDetails] = createSignal(false);
+	const showDetails = () => props.open();
+	/** This row's toggle opens the full Provenance (./Provenance.tsx) instead of Details. */
+	const full = PROVENANCE_ROWS.has(props.row.key);
+	const toggleLabel = full ? "Provenance" : "Details";
 	return (
 		<div class="prov-wrap">
 			<div class="prov">
@@ -944,12 +947,15 @@ export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => Time
 				<span class="prov-actions">
 					<a href={props.docs}>How it works</a>
 					<a href={props.cell().url}>JSON</a>
-					<button type="button" class="link" aria-expanded={showDetails() ? "true" : "false"} onClick={() => setShowDetails((v) => !v)}>
-						{showDetails() ? "▾ Details" : "▸ Details"}
+					<button type="button" class="link" aria-expanded={showDetails() ? "true" : "false"} onClick={props.onToggle}>
+						{showDetails() ? `▾ ${toggleLabel}` : `▸ ${toggleLabel}`}
 					</button>
 				</span>
 			</div>
-			<Show when={showDetails()}>
+			<Show when={showDetails() && full}>
+				<Provenance row={props.row} cell={props.cell} file={props.file} docs={props.docs} />
+			</Show>
+			<Show when={showDetails() && !full}>
 				<dl class="ins-details">
 					<div>
 						<dt>Series</dt>

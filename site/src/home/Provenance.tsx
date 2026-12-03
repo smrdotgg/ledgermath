@@ -2,10 +2,12 @@
 // the Series file, its newest Run, the price file AWS's figure comes from), the measured code
 // (./excerpts.ts, verbatim), what the Series fixed (its benchmark, target, Service and params,
 // as the Series file gives them), and one plain line of what the figures rest on. Prototyped on
-// one row (Timetable.tsx says which); the others keep MethodProvenanceBar (./Inspector.tsx).
+// one row (Inspector.tsx's PROVENANCE_ROWS), where MethodProvenanceBar's toggle opens it in place
+// of Details. The code is coloured at build time (scripts/excerpts.ts): no highlighter ships.
 import { For, Show } from "solid-js";
 import { COST_UNITS, formatCount, type TimetableCell, type TimetableRow } from "../data";
 import { regionOf } from "../data/tree";
+import { HIGHLIGHTED } from "virtual:ledgermath-excerpts";
 import { type Excerpt, EXCERPTS, githubUrl } from "./excerpts";
 import { rate, said, usd } from "./format";
 
@@ -93,7 +95,7 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 							</span>
 							<pre>
 								<For each={e().lines}>
-									{(l) =>
+									{(l, i) =>
 										"gap" in l ? (
 											<span class="pv-ln gap">
 												<span class="pv-no" />
@@ -102,7 +104,12 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 										) : (
 											<span class="pv-ln">
 												<span class="pv-no">{l.line}</span>
-												<span>{l.text}</span>
+												<span>
+													{/* Syntax colours from the build (scripts/excerpts.ts): [text] in the page's colour, [text, light, dark] in GitHub's. */}
+													<For each={HIGHLIGHTED[props.row.benchmark]?.[i()] ?? [[l.text] as const]}>
+														{(t) => (t.length === 1 ? t[0] : <span class="tk" style={{ "--l": t[1], "--d": t[2] }}>{t[0]}</span>)}
+													</For>
+												</span>
 											</span>
 										)
 									}
