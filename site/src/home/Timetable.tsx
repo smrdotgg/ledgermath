@@ -39,45 +39,59 @@ const DECADES = ["10 ns", "100 ns", "1 µs", "10 µs", "100 µs", "1 ms", "10 ms
 /** A label's width as a share of the ruler, per character: the font is monospaced, .8125rem in a ruler about 66rem wide. */
 const CHAR = 0.0078;
 
-function ScaleRuler(props: { rows: readonly TimetableRow[]; pick: (row: TimetableRow) => Picked; onPick: (row: TimetableRow) => void }) {
-	const marks = createMemo(() => {
-		const out: { row: TimetableRow; ns: number; label: string; value: string; title: string; at: number; lane: number; right: boolean }[] = [];
-		for (const row of props.rows) {
-			if (!row.ruler) continue;
-			const cell = props.pick(row).cell;
-			if (!cell || cell.p50 === null) continue;
-			const shown = duration(cell.p50, row, 3);
-			out.push({ row, ns: shown.value, label: row.ruler, value: said(shown), title: `${row.label}: P50 ${exactly(shown)}`, at: logShare(shown.value, LO, HI), lane: 0, right: false });
-		}
-		out.sort((a, b) => a.at - b.at);
-		// Each label sits above the leader of every marker it spans, so no leader crosses a label,
-		// and above any label it would run into on the same lane: lanes are raised until both hold.
-		const span = out.map((m): [number, number] => {
-			const width = (Math.max(m.label.length, m.value.length) + 2) * CHAR;
-			m.right = m.at + width > 1;
-			return m.right ? [m.at - width, m.at] : [m.at, m.at + width];
-		});
-		for (let pass = 0, moved = true; moved && pass < 24; pass++) {
-			moved = false;
-			out.forEach((a, i) => {
-				const [lo, hi] = span[i]!;
-				out.forEach((b, j) => {
-					if (i === j) return;
-					const covers = b.at >= lo && b.at <= hi;
-					const clash = b.lane === a.lane && span[j]![0] < hi && span[j]![1] > lo && j < i;
-					if ((covers && a.lane <= b.lane) || clash) {
-						a.lane = b.lane + 1;
-						moved = true;
-					}
-				});
-			});
-		}
-		return out;
+type PlacedMark = { row: TimetableRow; ns: number; label: string; value: string; title: string; at: number; lane: number; right: boolean };
+
+function layoutMarks(rows: readonly TimetableRow[], pickCell: (row: TimetableRow) => TimetableCell | null): PlacedMark[] {
+	const out: PlacedMark[] = [];
+	for (const row of rows) {
+		if (!row.ruler) continue;
+		const cell = pickCell(row);
+		if (!cell || cell.p50 === null) continue;
+		const shown = duration(cell.p50, row, 3);
+		out.push({ row, ns: shown.value, label: row.ruler, value: said(shown), title: `${row.label}: P50 ${exactly(shown)}`, at: logShare(shown.value, LO, HI), lane: 0, right: false });
+	}
+	out.sort((a, b) => a.at - b.at);
+	// Each label sits above the leader of every marker it spans, so no leader crosses a label,
+	// and above any label it would run into on the same lane: lanes are raised until both hold.
+	const span = out.map((m): [number, number] => {
+		const width = (Math.max(m.label.length, m.value.length) + 2) * CHAR;
+		m.right = m.at + width > 1;
+		return m.right ? [m.at - width, m.at] : [m.at, m.at + width];
 	});
+	for (let pass = 0, moved = true; moved && pass < 24; pass++) {
+		moved = false;
+		out.forEach((a, i) => {
+			const [lo, hi] = span[i]!;
+			out.forEach((b, j) => {
+				if (i === j) return;
+				const covers = b.at >= lo && b.at <= hi;
+				const clash = b.lane === a.lane && span[j]![0] < hi && span[j]![1] > lo && j < i;
+				if ((covers && a.lane <= b.lane) || clash) {
+					a.lane = b.lane + 1;
+					moved = true;
+				}
+			});
+		});
+	}
+	return out;
+}
+
+function ScaleRuler(props: { rows: readonly TimetableRow[]; machineCount: number; pickFor: (row: TimetableRow, sliceIndex: number) => Picked; slice: () => number; onPick: (row: TimetableRow) => void }) {
+	// Measure the tallest lane stack across every machine slice (Reference stack + every single machine)
+	// so switching Machines never changes the ruler's height or shifts the controls below it.
+	const maxLanes = createMemo(() => {
+		let max = 1;
+		for (let s = -1; s < props.machineCount; s++) {
+			const placed = layoutMarks(props.rows, (row) => props.pickFor(row, s).cell);
+			for (const m of placed) if (m.lane + 1 > max) max = m.lane + 1;
+		}
+		return max;
+	});
+	const marks = createMemo(() => layoutMarks(props.rows, (row) => props.pickFor(row, props.slice()).cell));
 	return (
 		<figure class="ruler" aria-label="Medians on a log scale, 10 ns to 100 ms">
 			<div class="ruler-in">
-			<div class="ruler-marks" style={{ "--lanes": String(Math.max(1, ...marks().map((m) => m.lane + 1))) }}>
+			<div class="ruler-marks" style={{ "--lanes": String(maxLanes()) }}>
 				<For each={marks()}>
 					{(m) => (
 						<span class={{ "ruler-mark": true, right: m.right }} style={{ left: `${(m.at * 100).toFixed(3)}%`, "--lane": String(m.lane) }}>
@@ -114,12 +128,13 @@ export function Timetable(props: { data: PageData }) {
 	const [open, setOpen] = createSignal<string | null>(null);
 	const loader = createLoader();
 
-	const pick = (row: TimetableRow): Picked => {
-		const index = slice() === -1 ? row.refIndex : slice();
+	const pickFor = (row: TimetableRow, sliceIndex: number): Picked => {
+		const index = sliceIndex === -1 ? row.refIndex : sliceIndex;
 		if (index === null) return { index: -1, cell: null, absent: "no machine type is priced for this row" };
 		const c = row.cells[index];
 		return { index, cell: isCell(c) ? c : null, absent: c && "absent" in c && c.absent ? c.absent : "the data give none" };
 	};
+	const pick = (row: TimetableRow): Picked => pickFor(row, slice());
 	const toggle = (row: TimetableRow) => setOpen((now) => (now === row.key ? null : row.key));
 	const goTo = (row: TimetableRow) => {
 		setFilter("all");
@@ -152,7 +167,7 @@ export function Timetable(props: { data: PageData }) {
 				</p>
 			</div>
 
-			<ScaleRuler rows={rows} pick={pick} onPick={goTo} />
+			<ScaleRuler rows={rows} machineCount={machines.length} pickFor={pickFor} slice={slice} onPick={goTo} />
 
 			<div class="controls">
 				<div class="control">
