@@ -10,7 +10,9 @@
  *
  *  1. No console error, no uncaught error, no request that fails or answers 400 or more, and no
  *     request to another origin, the data API's included (each is refused, and counted): a page
- *     fetches a Series file only when the reader points at or opens a row.
+ *     fetches a Series file only when the reader points at or opens a row. When DIR has a drawers
+ *     pack (assets/drawers-<hash>.json, scripts/drawers-pack.ts), / and /regions fetch it once,
+ *     same-origin, after they load, and no other page does.
  *  2. The application takes the page over: the performance mark "hydrated" (src/app.tsx).
  *  3. At 390 px wide, no horizontal scroll of the page (a wide table may scroll in its own box).
  *  4. At desktop size, the header's links change the page in place: / → /regions → /docs/ → /,
@@ -18,7 +20,13 @@
  *  5. At desktop size, a row's drawer on / leads to the row's operation page in place: open the
  *     first row with a figure, follow "Explore all variants →", and land on /op/<benchmark> with
  *     no new document. Opening a row fetches its Series file from the data API; here that request
- *     is refused without counting, and so is the console's word that it failed.
+ *     is refused without counting, and so is the console's word that it failed; with a drawers
+ *     pack, the drawer has its file from it, and a request to the data API before the operation
+ *     page counts (the operation page may fetch a variant the pack does not hold).
+ *  6. With a drawers pack, at both sizes: drawers open from it at once, asking the data API for
+ *     nothing. On /, every row's drawer opens with its figures (no "Loading…"), on another machine
+ *     too, and a cross-region row's drawer on each destination; then /regions, in place, without
+ *     fetching the pack again, its first cells' drawers likewise; and at 390 px no sideways scroll.
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
@@ -30,6 +38,12 @@ const PATHS = ["/", "/regions", "/docs/"];
 /** The operation pages loaded when DIR has them: one of each kind (sweep, Service, machine). */
 const OP_PATHS = ["/op/disk_read_io_uring", "/op/http_get", "/op/hash"];
 const API = "https://api.ledgermath.com";
+/** The drawers pack's address, and the pages that fetch it. */
+const PACK = /^\/assets\/drawers-[0-9a-f]{12}\.json$/;
+const PACK_PAGES = ["/", "/regions"];
+
+/** Whether ROOT has a drawers pack. */
+const hasPack = (root: string) => existsSync(join(root, "assets")) && readdirSync(join(root, "assets")).some((name) => PACK.test(`/assets/${name}`));
 
 /** The operation pages of ROOT to load: those OP_PATHS names that it has, else the first it has. */
 function opPaths(root: string): string[] {
@@ -70,7 +84,7 @@ function serve(root: string) {
 
 /** Records on PAGE console errors, uncaught errors, failed requests, and requests to another origin (refused), and counts documents. */
 async function watch(page: Page, origin: string, quiet?: string) {
-	const seen = { problems: [] as string[], documents: 0 };
+	const seen = { problems: [] as string[], documents: 0, packs: 0, packsDone: 0 };
 	const isQuiet = (url: string) => !!quiet && url.startsWith(`${quiet}/`);
 	await page.route("**/*", (route) => {
 		const url = route.request().url();
@@ -83,8 +97,26 @@ async function watch(page: Page, origin: string, quiet?: string) {
 	page.on("requestfailed", (r) => new URL(r.url()).origin === origin && seen.problems.push(`request failed: ${r.url()} (${r.failure()?.errorText})`));
 	page.on("response", (r) => r.status() >= 400 && seen.problems.push(`${r.status()} for ${r.url()}`));
 	page.on("request", (r) => r.isNavigationRequest() && r.frame() === page.mainFrame() && seen.documents++);
+	const isPack = (url: string) => new URL(url).origin === origin && PACK.test(new URL(url).pathname);
+	page.on("request", (r) => isPack(r.url()) && seen.packs++);
+	page.on("requestfinished", (r) => isPack(r.url()) && seen.packsDone++);
 	return seen;
 }
+
+/** Waits until the page has fetched the drawers pack, or says it did not within 10 s. */
+async function packIn(page: Page, seen: Awaited<ReturnType<typeof watch>>) {
+	for (let waited = 0; seen.packsDone === 0; waited += 50) {
+		if (waited > 10_000) {
+			seen.problems.push("the drawers pack was not fetched within 10 s of the page loading");
+			return;
+		}
+		await page.waitForTimeout(50);
+	}
+}
+
+/** Problems with the drawers open on PAGE: any still loading (none should be: the pack holds their files). */
+const stillLoading = (page: Page, where: string) =>
+	page.evaluate((where) => [...document.querySelectorAll(".inspector")].filter((el) => el.querySelector(".ins-wait") || /loading…/.test(el.textContent ?? "")).map((el) => `${where}: a drawer shows "${(el.querySelector(".ins-wait") ?? el).textContent?.trim().slice(0, 60)}", not its figures`), where);
 
 const hydrated = (page: Page) => page.waitForFunction(() => performance.getEntriesByName("hydrated", "mark").length > 0, undefined, { timeout: 15000 });
 
@@ -94,6 +126,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 	const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
 	const browser = await chromium.launch(executablePath ? { executablePath } : undefined);
 	const results: { name: string; problems: string[] }[] = [];
+	const pack = hasPack(root);
 	try {
 		const paths = [...PATHS, ...opPaths(root)];
 		for (const size of SIZES) {
@@ -110,6 +143,11 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 						const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 						if (over > 0) seen.problems.push(`the page scrolls sideways by ${over} px at 390 px wide`);
 					}
+					if (pack && PACK_PAGES.includes(path)) {
+						await packIn(page, seen);
+						await page.waitForTimeout(200);
+						if (seen.packs !== 1) seen.problems.push(`the drawers pack was asked for ${seen.packs} times, not once`);
+					} else if (seen.packs > 0) seen.problems.push(`${path} fetched the drawers pack, which only ${PACK_PAGES.join(" and ")} use`);
 				} catch (error) {
 					seen.problems.push(`load failed: ${error instanceof Error ? error.message : String(error)}`);
 				}
@@ -152,14 +190,21 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin, API);
+			// With a drawers pack the drawer's file comes from it: a request to the data API from / counts.
+			const fromHome: string[] = [];
+			const onHome = (r: { url(): string }) => r.url().startsWith(`${API}/`) && new URL(page.url()).pathname === "/" && fromHome.push(r.url());
+			if (pack) page.on("request", onHome);
 			try {
 				await page.goto(`${origin}/`);
 				await hydrated(page);
+				if (pack) await packIn(page, seen);
 				await page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
 				await page.locator("button.op:not([disabled])").first().click();
 				const explore = page.getByRole("link", { name: "Explore all variants →" }).first();
 				const href = await explore.getAttribute("href", { timeout: 10000 });
 				if (!href || !/^\/op\/[a-z0-9_]+$/.test(href)) throw new Error(`"Explore all variants →" leads to ${href}, not an operation page`);
+				page.off("request", onHome);
+				for (const url of fromHome) seen.problems.push(`the drawer on / asked the data API for ${url}, which the drawers pack holds`);
 				await explore.click();
 				await page.waitForURL((url) => url.pathname === href, { timeout: 10000 });
 				await page.locator("main.op-page h1").waitFor({ timeout: 10000 });
@@ -171,6 +216,53 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "/ → a row's drawer → its operation page in place", problems: seen.problems });
 			await context.close();
+		}
+
+		// Drawers from the pack, at both sizes: at once, and nothing asked of the data API.
+		if (pack) {
+			for (const size of SIZES) {
+				const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
+				const page = await context.newPage();
+				const seen = await watch(page, origin);
+				let opened = 0;
+				try {
+					await page.goto(`${origin}/`);
+					await hydrated(page);
+					await packIn(page, seen);
+					const rows = page.locator("button.op:not([disabled])");
+					for (let i = 0; i < (await rows.count()); i++) {
+						await rows.nth(i).click();
+						opened++;
+					}
+					seen.problems.push(...(await stillLoading(page, "/, every row open")));
+					// Another machine: every open drawer shows that machine's Series.
+					await page.locator(".pills").first().locator("button.pill").nth(2).click();
+					seen.problems.push(...(await stillLoading(page, "/, on another machine")));
+					const dests = page.locator(".dests button.dest:not([disabled])");
+					for (let i = 0; i < Math.min(await dests.count(), 7); i++) {
+						await dests.nth(i).click();
+						seen.problems.push(...(await stillLoading(page, `/, destination ${i + 1}`)));
+					}
+					if (size.name === "phone") {
+						const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+						if (over > 0) seen.problems.push(`/ with its drawers open scrolls sideways by ${over} px at 390 px wide`);
+					}
+					await page.getByRole("navigation", { name: "Site" }).getByRole("link", { name: "Regions", exact: true }).click();
+					await page.waitForURL(/\/regions$/, { timeout: 10000 });
+					const cells = page.locator("td button:not([disabled])");
+					await cells.first().waitFor({ timeout: 10000 });
+					for (let i = 0; i < Math.min(await cells.count(), 6); i++) {
+						await cells.nth(i).click();
+						seen.problems.push(...(await stillLoading(page, `/regions, cell ${i + 1}`)));
+					}
+					if (seen.packs !== 1) seen.problems.push(`the drawers pack was asked for ${seen.packs} times across / and /regions, not once`);
+					if (opened < 2) seen.problems.push(`only ${opened} rows on / could be opened`);
+				} catch (error) {
+					seen.problems.push(`drawers failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				results.push({ name: `drawers on / and /regions from the pack, nothing from the data API, at ${size.name} size`, problems: seen.problems });
+				await context.close();
+			}
 		}
 	} finally {
 		await browser.close();

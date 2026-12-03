@@ -53,7 +53,8 @@ function Latest(props: { data: PageData }) {
 
 // ---------------------------------------------------------------- the page
 
-export default function HomePage(props: { data: PageData; timetable: readonly TimetableRow[] }) {
+/** DRAWERS: the address of the site's drawers pack, or null when the build made none (scripts/build.ts). */
+export default function HomePage(props: { data: PageData; timetable: readonly TimetableRow[]; drawers?: string | null }) {
 	const data = props.data;
 	const { links } = data;
 
@@ -80,7 +81,7 @@ export default function HomePage(props: { data: PageData; timetable: readonly Ti
 					{data.rounds && <Latest data={data} />}
 				</div>
 
-				<Timetable data={data} timetable={props.timetable} />
+				<Timetable data={data} timetable={props.timetable} drawers={props.drawers ?? null} />
 
 				{/* Behind the flag `napkin` (../pages.text.ts): in the HTML, and shown when the address has ?napkin. */}
 				<div class="closing">

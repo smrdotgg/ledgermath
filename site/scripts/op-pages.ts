@@ -86,9 +86,10 @@ export type OpModule = { benchmark: string; file: string; data: OpData };
 
 /**
  * Writes one module per benchmark of SERIES into DIR (route-pages/op-<benchmark>.tsx), each
- * rendering src/op/Page.tsx with its data; returns them, for the module that lists the routes.
+ * rendering src/op/Page.tsx with its data and DRAWERS, the address of the drawers pack (or null);
+ * returns them, for the module that lists the routes.
  */
-export function writeOpModules(series: readonly SeriesRow[], home: string, machineOrder: readonly string[], dir: string, root: string, repository: string): OpModule[] {
+export function writeOpModules(series: readonly SeriesRow[], home: string, machineOrder: readonly string[], dir: string, root: string, repository: string, drawers: string | null = null): OpModule[] {
 	const rel = (from: string, to: string) => relative(from, to).split(sep).join("/");
 	const page = rel(dir, join(root, "src", "op", "Page"));
 	const types = rel(dir, join(root, "src", "data"));
@@ -104,8 +105,9 @@ export function writeOpModules(series: readonly SeriesRow[], home: string, machi
 				`import OpPage from ${JSON.stringify(page)};`,
 				`const op: OpData = ${JSON.stringify(data)};`,
 				`const about: About = ${JSON.stringify(about)};`,
+				`const drawers: string | null = ${JSON.stringify(drawers)};`,
 				"export default function Op(props: { data: PageData }) {",
-				"\treturn <OpPage data={props.data} op={op} about={about} />;",
+				"\treturn <OpPage data={props.data} op={op} about={about} drawers={drawers} />;",
 				"}",
 				"",
 			].join("\n"),

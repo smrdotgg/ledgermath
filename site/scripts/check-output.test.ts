@@ -202,6 +202,38 @@ describe("what a page names without loading it, and what the application loads a
 	});
 });
 
+describe("the drawers pack", () => {
+	const PACK = "assets/drawers-0123456789ab.json";
+	const base = (script: string) => ({ "index.html": page(`<script type="module" src="/app.js"></script>`), "app.js": 'const home = () => import("./home.js");', "home.js": script });
+
+	test("named by a script that fetches it, and by no page: weighed alone, raw and compressed, and in no first load", () => {
+		const result = checkOutput(site({ ...base(`fetch("/${PACK}")`), [PACK]: JSON.stringify({ a: { id: "a", url: "x" } }) }), PAGES);
+		expect(result.problems).toEqual([]);
+		expect(result.drawers).toMatchObject({ file: PACK, raw: 26 });
+		expect(result.drawers!.bytes).toBeGreaterThan(0);
+		expect(result.weights[0]!.bytes).toBe(checkOutput(site(base("")), PAGES).weights[0]!.bytes);
+		expect(checkOutput(site(base("")), PAGES).drawers).toBeNull();
+	});
+
+	test("a script naming a pack the site lacks, a pack no script names, a page naming it, or two packs, fail", () => {
+		expect(check(base(`fetch("/${PACK}")`))).toEqual([`a script names the drawers pack /${PACK}, which the site lacks`]);
+		expect(check({ ...base(""), [PACK]: "{}" })).toEqual([`${PACK} is a drawers pack no script names`]);
+		expect(check({ ...base(`fetch("/${PACK}")`), [PACK]: "{}", "index.html": page(`<script type="module" src="/app.js"></script>`, `${BODY}<a href="/${PACK}" target="_self">pack</a>`) })).toEqual([
+			`index.html names the drawers pack ${PACK}: only the scripts that fetch it once the page has loaded may, so that no first load brings it`,
+		]);
+		const other = "assets/drawers-ba9876543210.json";
+		expect(check({ ...base(`fetch("/${PACK}");fetch("/${other}")`), [PACK]: "{}", [other]: "{}" })).toEqual([`the site has 2 drawers packs (${PACK}, ${other}), not one`]);
+	});
+
+	test("over its budget", async () => {
+		const { DRAWERS_BUDGET_BYTES } = await import("./check-output");
+		const letters = Array.from(crypto.getRandomValues(new Uint8Array(DRAWERS_BUDGET_BYTES * 2)), (x) => String.fromCharCode(97 + (x % 26))).join("");
+		const problems = check({ ...base(`fetch("/${PACK}")`), [PACK]: JSON.stringify({ a: letters }) });
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toMatch(new RegExp(`^${PACK} weighs \\d+ bytes, compressed: over the budget of ${DRAWERS_BUDGET_BYTES} for the drawers pack$`));
+	});
+});
+
 describe("checkDocs", () => {
 	const DOC = (md: string) => page(`<link rel="alternate" type="text/markdown" href="${md}">`, `<main><h1 id="glossary">Glossary</h1><p>The words.</p></main>`);
 	const LLMS = "# LedgerMath\n\n> Benchmarks.\n\n## Machines, Methods, prices and the glossary\n\n- [Glossary](https://ledgermath.com/docs/glossary.md): The words.\n";

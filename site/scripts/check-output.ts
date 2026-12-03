@@ -29,7 +29,11 @@
  *    asks for), under BUDGET_BYTES; the JavaScript of the application (its script and what that
  *    imports, every page alike) under SCRIPT_BUDGET_BYTES; each documentation page's chunk under
  *    CHUNK_BUDGET_BYTES; and every chunk the application may load ahead (each import() of it,
- *    with what that imports), together, under AHEAD_BUDGET_BYTES.
+ *    with what that imports), together, under AHEAD_BUDGET_BYTES;
+ *  - the drawers pack (scripts/drawers-pack.ts), when the site has one: the one assets/drawers-*.json,
+ *    named by the scripts that fetch it (/assets/drawers-<hash>.json) and by no page, so that no first
+ *    load brings it; under DRAWERS_BUDGET_BYTES compressed. A script that names a pack the site
+ *    lacks, or a pack no script names, is a problem.
  *
  *     bun scripts/check-output.ts [DIR]     (DIR defaults to dist/client)
  *
@@ -64,7 +68,7 @@ import { docsPages, LLMS_TXT, opPages } from "./site-pages";
 export { API_ORIGIN };
 
 export type Weight = { file: string; bytes: number; script: number };
-export type Result = { problems: string[]; checked: number; weights: Weight[]; application: number; chunks: { file: string; bytes: number }[]; ahead: number };
+export type Result = { problems: string[]; checked: number; weights: Weight[]; application: number; chunks: { file: string; bytes: number }[]; ahead: number; drawers: { file: string; raw: number; bytes: number } | null };
 
 /** The repository's checkout, which a link to its files on GitHub must name a file of. */
 const REPOSITORY = resolve(import.meta.dir, "..", "..");
@@ -98,6 +102,15 @@ export const CHUNK_BUDGET_BYTES = 40_000;
  * for a link on the page, and only drawers and the operation pages themselves link to these.
  */
 export const AHEAD_BUDGET_BYTES = 450_000;
+/**
+ * The most the drawers pack may weigh, compressed: what `/` and `/regions` fetch once they have
+ * loaded, for every drawer at once. 237,700 bytes (1,446,000 raw) for 382 Series on 3 December
+ * 2026, mostly the pools' histograms and the newest Runs' links; it grows with the cells of the
+ * timetable and of the region matrices, not with time (each Method keeps its newest 12 Runs).
+ */
+export const DRAWERS_BUDGET_BYTES = 400_000;
+/** The drawers pack's place, as the scripts that fetch it name it. */
+const DRAWERS_PACK = /\/(assets\/drawers-[0-9a-f]{12}\.json)\b/g;
 
 /**
  * A reference found in a file; `link` when a reader follows it rather than the page loading it,
@@ -351,7 +364,7 @@ export function checkOutput(
 	const dir = resolve(root);
 	const problems: string[] = [];
 	const weights: Result["weights"] = [];
-	const empty = { checked: 0, weights, application: 0, chunks: [], ahead: 0 };
+	const empty = { checked: 0, weights, application: 0, chunks: [], ahead: 0, drawers: null };
 	if (!existsSync(dir) || !statSync(dir).isDirectory()) return { problems: [`${root} is not a directory (run \`bun run build\` first)`], ...empty };
 	if (pages === undefined) {
 		const docs = docsPages(dir);
@@ -459,7 +472,26 @@ export function checkOutput(
 			else if (!existsSync(found.file)) problems.push(`${name} refers to ${reference}, which the site lacks`);
 		}
 	}
-	return { problems, checked, weights, application, chunks, ahead };
+	// The drawers pack: named by scripts only, and the one the site has.
+	const packs = files(dir).map((file) => relative(dir, file).split(sep).join("/")).filter((file) => /^assets\/drawers-[^/]*\.json$/.test(file));
+	const named = new Set<string>();
+	for (const path of files(dir)) {
+		const text = /\.(m?js|html|css)$/.test(path) ? readFileSync(path, "utf8") : "";
+		for (const m of text.matchAll(DRAWERS_PACK)) {
+			if (path.endsWith(".html")) problems.push(`${relative(dir, path)} names the drawers pack ${m[1]}: only the scripts that fetch it once the page has loaded may, so that no first load brings it`);
+			else named.add(m[1]!);
+		}
+	}
+	for (const file of named) if (!packs.includes(file)) problems.push(`a script names the drawers pack /${file}, which the site lacks`);
+	for (const file of packs) if (!named.has(file)) problems.push(`${file} is a drawers pack no script names`);
+	if (packs.length > 1) problems.push(`the site has ${packs.length} drawers packs (${packs.join(", ")}), not one`);
+	let drawers: Result["drawers"] = null;
+	if (packs.length > 0) {
+		const file = join(dir, packs[0]!);
+		drawers = { file: packs[0]!, raw: statSync(file).size, bytes: weightOf(file) };
+		if (drawers.bytes >= DRAWERS_BUDGET_BYTES) problems.push(`${drawers.file} weighs ${drawers.bytes} bytes, compressed: over the budget of ${DRAWERS_BUDGET_BYTES} for the drawers pack`);
+	}
+	return { problems, checked, weights, application, chunks, ahead, drawers };
 }
 
 /**
@@ -496,7 +528,7 @@ export function checkDocs(root: string): string[] {
 if (import.meta.main) {
 	const root = process.argv[2] ?? join(import.meta.dir, "..", "dist", "client");
 	const { pages, problems: listing } = docsPages(resolve(root));
-	const { problems: found, checked, weights, application, chunks, ahead } = checkOutput(root);
+	const { problems: found, checked, weights, application, chunks, ahead, drawers } = checkOutput(root);
 	const problems = [...new Set([...listing, ...found, ...checkDocs(root)])];
 	if (problems.length > 0) {
 		for (const problem of problems) console.error(problem);
@@ -509,6 +541,6 @@ if (import.meta.main) {
 	const heaviest = [...weights].sort((a, b) => b.bytes - a.bytes).slice(0, 3);
 	const largest = [...chunks].sort((a, b) => b.bytes - a.bytes)[0];
 	console.log(
-		`${relative(process.cwd(), resolve(root)) || "."}: ${words} pages, each holding its fixed words, ${pages.length} of them documentation, each listed in ${LLMS_TXT} with its Markdown beside it and named in its <head>; ${checked} references and links, each to a file the site has, under ${API_ORIGIN}, to a file of the repository (${REPOSITORY_FILES.join(", ")}), or a link out that src/pages.text.ts names (${OUTSIDE_LINKS.join(", ")}), and each that is not a page change left to the browser (target). Weights, compressed: first loads ${weights.map((w) => w.bytes).reduce((a, b) => Math.min(a, b), Infinity).toLocaleString("en")} to ${heaviest[0]?.bytes.toLocaleString("en")} bytes (heaviest ${heaviest.map((w) => `${w.file} ${w.bytes.toLocaleString("en")}`).join(", ")}; budget ${BUDGET_BYTES.toLocaleString("en")}); the application ${application.toLocaleString("en")} (budget ${SCRIPT_BUDGET_BYTES.toLocaleString("en")}); ${chunks.length} chunks loaded ahead, ${ahead.toLocaleString("en")} together (budget ${AHEAD_BUDGET_BYTES.toLocaleString("en")}), the largest ${largest ? `${largest.file} ${largest.bytes.toLocaleString("en")}` : "none"} (budget ${CHUNK_BUDGET_BYTES.toLocaleString("en")} each)`,
+		`${relative(process.cwd(), resolve(root)) || "."}: ${words} pages, each holding its fixed words, ${pages.length} of them documentation, each listed in ${LLMS_TXT} with its Markdown beside it and named in its <head>; ${checked} references and links, each to a file the site has, under ${API_ORIGIN}, to a file of the repository (${REPOSITORY_FILES.join(", ")}), or a link out that src/pages.text.ts names (${OUTSIDE_LINKS.join(", ")}), and each that is not a page change left to the browser (target). Weights, compressed: first loads ${weights.map((w) => w.bytes).reduce((a, b) => Math.min(a, b), Infinity).toLocaleString("en")} to ${heaviest[0]?.bytes.toLocaleString("en")} bytes (heaviest ${heaviest.map((w) => `${w.file} ${w.bytes.toLocaleString("en")}`).join(", ")}; budget ${BUDGET_BYTES.toLocaleString("en")}); the application ${application.toLocaleString("en")} (budget ${SCRIPT_BUDGET_BYTES.toLocaleString("en")}); ${chunks.length} chunks loaded ahead, ${ahead.toLocaleString("en")} together (budget ${AHEAD_BUDGET_BYTES.toLocaleString("en")}), the largest ${largest ? `${largest.file} ${largest.bytes.toLocaleString("en")}` : "none"} (budget ${CHUNK_BUDGET_BYTES.toLocaleString("en")} each); ${drawers ? `the drawers pack ${drawers.file} ${drawers.bytes.toLocaleString("en")} (${drawers.raw.toLocaleString("en")} raw; budget ${DRAWERS_BUDGET_BYTES.toLocaleString("en")}), fetched once a page has loaded, by no first load` : "no drawers pack"}`,
 	);
 }

@@ -3,11 +3,12 @@
 // type. Every figure is a cell of ../data's regions (src/data/regions.ts says which Series), said
 // in another unit at most. A cell's shade is drawing only: its value's place between the matrix's
 // least and greatest, on a log scale. A cell opens the same drawer as the timetable's rows.
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, type MatrixKey, type PageData, type RegionsData, type TimetableCell } from "../data";
 import { duration, exactly, rate, said } from "../home/format";
 import { createLoader, Inspector } from "../home/Inspector";
+import { savesData } from "../home/loader";
 
 type Metric = "throughput" | "latency" | "rtt";
 type Pct = "p50" | "p99";
@@ -25,11 +26,14 @@ const SHORT: Record<string, string> = {
 	"ap-southeast-1": "apse1",
 };
 
-export default function RegionsPage(props: { data: PageData; regions: RegionsData }) {
+/** DRAWERS: the address of the site's drawers pack, or null when the build made none (scripts/build.ts). */
+export default function RegionsPage(props: { data: PageData; regions: RegionsData; drawers?: string | null }) {
 	const data = props.data;
 	const { regions, matrices, machine } = props.regions;
 	const host = data.machines.find((m) => m.instanceType === machine) ?? data.machines[0]!;
-	const loader = createLoader();
+	// Every cell's Series file, from the site's drawers pack once the page has loaded (../home/loader.ts).
+	const loader = createLoader(props.drawers);
+	onSettled(() => void (savesData() || loader.warm()));
 
 	const [metric, setMetric] = createSignal<Metric>("throughput");
 	const [conns, setConns] = createSignal<16 | 64>(16);
@@ -65,7 +69,8 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 		const now = picked();
 		setPicked(now && now.from === from && now.to === to ? null : { from, to });
 	};
-	// A cell's Series file, fetched when the cell is pointed at or focused, so that it opens at once.
+	// A cell's Series file, held from the drawers pack; one the pack lacks is fetched from the API when
+	// the cell is pointed at or focused, so that it opens at once.
 	const soon = (from: number, to: number) => {
 		const c = cellAt(from, to);
 		if (c) loader.prefetch([c.url], "high");

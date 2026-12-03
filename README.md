@@ -38,7 +38,7 @@ as the base the build started from (last section).
 | `scripts/lib/docs-addresses.ts` | The addresses of the documentation pages, the one list a link between pages is held to |
 | `scripts/fetch-api-sample.ts`, `docs/api-sample/` | Takes the fixed sample of the data API's files the reference's examples come from; the sample, as served, with its manifest `sample.json` |
 | `scripts/migrate-core-series.ts` | Once, for layout 3 (ADR-0038): empties the API bucket's `v1/` so layout 3 can be published whole; a dry run unless `--apply`, and refuses a bucket holding any key outside `v1/` (never the Runs bucket) or one already of layout 3. Its header gives the steps of the migration |
-| `scripts/read-api-tree.ts` | Reads from the API bucket itself the three files the website is built from (the table of contents, the Series list, the newest price file), of one publication, for the production deploys (section "Where it is deployed") |
+| `scripts/read-api-tree.ts` | Reads from the API bucket itself the three files the website is built from (the table of contents, the Series list, the newest price file), of one publication, and the Series files the drawers of `/` and `/regions` open, for the production deploys (section "Where it is deployed") |
 | `scripts/alarm.ts` | Opens, or comments on, one issue when a watched Series has had no Run for 48 hours, the newest price file is more than 48 hours old, or the API bucket's table of contents is more than 14 hours old (or missing, or unreadable) |
 | `.github/workflows/runs.yml` | On a schedule: copy, push, derive, page, the data API's files, alarm; then publish the data API, and rebuild and deploy the website from what the API bucket holds |
 | `scripts/fetch-prices.ts`, `scripts/check-prices.ts` | Make the day's price file from AWS's public price lists; check a price file by downloading its sources again and cutting them again |
@@ -3666,6 +3666,26 @@ is (`ledgermath.api.index/1` for the table of contents). The production deploys 
 same three files from the API bucket itself instead, with the same check
 (`scripts/read-api-tree.ts`, "Where it is deployed"); the build needs only the directory.
 
+**The drawers pack.** Once the three files agree, both readers also fetch the Series files
+(`v1/series/<id>.json`) that a drawer of `/` or `/regions` opens, by the addresses the
+Series list's rows give: every cell of the timetable, every destination of a cross-region
+row and every cell of the region matrices (`drawerFiles` in `site/src/data/drawers.ts`,
+which the build asks too, so the two never drift). `fetch-tree` fetches them four at a
+time (about 380 files, well under the API's limit of requests per reader); `read-api-tree`
+reads them sixteen at a time from the bucket. Each must be its Series' file of the same
+publication (its id, address, count of Runs and newest Run the Series list's); one that
+cannot be had, or is not, is left out and said, and does not stop the tree. The build
+trims each to what the drawers read (`trimSeries`: no samples, no words, no split facts)
+and writes them as one static file, `assets/drawers-<hash>.json`, keyed by Series id
+(`site/scripts/drawers-pack.ts`; about 1.45 MB, 238 KB compressed, in December 2026). No
+page's HTML or first-load script holds or preloads it: `/` and `/regions` fetch it once,
+same-origin, after they load (`site/src/home/loader.ts`; not for a reader who asks to save
+data), so every drawer, and every switch of machine or destination, opens at once and asks
+the data API for nothing; an operation page uses it only when the tab already holds it.
+A drawer whose file the pack lacks, or every drawer if the pack cannot be had, fetches its
+file from the API, as before. A tree without the Series files (the test fixture, an older
+tree, `fetch-tree --no-drawers`) builds a site without a pack.
+
 What a tree lacks, the page leaves out rather than fill, and the build says so in one line
 each (`note: …`):
 
@@ -3759,7 +3779,7 @@ cd site
 bun install --frozen-lockfile
 bun run typecheck                       # type-check
 bun test                                # the data module's, the documentation's, the build's, the fetcher's, the checks' and the deploy scripts' tests, on fixtures/tree/
-bun run fetch-tree /path/to/tree        # the three files from https://api.ledgermath.com, into a new directory
+bun run fetch-tree /path/to/tree        # the three files and the drawers' Series files from https://api.ledgermath.com, into a new directory
 LEDGERMATH_TREE=/path/to/tree bun run build   # site/dist/client (or: bun run build --tree /path/to/tree)
 LEDGERMATH_TREE=/path/to/tree bun run check   # checks site/dist/client against that tree, as the workflow does
 bun run preview                         # serves site/dist/client at http://127.0.0.1:4173 (a port as argument to change it)

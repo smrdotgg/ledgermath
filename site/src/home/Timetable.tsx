@@ -7,10 +7,11 @@
 //
 // What the build renders is the default state: the Reference stack, every subsystem, no row open.
 // The application takes that over as it is and changes it only when the reader asks.
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { benchmarkDocsUrl, COST_UNITS, formatCount, formatMoment, type PageData, type PageMachine, type Subsystem, SUBSYSTEMS, type TimetableCell, type TimetableRow, formatUsd } from "../data";
 import { costSaid, duration, exactly, logShare, rate, said, tail } from "./format";
 import { createLoader, Inspector } from "./Inspector";
+import { savesData } from "./loader";
 
 /** A figure's cell, or why it has none, for the machines the reader picked. */
 type Picked = { index: number; cell: TimetableCell | null; absent: string };
@@ -145,14 +146,17 @@ function Destinations(props: { from: string; regions: readonly string[]; cells: 
 
 // ---------------------------------------------------------------- the table
 
-export function Timetable(props: { data: PageData; timetable: readonly TimetableRow[] }) {
+export function Timetable(props: { data: PageData; timetable: readonly TimetableRow[]; drawers?: string | null }) {
 	const { machines } = props.data;
 	const rows = props.timetable;
 	/** -1: the Reference stack; else an index into machines. */
 	const [slice, setSlice] = createSignal(-1);
 	const [filter, setFilter] = createSignal<Subsystem | "all">("all");
 	const [open, setOpen] = createSignal<Set<string>>(new Set());
-	const loader = createLoader();
+	// Every drawer's Series file, from the site's drawers pack: one same-origin request once the page
+	// has loaded, so that a drawer opens at once and nothing goes to the data API (./loader.ts).
+	const loader = createLoader(props.drawers);
+	onSettled(() => void (savesData() || loader.warm()));
 
 	const pickFor = (row: TimetableRow, sliceIndex: number): Picked => {
 		const index = sliceIndex === -1 ? row.refIndex : sliceIndex;
@@ -323,7 +327,8 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 			const c = cell();
 			return c ? tail(c.p50, c.p99) : null;
 		};
-		// What the drawer could show, fetched when the row is pointed at or focused (never on load or
+		// What the drawer could show, held from the drawers pack; what the pack lacks is fetched from the
+		// API when the row is pointed at or focused (never on load or
 		// scroll: the API's limits are per reader), the cell it opens on first: every machine's cell,
 		// for Across machines; or, for a cross-region row, each destination's on the machine shown.
 		const soon = () => {
