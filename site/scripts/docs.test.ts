@@ -421,7 +421,7 @@ describe("buildDocs fails, naming the file and why", () => {
 			"site/content/docs/prices.md: a link with no target, /docs/nothing: no page of the site is at /docs/nothing",
 			"site/content/docs/prices.md: a link with no target, /docs/methods#nowhere: /docs/methods has no heading #nowhere",
 			"site/content/docs/prices.md: a link with no target, missing.md: the repository has no site/content/docs/missing.md",
-			"site/content/docs/prices.md: a link with no target, https://example.com/: the site links outside itself only to https://api.ledgermath.com/, to the repository's files (https://github.com/smrdotgg/ledgermath/blob/main/, https://github.com/smrdotgg/ledgermath/tree/main/) and to the addresses src/pages.text.ts names in OUTSIDE_LINKS (https://github.com/sirupsen/napkin-math, https://youtu.be/ucmZRn_Q6ks?t=425, https://github.com/smrdotgg/ledgermath-runs, https://x.com/smrdotgg)",
+			"site/content/docs/prices.md: a link with no target, https://example.com/: the site links outside itself only to https://api.ledgermath.com/, to the repository's files (https://github.com/smrdotgg/ledgermath/blob/main/, https://github.com/smrdotgg/ledgermath/tree/main/) and to the addresses src/pages.text.ts names in OUTSIDE_LINKS (https://github.com/sirupsen/napkin-math, https://youtu.be/ucmZRn_Q6ks?t=425, https://github.com/smrdotgg/ledgermath-runs, https://x.com/smrdotgg, https://samlambert.com/, https://benjdd.com/, https://sst.dev, https://t3.codes, https://aistudio.google.com/models/neon, https://x.com/davegoldblatt/status/2128199193466724500)",
 			"site/content/docs/prices.md: a link with no target, #nope: this page has no heading #nope",
 		]);
 	});

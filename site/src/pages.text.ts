@@ -66,12 +66,41 @@ export const RUNS_REPOSITORY_URL = "https://github.com/smrdotgg/ledgermath-runs"
 /** The maintainer on X: "What is LedgerMath" links it. */
 export const MAINTAINER_ON_X = "https://x.com/smrdotgg";
 
+/** Sam Lambert, CEO of PlanetScale, who hosted that talk: "What is LedgerMath" links him. */
+export const SAM_LAMBERT = "https://samlambert.com/";
+
+/** Ben Dicken, who co-hosted that talk: "What is LedgerMath" links him. */
+export const BEN_DICKEN = "https://benjdd.com/";
+
+/** SST, which deploys LedgerMath: "What is LedgerMath" credits it. */
+export const SST = "https://sst.dev";
+
+/** T3 Code, which LedgerMath was built in: "What is LedgerMath" credits it. */
+export const T3_CODE = "https://t3.codes";
+
+/** Gemini Neon, a model that helped build LedgerMath: "What is LedgerMath" credits it. */
+export const GEMINI_NEON = "https://aistudio.google.com/models/neon";
+
+/** A post on X about using Neon: "What is LedgerMath" links it. */
+export const NEON_POST = "https://x.com/davegoldblatt/status/2128199193466724500";
+
 /**
  * Every other address outside the site that a page may link to, each whole: a link anywhere else
  * than these, the data API and the repository's files, fails `bun run check`, and, in the
  * documentation, the build (scripts/docs.ts, linkOutAllowed).
  */
-export const OUTSIDE_LINKS: readonly string[] = [NAPKIN_MATH, NEXT_LEVEL_TALK, RUNS_REPOSITORY_URL, MAINTAINER_ON_X];
+export const OUTSIDE_LINKS: readonly string[] = [
+	NAPKIN_MATH,
+	NEXT_LEVEL_TALK,
+	RUNS_REPOSITORY_URL,
+	MAINTAINER_ON_X,
+	SAM_LAMBERT,
+	BEN_DICKEN,
+	SST,
+	T3_CODE,
+	GEMINI_NEON,
+	NEON_POST,
+];
 
 /** The words of the header and footer every page has. */
 export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Compare", "Regions", "Machines", "Docs", "Math", "API", "Prices", "Licences"];
