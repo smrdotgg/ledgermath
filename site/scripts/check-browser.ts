@@ -5,7 +5,8 @@
  *
  * It serves DIR as a static host would, on 127.0.0.1 at a free port, and loads /, /regions,
  * /docs/, up to three operation pages (/op/<benchmark>, those OP_PATHS names that DIR has, else
- * the first it has) and the showdowns' index with two showdowns (COMPARE_PATHS, those DIR has) in
+ * the first it has), the showdowns' index with its showdowns (COMPARE_PATHS, those DIR has) and
+ * /findings (when DIR has it) in
  * Playwright's Chromium (PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, when set, names the
  * browser) at desktop size (1440×900) and phone size (390×844):
  *
@@ -38,6 +39,11 @@
  *     the first card's showdown → its first entry's operation page, with no new document, and no
  *     request to the data API before the operation page (where the pointer, resting on a row after
  *     the click, may prefetch its Series file: refused without counting, as in 5).
+ *  9. At both sizes, on /findings: the kind filters All and each of the four kinds, and the
+ *     severity filters, each showing as many cards as its count says, every card of its kind and
+ *     severity (or the empty state, when it says 0), with no request to the data API or any other
+ *     origin, and at 390 px nothing scrolling sideways; then at desktop size, / → the header's
+ *     "Findings" → the first card's operation page in place, with no new document.
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
@@ -51,6 +57,11 @@ const PATHS = ["/", "/regions", "/docs/"];
 const OP_PATHS = ["/op/disk_read_io_uring", "/op/http_get", "/op/hash"];
 /** The showdowns loaded when DIR has them: the index, and every showdown (sweeps, a ladder, the most tables). */
 const COMPARE_PATHS = ["/compare", "/compare/nvme-vs-ebs", "/compare/s3", "/compare/network", "/compare/x86-vs-arm"];
+/** The findings page, loaded when DIR has it. */
+const FINDINGS_PATH = "/findings";
+/** Its kind filters, as their data-kind gives them: every kind, then each of the four. */
+const FINDING_KINDS = ["all", "cloud_drift", "code_or_kernel_shift", "multimodal_levels", "best_value"];
+const SEVERITIES = ["all", "high", "medium", "info"];
 const API = "https://api.ledgermath.com";
 /** The drawers pack's address, and the pages that fetch it. */
 const PACK = /^\/assets\/drawers-[0-9a-f]{12}\.json$/;
@@ -154,7 +165,8 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 	const results: { name: string; problems: string[] }[] = [];
 	const pack = hasPack(root);
 	try {
-		const paths = [...PATHS, ...opPaths(root), ...COMPARE_PATHS.filter((path) => existsSync(join(root, path.slice(1), "index.html")))];
+		const hasFindings = existsSync(join(root, FINDINGS_PATH.slice(1), "index.html"));
+		const paths = [...PATHS, ...opPaths(root), ...COMPARE_PATHS.filter((path) => existsSync(join(root, path.slice(1), "index.html"))), ...(hasFindings ? [FINDINGS_PATH] : [])];
 		for (const size of SIZES) {
 			for (const path of paths) {
 				const name = `${path} at ${size.name} size`;
@@ -374,6 +386,75 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			results.push({ name: "/ → /compare → a showdown → an operation page in place", problems: seen.problems });
+			await context.close();
+		}
+
+		// /findings: every kind and severity filter, at both sizes, nothing fetched.
+		if (hasFindings) {
+			for (const size of SIZES) {
+				const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
+				const page = await context.newPage();
+				const seen = await watch(page, origin);
+				try {
+					await page.goto(origin + FINDINGS_PATH);
+					await hydrated(page);
+					const look = async (attribute: "data-kind" | "data-severity", value: string) => {
+						const pill = page.locator(`button.pill[${attribute}="${value}"]`);
+						await pill.click();
+						if ((await pill.getAttribute("aria-pressed")) !== "true") seen.problems.push(`/findings: the filter ${value} is not pressed once clicked`);
+						const said = Number((await pill.locator(".n").textContent())?.trim());
+						const cards = page.locator("li.fd-card");
+						const shown = await cards.count();
+						if (shown !== said) seen.problems.push(`/findings, ${attribute.slice(5)} ${value}: ${shown} cards, though its filter says ${said}`);
+						if (value !== "all") {
+							const others = await cards.evaluateAll((els, [a, v]) => els.filter((el) => el.getAttribute(a!) !== v).length, [attribute, value]);
+							if (others > 0) seen.problems.push(`/findings, ${attribute.slice(5)} ${value}: ${others} cards of another ${attribute.slice(5)}`);
+						}
+						if (shown === 0 && (await page.locator(".fd-empty").count()) !== 1) seen.problems.push(`/findings, ${attribute.slice(5)} ${value}: no card and no empty state`);
+						if (size.name === "phone") {
+							const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
+							if (over > 0) seen.problems.push(`/findings, ${attribute.slice(5)} ${value}, scrolls sideways by ${over} px at 390 px wide`);
+						}
+					};
+					for (const kind of FINDING_KINDS) await look("data-kind", kind);
+					await look("data-kind", "all");
+					for (const severity of SEVERITIES) await look("data-severity", severity);
+					await look("data-severity", "all");
+				} catch (error) {
+					seen.problems.push(`/findings filters failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				results.push({ name: `/findings: every kind and severity filter, nothing fetched, at ${size.name} size`, problems: seen.problems });
+				await context.close();
+			}
+
+			// In-app navigation, through the findings, when a card links an operation page.
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, API);
+			let api = 0;
+			page.on("request", (r) => r.url().startsWith(`${API}/`) && api++);
+			try {
+				await page.goto(`${origin}/`);
+				await hydrated(page);
+				await page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
+				await page.getByRole("navigation", { name: "Site" }).getByRole("link", { name: "Findings", exact: true }).click();
+				await page.waitForURL(/\/findings$/, { timeout: 10000 });
+				await page.locator("main.fd-page h1").waitFor({ timeout: 10000 });
+				const op = page.locator('li.fd-card .fd-links a[href^="/op/"]').first();
+				if ((await op.count()) > 0) {
+					const to = await op.getAttribute("href");
+					if (api > 0) seen.problems.push(`${api} requests to the data API before any was asked for`);
+					await op.click();
+					await page.waitForURL((url) => url.pathname === to, { timeout: 10000 });
+					await page.locator("main.op-page h1").waitFor({ timeout: 10000 });
+				}
+				const kept = await page.evaluate(() => (window as unknown as { __smoke?: number }).__smoke === 1);
+				if (!kept) seen.problems.push(`${page.url()} was loaded as a new document, not changed in place`);
+				if (seen.documents !== 1) seen.problems.push(`${seen.documents} documents were loaded; only the first should be`);
+			} catch (error) {
+				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: "/ → /findings → a card's operation page in place", problems: seen.problems });
 			await context.close();
 		}
 	} finally {

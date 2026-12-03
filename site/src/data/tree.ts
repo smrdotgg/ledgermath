@@ -11,6 +11,13 @@
  *   the Series list        at the address the table of contents gives (series.url)
  *   the newest price file  at the address it gives for it (prices.newest.url)
  *
+ * and a fourth when the table of contents links it and the tree holds it (`findingsFile`):
+ *
+ *   the list of findings   at the address the table of contents gives (findings.url),
+ *                          v1/findings.json: what /findings shows. A tree without it (the
+ *                          test fixture, one fetched before the API gave findings) builds that
+ *                          page from the table of contents' own findings.list, or from nothing.
+ *
  * A file's place in the directory is its address without the tree's base, the table of
  * contents' own address (`url`) without "v1/index.json". So nothing here builds an address:
  * the site follows the links the table of contents gives, as any reader of the API must.
@@ -28,6 +35,7 @@ import { join, resolve } from "node:path";
 export const INDEX_SCHEMA = "ledgermath.api.index/1";
 export const SERIES_LIST_SCHEMA = "ledgermath.api.series-list/1";
 export const PRICES_SCHEMA = "ledgermath.prices/1";
+export const FINDINGS_SCHEMA = "ledgermath.api.findings/1";
 /** The table of contents' place in a tree, and the end of its own address. */
 export const INDEX_PATH = "v1/index.json";
 
@@ -175,6 +183,49 @@ export type ApiIndex = {
 	 * that. A table of contents written before the API gave its layout has none.
 	 */
 	layout?: number;
+	/**
+	 * Method findings v1's findings, as the table of contents lists them: how many there are, the
+	 * first few (each with its id, kind, severity, Series and summary), and the address of the full
+	 * list, v1/findings.json. A table of contents written before the API gave findings has none.
+	 */
+	findings?: { url: string; count: number; unlisted?: number; list?: IndexFinding[]; [more: string]: unknown };
+	[more: string]: unknown;
+};
+
+/** The four kinds of finding, as findings.schema.json names them. */
+export const FINDING_KINDS = ["code_or_kernel_shift", "cloud_drift", "multimodal_levels", "best_value"] as const;
+export type FindingKind = (typeof FINDING_KINDS)[number];
+/** The three severities, as findings.schema.json names them, in the Method's order. */
+export const SEVERITIES = ["high", "medium", "info"] as const;
+export type Severity = (typeof SEVERITIES)[number];
+
+/** A finding as the table of contents' findings.list gives it: what it is of, and its summary. */
+export type IndexFinding = { id: string; kind: FindingKind; severity: Severity; series_id: string; url: string; summary: string; [more: string]: unknown };
+
+/**
+ * A finding as v1/findings.json gives it: an IndexFinding with its Series' identity, and the
+ * figures it was read from, which differ by kind (findings.schema.json); the site reads them
+ * where they have the type the schema gives, and shows nothing of one that does not.
+ */
+export type Finding = IndexFinding & {
+	benchmark: string;
+	params: Record<string, string | number | boolean>;
+	build: string;
+	service: string | null;
+	target: SeriesTarget;
+};
+
+/** v1/findings.json, as far as the site reads it. */
+export type FindingsFile = {
+	schema: string;
+	/** The table of contents' address, and this file's own. */
+	index: string;
+	url: string;
+	count: number;
+	left_out: number;
+	by_severity: Record<Severity, number>;
+	by_kind: Record<FindingKind, number>;
+	findings: Finding[];
 	[more: string]: unknown;
 };
 
@@ -207,8 +258,12 @@ export type Tree = {
 	index: ApiIndex;
 	seriesList: SeriesList;
 	prices: PriceFile;
-	/** Each file's place in the directory. */
+	/** The list of findings, when the table of contents links it and the tree holds it; null otherwise. */
+	findings?: FindingsFile | null;
+	/** Each of the three files' place in the directory. */
 	paths: { index: string; seriesList: string; prices: string };
+	/** The list of findings' place in the directory; null, or absent, when the tree holds none. */
+	findingsPath?: string | null;
 };
 
 // ---------------------------------------------------------------- checking what a file holds
@@ -346,6 +401,14 @@ export function parseIndex(json: unknown, file = INDEX_PATH): ApiIndex {
 	const date = string(newest.date, at(at(at(where, "prices"), "newest"), "date"));
 	if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(at(at(at(where, "prices"), "newest"), "date"), `is not a date: ${JSON.stringify(date)}`);
 	string(newest.url, at(at(at(where, "prices"), "newest"), "url"));
+	if (index.findings !== undefined) {
+		const f = at(where, "findings");
+		const findings = object(index.findings, f);
+		string(findings.url, at(f, "url"));
+		count(findings.count, at(f, "count"));
+		if (findings.unlisted !== undefined) count(findings.unlisted, at(f, "unlisted"));
+		if (findings.list !== undefined) array(findings.list, at(f, "list")).forEach((value, i) => indexFinding(value, at(at(f, "list"), i)));
+	}
 	if (index.recent_rounds !== undefined) {
 		const recent = at(where, "recent_rounds");
 		const rounds = array(object(index.recent_rounds, recent).rounds, at(recent, "rounds"));
@@ -474,6 +537,83 @@ export function parsePrices(json: unknown, file: string): PriceFile {
 	return prices as PriceFile;
 }
 
+/** Checks one finding's parts that every finding has (an IndexFinding's); returns it. */
+function indexFinding(value: unknown, where: Where): IndexFinding {
+	const finding = object(value, where);
+	for (const key of ["id", "series_id", "url", "summary"]) string(finding[key], at(where, key));
+	const kind = string(finding.kind, at(where, "kind"));
+	if (!(FINDING_KINDS as readonly string[]).includes(kind)) fail(at(where, "kind"), `is ${JSON.stringify(kind)}, not one of ${FINDING_KINDS.join(", ")}`);
+	const severity = string(finding.severity, at(where, "severity"));
+	if (!(SEVERITIES as readonly string[]).includes(severity)) fail(at(where, "severity"), `is ${JSON.stringify(severity)}, not one of ${SEVERITIES.join(", ")}`);
+	return finding as IndexFinding;
+}
+
+/**
+ * Checks the list of findings, v1/findings.json, as far as the site reads it; FILE names it in
+ * errors. Each finding's figures, which differ by kind, are not checked here: the page reads each
+ * where it has the schema's type (src/data/findings.ts), and leaves out one that has not.
+ */
+export function parseFindings(json: unknown, file: string): FindingsFile {
+	const where: Where = { file, path: "" };
+	const list = object(json, where);
+	schema(list, FINDINGS_SCHEMA, where);
+	string(list.index, at(where, "index"));
+	string(list.url, at(where, "url"));
+	const total = count(list.count, at(where, "count"));
+	count(list.left_out, at(where, "left_out"));
+	const bySeverity = object(list.by_severity, at(where, "by_severity"));
+	for (const key of SEVERITIES) count(bySeverity[key], at(at(where, "by_severity"), key));
+	const byKind = object(list.by_kind, at(where, "by_kind"));
+	for (const key of FINDING_KINDS) count(byKind[key], at(at(where, "by_kind"), key));
+	const findings = array(list.findings, at(where, "findings")).map((value, i) => {
+		const r = at(at(where, "findings"), i);
+		const finding = indexFinding(value, r) as Record<string, unknown>;
+		for (const key of ["benchmark", "build"]) string(finding[key], at(r, key));
+		stringOrNull(finding.service, at(r, "service"));
+		const params = object(finding.params, at(r, "params"));
+		for (const [key, param] of Object.entries(params)) {
+			if (!["string", "number", "boolean"].includes(typeof param)) fail(at(at(r, "params"), key), "is not a string, a number or a boolean");
+		}
+		const target = object(finding.target, at(r, "target"));
+		string(target.provider, at(at(r, "target"), "provider"));
+		for (const key of ["instance_type", "availability_zone_id"]) if (key in target) stringOrNull(target[key], at(at(r, "target"), key));
+		return finding as Finding;
+	});
+	if (findings.length !== total) fail(at(where, "count"), `is ${total}, but the file lists ${findings.length} findings`);
+	const sum = (counts: Record<string, unknown>) => Object.values(counts).reduce<number>((a, b) => a + (b as number), 0);
+	if (sum(bySeverity) !== total) fail(at(where, "by_severity"), `adds up to ${sum(bySeverity)}, not the ${total} findings listed`);
+	if (sum(byKind) !== total) fail(at(where, "by_kind"), `adds up to ${sum(byKind)}, not the ${total} findings listed`);
+	return list as FindingsFile;
+}
+
+/**
+ * The list of findings' address and place in the tree, as INDEX gives it (findings.url), or null
+ * when the table of contents links none (written before the API gave findings). Used by readTree
+ * and by scripts/fetch-tree.ts, as treeFiles is.
+ */
+export function findingsFile(index: ApiIndex, file = INDEX_PATH): { kind: "findings"; url: string; path: string } | null {
+	if (index.findings === undefined) return null;
+	const base = baseOf(index.url, file);
+	return { kind: "findings", url: index.findings.url, path: treePath(index.findings.url, base, { file, path: "findings.url" }) };
+}
+
+/**
+ * Where the list of findings disagrees with the table of contents about which publication of the
+ * API it is: empty when they are of one. The list names the table of contents' address (`index`)
+ * and its own as the table of contents gives it (`findings.url`), and the findings it lists and
+ * leaves out are as many as the table of contents counts (`findings.count`).
+ */
+export function findingsMismatches(index: ApiIndex, findings: FindingsFile): string[] {
+	const found: string[] = [];
+	const differ = (what: string, a: unknown, b: unknown) => {
+		if (a !== b) found.push(`${what}: ${JSON.stringify(a)} and ${JSON.stringify(b)}`);
+	};
+	differ("the table of contents' address, as itself and as the list of findings gives it", index.url, findings.index);
+	differ("the list of findings' address, as the table of contents and the list itself give it", index.findings?.url, findings.url);
+	differ("the count of findings, in the table of contents and in the list of findings (listed and left out)", index.findings?.count, findings.count + findings.left_out);
+	return found;
+}
+
 /**
  * The files the site reads after the table of contents, each with its address and its place in
  * the tree, as INDEX gives them: the Series list, then the newest price file. Used by readTree
@@ -558,9 +698,22 @@ export function readTree(dir: string): Tree {
 	const [seriesFile, pricesFile] = treeFiles(index);
 	const seriesList = parseSeriesList(readJson(root, seriesFile!.path), seriesFile!.path);
 	const prices = parsePrices(readJson(root, pricesFile!.path), pricesFile!.path);
-	const mismatches = publicationMismatches(index, seriesList, prices);
+	// The list of findings, when the table of contents links it and the tree holds it.
+	const linked = findingsFile(index);
+	const findingsPath = linked && existsSync(join(root, linked.path)) ? linked.path : null;
+	const findings = findingsPath ? parseFindings(readJson(root, findingsPath), findingsPath) : null;
+	const mismatches = [...publicationMismatches(index, seriesList, prices), ...(findings ? findingsMismatches(index, findings) : [])];
 	if (mismatches.length > 0) {
 		throw new TwoPublications(`the tree at ${dir} holds files of two publications of the API, and the site is never built from such a tree (fetch a new one)`, mismatches);
 	}
-	return { dir: root, base: baseOf(index.url), index, seriesList, prices, paths: { index: INDEX_PATH, seriesList: seriesFile!.path, prices: pricesFile!.path } };
+	return {
+		dir: root,
+		base: baseOf(index.url),
+		index,
+		seriesList,
+		prices,
+		findings,
+		paths: { index: INDEX_PATH, seriesList: seriesFile!.path, prices: pricesFile!.path },
+		findingsPath,
+	};
 }

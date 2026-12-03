@@ -30,6 +30,7 @@
  *   op/<benchmark>/index.html     each benchmark's operation page (src/op/Page.tsx, scripts/op-pages.ts)
  *   compare/index.html            the showdowns' index (src/compare/Index.tsx, scripts/compare-pages.ts)
  *   compare/<slug>/index.html     each showdown (src/compare/Page.tsx)
+ *   findings/index.html           the findings (src/findings/Page.tsx, scripts/findings-page.ts)
  *   docs/…/index.html, docs/….md  each documentation page, and its Markdown (scripts/docs.ts)
  *   llms.txt                      the index of the documentation for agents
  *   assets/…                      the application's script, the documentation's chunks, the stylesheet and the two fonts, their names hashed
@@ -55,12 +56,13 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build, type InlineConfig, type Plugin } from "vite";
 import { pageData, siteData } from "../src/data";
-import { readTree } from "../src/data/tree";
+import { readTree, type Tree } from "../src/data/tree";
 import type { RenderedSite } from "../src/entry-server";
 import { buildDocs, chunkName, generateApiReference, llmsTxt, SITE_ORIGIN, writeDocsModules } from "./docs";
 import { type DrawersPack, drawersPack } from "./drawers-pack";
 import { writeExcerptsModule } from "./excerpts";
 import { writeCompareModules } from "./compare-pages";
+import { writeFindingsModule } from "./findings-page";
 import { writeOpModules } from "./op-pages";
 
 // Real paths: Vite loads modules by their real path.
@@ -158,7 +160,7 @@ const EXCERPTS_MODULE = "virtual:ledgermath-excerpts";
  * the module that lists them (virtual:ledgermath-pages); returns its path and the benchmarks. Each
  * is given DRAWERS, the address of the drawers pack (or null), and nothing of it.
  */
-function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: string, drawers: string | null): { entry: string; benchmarks: string[]; compare: string[] } {
+function writePageModules(tree: Tree, data: ReturnType<typeof siteData>, dir: string, root: string, drawers: string | null): { entry: string; benchmarks: string[]; compare: string[] } {
 	const pagesDir = join(dir, "route-pages");
 	mkdirSync(pagesDir, { recursive: true });
 	const rel = (from: string, to: string) => relative(from, to).split(sep).join("/");
@@ -184,7 +186,7 @@ function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: 
 		REPOSITORY,
 		drawers,
 	);
-	const compare = writeCompareModules(data.series, data.region, data.machines.map((m) => m.instanceType), pagesDir, root);
+	const compare = [...writeCompareModules(data.series, data.region, data.machines.map((m) => m.instanceType), pagesDir, root), writeFindingsModule(tree, pagesDir, root)];
 	const entry = join(dir, "pages.tsx");
 	writeFileSync(
 		entry,
@@ -241,7 +243,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		// module of it (virtual:ledgermath-docs), which the plugin below resolves for both bundles.
 		const docs = buildDocs(REPOSITORY, generateApiReference(REPOSITORY, docsWork));
 		const docsModule = writeDocsModules(docs, join(docsWork, "modules"), SITE);
-		const { entry: pagesModule, benchmarks, compare } = writePageModules(data, join(docsWork, "modules"), SITE, drawers.pack?.url ?? null);
+		const { entry: pagesModule, benchmarks, compare } = writePageModules(tree, data, join(docsWork, "modules"), SITE, drawers.pack?.url ?? null);
 		const excerptsModule = await writeExcerptsModule(join(docsWork, "modules"));
 		const docsPlugin: Plugin = {
 			name: "ledgermath-docs",
@@ -302,7 +304,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		const stray = scripts.filter((file) => file !== app && !imported.has(file) && !pageChunks.includes(file) && !chunkImported.has(file));
 		const expected = docs.length + 2 + benchmarks.length + compare.length;
 		if (stray.length > 0 || pageChunks.length !== expected) {
-			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${docs.length} documentation pages, home, regions, the ${benchmarks.length} operation pages and the ${compare.length} showdown pages (${pageChunks.length} found, ${expected} expected)${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
+			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${docs.length} documentation pages, home, regions, the ${benchmarks.length} operation pages and the ${compare.length} showdown and findings pages (${pageChunks.length} found, ${expected} expected)${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
 		}
 
 		await build({

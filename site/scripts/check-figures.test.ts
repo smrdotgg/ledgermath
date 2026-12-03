@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { instanceTypeOf, readTree, type Tree } from "../src/data/tree";
 import { NO_TREE, REPOSITORY } from "./build";
-import { checkCompareFigures, checkFigures, checkOpFigures } from "./check-figures";
+import { checkCompareFigures, checkFigures, checkFindingsFigures, checkOpFigures } from "./check-figures";
+import { fixtureFindings } from "../fixtures/findings";
+import { fixtureSeriesFiles } from "../fixtures/series-files";
 import { SHOWDOWN_META } from "../src/data/showdowns";
 import { opBenchmarks } from "../src/data/ops";
 import { checkOutput } from "./check-output";
@@ -60,6 +62,8 @@ let lacking: Built;
 let failing: Built;
 let nulls: Built;
 let requestsOnly: Built;
+let withFindings: Built;
+let indexFindings: Built;
 
 const hashOn = (tree: Tree, type: string) => tree.seriesList.series.find((r) => r.benchmark === "hash" && instanceTypeOf(r) === type && r.params.algorithm === "sha256" && r.params.size_bytes === 64 && r.build === "static")!;
 const s3On = (tree: Tree, type: string) => tree.seriesList.series.find((r) => r.benchmark === "http_get" && instanceTypeOf(r) === type && r.params.object_bytes === 4096 && r.params.connection === "reused" && r.build === "static")!;
@@ -109,7 +113,24 @@ beforeAll(() => {
 		}),
 		"failing",
 	);
-}, 180_000);
+	// The findings: v1/findings.json and the Series file of its multimodal finding (whose Runs then
+	// resolve); and a tree with the table of contents' list alone.
+	const { file, entry } = fixtureFindings();
+	const findingsTree = treeCopy("findings", (path, json) => {
+		if (path === "v1/index.json") json.findings = entry;
+	});
+	writeFileSync(join(findingsTree, "v1", "findings.json"), JSON.stringify(file));
+	const opened = fixtureSeriesFiles().find((f) => f.id === (file.findings[1] as { series_id: string }).series_id)!;
+	mkdirSync(dirname(join(findingsTree, opened.path)), { recursive: true });
+	writeFileSync(join(findingsTree, opened.path), opened.body);
+	withFindings = build(findingsTree, "findings");
+	indexFindings = build(
+		treeCopy("index-findings", (path, json) => {
+			if (path === "v1/index.json") json.findings = entry;
+		}),
+		"index-findings",
+	);
+}, 240_000);
 
 describe("the build", () => {
 	test("from the fixture tree: the home page, /regions and the documentation build cleanly", () => {
@@ -321,5 +342,41 @@ describe("the operation pages", () => {
 		const headline = index.replace(/(<dd><span title="[^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${figure.replace(/\d$/, (d) => String((Number(d) + 1) % 10))}`);
 		expect(headline).not.toBe(index);
 		expect(compareProblems(headline, null).some((p) => p.includes("headline"))).toBe(true);
+	});
+});
+
+describe("the findings page", () => {
+	const findingsHtml = (built: Built) => readFileSync(join(built.out, "findings", "index.html"), "utf8");
+	const problems = (html: string, built = withFindings) => checkFindingsFigures(html, built.tree, built.out).problems;
+
+	test("passes from every tree, as the build wrote it and without hydration markers: a card per finding, or its empty state", () => {
+		for (const built of [fixture, lacking, nulls, requestsOnly, failing, withFindings, indexFindings]) {
+			const raw = findingsHtml(built);
+			expect(problems(raw, built)).toEqual([]);
+			expect(problems(withoutHydration(raw), built)).toEqual([]);
+		}
+		const full = checkFindingsFigures(findingsHtml(withFindings), withFindings.tree, withFindings.out);
+		expect(full.cards).toBe(5);
+		expect(full.figures).toBeGreaterThan(30);
+		expect(checkFindingsFigures(findingsHtml(indexFindings), indexFindings.tree, indexFindings.out).cards).toBe(3);
+		expect(withoutHydration(findingsHtml(fixture))).toContain('<p class="fd-empty">The tree this site was built from gives no findings.</p>');
+		// The multimodal finding's resolvable Run links its Run file, first of its level.
+		expect(findingsHtml(withFindings)).toMatch(/<a[^>]* href="https:\/\/api\.ledgermath\.com\/runs\/2026\/11\/19\/run-[0-9a-f]{12}-2\.json"/);
+	});
+
+	test("refuses a count, a summary, a figure, a cited Run or a link changed, a card missing, and a figure it does not know", () => {
+		const html = withoutHydration(findingsHtml(withFindings));
+		const say = (changed: string) => {
+			expect(changed).not.toBe(html);
+			return problems(changed);
+		};
+		expect(say(html.replace(/(data-kind="best_value"[^>]*>Best Value <span class="n">)1</, "$12<"))).toContain('findings/index.html: the kind filter "Best Value" says "Best Value 2"; expected "Best Value 1"');
+		expect(say(html.replace("moved 21.37% slower", "moved 12.37% slower")).some((p) => p.includes("card aaaaaaaaaaa1's summary"))).toBe(true);
+		expect(say(html.replace(">+21.4 %<", ">+21.5 %<")).some((p) => p.includes("card aaaaaaaaaaa1's figure 1"))).toBe(true);
+		expect(say(html.replace('title="9.1234567"', 'title="9.1234568"')).some((p) => p.includes("card aaaaaaaaaaa1's figure 4"))).toBe(true);
+		expect(say(html.replace(">01a00000<", ">01a00001<")).some((p) => p.includes("card aaaaaaaaaaa1 cites Runs"))).toBe(true);
+		expect(say(html.replace('href="/op/sort"', 'href="/op/hash"')).some((p) => p.includes("card aaaaaaaaaaa4 links"))).toBe(true);
+		expect(say(html.replace(/<li class="fd-card" data-finding="aaaaaaaaaaa3"[\s\S]*?<\/li>/, "")).some((p) => p.includes("its cards are 4 findings"))).toBe(true);
+		expect(say(html.replace("</main>", "<p>Drift is up 40% this week.</p></main>"))).toEqual(['findings/index.html: a figure this check does not know, in <p>: "Drift is up 40% this week."']);
 	});
 });

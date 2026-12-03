@@ -16,6 +16,7 @@
 // Plain TypeScript with no JSX, so the scripts can import it without the build.
 
 import { COMPARE_PATH, comparePath, SHOWDOWN_META } from "./data/showdowns";
+import { FINDINGS_PATH, KIND_TABS } from "./data/findings";
 import { opMeta, opPath } from "./data/ops";
 import { SUBSYSTEMS, TIMETABLE_ROWS } from "./data/timetable";
 
@@ -62,7 +63,7 @@ export const NAPKIN_MATH = "https://github.com/sirupsen/napkin-math";
 export const OUTSIDE_LINKS: readonly string[] = [NAPKIN_MATH];
 
 /** The words of the header and footer every page has. */
-export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Regions", "Compare", "Docs", "API", "Prices", "Licences"];
+export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Regions", "Compare", "Findings", "Docs", "API", "Prices", "Licences"];
 
 export const HOME: SitePage = {
 	path: "/",
@@ -145,3 +146,16 @@ export const SHOWDOWN_PAGES: readonly SitePage[] = SHOWDOWN_META.map((show) => (
 
 /** The index and every showdown: rendered by the build, their words and figures checked by `bun run check`. */
 export const COMPARE_PAGES: readonly SitePage[] = [COMPARE, ...SHOWDOWN_PAGES];
+
+/**
+ * The findings page (src/findings/Page.tsx): every finding Method findings v1 reads from the data,
+ * one card each, filtered by kind, severity and benchmark (src/data/findings.ts). Its cards and
+ * counts are held to the tree by `bun run check` (scripts/check-figures.ts, checkFindingsFigures).
+ */
+export const FINDINGS: SitePage = {
+	path: FINDINGS_PATH,
+	file: "findings/index.html",
+	title: "Findings: LedgerMath",
+	description: "Cloud drift, code and kernel shifts, multimodal hosts and best value: every finding Method findings v1 reads from the data, each by a fixed rule, with its figures and its Series.",
+	text: [...HEADER_AND_FOOTER, "Findings", "How the rules work", "Kind", "Severity", "All", ...KIND_TABS.map((t) => t.tab), "high", "medium", "info"],
+};
