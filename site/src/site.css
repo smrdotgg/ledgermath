@@ -241,6 +241,8 @@ tbody:first-of-type .section th { padding-top: 0; }
 .sw { display: block; width: .6rem; height: .6rem; border-radius: 1.5px; }
 .runs li { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
 .runs a { color: var(--muted); }
+.runs li > span { white-space: nowrap; }
+.ins-failed { min-height: 4rem; overflow-wrap: anywhere; }
 .runs a:hover { color: var(--fg); }
 .fail { text-decoration: underline dotted; text-underline-offset: .25em; cursor: help; }
 .prov-wrap { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--off); }

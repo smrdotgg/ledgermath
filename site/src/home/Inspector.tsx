@@ -62,6 +62,19 @@ function shortDay(iso: string): string {
 	return `${SHORT_MONTHS[Number(m[1]) - 1]} ${Number(m[2])}`;
 }
 
+/** A failed request's kind as a reader says it: status_403 is "HTTP 403"; anything else, "phase: kind". */
+function failureKind(f: Loose): string {
+	const status = /^status_(\d{3})$/.exec(String(f.kind ?? ""));
+	if (status) return `HTTP ${status[1]}`;
+	return [f.phase, f.kind].filter(Boolean).join(": ") || "failed";
+}
+
+/** Every kind of failed request, with its count: "100× HTTP 403, 2× connect: timeout". */
+const failuresSaid = (failures: unknown): string =>
+	(Array.isArray(failures) ? (failures as Loose[]) : []).map((f) => `${formatCount(f.count ?? 0).full}× ${failureKind(f)}`).join(", ");
+
+const isRequests = (method: string) => method === "requests_v1" || method === "requests_v2";
+
 function shortDateTime(iso: string): string {
 	const at = formatMoment(iso);
 	return `${shortDay(iso)}, ${at.minute}`;
@@ -111,7 +124,7 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 								<Show when={props.cell().method === "requests_v1" || props.cell().method === "requests_v2"}>
 									<Phases derivation={() => f().derivations?.[props.cell().method] as Loose} />
 								</Show>
-								<NewestRuns row={row} file={f} />
+								<NewestRuns row={row} cell={props.cell} file={f} />
 								<Show when={row.cost}>
 									<CostSummary costKey={row.cost!} economics={() => f().derivations?.economics_v1 as Loose | undefined} />
 								</Show>
@@ -146,13 +159,27 @@ function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; fil
 		}
 		return [];
 	};
+	/** The requests Method's pool: how many requests succeeded and failed, and how. */
+	const pool = (): Loose | null => (isRequests(props.cell().method) ? ((props.file().derivations?.[props.cell().method] as Loose | undefined)?.pool ?? null) : null);
+	const failed = (): number => pool()?.failed ?? 0;
 	const [chosen, setChosen] = createSignal<string | null>(null);
 	const [log, setLog] = createSignal(true);
 	const current = () => tallies().find((x) => x.name === chosen()) ?? tallies()[0] ?? null;
 
 	return (
 		<Show when={props.cell().method !== "runs_v1"} fallback={<RunsSpread row={props.row} cell={props.cell} file={props.file} />}>
-			<Show when={current()} fallback={<p class="muted">No histogram recorded yet.</p>}>
+			<Show
+					when={current()}
+					fallback={
+						failed() > 0 ? (
+							<p class="muted ins-failed" title={failuresSaid(pool()!.failures)}>
+								{formatCount(pool()!.requests ?? 0).full} of {formatCount((pool()!.requests ?? 0) + failed()).full} requests succeeded ({failuresSaid(pool()!.failures)})
+							</p>
+						) : (
+							<p class="muted">No histogram recorded yet.</p>
+						)
+					}
+				>
 				{(cur) => {
 					const ops = () => props.cell().method === "ops_v1";
 					const t = () => cur().t;
@@ -212,6 +239,9 @@ function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; fil
 								<span>
 									{formatCount(count()).full} {ops() ? "ops" : "requests"}
 								</span>
+								<Show when={failed() > 0}>
+									<span title={failuresSaid(pool()!.failures)}>{formatCount(failed()).full} failed</span>
+								</Show>
 								<span>{formatCount(runsCount()).full} runs</span>
 								{min() !== null && max() !== null && (
 									<span title={`min ${exactly(formatDuration(min()!))} · max ${exactly(formatDuration(max()!))}`}>
@@ -445,8 +475,56 @@ function failureText(failure: unknown): string {
 	return "failed";
 }
 
-function NewestRuns(props: { row: TimetableRow; file: () => Loose }) {
-	const points = (): Loose[] => ((props.file().derivations?.runs_v1?.newest_points ?? []) as Loose[]).slice(-5).reverse();
+function NewestRuns(props: { row: TimetableRow; cell: () => TimetableCell; file: () => Loose }) {
+	// A request row's Runs as the requests Method counts them (a Run whose requests partly failed
+	// still counts there); any other row's as runs v1 does.
+	const points = (): Loose[] => {
+		const m = props.cell().method;
+		const d = props.file().derivations?.[isRequests(m) ? m : "runs_v1"] as Loose | undefined;
+		return ((d?.newest_points ?? []) as Loose[]).slice(-5).reverse();
+	};
+	const result = (p: Loose) => {
+		if (!p.counted) {
+			return (
+				<span class="fail" title={failureText(p.failure)}>
+					failed
+				</span>
+			);
+		}
+		if (isRequests(props.cell().method)) {
+			const succeeded: number = p.succeeded ?? 0;
+			const failed: number = p.failed ?? 0;
+			const p50 = p.phases?.total?.p50;
+			if (succeeded > 0 && typeof p50 === "number") {
+				const shown = formatDuration(p50);
+				return (
+					<span title={exactly(shown)}>
+						{said(shown)}
+						{failed > 0 && (
+							<span class="muted" title={failuresSaid(p.failures)}>
+								{" "}
+								· {formatCount(failed).full} failed
+							</span>
+						)}
+					</span>
+				);
+			}
+			if (failed > 0) {
+				const kinds = Array.isArray(p.failures) ? (p.failures as Loose[]) : [];
+				return (
+					<span class="fail" title={`${formatCount(succeeded).full} of ${formatCount(succeeded + failed).full} requests succeeded: ${failuresSaid(p.failures)}`}>
+						{formatCount(succeeded).full}/{formatCount(succeeded + failed).full} · {kinds[0] ? failureKind(kinds[0]) : "failed"}
+						{kinds.length > 1 ? " …" : ""}
+					</span>
+				);
+			}
+			return <span class="muted">—</span>;
+		}
+		if (typeof p.time_per_repetition_ns === "number") {
+			return <span title={exactly(duration(p.time_per_repetition_ns, props.row))}>{said(duration(p.time_per_repetition_ns, props.row))}</span>;
+		}
+		return <span class="muted">—</span>;
+	};
 	return (
 		<Show when={points().length > 0}>
 			<section class="runs">
@@ -461,13 +539,7 @@ function NewestRuns(props: { row: TimetableRow; file: () => Loose }) {
 									<a href={p.evidence} title={`${at.full}${groupTip} · Run ${p.run}`}>
 										{shortDateTime(p.started_at)}
 									</a>
-									{p.counted && typeof p.time_per_repetition_ns === "number" ? (
-										<span title={exactly(duration(p.time_per_repetition_ns, props.row))}>{said(duration(p.time_per_repetition_ns, props.row))}</span>
-									) : (
-										<span class="fail" title={failureText(p.failure)}>
-											failed
-										</span>
-									)}
+									{result(p)}
 								</li>
 							);
 						}}
