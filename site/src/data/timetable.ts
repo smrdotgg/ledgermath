@@ -81,6 +81,11 @@ export type RowDef = {
 	ref: readonly string[];
 	/** Why no machine has the row yet, when that is known: said in the dash's title. */
 	pending?: string;
+	/**
+	 * The same measurement to every Region's S3 fixtures bucket (the drawer offers each): the row
+	 * itself is one of them, the one its `service` names.
+	 */
+	destinations?: boolean;
 	/** The row's name on the latency ruler, when it is drawn there. */
 	ruler?: string;
 };
@@ -499,10 +504,30 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		metric: "get_latency",
 		rate: true,
 		cost: "usd_per_gb_s",
-		badges: ["Standard", "16 MiB", "64 conns"],
+		badges: ["Standard", "same region", "16 MiB", "64 conns"],
 		ref: S3,
 	},
+	{
+		key: "s3-throughput-cross",
+		subsystem: "s3",
+		label: "S3 Standard GET throughput, cross-region",
+		benchmark: "s3_throughput",
+		service: "s3_fixtures_eu_west_1",
+		params: { auth: "sigv4", concurrency: 16, object_bytes: 16777216 },
+		metric: "get_latency",
+		rate: true,
+		cost: "usd_per_gb_s",
+		badges: ["Standard", "us-east-2 → eu-west-1", "16 MiB", "16 conns"],
+		ref: S3,
+		destinations: true,
+	},
 ];
+
+/** The seven AWS Regions LedgerMath measures between: the home Region first, then the six remote ones. */
+export const AWS_REGIONS = ["us-east-2", "us-east-1", "us-west-2", "eu-west-1", "eu-central-1", "ap-northeast-1", "ap-southeast-1"] as const;
+
+/** The Service of a Region's S3 fixtures bucket: s3_fixtures for the home Region, s3_fixtures_eu_west_1 for eu-west-1. */
+export const s3FixturesService = (region: string) => (region === AWS_REGIONS[0] ? "s3_fixtures" : `s3_fixtures_${region.replace(/-/g, "_")}`);
 
 // ---------------------------------------------------------------- what the page carries
 
@@ -536,9 +561,13 @@ export type TimetableCell = {
 	absent: string | null;
 };
 
-export type TimetableRow = Omit<RowDef, "params" | "without" | "build" | "service" | "pending"> & {
+export type Cells = (TimetableCell | { absent: string })[];
+
+export type TimetableRow = Omit<RowDef, "params" | "without" | "build" | "service" | "pending" | "destinations"> & {
 	/** One per machine type, in the order of the page's machines: a cell, or why there is none. */
-	cells: (TimetableCell | { absent: string })[];
+	cells: Cells;
+	/** For a row with `destinations`: the same cells for each Region's bucket, in AWS_REGIONS' order; `self` is the row's own. */
+	destinations?: { regions: readonly string[]; cells: Cells[]; self: number };
 	/**
 	 * The Reference stack's machine type for the row, an index into the machines: the first of `ref`
 	 * with a figure, else the first with a Series, else the first the price file names; null when it names none.
@@ -561,7 +590,7 @@ export function matchesRow(def: RowDef, row: SeriesRow): boolean {
 
 type Loose = Record<string, any>;
 
-function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
+export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 	const d = row.derivations as Loose;
 	const runsV1 = d.runs_v1 as Loose | undefined;
 	const time = runsV1?.percentiles?.time_per_repetition_ns as Loose | null | undefined;
@@ -619,26 +648,36 @@ function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 	};
 }
 
+/** The Series DEF selects among SERIES: measured on TYPE from REGION, most counted Runs first (then the newest, then the lowest id). */
+export function candidates(def: RowDef, series: readonly SeriesRow[], type: string, region: string): SeriesRow[] {
+	return series
+		.filter((row) => instanceTypeOf(row) === type && regionOf(row) === region && matchesRow(def, row))
+		.sort((a, b) => {
+			const ca = (a.derivations.runs_v1?.counted_runs ?? 0) as number;
+			const cb = (b.derivations.runs_v1?.counted_runs ?? 0) as number;
+			return cb - ca || String(b.newest_run_started_at ?? "").localeCompare(String(a.newest_run_started_at ?? "")) || a.id.localeCompare(b.id);
+		});
+}
+
+/** One cell per machine type: the Series DEF selects on it from REGION, or why there is none. */
+export function selectCells(def: RowDef, series: readonly SeriesRow[], machines: readonly string[], region: string): Cells {
+	return machines.map((type) => {
+		const found = candidates(def, series, type, region);
+		if (found.length === 0) {
+			const anywhere = series.some((row) => matchesRow(def, row));
+			return { absent: anywhere ? `not measured on ${type} in ${region}` : def.pending ? `no Series yet: ${def.pending}` : `no Series for this in the data yet` };
+		}
+		const cell = cellOf(def, found[0]!);
+		if (cell.absent && def.pending) cell.absent = `${cell.absent}: ${def.pending}`;
+		return cell;
+	});
+}
+
 /** The timetable, from every Series of the tree, for MACHINES (in the page's order), in REGION. */
 export function timetable(series: readonly SeriesRow[], machines: readonly string[], region: string, notes: string[] = []): TimetableRow[] {
 	return TIMETABLE_ROWS.map((def): TimetableRow => {
-		const { params: _p, without: _w, build: _b, service: _s, pending, ...shown } = def;
-		const cells = machines.map((type) => {
-			const found = series
-				.filter((row) => instanceTypeOf(row) === type && regionOf(row) === region && matchesRow(def, row))
-				.sort((a, b) => {
-					const ca = (a.derivations.runs_v1?.counted_runs ?? 0) as number;
-					const cb = (b.derivations.runs_v1?.counted_runs ?? 0) as number;
-					return cb - ca || String(b.newest_run_started_at ?? "").localeCompare(String(a.newest_run_started_at ?? "")) || a.id.localeCompare(b.id);
-				});
-			if (found.length === 0) {
-				const anywhere = series.some((row) => matchesRow(def, row));
-				return { absent: anywhere ? `not measured on ${type} in ${region}` : pending ? `no Series yet: ${pending}` : `no Series for this in the data yet` };
-			}
-			const cell = cellOf(def, found[0]!);
-			if (cell.absent && pending) cell.absent = `${cell.absent}: ${pending}`;
-			return cell;
-		});
+		const { params: _p, without: _w, build: _b, service: _s, pending: _n, destinations: _d, ...shown } = def;
+		const cells = selectCells(def, series, machines, region);
 		const at = def.ref.map((type) => machines.indexOf(type)).filter((i) => i >= 0);
 		const has = (i: number, figure: boolean) => {
 			const cell = cells[i];
@@ -646,6 +685,11 @@ export function timetable(series: readonly SeriesRow[], machines: readonly strin
 		};
 		const refIndex = at.find((i) => has(i, true)) ?? at.find((i) => has(i, false)) ?? at[0] ?? null;
 		if (refIndex === null || !has(refIndex, true)) notes.push(`timetable row ${def.key}: no machine of its Reference stack has a figure, so it shows a dash`);
-		return { ...shown, cells, refIndex };
+		const row: TimetableRow = { ...shown, cells, refIndex };
+		if (def.destinations) {
+			const all = AWS_REGIONS.map((to) => selectCells({ ...def, service: s3FixturesService(to) }, series, machines, region));
+			row.destinations = { regions: AWS_REGIONS, cells: all, self: AWS_REGIONS.findIndex((to) => s3FixturesService(to) === def.service) };
+		}
+		return row;
 	});
 }

@@ -257,6 +257,58 @@ tbody:first-of-type .section th { padding-top: 0; }
   .ins-side { border-left: 0; padding-left: 0; border-top: 1px solid var(--off); padding-top: 1rem; }
 }
 
+/* A section's link to /regions, at the right of its header. */
+.section th .section-link { float: right; text-transform: none; letter-spacing: 0; font-size: .75rem; color: var(--muted); }
+.section th .section-link:hover, .section th .section-link:focus-visible { color: var(--fg); }
+
+/* A cross-region row's destinations, above its drawer: one bar per bucket Region (home/Timetable.tsx). */
+.dests { display: grid; gap: .1rem; padding: .85rem 1.25rem .75rem; border: 1px solid var(--rule); border-top: 0; border-bottom: 1px solid var(--off); }
+.dests + .inspector { border-top: 0; }
+.dest { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr) 6.5rem; align-items: center; gap: .85rem; width: 100%; max-width: 42rem; padding: .12rem .35rem; font: inherit; font-size: .75rem; line-height: 1.5; text-align: left; color: var(--muted); background: none; border: 1px solid transparent; cursor: pointer; }
+.dest:hover:not(:disabled), .dest:focus-visible { color: var(--fg); outline: none; border-color: var(--off); }
+.dest[aria-pressed="true"] { color: var(--fg); border-color: var(--rule); }
+.dest:disabled { cursor: default; }
+.dest-track { height: .45rem; background: var(--off); }
+.dest-bar { display: block; height: 100%; background: var(--muted); }
+.dest[aria-pressed="true"] .dest-bar, .dest:hover:not(:disabled) .dest-bar { background: var(--fg); }
+.dest-val { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ---------------------------------------------------------------- between Regions (regions/Page.tsx) */
+.rg-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .5rem 2rem; padding-top: 2.5rem; }
+.rg-top h1 { font-size: clamp(1.75rem, 5vw, 2.5rem); line-height: 1.15; letter-spacing: -.02em; }
+.rg-what { margin-top: 2rem; color: var(--muted); font-size: .8125rem; }
+.rg-scroll { margin-top: .75rem; }
+.mx { table-layout: fixed; min-width: 50rem; font-size: .8125rem; border-collapse: separate; border-spacing: 2px; }
+.mx th, .mx td { padding: 0; }
+.mx thead th { padding: 0 0 .45rem; color: var(--muted); font-weight: normal; text-align: center; }
+.mx thead th.mx-corner { width: 9.5rem; text-align: left; font-size: .6875rem; }
+.mx-corner span { display: block; }
+.mx tbody th { padding-right: .75rem; color: var(--muted); font-weight: normal; text-align: left; }
+.mx .short { display: none; }
+.mx-cell { display: block; width: 100%; height: 2.6rem; padding: 0 .4rem; font: inherit; font-variant-numeric: tabular-nums; color: var(--fg); text-align: center; white-space: nowrap; background: none; border: 1px solid transparent; cursor: pointer; }
+.mx-cell .u { color: var(--muted); font-size: .6875rem; }
+.mx-cell:hover:not(:disabled), .mx-cell:focus-visible { border-color: var(--muted); outline: none; }
+.mx-cell[aria-pressed="true"] { border-color: var(--fg); }
+.mx-cell:disabled { cursor: default; }
+.mx td.same .mx-cell { box-shadow: inset 0 0 0 1px var(--rule); }
+.mx td.same .mx-cell[aria-pressed="true"] { box-shadow: none; }
+.rg-detail { margin-top: 1.5rem; }
+.rg-detail-head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: .6rem 1.25rem; border: 1px solid var(--rule); border-bottom: 1px solid var(--off); font-size: .8125rem; }
+.rg-detail-head .link { color: var(--muted); font-size: .75rem; }
+.rg-detail .inspector { border-top: 0; }
+@media (max-width: 44rem) {
+  .mx { min-width: 34rem; font-size: .75rem; }
+  .mx .long { display: none; }
+  .mx .short { display: inline; }
+  .mx thead th.mx-corner { width: 6.5rem; }
+  .mx tbody th { position: sticky; left: 0; z-index: 1; background: var(--bg); padding-right: .4rem; }
+  .mx-cell { height: 2.4rem; padding: 0 .15rem; }
+  .mx-cell .u { display: block; line-height: 1; }
+  .rg-detail .inspector { position: static; width: auto; }
+  .dests { position: sticky; left: 0; width: calc(100vw - 2rem); box-sizing: border-box; padding: .75rem .9rem; }
+  .dest { grid-template-columns: 7rem minmax(0, 1fr) 5.5rem; gap: .5rem; }
+}
+
 /* ---------------------------------------------------------------- the closing note
    Behind the flag `napkin` (pages.text.ts): hidden, and shown when the address has ?napkin, which
    Document.tsx's script turns into data-napkin on <html>. To show it to everyone, remove the
@@ -350,7 +402,9 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
 @media (max-width: 44rem) {
   .wrap { padding: 0 1rem; }
   header.wrap { padding-top: 1.25rem; padding-bottom: 1.25rem; }
-  nav { gap: 1.1rem; }
+  header.wrap { gap: 1rem; }
+  .mark { font-size: 1.125rem; }
+  nav { gap: .8rem; }
   .hero { padding: 2.5rem 0 3.5rem; }
   .sub { margin-top: 1rem; font-size: 1.25rem; line-height: 1.75rem; }
   [data-napkin] .closing { gap: 1.25rem; padding-top: 4.5rem; }

@@ -116,7 +116,7 @@ describe("pageData: what the pages render, as the browser gets it", () => {
 		expect(page.machines.map((m) => [m.instanceType, m.price.usdPerHour])).toEqual(data.machines.map((m) => [m.instanceType, m.price.usdPerHour]));
 		expect(page.rounds).toEqual(data.rounds ? [...data.rounds] : null);
 		expect(page.region).toBe(data.region);
-		expect(page.links).toEqual({ home: "/", numbers: "/#numbers", licences: "/third-party-notices.txt", docs: "/docs/", index: data.links.index, prices: data.links.prices });
+		expect(page.links).toEqual({ home: "/", numbers: "/#numbers", regions: "/regions", licences: "/third-party-notices.txt", docs: "/docs/", index: data.links.index, prices: data.links.prices });
 	});
 });
 

@@ -31,7 +31,8 @@ import type { PageData } from "./data";
 import DocsShell from "./docs/Page";
 import type { DocMeta } from "./docs/sections";
 import HomePage from "./home/Page";
-import { HOME, PAGES, type SitePage } from "./pages.text";
+import RegionsPage from "./regions/Page";
+import { HOME, PAGES, REGIONS, type SitePage } from "./pages.text";
 
 /** What the pages render: scripts/build.ts compiles it in (Vite's `define`) from the tree the site is built from. */
 declare const __PAGE_DATA__: PageData;
@@ -60,6 +61,7 @@ const docRoute = (meta: DocMeta) => ({
 export const Router = createRouter({
 	routes: [
 		route(HOME, () => <HomePage data={data} />),
+		route(REGIONS, () => <RegionsPage data={data} />),
 		// The documentation: one layout, the header, the navigation and the footer, which stays while
 		// the reader goes from page to page, around each page's body.
 		{ path: "/docs", component: (props: { children?: JSX.Element }) => <DocsShell data={data}>{props.children}</DocsShell>, children: DOC_PAGES.map(docRoute) },

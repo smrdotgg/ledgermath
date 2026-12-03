@@ -117,6 +117,32 @@ function ScaleRuler(props: { rows: readonly TimetableRow[]; machineCount: number
 	);
 }
 
+// ---------------------------------------------------------------- a row's destinations
+
+/** The same measurement to each Region's bucket, as bars of its median rate (their length is drawing only); one picks the drawer's Series. */
+function Destinations(props: { from: string; regions: readonly string[]; cells: () => (TimetableCell | null)[]; active: () => number; onPick: (i: number) => void }) {
+	const most = () => Math.max(0, ...props.cells().map((c) => c?.rate ?? 0));
+	return (
+		<div class="dests" role="group" aria-label={`Bucket Region, from ${props.from}`}>
+			<For each={props.regions}>
+				{(region, i) => {
+					const c = () => props.cells()[i()] ?? null;
+					const r = () => (c()?.rate != null ? rate(c()!.rate!) : null);
+					return (
+						<button type="button" class="dest" aria-pressed={props.active() === i() ? "true" : "false"} disabled={!c()} onClick={() => props.onPick(i())} title={r() ? `${props.from} → ${region}: ${exactly(r()!)}` : `${props.from} → ${region}: no figure`}>
+							<span class="dest-name">{region}</span>
+							<span class="dest-track" aria-hidden="true">
+								<span class="dest-bar" style={{ width: `${r() && most() > 0 ? ((c()!.rate! / most()) * 100).toFixed(2) : 0}%` }} />
+							</span>
+							<span class="dest-val">{r() ? said(r()!) : "—"}</span>
+						</button>
+					);
+				}}
+			</For>
+		</div>
+	);
+}
+
 // ---------------------------------------------------------------- the table
 
 export function Timetable(props: { data: PageData }) {
@@ -263,6 +289,11 @@ export function Timetable(props: { data: PageData }) {
 								<tr class="section">
 									<th scope="rowgroup" colspan={money() ? 6 : 5}>
 										<span>{s.title}</span>
+										{(s.id === "net" || s.id === "s3") && (
+											<a class="section-link" href={props.data.links.regions}>
+												All 7 regions →
+											</a>
+										)}
 									</th>
 								</tr>
 								<For each={rows.filter((row) => row.subsystem === s.id)}>{(row) => <Row row={row} />}</For>
@@ -280,6 +311,14 @@ export function Timetable(props: { data: PageData }) {
 		const cell = () => picked().cell;
 		const host = () => machines[picked().index];
 		const isOpen = () => open().has(row.key) && !!cell();
+		// A row with destinations: the drawer shows the one the reader picked, the row's own at first.
+		const [dest, setDest] = createSignal<number | null>(null);
+		const destCells = () => (row.destinations ? row.destinations.cells.map((cells) => cells[picked().index]).map((c) => (isCell(c) ? c : null)) : []);
+		const shown = () => {
+			const d = row.destinations;
+			if (!d) return cell();
+			return destCells()[dest() ?? d.self] ?? cell();
+		};
 		const p50 = () => {
 			const c = cell();
 			return c && c.p50 !== null ? duration(c.p50, row) : null;
@@ -367,7 +406,10 @@ export function Timetable(props: { data: PageData }) {
 				<Show when={isOpen()}>
 					<tr class="drawer" id={`drawer-${row.key}`}>
 						<td colspan={money() ? 6 : 5}>
-							<Inspector row={row} cell={() => cell()!} host={() => host()!} loader={loader} docs={benchmarkDocsUrl(row.benchmark)} />
+							<Show when={row.destinations}>
+								{(d) => <Destinations from={props.data.region} regions={d().regions} cells={destCells} active={() => dest() ?? d().self} onPick={setDest} />}
+							</Show>
+							<Inspector row={row} cell={() => shown()!} host={() => host()!} loader={loader} docs={benchmarkDocsUrl(row.benchmark)} />
 						</td>
 					</tr>
 				</Show>

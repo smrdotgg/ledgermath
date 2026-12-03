@@ -60,7 +60,7 @@ export const NAPKIN_MATH = "https://github.com/sirupsen/napkin-math";
 export const OUTSIDE_LINKS: readonly string[] = [NAPKIN_MATH];
 
 /** The words of the header and footer every page has. */
-export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Docs", "API", "Prices", "Licences"];
+export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Regions", "Docs", "API", "Prices", "Licences"];
 
 export const HOME: SitePage = {
 	path: "/",
@@ -83,5 +83,13 @@ export const HOME: SitePage = {
 	flags: ["napkin"],
 };
 
+export const REGIONS: SitePage = {
+	path: "/regions",
+	file: "regions/index.html",
+	title: "Between Regions: LedgerMath",
+	description: "S3 throughput, S3 latency and TCP round trips from each of seven AWS Regions to each of the seven.",
+	text: [...HEADER_AND_FOOTER, "Between Regions", "From", "To"],
+};
+
 /** The pages that are not documentation, which the build renders besides the documentation's, and whose figures `bun run check` holds to the tree (scripts/check-figures.ts). */
-export const PAGES: readonly SitePage[] = [HOME];
+export const PAGES: readonly SitePage[] = [HOME, REGIONS];
