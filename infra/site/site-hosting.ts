@@ -122,16 +122,17 @@ export interface PreviewHostingSetting {
  * every branch. Each commit that changes it also changes the test that pins
  * it (tests/site-hosting.test.ts, RELEASED_SITE).
  *
- * "on" with dns "hold": the distribution, deployed "dark" with its Free plan
- * ACTIVE and its certificate ISSUED, serves through its own cloudfront.net
- * name, and the zone's records are still Vercel's. "live" follows once the
- * build is uploaded and checked through the distribution (judgeSiteDns).
+ * "on" with dns "live": the distribution, deployed "on" with dns "hold", its
+ * Free plan ACTIVE and the build uploaded and checked through its own
+ * cloudfront.net name (judgeSiteDns), now answers for ledgermath.com and
+ * www.ledgermath.com: the zone's records for both are its aliases, over
+ * Vercel's.
  */
 export const SITE_HOSTING: SiteHostingSetting = {
 	stage: "production-site",
 	state: "on",
 	plan: "code",
-	dns: "hold",
+	dns: "live",
 	errorPage: true,
 };
 
