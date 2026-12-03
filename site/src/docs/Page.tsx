@@ -16,12 +16,12 @@
 //
 // No element here carries an id: the body's headings do (their anchors), and none may clash.
 import { useLocation, useRouteMatches } from "@solidjs/router";
-import { createSignal } from "solid-js";
+import { createEffect, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { DOC_PAGES } from "virtual:ledgermath-docs";
 import { Footer, Header } from "../chrome";
 import type { PageData } from "../data";
-import { DOCS_HOME, SECTIONS } from "./sections";
+import { COPY_LABELS, COPY_SHOWN_FOR, COPY_STATES, type CopyState, DOCS_HOME, SECTIONS } from "./sections";
 
 /** Copies the Markdown at ADDRESS: fetched when asked, the one request the documentation makes after its first load but a chunk's. */
 async function copyMarkdown(address: string): Promise<void> {
@@ -41,8 +41,8 @@ async function copyMarkdown(address: string): Promise<void> {
 	await navigator.clipboard.writeText(await text());
 }
 
-/** What "Copy page" says from the click until the copy has come to something. */
-const COPYING = "Copying…";
+/** What a screen reader is told the copy came to. */
+const COPY_SAID: Readonly<Partial<Record<CopyState, string>>> = { copied: "Copied the page's Markdown.", failed: "Could not copy: View as Markdown shows it." };
 
 export default function DocsShell(props: { data: PageData; children?: JSX.Element }) {
 	const links = props.data.links;
@@ -53,23 +53,49 @@ export default function DocsShell(props: { data: PageData; children?: JSX.Elemen
 		return DOC_PAGES.find((page) => page.address === address) ?? DOC_PAGES[0]!;
 	};
 	const section = () => SECTIONS.find((s) => s.id === meta().section)!;
-	// What the copy is doing or came to, for the page it was asked on: said, and gone with the page.
-	const [copied, setCopied] = createSignal<{ path: string; said: string } | null>(null);
+	// "Copy page" can be clicked only while it is offered: clicked, it says "Copying", then what the
+	// copy came to for COPY_SHOWN_FOR, then offers itself again. Going to another page (the shell
+	// stays) or leaving the documentation drops a copy under way and its timer, so that neither says
+	// anything on the next page.
+	const [state, setState] = createSignal<CopyState>("offered");
+	// The state as last set, which a click reads: a signal's write may not be applied yet.
+	let now: CopyState = "offered";
+	// The current copy: what an earlier one came to, or its timer, says nothing.
+	let run = 0;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const to = (next: CopyState) => {
+		now = next;
+		setState(next);
+	};
+	const drop = () => {
+		run++;
+		clearTimeout(timer);
+		timer = undefined;
+	};
+	createEffect(
+		() => location.pathname,
+		() => {
+			drop();
+			to("offered");
+		},
+		{ defer: true },
+	);
+	onCleanup(drop);
 	const copy = () => {
-		// One copy a page: once anything is said, copying is disabled until another page;
-		// aria-disabled keeps the button focused.
-		if (said()) return;
-		const path = location.pathname;
+		if (now !== "offered") return;
+		const mine = ++run;
 		// Said at the click, before the Markdown has been fetched: the click is answered at once.
-		setCopied({ path, said: COPYING });
-		// What it came to replaces that, unless a copy asked on another page has taken its place.
-		const came = (said: string) => setCopied((now) => (now?.path === path ? { path, said } : now));
+		to("copying");
+		const came = (outcome: CopyState) => {
+			if (mine !== run) return;
+			to(outcome);
+			timer = setTimeout(() => mine === run && to("offered"), COPY_SHOWN_FOR);
+		};
 		copyMarkdown(meta().markdown).then(
-			() => came("Copied the page's Markdown."),
-			() => came("Could not copy: View as Markdown shows it."),
+			() => came("copied"),
+			() => came("failed"),
 		);
 	};
-	const said = () => (copied()?.path === location.pathname ? copied()!.said : "");
 
 	return (
 		<>
@@ -86,12 +112,17 @@ export default function DocsShell(props: { data: PageData; children?: JSX.Elemen
 							<a href={meta().markdown} target="_self">
 								View as Markdown
 							</a>
-							<button type="button" class="copy" onClick={copy} aria-disabled={said() ? "true" : undefined}>
-								Copy page
+							{/* aria-disabled, not disabled, outside its first state, so that the button keeps the keyboard's focus.
+							    Every state's words are in it, stacked in one place, and only the state's are seen (site.css): it is as
+							    wide as the widest, and nothing moves when they change. */}
+							<button type="button" class="copy" onClick={copy} aria-disabled={state() === "offered" ? undefined : "true"}>
+								{COPY_STATES.map((each) => (
+									<span class={{ "copy-label": true, on: each === state() }}>{COPY_LABELS[each]}</span>
+								))}
 							</button>
-							{/* A status, which a screen reader reads out when it changes; not an aria-live of its own beside Layout's (src/app.tsx). */}
+							{/* What the copy came to, for a screen reader alone: a status, read out when it changes; not an aria-live of its own beside Layout's (src/app.tsx). */}
 							<span class="said" role="status">
-								{said()}
+								{COPY_SAID[state()] ?? ""}
 							</span>
 						</p>
 					</div>

@@ -28,6 +28,14 @@ export const AUTHORSHIP: Readonly<Record<Authorship, string>> = {
 	"ai-written": "Written entirely by AI",
 };
 
+/** What "Copy page" (src/docs/Page.tsx) is doing, one at a time: offered (the only state it can be clicked in), copying, and what the copy came to. */
+export type CopyState = "offered" | "copying" | "copied" | "failed";
+export const COPY_STATES: readonly CopyState[] = ["offered", "copying", "copied", "failed"];
+/** The button's words in each state. */
+export const COPY_LABELS: Readonly<Record<CopyState, string>> = { offered: "Copy page", copying: "Copying", copied: "Copied", failed: "Copy failed" };
+/** How long "Copied" or "Copy failed" stays before the button offers itself again, in ms. */
+export const COPY_SHOWN_FOR = 2000;
+
 /** The documentation's first page. */
 export const DOCS_HOME = "/docs/";
 
