@@ -133,7 +133,7 @@ describe("buildSite", () => {
 		const regionsChunk = scripts.filter((name) => /^regions-[\w-]+\.js$/.test(name));
 		// One chunk for each page llms.txt lists but those for agents alone, which have no page.
 		const pages = readFileSync(join(dir, "llms.txt"), "utf8").match(/^- \[.*$/gm) ?? [];
-		const forAgents = pages.filter((line) => line.includes(") (Markdown only): "));
+		const forAgents = pages.filter((line) => line.includes("): (Markdown only) "));
 		expect(forAgents.length).toBeGreaterThan(0);
 		expect(app).toHaveLength(1);
 		expect(docChunks).toHaveLength(pages.length - forAgents.length);
@@ -163,7 +163,10 @@ describe("buildSite", () => {
 		// A page for agents alone: its Markdown, listed in llms.txt, and no page.
 		expect(readFileSync(join(dir, "docs", "from-a-question-to-a-number.md"), "utf8")).toStartWith("# From a question to a number you can cite\n");
 		expect(existsSync(join(dir, "docs", "from-a-question-to-a-number"))).toBe(false);
-		expect(readFileSync(join(dir, "llms.txt"), "utf8")).toContain("(https://ledgermath.com/docs/from-a-question-to-a-number.md) (Markdown only): ");
+		expect(readFileSync(join(dir, "llms.txt"), "utf8")).toContain("(https://ledgermath.com/docs/from-a-question-to-a-number.md): (Markdown only) ");
+		// /docs/index.md lists it too, by its Markdown; /docs/ as the site shows it does not.
+		expect(readFileSync(join(dir, "docs", "index.md"), "utf8")).toContain("](/docs/from-a-question-to-a-number.md): (Markdown only) ");
+		expect(readFileSync(join(dir, "docs", "index.html"), "utf8")).not.toContain("from-a-question-to-a-number");
 		expect(readFileSync(join(dir, "docs", "index.md"), "utf8")).toStartWith("# ");
 		expect(readFileSync(join(dir, "docs", "api", "index.md"), "utf8")).toStartWith("# The data API\n");
 		expect(existsSync(join(dir, "docs", "benchmarks", "memory_read.md"))).toBe(true);

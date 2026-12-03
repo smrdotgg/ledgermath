@@ -246,8 +246,14 @@ describe("checkDocs", () => {
 	});
 
 	test("a page for agents alone, marked (Markdown only): its Markdown and no HTML page, and who wrote it at the end of every page's Markdown", () => {
-		const llms = `${LLMS}\n## Start here\n\n- [From a question](https://ledgermath.com/docs/from-a-question.md) (Markdown only): How to answer.\n`;
-		const base = { "index.html": page(""), "llms.txt": llms, "docs/glossary/index.html": DOC("/docs/glossary.md"), "docs/glossary.md": MD("# Glossary\n\nThe words.\n") };
+		const llms = `${LLMS}\n## Start here\n\n- [Documentation](https://ledgermath.com/docs/index.md): Every page.\n- [From a question](https://ledgermath.com/docs/from-a-question.md): (Markdown only) How to answer.\n`;
+		const base = {
+			"index.html": page(""),
+			"llms.txt": llms,
+			"docs/glossary/index.html": DOC("/docs/glossary.md"),
+			"docs/glossary.md": MD("# Glossary\n\nThe words.\n"),
+			"docs/index.md": MD("# Documentation\n\nEvery page.\n\n## Start here\n\n- [From a question](/docs/from-a-question.md): (Markdown only) How to answer.\n"),
+		};
 		expect(checkDocs(site({ ...base, "docs/from-a-question.md": MD("# From a question\n\nHow to answer.\n") }))).toEqual([]);
 		expect(checkOutput(site({ ...base, "docs/from-a-question.md": MD("# From a question\n\nHow to answer.\n") })).problems.filter((p) => p.includes("from-a-question"))).toEqual([]);
 		expect(
@@ -262,7 +268,27 @@ describe("checkDocs", () => {
 		).toEqual([
 			"docs/from-a-question/index.html is a documentation page llms.txt does not list",
 			"docs/from-a-question/index.html is a page of the site, and llms.txt lists /docs/from-a-question.md as for agents alone, with no HTML",
-			'docs/glossary.md does not end with who wrote it (a rule, then "Authorship: …", src/docs/sections.ts)',
+			'docs/glossary.md does not end with who wrote it (a rule, then "Authorship: …" as a paragraph of its own, src/docs/sections.ts)',
+		]);
+	});
+
+	test("every Markdown file under docs/, listed or not: llms.txt lists it, it ends with who wrote it, and /docs/index.md lists each page for agents alone", () => {
+		const base = { "index.html": page(""), "docs/glossary/index.html": DOC("/docs/glossary.md"), "docs/glossary.md": MD("# Glossary\n\nThe words.\n") };
+		// A page for agents alone taken out of llms.txt, its line of who wrote it gone: still found.
+		expect(checkDocs(site({ ...base, "llms.txt": LLMS, "docs/from-a-question.md": "# From a question\n\nHow to answer.\n" }))).toEqual([
+			"docs/from-a-question.md is documentation Markdown llms.txt does not list",
+			'docs/from-a-question.md does not end with who wrote it (a rule, then "Authorship: …" as a paragraph of its own, src/docs/sections.ts)',
+		]);
+		// The line swallowed by a fenced block left open is no line.
+		const open = MD("# From a question\n\nHow to answer.\n\n```\ncode\n");
+		const llms = `${LLMS}\n## Start here\n\n- [From a question](https://ledgermath.com/docs/from-a-question.md): (Markdown only) How to answer.\n`;
+		expect(checkDocs(site({ ...base, "llms.txt": llms, "docs/from-a-question.md": open }))).toContain(
+			'docs/from-a-question.md does not end with who wrote it (a rule, then "Authorship: …" as a paragraph of its own, src/docs/sections.ts)',
+		);
+		// /docs/index.md that leaves it out.
+		expect(checkDocs(site({ ...base, "llms.txt": llms, "docs/from-a-question.md": MD("# From a question\n\nHow to answer.\n"), "docs/index.md": MD("# Documentation\n\nEvery page.\n") }))).toEqual([
+			"docs/index.md is documentation Markdown llms.txt does not list",
+			"docs/index.md does not list /docs/from-a-question.md, a page for agents alone that llms.txt lists",
 		]);
 	});
 

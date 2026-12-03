@@ -4030,19 +4030,27 @@ declares each page's, by where its words come from (its Markdown file, or for a 
 the script that writes it), and the build fails on a page it does not name and on a name that is
 no page's. The page shows it as a quiet tag above its title, in the layout, so it is in the HTML
 the build writes, with no JavaScript and nothing that moves; the served Markdown ends with it,
-after a rule (`Authorship: …`), which `bun run check` holds every page's Markdown to. Every page
+after a rule (`Authorship: …`), every byte of the page's own end kept before it, which the
+build and `bun run check` hold every page's Markdown to. Every page
 written so far is "Written entirely by AI" but "What is LedgerMath", written by a person.
 
 A page `site/src/docs/pages.ts` marks `aiOnly` is written for agents alone: "From a question
 to a number you can cite", the how-to an agent reads first. The build serves its Markdown
-(`/docs/from-a-question-to-a-number.md`) and `llms.txt` lists it in its section, marked
-"(Markdown only)"; the host answers its address without `.md` with the same Markdown, whatever
+(`/docs/from-a-question-to-a-number.md`), and `llms.txt` and `/docs/index.md` list it in its
+section, by its Markdown, "(Markdown only)" first in its description (after the colon, so each
+line is the llms.txt convention's own, `- [Title](url): description`); the host answers its address without `.md` with the same Markdown, whatever
 the request's `Accept` (`site/deploy/vercel-config.ts` finds such a page as Markdown under
 `docs/` with no HTML beside it). The site shows it nowhere: it has no HTML page, no route and no
-chunk, and neither the list of pages nor `/docs/`'s contents names it. A link to it from a page
+chunk, and neither the list of pages nor `/docs/` as the site shows it names it: `/docs/index.md`
+is the one place where a page's Markdown and its HTML differ, by those lines, which the build's
+check of the one against the other (`servedProblems`) is told of and leaves out, every other link
+held one for one. A link to it from a page
 the site shows leads to its Markdown (`target="_self"`, a file the browser loads itself); `bun
-run check` fails on an HTML page at its address, and on any link to its address, as a link to a
-file the site lacks; the live check asks for its Markdown at both addresses.
+run check` fails on an HTML page at its address, on any link to its address, as a link to a
+file the site lacks, on a `/docs/index.md` that does not list it, and on any Markdown file under
+`docs/` that `llms.txt` does not list or that does not end with who wrote it, read as Markdown
+reads it (a paragraph of its own after a rule, so a fenced block left open that swallows the line
+fails); the live check asks for its Markdown at both addresses.
 
 Each page's Markdown is at its address with `.md` added (`/docs/glossary.md`), or `index.md`
 in it for an address that ends in a slash (`/docs/index.md`, `/docs/api/index.md`), as the
@@ -4058,8 +4066,8 @@ answer at a page's address and `Content-Type: text/markdown` on the Markdown, an
 a site with a documentation page that has no Markdown, which would answer an agent with 404.
 `/llms.txt` follows the convention (<https://llmstxt.org>, v2): the site's name, what
 LedgerMath is (the home page's description), where the numbers are, then each section's
-pages, each a link to its Markdown and its description, a page for agents alone marked
-"(Markdown only)". Every page of the site starts with a
+pages, each a link to its Markdown and its description, a page for agents alone with
+"(Markdown only)" first in its description. Every page of the site starts with a
 comment for agents saying where the Markdown is, and names `/llms.txt` in its `<head>`; each
 documentation page also names its Markdown there (`<link rel="alternate"
 type="text/markdown">`, which follows the page after a click).

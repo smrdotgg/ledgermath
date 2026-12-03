@@ -23,7 +23,7 @@ describe("what is checked", () => {
 	});
 
 	test("each page for agents alone that llms.txt lists: its Markdown, and its address without .md, as Markdown under any base", () => {
-		const llms = "# LedgerMath\n\n## Start here\n\n- [Documentation](https://ledgermath.com/docs/index.md): Every page.\n- [From a question](https://ledgermath.com/docs/from-a-question.md) (Markdown only): How to answer.\n";
+		const llms = "# LedgerMath\n\n## Start here\n\n- [Documentation](https://ledgermath.com/docs/index.md): Every page.\n- [From a question](https://ledgermath.com/docs/from-a-question.md): (Markdown only) How to answer.\n";
 		expect(markdownOnlyChecks("https://preview.example.test", llms)).toEqual([
 			{ url: "https://preview.example.test/docs/from-a-question.md", type: "text/markdown", text: ["# From a question\n"] },
 			{ url: "https://preview.example.test/docs/from-a-question", type: "text/markdown", text: ["# From a question\n"] },

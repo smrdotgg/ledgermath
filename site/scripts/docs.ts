@@ -16,9 +16,10 @@
  * Every page says who wrote it (src/docs/sections.ts, AUTHORSHIP), as src/docs/pages.ts declares
  * for its source: the page shows it above its body (src/docs/Page.tsx), and its served Markdown
  * ends with it, after a rule. A page src/docs/pages.ts marks aiOnly is written for agents alone:
- * the build serves its Markdown and llms.txt lists it, marked "Markdown only", but it has no HTML
- * page, no route and no chunk, and neither the list of pages nor /docs/'s contents names it. A link
- * to it from a page the site shows leads to its Markdown.
+ * the build serves its Markdown, and llms.txt and /docs/index.md list it by its Markdown, MARKDOWN_ONLY
+ * first in its description; but it has no HTML page, no route and no chunk, and neither the list of
+ * pages nor /docs/ as the site shows it names it. A link to it from a page the site shows leads to
+ * its Markdown.
  *
  * Each source keeps one contract (CONTRIBUTING.md; the tests of the generator and of the
  * benchmark pages hold theirs): GitHub-flavoured Markdown with no front matter and no image, no
@@ -73,10 +74,28 @@ export const CONTENTS_DESCRIPTION =
 export const authorshipLine = (authorship: Authorship): string => `Authorship: ${AUTHORSHIP[authorship]}.`;
 /** What a page's served Markdown ends with: a rule, then who wrote it. */
 export const authorshipTrailer = (authorship: Authorship): string => `\n---\n\n${authorshipLine(authorship)}\n`;
-/** MARKDOWN, ending with who wrote it. */
-export const withAuthorship = (markdown: string, authorship: Authorship): string => `${markdown.replace(/\n*$/, "\n")}${authorshipTrailer(authorship)}`;
+/** MARKDOWN with a line break at its end, if it has none. */
+const lineEnded = (markdown: string): string => (markdown.endsWith("\n") ? markdown : `${markdown}\n`);
+/**
+ * MARKDOWN, ending with who wrote it: the Markdown as it is, every byte of its end kept (a line
+ * break added if it has none), then authorshipTrailer. So withoutAuthorship gives it back.
+ */
+export const withAuthorship = (markdown: string, authorship: Authorship): string => `${lineEnded(markdown)}${authorshipTrailer(authorship)}`;
 
-/** What llms.txt says after the link to a page written for agents alone, which the site serves as Markdown only. */
+/**
+ * Who wrote the page whose served Markdown is MARKDOWN, as its end says, or null when it does not
+ * end with that: the line is read as the Markdown is, a paragraph of its own after a rule, both at
+ * the top level, so a line swallowed by what comes before it (a fenced block left open, say) is none.
+ */
+export function authorshipOf(markdown: string): Authorship | null {
+	const blocks = (lexer.lexer(markdown) as Token[]).filter((token) => token.type !== "space");
+	const [rule, last] = blocks.slice(-2);
+	if (rule?.type !== "hr" || last?.type !== "paragraph") return null;
+	const level = (Object.keys(AUTHORSHIP) as Authorship[]).find((each) => (last as Tokens.Paragraph).text === authorshipLine(each));
+	return level !== undefined && markdown.endsWith(authorshipTrailer(level)) ? level : null;
+}
+
+/** What llms.txt says first in the description of a page written for agents alone, which the site serves as Markdown only; and /docs/index.md, which lists it too. */
 export const MARKDOWN_ONLY = "(Markdown only)";
 /** The heading the contents take on /docs/ below site/content/docs/index.md, once it exists. */
 export const CONTENTS_HEADING = "All pages";
@@ -511,10 +530,12 @@ function fencedBlocks(source: string): [number, number][] {
  * one and in order, each read from the address it is served at (a page's forms, /docs/api,
  * /docs/api/, /docs/api/index.html and its Markdown, all name the page); and its code spans and
  * blocks must be those of SOURCE, the page's Markdown as written, byte for byte. Read without the
- * line it ends with, who wrote the page (withAuthorship), which it must end with. PAGES are every
- * page of the documentation.
+ * line it ends with, who wrote the page (withAuthorship), which it must end with as a paragraph of
+ * its own (authorshipOf). PAGES are every page of the documentation. FOR_AGENTS are the pages for
+ * agents alone whose Markdown the served Markdown links to and the HTML does not, on purpose (on
+ * /docs/, whose Markdown lists them): one such link each, which the comparison leaves out.
  */
-export function servedProblems(page: DocsPage, source: string, pages: readonly DocsPage[]): string[] {
+export function servedProblems(page: DocsPage, source: string, pages: readonly DocsPage[], forAgents: readonly string[] = []): string[] {
 	const forms = new Map<string, string>();
 	for (const other of pages) {
 		const bare = other.address.replace(/\/$/, "");
@@ -532,9 +553,18 @@ export function servedProblems(page: DocsPage, source: string, pages: readonly D
 	const problems: string[] = [];
 	const say = (what: string) => problems.push(`${page.source}: ${what}`);
 	const trailer = authorshipTrailer(page.authorship);
-	if (!page.markdown.endsWith(trailer)) say(`its served Markdown does not end with who wrote it, ${JSON.stringify(trailer)}`);
+	if (authorshipOf(page.markdown) !== page.authorship) say(`its served Markdown does not end with who wrote it, a paragraph of its own after a rule: ${JSON.stringify(trailer)}`);
 	const reread = lexer.lexer(page.markdown.endsWith(trailer) ? page.markdown.slice(0, -trailer.length) : page.markdown) as Token[];
-	const inMarkdown = [...allTokens(reread)].filter((token) => token.type === "link").map((token) => leadsTo((token as Tokens.Link).href, page.markdownAddress));
+	const extra = [...forAgents];
+	const inMarkdown = [...allTokens(reread)]
+		.filter((token) => token.type === "link")
+		.map((token) => leadsTo((token as Tokens.Link).href, page.markdownAddress))
+		.filter((to) => {
+			const at = extra.indexOf(to);
+			if (at >= 0) extra.splice(at, 1);
+			return at < 0;
+		});
+	for (const address of extra) say(`its served Markdown does not list ${address}, a page for agents alone`);
 	const inHtml = [...page.html.matchAll(/<a href="([^"]*)"/g)].map((match) => leadsTo(decode(match[1]!), page.address));
 	const nth = (i: number) => `link ${i + 1}`;
 	if (inMarkdown.length !== inHtml.length) say(`its served Markdown has ${inMarkdown.length} links and its HTML ${inHtml.length}`);
@@ -542,7 +572,7 @@ export function servedProblems(page: DocsPage, source: string, pages: readonly D
 		if (inMarkdown[i] !== inHtml[i]) say(`${nth(i)} leads to ${inMarkdown[i]} in its served Markdown and to ${inHtml[i]} in its HTML`);
 	}
 	const code = (tokens: readonly Token[]) => [...allTokens(tokens)].filter((token) => token.type === "code" || token.type === "codespan").map((token) => token.raw);
-	const written = code(lexer.lexer(source) as Token[]);
+	const written = code(lexer.lexer(lineEnded(source)) as Token[]);
 	const served = code(reread);
 	if (written.length !== served.length) say(`its served Markdown has ${served.length} code spans and blocks, its source ${written.length}`);
 	for (let i = 0; i < Math.min(written.length, served.length); i++) {
@@ -680,22 +710,24 @@ export function docsSources(repository: string, generated: ReadonlyMap<string, s
 	return { sources, start, problems };
 }
 
-/** One line of a list of pages: its title, linking to HREF, a NOTE if any, and its description. */
-const listLine = (title: string, href: string, description: string, note: string | null = null) => `- [${title.replace(/([\\[\]])/g, "\\$1")}](${href})${note ? ` ${note}` : ""}: ${description}`;
+/** One line of a list of pages, as llms.txt's convention has it: its title, linking to HREF, then its description, MARKDOWN_ONLY first for a page for agents alone. */
+const listLine = (title: string, href: string, description: string, markdownOnly = false) => `- [${title.replace(/([\\[\]])/g, "\\$1")}](${href}): ${markdownOnly ? `${MARKDOWN_ONLY} ` : ""}${description}`;
 
 /**
  * /docs/'s contents, as Markdown: every page the site shows but /docs/ itself, by section, each its
- * title linking to its page and its description (the first paragraph, as written); not a page for
- * agents alone. Under START (site/content/docs/index.md) when there is one, under the heading
- * CONTENTS_HEADING; otherwise a page of its own, with CONTENTS_TITLE and CONTENTS_DESCRIPTION.
+ * title linking to its page and its description (the first paragraph, as written). Under START
+ * (site/content/docs/index.md) when there is one, under the heading CONTENTS_HEADING; otherwise a
+ * page of its own, with CONTENTS_TITLE and CONTENTS_DESCRIPTION. FOR_AGENTS for /docs/index.md, the
+ * Markdown agents read: each page for agents alone too, in its section, linking to its Markdown,
+ * MARKDOWN_ONLY first in its description; the HTML page leaves them out, as the site shows them nowhere.
  */
-export function contentsMarkdown(pages: readonly { address: string; section: SectionId; title: string; summary: string; aiOnly?: boolean }[], start: string | null): string {
+export function contentsMarkdown(pages: readonly { address: string; section: SectionId; title: string; summary: string; aiOnly?: boolean }[], start: string | null, forAgents = false): string {
 	const level = start === null ? "##" : "###";
 	const blocks: string[] = start === null ? [`# ${CONTENTS_TITLE}`, CONTENTS_DESCRIPTION] : [start.trimEnd(), `## ${CONTENTS_HEADING}`];
 	for (const section of SECTIONS) {
-		const these = pages.filter((page) => page.section === section.id && page.address !== DOCS_HOME && !page.aiOnly);
+		const these = pages.filter((page) => page.section === section.id && page.address !== DOCS_HOME && (forAgents || !page.aiOnly));
 		if (these.length === 0) continue;
-		blocks.push(`${level} ${section.title}`, these.map((page) => listLine(page.title, page.address, page.summary)).join("\n"));
+		blocks.push(`${level} ${section.title}`, these.map((page) => (page.aiOnly ? listLine(page.title, `/${markdownFile(page.address)}`, page.summary, true) : listLine(page.title, page.address, page.summary))).join("\n"));
 	}
 	return `${blocks.join("\n\n")}\n`;
 }
@@ -704,7 +736,7 @@ export function contentsMarkdown(pages: readonly { address: string; section: Sec
  * llms.txt, as its convention has it (https://llmstxt.org): the site's name as the title, what
  * LedgerMath is as a quote (the home page's description), a line on where the numbers are, then
  * each section's pages, each a link to its Markdown with its description, a page for agents alone
- * among them, MARKDOWN_ONLY after its link. An index of the pages, nothing of its own.
+ * among them, MARKDOWN_ONLY first in its description. An index of the pages, nothing of its own.
  */
 export function llmsTxt(pages: readonly DocsPage[]): string {
 	const blocks = [
@@ -717,7 +749,7 @@ export function llmsTxt(pages: readonly DocsPage[]): string {
 		if (these.length === 0) continue;
 		blocks.push(
 			`## ${section.title}`,
-			these.map((page) => listLine(page.title, `${SITE_ORIGIN}${page.markdownAddress}`, page.description, page.aiOnly ? MARKDOWN_ONLY : null)).join("\n"),
+			these.map((page) => listLine(page.title, `${SITE_ORIGIN}${page.markdownAddress}`, page.description, page.aiOnly)).join("\n"),
 		);
 	}
 	return `${blocks.join("\n\n")}\n`;
@@ -725,7 +757,7 @@ export function llmsTxt(pages: readonly DocsPage[]): string {
 
 /** The pages llms.txt lists, as the checks read them back: each link's address and its title, and whether it is marked MARKDOWN_ONLY. */
 export function readLlmsTxt(text: string): { title: string; url: string; markdownOnly: boolean }[] {
-	return [...text.matchAll(/^- \[((?:\\.|[^\]\\])*)\]\(([^)\s]+)\)( \(Markdown only\))?/gm)].map((match) => ({ title: match[1]!.replace(/\\(.)/g, "$1"), url: match[2]!, markdownOnly: match[3] !== undefined }));
+	return [...text.matchAll(/^- \[((?:\\.|[^\]\\])*)\]\(([^)\s]+)\): ((?:\(Markdown only\) )?)/gm)].map((match) => ({ title: match[1]!.replace(/\\(.)/g, "$1"), url: match[2]!, markdownOnly: match[3] !== "" }));
 }
 
 // ---------------------------------------------------------------- the application's modules
@@ -808,10 +840,12 @@ export function buildDocs(repository: string, generated: ReadonlyMap<string, str
 	const { sources, start, problems } = docsSources(repository, generated, facts);
 	// /docs/'s contents are made from the other pages' titles and descriptions, so those come first.
 	const lexedOthers = sources.map(lex);
-	const contents = contentsMarkdown(
-		lexedOthers.map((page) => ({ address: page.source.address, section: page.source.section, title: page.title, summary: page.summary, aiOnly: page.source.aiOnly })),
-		start?.markdown ?? null,
-	);
+	const entries = lexedOthers.map((page) => ({ address: page.source.address, section: page.source.section, title: page.title, summary: page.summary, aiOnly: page.source.aiOnly }));
+	const contents = contentsMarkdown(entries, start?.markdown ?? null);
+	// /docs/index.md lists the pages for agents alone too, which /docs/ does not show.
+	const contentsForAgents = contentsMarkdown(entries, start?.markdown ?? null, true);
+	const forAgents = lexedOthers.filter((page) => page.source.aiOnly).map((page) => page.source.address);
+	const forAgentsMarkdown = new Set(forAgents.map((address) => `/${markdownFile(address)}`));
 	const contentsFacts = factsOf(CONTENTS_ORIGIN, DOCS_HOME, facts);
 	const home: DocsSource = start
 		? { ...start, markdown: contents }
@@ -831,15 +865,31 @@ export function buildDocs(repository: string, generated: ReadonlyMap<string, str
 	for (const address of DOCS_ADDRESSES) if (!byAddress.has(address)) problems.push(`${address} is listed in scripts/lib/docs-addresses.ts, and no page is there`);
 	for (const page of lexed) if (!isDocsAddress(page.source.address)) problems.push(`${page.source.source} is at ${page.source.address}, which scripts/lib/docs-addresses.ts does not list: add it there`);
 
-	const pages: DocsPage[] = [];
-	for (const page of lexed) {
+	/** The links of PAGE, rewritten (rewrite); a link with no target said. */
+	const linksOf = (page: Lexed, say = true): Map<Token, Rewritten> => {
 		const links = new Map<Token, Rewritten>();
 		for (const token of allTokens(page.tokens)) {
 			if (token.type !== "link") continue;
-			const found = rewrite((token as Tokens.Link).href, page, byAddress, repository);
-			if (typeof found === "string") problems.push(`${page.source.source}: a link with no target, ${found}`);
-			else links.set(token, found);
+			const href = (token as Tokens.Link).href;
+			// /docs/index.md's line for a page for agents alone links to its Markdown, as written.
+			if (forAgentsMarkdown.has(href) && page.source.address === DOCS_HOME) {
+				links.set(token, { href });
+				continue;
+			}
+			const found = rewrite(href, page, byAddress, repository);
+			if (typeof found === "string") {
+				if (say) problems.push(`${page.source.source}: a link with no target, ${found}`);
+			} else links.set(token, found);
 		}
+		return links;
+	};
+	// /docs/'s Markdown is the contents for agents (the same, and the pages for agents alone).
+	const homeForAgents = lex({ ...home, markdown: contentsForAgents });
+
+	const pages: DocsPage[] = [];
+	for (const page of lexed) {
+		const links = linksOf(page);
+		const served = page === lexed[0] ? servedMarkdown(homeForAgents, linksOf(homeForAgents, false)) : servedMarkdown(page, links);
 		pages.push({
 			address: page.source.address,
 			section: page.source.section,
@@ -850,14 +900,14 @@ export function buildDocs(repository: string, generated: ReadonlyMap<string, str
 			title: page.title,
 			description: page.description,
 			summary: page.summary,
-			markdown: withAuthorship(servedMarkdown(page, links), page.source.authorship),
+			markdown: withAuthorship(served, page.source.authorship),
 			html: render(page, links),
 			ids: [...page.ids.values()],
 			authorship: page.source.authorship,
 			aiOnly: page.source.aiOnly,
 		});
 	}
-	for (const [i, page] of pages.entries()) problems.push(...servedProblems(page, lexed[i]!.source.markdown, pages));
+	for (const [i, page] of pages.entries()) problems.push(...(i === 0 ? servedProblems(page, contentsForAgents, pages, forAgents) : servedProblems(page, lexed[i]!.source.markdown, pages)));
 	if (problems.length > 0) throw new DocsError(problems);
 	return pages;
 }

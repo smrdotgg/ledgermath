@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DOCS_ADDRESSES } from "../../scripts/lib/docs-addresses";
-import { addressOf, buildDocs, CONTENTS_HEADING, chunkName, DocsError, type Facts, headingSlug, llmsTxt, markdownFile, pageFile, readLlmsTxt, servedProblems, shownPages, type DocsPage, writeDocsModules } from "./docs";
+import { addressOf, authorshipOf, buildDocs, CONTENTS_HEADING, chunkName, DocsError, type Facts, headingSlug, llmsTxt, markdownFile, pageFile, readLlmsTxt, servedProblems, shownPages, type DocsPage, withAuthorship, writeDocsModules } from "./docs";
 
 const made: string[] = [];
 afterEach(() => {
@@ -274,7 +274,9 @@ describe("buildDocs", () => {
 		expect(text).toContain("- [Documentation](https://ledgermath.com/docs/index.md): Every page");
 		expect(readLlmsTxt(text).map((link) => link.url)).toEqual(pages.map((page) => `https://ledgermath.com${page.markdownAddress}`));
 		// A page for agents alone among them, marked so.
-		expect(text).toContain("\n- [From a question to a number](https://ledgermath.com/docs/from-a-question-to-a-number.md) (Markdown only): For agents. See a price.\n");
+		expect(text).toContain("\n- [From a question to a number](https://ledgermath.com/docs/from-a-question-to-a-number.md): (Markdown only) For agents. See a price.\n");
+		// Every line of a page is the convention's own, `- [Title](url): description`, the mark in the description.
+		for (const line of text.split("\n").filter((line) => line.startsWith("- "))) expect(line).toMatch(/^- \[[^\]]+\]\(https:\/\/ledgermath\.com\/docs\/[^)\s]+\.md\): \S/);
 		expect(readLlmsTxt(text).filter((link) => link.markdownOnly).map((link) => link.url)).toEqual(["https://ledgermath.com/docs/from-a-question-to-a-number.md"]);
 		// No heading but the title and the sections', as the convention has it.
 		expect(text.split("\n").filter((line) => line.startsWith("#"))).toEqual(["# LedgerMath", "## Start here", "## API reference", "## Benchmarks", "## Machines, Methods, prices and the glossary"]);
@@ -312,10 +314,14 @@ describe("who wrote each page, and the pages for agents alone", () => {
 		const prices = pageAt(pages, "/docs/prices");
 		expect(prices.html).toContain('<a href="/docs/from-a-question-to-a-number.md#find-a-price" target="_self">How to use them</a>');
 		expect(prices.html).toContain('<a href="/docs/from-a-question-to-a-number.md" target="_self">from the start</a>');
-		// Not in /docs/'s contents, nor among the pages the application has a route and a chunk for.
+		// Not on /docs/ as the site shows it, nor among the pages the application has a route and a chunk
+		// for; but /docs/index.md, the Markdown agents read, lists it in its section, by its Markdown, marked.
 		const contents = pageAt(pages, "/docs/");
-		expect(contents.markdown).not.toContain("from-a-question-to-a-number");
-		expect(contents.markdown).toContain("## Start here\n\n- [What is LedgerMath](/docs/what-is-ledgermath): A person's words, with a link.\n");
+		expect(contents.html).not.toContain("from-a-question-to-a-number");
+		expect(contents.html).toContain('<a href="/docs/what-is-ledgermath">What is LedgerMath</a>');
+		expect(contents.markdown).toContain(
+			"## Start here\n\n- [What is LedgerMath](/docs/what-is-ledgermath): A person's words, with a link.\n- [From a question to a number](/docs/from-a-question-to-a-number.md): (Markdown only) For agents. See a price.\n",
+		);
 		expect(shownPages(pages).map((page) => page.address)).toEqual(pages.map((page) => page.address).filter((address) => address !== "/docs/from-a-question-to-a-number"));
 		const dir = mkdtempSync(join(tmpdir(), "docs-modules-"));
 		made.push(dir);
@@ -326,6 +332,48 @@ describe("who wrote each page, and the pages for agents alone", () => {
 		// But llms.txt lists it, marked, in its section.
 		expect(llmsTxt(pages)).toContain("## Start here\n\n- [Documentation](https://ledgermath.com/docs/index.md)");
 		expect(llmsTxt(pages)).toContain("but for a page marked (Markdown only), which is written for agents and has no HTML.");
+	});
+});
+
+describe("the end of the served Markdown, who wrote the page", () => {
+	test("read as Markdown reads it: a paragraph of its own after a rule, at the top level", () => {
+		expect(authorshipOf("# T\n\nText.\n\n---\n\nAuthorship: Written entirely by AI.\n")).toBe("ai-written");
+		expect(authorshipOf(withAuthorship("# T\n\nText.", "human"))).toBe("human");
+		expect(authorshipOf("# T\n\nText.\n")).toBeNull();
+		expect(authorshipOf("# T\n\nText.\n\n---\n\nAuthorship: Written by nobody.\n")).toBeNull();
+		// Swallowed by a fenced block left open, it is code, not the line.
+		expect(authorshipOf(withAuthorship("# T\n\nText.\n\n```\ncode\n", "ai-written"))).toBeNull();
+		// Inside a block quote, it is not at the top level.
+		expect(authorshipOf("# T\n\n> ---\n>\n> Authorship: Written entirely by AI.\n")).toBeNull();
+	});
+
+	test("every byte of the page's end is kept: a fenced block closed, then a blank line, at the end of a README", () => {
+		const readme = "# sort\n\nHow fast one thread sorts keys.\n\n```bash\nmake -C benchmarks/sort\n```\n\n";
+		const sort = pageAt(build(repository({ "benchmarks/sort/README.md": readme })), "/docs/benchmarks/sort");
+		expect(sort.markdown).toBe(`${readme}${BY_AI}`);
+		// And one with no line break at its end gets one, the rest as written.
+		const bare = "# sort\n\nHow fast one thread sorts keys.\n\n```bash\nmake\n```";
+		expect(pageAt(build(repository({ "benchmarks/sort/README.md": bare })), "/docs/benchmarks/sort").markdown).toBe(`${bare}\n${BY_AI}`);
+	});
+
+	test("a fenced block left open at the end, which would swallow who wrote the page, fails the build", () => {
+		expect(problemsOf(repository({ "benchmarks/sort/README.md": "# sort\n\nHow fast one thread sorts keys.\n\n```bash\nmake -C benchmarks/sort\n" }))).toEqual([
+			`benchmarks/sort/README.md: its served Markdown does not end with who wrote it, a paragraph of its own after a rule: ${JSON.stringify(BY_AI)}`,
+		]);
+	});
+
+	test("/docs/'s Markdown may list the pages for agents alone its HTML does not, and no other link: every other page's links stay one for one", () => {
+		const pages = build(repository());
+		const home = pageAt(pages, "/docs/");
+		const contents = home.markdown.slice(0, -BY_AI.length);
+		expect(servedProblems(home, contents, pages, ["/docs/from-a-question-to-a-number"])).toEqual([]);
+		// Without being told, the extra link is a difference like any other.
+		expect(servedProblems(home, contents, pages).some((problem) => problem.includes("links and its HTML"))).toBe(true);
+		// Told of a page it does not list, the build says so.
+		const without = home.markdown.replace(/^- \[From a question.*\n/m, "");
+		expect(servedProblems({ ...home, markdown: without }, contents.replace(/^- \[From a question.*\n/m, ""), pages, ["/docs/from-a-question-to-a-number"])).toEqual([
+			"/docs/'s contents, generated from the pages (scripts/docs.ts): its served Markdown does not list /docs/from-a-question-to-a-number, a page for agents alone",
+		]);
 	});
 });
 
