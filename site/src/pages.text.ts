@@ -130,7 +130,7 @@ export const COMPARE: SitePage = {
 	file: "compare/index.html",
 	title: "Compare: LedgerMath",
 	description: "Showdowns: local NVMe against EBS, S3 requests side by side, loopback to cross-Region, and x86 against Graviton, every figure from the data.",
-	text: [...HEADER_AND_FOOTER, "Showdowns: a few Series side by side", "Open the showdown →", "Operations", ...SHOWDOWN_META.map((s) => s.title)],
+	text: [...HEADER_AND_FOOTER, "Compare", ...SHOWDOWN_META.map((s) => s.title)],
 };
 
 /** The words every showdown has, whatever it compares. */

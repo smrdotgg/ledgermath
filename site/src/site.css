@@ -541,9 +541,11 @@ tbody:first-of-type .section th { padding-top: 0; }
    code. A card or a section is a block between rules. */
 .cmp-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2rem 2.5rem; margin-top: 2.25rem; }
 .cmp-card { display: flex; flex-direction: column; gap: .75rem; min-width: 0; border-top: 1px solid var(--rule); padding-top: 1rem; font-size: .875rem; }
-.cmp-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+.cmp-card-head { position: relative; display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
 .cmp-card h2 { margin: 0; font-size: 1.25rem; line-height: 1.25; letter-spacing: -.01em; }
-.cmp-lede { color: var(--muted); line-height: 1.5; }
+.cmp-open::after { content: ""; position: absolute; inset: 0; }
+.cmp-arrow { flex: none; color: var(--muted); }
+.cmp-card-head:hover .cmp-arrow { color: var(--fg); }
 .cmp-badge { flex: none; font-size: .6875rem; line-height: 1.35; letter-spacing: .04em; text-transform: uppercase; padding: .05rem .4rem; border: 1px solid var(--rule); color: var(--muted); }
 .cmp-badge.live { color: var(--bg); background: var(--fg); border-color: var(--fg); }
 .cmp-heads { display: grid; gap: .35rem; margin: 0; }
@@ -553,10 +555,7 @@ tbody:first-of-type .section th { padding-top: 0; }
 .cmp-head-fig dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cmp-head-fig .u { color: var(--muted); font-size: .8125rem; }
 .cmp-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem .75rem; margin-top: .6rem; font-size: .8125rem; }
-.cmp-card .cmp-status { margin-top: 0; }
 .cmp-notes { display: grid; gap: .2rem; margin-top: .35rem; color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
-.cmp-ops { display: flex; flex-wrap: wrap; gap: .25rem .9rem; font-size: .8125rem; overflow-wrap: anywhere; }
-.cmp-open { margin-top: auto; padding-top: .25rem; }
 .cmp-section { margin-top: 2.75rem; }
 .cmp-section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem; border-bottom: 1px solid var(--rule); padding-bottom: .5rem; }
 .cmp-section-head h2 { margin: 0; font-size: 1.125rem; line-height: 1.3; }
