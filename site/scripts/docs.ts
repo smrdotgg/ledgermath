@@ -533,7 +533,10 @@ function fencedBlocks(source: string): [number, number][] {
  * line it ends with, who wrote the page (withAuthorship), which it must end with as a paragraph of
  * its own (authorshipOf). PAGES are every page of the documentation. FOR_AGENTS are the pages for
  * agents alone whose Markdown the served Markdown links to and the HTML does not, on purpose (on
- * /docs/, whose Markdown lists them): one such link each, which the comparison leaves out.
+ * /docs/, whose Markdown lists them): for each, the comparison leaves out the contents' line for it,
+ * the last link written to its Markdown address (/docs/….md), as the contents write it after any
+ * words of site/content/docs/index.md; a link those words make to the page, which can only be to
+ * its address (the build has no page at a .md address), is compared as any other.
  */
 export function servedProblems(page: DocsPage, source: string, pages: readonly DocsPage[], forAgents: readonly string[] = []): string[] {
 	const forms = new Map<string, string>();
@@ -555,16 +558,15 @@ export function servedProblems(page: DocsPage, source: string, pages: readonly D
 	const trailer = authorshipTrailer(page.authorship);
 	if (authorshipOf(page.markdown) !== page.authorship) say(`its served Markdown does not end with who wrote it, a paragraph of its own after a rule: ${JSON.stringify(trailer)}`);
 	const reread = lexer.lexer(page.markdown.endsWith(trailer) ? page.markdown.slice(0, -trailer.length) : page.markdown) as Token[];
-	const extra = [...forAgents];
-	const inMarkdown = [...allTokens(reread)]
-		.filter((token) => token.type === "link")
-		.map((token) => leadsTo((token as Tokens.Link).href, page.markdownAddress))
-		.filter((to) => {
-			const at = extra.indexOf(to);
-			if (at >= 0) extra.splice(at, 1);
-			return at < 0;
-		});
-	for (const address of extra) say(`its served Markdown does not list ${address}, a page for agents alone`);
+	const written = [...allTokens(reread)].filter((token) => token.type === "link").map((token) => (token as Tokens.Link).href);
+	const listed = new Set<number>();
+	for (const address of forAgents) {
+		const markdown = pages.find((other) => other.address === address)?.markdownAddress ?? `/${markdownFile(address)}`;
+		const at = written.lastIndexOf(markdown);
+		if (at < 0 || listed.has(at)) say(`its served Markdown does not list ${address}, a page for agents alone`);
+		else listed.add(at);
+	}
+	const inMarkdown = written.filter((_, i) => !listed.has(i)).map((href) => leadsTo(href, page.markdownAddress));
 	const inHtml = [...page.html.matchAll(/<a href="([^"]*)"/g)].map((match) => leadsTo(decode(match[1]!), page.address));
 	const nth = (i: number) => `link ${i + 1}`;
 	if (inMarkdown.length !== inHtml.length) say(`its served Markdown has ${inMarkdown.length} links and its HTML ${inHtml.length}`);
@@ -572,11 +574,11 @@ export function servedProblems(page: DocsPage, source: string, pages: readonly D
 		if (inMarkdown[i] !== inHtml[i]) say(`${nth(i)} leads to ${inMarkdown[i]} in its served Markdown and to ${inHtml[i]} in its HTML`);
 	}
 	const code = (tokens: readonly Token[]) => [...allTokens(tokens)].filter((token) => token.type === "code" || token.type === "codespan").map((token) => token.raw);
-	const written = code(lexer.lexer(lineEnded(source)) as Token[]);
+	const asWritten = code(lexer.lexer(lineEnded(source)) as Token[]);
 	const served = code(reread);
-	if (written.length !== served.length) say(`its served Markdown has ${served.length} code spans and blocks, its source ${written.length}`);
-	for (let i = 0; i < Math.min(written.length, served.length); i++) {
-		if (written[i] !== served[i]) say(`code span or block ${i + 1} is served as ${JSON.stringify(served[i])}, not as written, ${JSON.stringify(written[i])}`);
+	if (asWritten.length !== served.length) say(`its served Markdown has ${served.length} code spans and blocks, its source ${asWritten.length}`);
+	for (let i = 0; i < Math.min(asWritten.length, served.length); i++) {
+		if (asWritten[i] !== served[i]) say(`code span or block ${i + 1} is served as ${JSON.stringify(served[i])}, not as written, ${JSON.stringify(asWritten[i])}`);
 	}
 	return problems;
 }

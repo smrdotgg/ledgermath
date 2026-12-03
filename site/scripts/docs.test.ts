@@ -356,6 +356,27 @@ describe("the end of the served Markdown, who wrote the page", () => {
 		expect(pageAt(build(repository({ "benchmarks/sort/README.md": bare })), "/docs/benchmarks/sort").markdown).toBe(`${bare}\n${BY_AI}`);
 	});
 
+	test("site/content/docs/index.md may link to a page for agents alone, then to another page: the contents' line for it is the one left out", () => {
+		const index = "# Start here\n\nRead [the how-to](/docs/from-a-question-to-a-number#find-a-price), then [Prices](/docs/prices).\n";
+		const pages = build(repository({ "site/content/docs/index.md": index }), GENERATED, { ...withoutContents, "site/content/docs/index.md": AI });
+		const home = pageAt(pages, "/docs/");
+		// The words' link leads to its Markdown in the HTML, and stays as written in the served Markdown.
+		expect(home.html).toContain('<a href="/docs/from-a-question-to-a-number.md#find-a-price" target="_self">the how-to</a>');
+		expect(home.markdown).toStartWith(index);
+		expect(home.markdown).toContain("- [From a question to a number](/docs/from-a-question-to-a-number.md): (Markdown only) For agents. See a price.\n");
+		expect(home.html).not.toContain("(Markdown only)");
+		// Either link to the page gone is still caught: the words' as a difference, the contents' as missing.
+		const source = home.markdown.slice(0, -BY_AI.length);
+		const noWords = home.markdown.replace("[the how-to](/docs/from-a-question-to-a-number#find-a-price)", "the how-to");
+		expect(servedProblems({ ...home, markdown: noWords }, source, pages, ["/docs/from-a-question-to-a-number"])).toContain(
+			"site/content/docs/index.md: link 1 leads to /docs/prices in its served Markdown and to /docs/from-a-question-to-a-number#find-a-price in its HTML",
+		);
+		const noLine = home.markdown.replace(/^- \[From a question.*\n/m, "");
+		expect(servedProblems({ ...home, markdown: noLine }, source, pages, ["/docs/from-a-question-to-a-number"])).toContain(
+			"site/content/docs/index.md: its served Markdown does not list /docs/from-a-question-to-a-number, a page for agents alone",
+		);
+	});
+
 	test("a fenced block left open at the end, which would swallow who wrote the page, fails the build", () => {
 		expect(problemsOf(repository({ "benchmarks/sort/README.md": "# sort\n\nHow fast one thread sorts keys.\n\n```bash\nmake -C benchmarks/sort\n" }))).toEqual([
 			`benchmarks/sort/README.md: its served Markdown does not end with who wrote it, a paragraph of its own after a rule: ${JSON.stringify(BY_AI)}`,
