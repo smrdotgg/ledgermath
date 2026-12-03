@@ -148,18 +148,28 @@ function logSets(lo: number, hi: number): number[][] {
 
 /**
  * Ticks for an axis over D, each with LABEL's label: the densest candidate set whose labels, centred,
- * all stay inside the axis (those that would not are left off) and clear each other, with at least
- * two; failing every set, the densest one thinned left to right. However many decades D spans and
- * however narrow the axis, no label is clipped and none overlaps another.
+ * all stay inside the axis (those that would not are left off), clear each other and differ from
+ * each other, with at least two; failing every set, the densest one that, thinned left to right
+ * (dropping a tick whose label is not clear of the last kept or repeats one), still leaves two;
+ * failing that, the densest set thinned. However many decades D spans and however narrow the axis,
+ * no label is clipped, none overlaps another and no two read the same.
  */
 export function axisTicks(d: Domain, log: boolean, label: (v: number) => string): Tick[] {
 	const sets = log ? logSets(d.lo, d.hi) : linearSets(d.lo, d.hi);
 	const ticksOf = (set: number[]) => set.map((v) => ({ v, at: shareOf(v, d, log), label: label(v) })).filter(inside);
+	const distinct = (ts: Tick[]) => new Set(ts.map((t) => t.label)).size === ts.length;
 	for (const set of sets) {
 		const ts = ticksOf(set);
-		if (ts.length >= 2 && ts.every((t, i) => i === 0 || clear(ts[i - 1]!, t))) return ts;
+		if (ts.length >= 2 && distinct(ts) && ts.every((t, i) => i === 0 || clear(ts[i - 1]!, t))) return ts;
 	}
-	const kept: Tick[] = [];
-	for (const t of ticksOf(sets[0]!)) if (kept.length === 0 || clear(kept.at(-1)!, t)) kept.push(t);
-	return kept;
+	const thinned = (set: number[]) => {
+		const kept: Tick[] = [];
+		for (const t of ticksOf(set)) if (kept.length === 0 || (clear(kept.at(-1)!, t) && !kept.some((k) => k.label === t.label))) kept.push(t);
+		return kept;
+	};
+	for (const set of sets) {
+		const kept = thinned(set);
+		if (kept.length >= 2) return kept;
+	}
+	return thinned(sets[0]!);
 }

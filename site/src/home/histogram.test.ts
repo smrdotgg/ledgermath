@@ -225,6 +225,11 @@ describe("axisTicks", () => {
 			const [a, b] = [ticks[i - 1]!, ticks[i]!];
 			if (b.at - labelShare(b.label) / 2 < a.at + labelShare(a.label) / 2) out.push(`${a.label} and ${b.label} overlap`);
 		}
+		const seen = new Set<string>();
+		for (const t of ticks) {
+			if (seen.has(t.label)) out.push(`${t.label} twice`);
+			seen.add(t.label);
+		}
 		return out;
 	};
 	test("log across nine decades: a handful of ticks, none clipped or overlapping", () => {
@@ -250,6 +255,17 @@ describe("axisTicks", () => {
 				expect(ticks.length).toBeGreaterThanOrEqual(2);
 				expect(problems(ticks)).toEqual([]);
 			}
+	});
+	test("a single-bin histogram around 100 ns: no two ticks read the same", () => {
+		const ticks = axisTicks(domainOf([{ lo: 100, hi: 101, count: 5 }], [], true), true, label);
+		expect(ticks.length).toBeGreaterThanOrEqual(2);
+		expect(new Set(ticks.map((t) => t.label)).size).toBe(ticks.length);
+		expect(problems(ticks)).toEqual([]);
+	});
+	test("log from 461 ms to 1.57 s: the edges trim 500 ms and 1.5 s, and round numbers still leave several ticks", () => {
+		const ticks = axisTicks({ lo: 461e6, hi: 1.57e9 }, true, label);
+		expect(ticks.map((t) => t.label)).toEqual(["600 ms", "800 ms", "1 s", "1.2 s"]);
+		expect(problems(ticks)).toEqual([]);
 	});
 	test("every axis from one to nine decades wide, and every narrow one: none clipped or overlapping", () => {
 		for (let l = 0; l < 9; l += 0.0937)
