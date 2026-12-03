@@ -743,8 +743,9 @@ first label chooses its behaviour:
 - trailers, a header value with whitespace around it, a NUL in a header;
 - objects of 4 MiB over a kept connection and 3 MiB and 12,345 B chunked over new ones,
   whose `progress` must have one point per whole MiB inside the Body phase; a 4 MiB body that
-  stalls half way, whose `request_failed` keeps its two points; and objects under 1 MiB,
-  which carry no `progress`;
+  stalls half way, whose `request_failed` keeps its two points; a 1 MiB chunk whose framing
+  fails in the same read as its last bytes, whose `request_failed` keeps its point; and
+  objects under 1 MiB, which carry no `progress`;
 - the key ID, token and signature sent back in hex, base64, base64url and percent-encoded
   forms, S3's `SignatureDoesNotMatch` body with the canonical request in hex, and inputs where
   the bytes hold no secret but the text written for them would.

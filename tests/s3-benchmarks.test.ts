@@ -854,6 +854,33 @@ describe.if(AVAILABLE)("s3_throughput", () => {
 		}
 	});
 
+	test("20 bodyless 503s (Content-Length: 0) first take no trace slot: the verified GETs after them are traced", () => {
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("busy503", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: String(2 * MiB),
+			LM_PARAM_KEY: `http_get/v1/${2 * MiB}`,
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_DURATION_MS: "300",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		checkStream(r, 1);
+		const samples = of(r, "throughput_sample");
+		const traces = tracesBySample(r);
+		expect(traces.length).toBe(2);
+		// The stand-in's first 20 GETs (all in the warmup sample) are the 503s.
+		const warmup = samples[0] as Event;
+		expect(warmup.requests_failed).toBe(20);
+		expect(warmup.requests_ok as number).toBeGreaterThan(0);
+		traces.forEach((sample, s) => {
+			expect(sample.length).toBe(Math.min(16, (samples[s] as Event).requests_ok as number));
+			for (const e of sample) {
+				expect(e).toMatchObject({ sample: s, worker: 0, status: 200, outcome: "verified", bytes: 2 * MiB });
+				expect(expectTrace(e, 2 * MiB).map(([, bytes]) => bytes).at(-1)).toBe(2 * MiB);
+			}
+		});
+	});
+
 	test("a traced request cut off at the hard deadline is written with the points it reached (none) and outcome cut", () => {
 		const r = runBin("s3_throughput", {
 			...baseServiceEnv("trickle", "none"),

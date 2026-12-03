@@ -1018,7 +1018,13 @@ static outcome do_exchange(connection *c, const request *rq, exchange *x) {
                 }
                 if (resp->state == LM_HTTP_BODY && used < (size_t)n) {
                     used += lm_http_feed(resp, g_scratch + used, (size_t)n - used);
-                    if (resp->state == LM_HTTP_ERROR) break;
+                    if (resp->state == LM_HTTP_ERROR) {
+                        /* The parser may have taken body bytes before the error (a chunk's
+                         * data, then bad framing in the same read): their point first, then
+                         * the failure's clock read. */
+                        lm_progress_note(&x->progress, resp->body_len);
+                        break;
+                    }
                 }
                 unread = (size_t)n - used;
             }

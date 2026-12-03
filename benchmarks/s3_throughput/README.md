@@ -113,7 +113,11 @@ counted samples; check `derivations.ops_v1` alongside `derivations.runs_v1`.
    among the first 16 traces its first 16 / min(`concurrency`, 16) requests of the sample
    (rounded down) that reach their body, so at most 16 per sample (16 requests of one worker
    at `concurrency` `1`, 4 of each of 4 workers, one each of workers 0 to 15 at `16` and
-   `64`). The choice does not depend on how a request goes. Each traced request is a
+   `64`). A request reaches its body when its header block announces one: a response that
+   ends at its headers (a `503` with `Content-Length: 0`, a `204`) or fails before them takes
+   no slot, so a burst of them does not use up the sample's traces. Past that the choice does
+   not depend on how a request goes: a body that stalls, is cut off or fails keeps its slot
+   and the points it reached. Each traced request is a
    `transfer_progress` event inside its sample, after `sample_started`, in the order the
    requests started:
 
@@ -151,4 +155,6 @@ make -C benchmarks/s3_throughput AWS_LC_ARCHIVE=/path/to/aws-lc.tar.gz
 Produces `benchmarks/s3_throughput/build/static/s3_throughput`. Verified end-to-end against the
 local HTTPS stand-in in `tests/s3-benchmarks.test.ts`, including the traced requests of 2 MiB
 objects at `concurrency` `1`, of 1 MiB objects at `concurrency` `20` (workers 0 to 15, one
-each), a traced request cut off at the hard deadline, and no `transfer_progress` under 1 MiB.
+each), a traced request cut off at the hard deadline, a sample opened by 20 `503`s with
+`Content-Length: 0` whose verified GETs after them are still traced, and no
+`transfer_progress` under 1 MiB.

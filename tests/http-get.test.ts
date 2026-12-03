@@ -1249,6 +1249,21 @@ describe.skipIf(!AVAILABLE)("progress points inside a body of 1 MiB or more (ben
 		expect(read.failed).toEqual([{ phase: "body", kind: "timeout" }]);
 	}, RUN_TIMEOUT_MS);
 
+	test("a chunk of 1 MiB whose framing fails in the same read as its last bytes: the request_failed keeps its point", () => {
+		const r = run("split-wholechunkcrlf-one", { samples: 1, objectBytes: MiB });
+		expectExit(r, 4);
+		checkStream(r, 1);
+		const failed = of(r, "request_failed");
+		expect(failed.length).toBe(2);
+		for (const end of failed) {
+			expect(end).toMatchObject({ phase: "body", error: "protocol", detail: "a chunk not followed by CRLF", body_bytes_received: MiB });
+			expect(expectProgress(r, end, MiB).points).toEqual([[expect.any(Number), MiB]]);
+		}
+		const read = readRequests(r.events);
+		expect(read.problems).toEqual([]);
+		expect(read.failed).toEqual([{ phase: "body", kind: "protocol" }]);
+	}, RUN_TIMEOUT_MS);
+
 	test("under 1 MiB nothing changes: no event carries progress", () => {
 		for (const objectBytes of [4096, MiB - 1]) {
 			const r = run("ok", { samples: 1, connection: "reused", objectBytes });

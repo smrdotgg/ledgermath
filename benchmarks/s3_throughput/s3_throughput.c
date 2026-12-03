@@ -32,7 +32,8 @@
  * progress points (lm_progress.h), each written as a transfer_progress event
  * inside its sample: at most PROGRESS_TRACES per sample, each worker of the
  * first PROGRESS_TRACES tracing its first PROGRESS_TRACES / min(concurrency,
- * PROGRESS_TRACES) requests of the sample that reach their body. The other
+ * PROGRESS_TRACES) requests of the sample whose header block leaves them in
+ * their body (a response that ends at its headers takes no slot). The other
  * workers, and every request after a worker's quota, read no extra clock.
  */
 #include "lm_s3_common.h"
@@ -439,7 +440,10 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
     lm_http_response resp;
     lm_http_init(&resp, NULL, 0, LM_S3_MAX_HEAD);
 
-    /* A traced request takes the next slot; it is kept (w->traces counts it) once its body begins. */
+    /* A traced request takes the next slot; it is kept (w->traces counts it) only if its
+     * header block leaves it in its body (LM_HTTP_BODY): a response that ends at its
+     * headers (a 503 with Content-Length: 0, a 204) or fails before them gives the slot
+     * back to the worker's next request. */
     trace_t *tr = w->traces < w->trace_quota ? &w->trace[w->traces] : NULL;
     lm_progress *pg = &w->untraced;
     if (tr != NULL) {
@@ -476,7 +480,7 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
                 break;
             }
             if (resp.state != LM_HTTP_HEAD) {
-                if (tr != NULL) tr->head = lm_now_ns();
+                if (tr != NULL && resp.state == LM_HTTP_BODY) tr->head = lm_now_ns();
                 leftover_off = used;
                 leftover_len = (size_t)n - used;
             }
@@ -497,6 +501,9 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
         lm_http_free(&resp);
         return false;
     }
+
+    /* No body: the slot stays free, and the request reads no clock of its own. */
+    if (resp.state != LM_HTTP_BODY) tr = NULL;
 
     bool ok_status = resp.status >= 200 && resp.status < 300;
     SHA256_CTX sha;
