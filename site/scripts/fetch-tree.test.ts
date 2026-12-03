@@ -5,14 +5,19 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fixtureSeriesFiles } from "../fixtures/series-files";
 import { readTree } from "../src/data/tree";
-import { fetchTree, INDEX_URL } from "./fetch-tree";
+import { drawerLines, fetchTree, INDEX_URL, retryAfterMs, THROTTLE_RETRIES } from "./fetch-tree";
 
 const FIXTURE = join(import.meta.dir, "..", "fixtures", "tree");
 const BASE = "https://api.ledgermath.com/";
 const PATHS = ["v1/index.json", "v1/series.json", "v1/prices/2026-11-19.json"];
 type Files = Map<string, Uint8Array<ArrayBuffer> | string>;
-const served = (): Files => new Map(PATHS.map((path) => [BASE + path, new Uint8Array(readFileSync(join(FIXTURE, path)))]));
+/** The drawers' Series files of the fixture, which it does not hold: stand-ins (fixtures/series-files.ts). */
+const DRAWERS = fixtureSeriesFiles();
+const served = (): Files =>
+	new Map<string, Uint8Array<ArrayBuffer> | string>([...PATHS.map((path) => [BASE + path, new Uint8Array(readFileSync(join(FIXTURE, path)))] as const), ...DRAWERS.map((f) => [f.url, f.body] as const)]);
+const isDrawer = (url: string) => url.startsWith(`${BASE}v1/series/`);
 
 const work = mkdtempSync(join(tmpdir(), "site-fetch-"));
 afterAll(() => rmSync(work, { recursive: true, force: true }));
@@ -39,13 +44,18 @@ function index(change: (json: Record<string, any>) => void): string {
 }
 
 describe("fetchTree writes", () => {
-	test("the three files the site reads, at their places, byte for byte, asking only for the addresses the table of contents gives", async () => {
+	test("the three files the site reads, then the drawers' Series files, at their places, byte for byte, asking only for the addresses the table of contents and the Series list give", async () => {
 		const asked: string[] = [];
 		const dir = fresh();
 		const tree = await fetchTree(dir, { get: api(served(), asked) });
-		expect(asked).toEqual([INDEX_URL, `${BASE}v1/series.json`, `${BASE}v1/prices/2026-11-19.json`]);
+		expect(DRAWERS.length).toBeGreaterThan(40);
+		expect(asked.slice(0, 3)).toEqual([INDEX_URL, `${BASE}v1/series.json`, `${BASE}v1/prices/2026-11-19.json`]);
+		// Each drawer's file once, and nothing else: the order is theirs, give or take what is in flight.
+		expect(asked.slice(3).sort()).toEqual(DRAWERS.map((f) => f.url).sort());
 		for (const path of PATHS) expect(readFileSync(join(dir, path)).equals(readFileSync(join(FIXTURE, path)))).toBe(true);
-		expect(tree.files.map((f) => f.path)).toEqual(PATHS);
+		for (const f of DRAWERS) expect(readFileSync(join(dir, f.path), "utf8")).toBe(f.body);
+		expect(tree.files.map((f) => f.path)).toEqual([...PATHS, ...DRAWERS.map((f) => f.path)]);
+		expect(tree.drawers).toEqual({ wanted: DRAWERS.length, fetched: DRAWERS.length, missing: [] });
 		expect(tree.newestRunStartedAt).toBe("2026-11-19T17:07:23.182448102Z");
 		expect(tree.hasRecentRounds).toBe(true);
 		expect(readTree(dir).seriesList.series.length).toBe(187);
@@ -84,7 +94,9 @@ describe("files of two publications", () => {
 		};
 		const dir = fresh();
 		await fetchTree(dir, { get, retryWaitMs: 0, onMismatch: (_, m) => mismatches.push(m) });
-		expect(asked).toHaveLength(6);
+		// The drawers' files once, after the set agrees.
+		expect(asked.filter((url) => !isDrawer(url))).toHaveLength(6);
+		expect(asked.slice(6).sort()).toEqual(DRAWERS.map((f) => f.url).sort());
 		expect(mismatches).toEqual([[`the newest Run's start, in the table of contents and in the Series list: "2026-11-24T22:36:16.314088296Z" and "2026-11-19T17:07:23.182448102Z"`]]);
 		expect(readFileSync(join(dir, "v1", "index.json")).equals(readFileSync(join(FIXTURE, "v1", "index.json")))).toBe(true);
 	});
@@ -98,6 +110,7 @@ describe("files of two publications", () => {
 			`${INDEX_URL} and the files it links were of two publications of the API each of the 3 times they were fetched: the newest Run's start`,
 		);
 		expect(asked).toHaveLength(9);
+		expect(asked.some(isDrawer)).toBe(false);
 		expect(existsSync(dir)).toBe(false);
 	});
 
@@ -150,6 +163,118 @@ describe("files of two publications", () => {
 		const started = performance.now();
 		await expect(fetchTree(fresh(), { get: api(files), attempts: 2, retryWaitMs: 200 })).rejects.toThrow("two publications");
 		expect(performance.now() - started).toBeGreaterThanOrEqual(190);
+	});
+});
+
+describe("the drawers' Series files", () => {
+	test("are fetched at most four at a time", async () => {
+		let now = 0;
+		let most = 0;
+		const get = async (url: string, init: RequestInit) => {
+			now++;
+			most = Math.max(most, now);
+			await Bun.sleep(isDrawer(url) ? 2 : 0);
+			now--;
+			return api()(url, init);
+		};
+		const tree = await fetchTree(fresh(), { get });
+		expect(tree.drawers.fetched).toBe(DRAWERS.length);
+		expect(most).toBe(4);
+		most = 0;
+		await fetchTree(fresh(), { get, drawerConcurrency: 1 });
+		expect(most).toBe(1);
+	});
+
+	test("one that cannot be had, or is not its Series' file of this publication, is left out and said; the tree is written", async () => {
+		const files = served();
+		const [gone, notJson, other, later, elsewhere] = DRAWERS;
+		files.delete(gone!.url);
+		files.set(notJson!.url, "<html>an error page</html>");
+		files.set(other!.url, JSON.stringify({ ...JSON.parse(other!.body), id: "someoneelse" }));
+		files.set(later!.url, JSON.stringify({ ...JSON.parse(later!.body), runs: 1_000_000 }));
+		files.set(elsewhere!.url, JSON.stringify({ ...JSON.parse(elsewhere!.body), schema: "ledgermath.api.series/2" }));
+		const dir = fresh();
+		const tree = await fetchTree(dir, { get: api(files) });
+		expect(tree.drawers.fetched).toBe(DRAWERS.length - 5);
+		expect(tree.drawers.missing.map((m) => [m.id, m.path])).toEqual([gone, notJson, other, later, elsewhere].map((f) => [f!.id, f!.path]));
+		expect(tree.drawers.missing.map((m) => m.why)).toEqual([
+			`${gone!.url} answered 404, not 200`,
+			expect.stringContaining(`${notJson!.url} is not JSON`),
+			"its id is not the Series list's",
+			"its count of Runs is not the Series list's: it is of another publication",
+			"its schema is not ledgermath.api.series/1",
+		]);
+		for (const f of [gone, notJson, other, later, elsewhere]) expect(existsSync(join(dir, f!.path))).toBe(false);
+		expect(existsSync(join(dir, DRAWERS[5]!.path))).toBe(true);
+		expect(readTree(dir).seriesList.series.length).toBe(187);
+		expect(drawerLines(tree.drawers)[0]).toBe(`${DRAWERS.length - 5} of the ${DRAWERS.length} Series files the drawers of / and /regions open, for the site's drawers pack`);
+		expect(drawerLines(tree.drawers)[1]).toBe(`left out ${gone!.path} (Series ${gone!.id}): ${gone!.url} answered 404, not 200; its drawer will fetch it from the API`);
+	});
+
+	test("one over its size limit is left out", async () => {
+		const tree = await fetchTree(fresh(), { get: api(), limits: { index: 1_000_000, seriesList: 10_000_000, prices: 1_000_000, series: 10 } });
+		expect(tree.drawers.fetched).toBe(0);
+		expect(tree.drawers.missing[0]!.why).toBe(`${DRAWERS[0]!.url} is over the limit of 10 bytes`);
+	});
+
+	test("are not asked for with drawers: false (--no-drawers)", async () => {
+		const asked: string[] = [];
+		const tree = await fetchTree(fresh(), { get: api(served(), asked), drawers: false });
+		expect(asked).toHaveLength(3);
+		expect(tree.drawers).toEqual({ wanted: 0, fetched: 0, missing: [], skipped: "--no-drawers" });
+	});
+});
+
+describe("a 403 or 429 from the API's firewall", () => {
+	/** A stand-in that answers STATUS to the first TIMES requests for URL, with HEADERS. */
+	const throttling = (url: string, status: number, times: number, headers: Record<string, string> = {}, asked: string[] = []) => {
+		let left = times;
+		return async (u: string, init: RequestInit) => {
+			if (u === url && left > 0) {
+				left--;
+				asked.push(u);
+				return new Response("slow down", { status, headers });
+			}
+			return api(served(), asked)(u, init);
+		};
+	};
+
+	test("makes the reader wait, longer each time, and ask again: the tree is written", async () => {
+		for (const status of [403, 429]) {
+			const waits: number[] = [];
+			const asked: string[] = [];
+			const url = `${BASE}v1/series.json`;
+			const tree = await fetchTree(fresh(), { get: throttling(url, status, 2, {}, asked), throttleWaitMs: 5, onThrottle: (u, s, w) => waits.push(w) });
+			expect(tree.drawers.fetched).toBe(DRAWERS.length);
+			expect(asked.filter((u) => u === url)).toHaveLength(3);
+			expect(waits).toEqual([5, 10]);
+		}
+	});
+
+	test("waits what Retry-After asks", async () => {
+		const waits: number[] = [];
+		await fetchTree(fresh(), { get: throttling(DRAWERS[0]!.url, 429, 1, { "retry-after": "0" }), throttleWaitMs: 5_000, onThrottle: (u, s, w) => waits.push(w) });
+		expect(waits).toEqual([0]);
+		expect(retryAfterMs("7")).toBe(7_000);
+		expect(retryAfterMs(new Date(Date.UTC(2026, 0, 1, 0, 0, 30)).toUTCString(), Date.UTC(2026, 0, 1))).toBe(30_000);
+		expect(retryAfterMs("soon")).toBeNull();
+		expect(retryAfterMs(null)).toBeNull();
+	});
+
+	test("that stays, past the last retry, is a file that cannot be had", async () => {
+		const asked: string[] = [];
+		const url = DRAWERS[0]!.url;
+		const tree = await fetchTree(fresh(), { get: throttling(url, 403, 100, {}, asked), throttleWaitMs: 1 });
+		expect(asked.filter((u) => u === url)).toHaveLength(THROTTLE_RETRIES + 1);
+		expect(tree.drawers.missing.map((m) => m.why)).toEqual([`${url} answered 403, not 200`]);
+		await expect(fetchTree(fresh(), { get: throttling(`${BASE}v1/series.json`, 429, 100), throttleWaitMs: 1, throttleRetries: 1 })).rejects.toThrow(`${BASE}v1/series.json answered 429, not 200`);
+	});
+
+	test("an answer of another status is not asked for again", async () => {
+		const asked: string[] = [];
+		const url = DRAWERS[0]!.url;
+		await fetchTree(fresh(), { get: throttling(url, 500, 100, {}, asked), throttleWaitMs: 1 });
+		expect(asked.filter((u) => u === url)).toHaveLength(1);
 	});
 });
 

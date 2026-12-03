@@ -2,7 +2,7 @@
  * Reads, from the API bucket itself, the files the website is built from, into a new directory
  * laid out as the API serves them: a tree for `bun run build --tree DIR` in site/ (ADR-0035).
  *
- *     bun scripts/read-api-tree.ts --bucket NAME --out DIR [--region us-east-2] [--endpoint URL]
+ *     bun scripts/read-api-tree.ts --bucket NAME --out DIR [--region us-east-2] [--endpoint URL] [--no-drawers]
  *
  * The bucket is what the public API serves, and what it holds is what is published: the runs
  * workflow's `publish` job writes it, and https://api.ledgermath.com serves it through a cache
@@ -22,6 +22,12 @@
  * reuses whole). The files are written all or none, into a directory beside DIR that then takes
  * DIR's name; DIR must not exist, or be empty.
  *
+ * With them, as fetch-tree does, it reads the Series files the drawers of `/` and `/regions` open
+ * (drawerFiles in site/src/data/drawers.ts), by the keys their rows' links in the Series list give,
+ * DRAWER_CONCURRENCY at a time, for the build's drawers pack; one it cannot read is left out and
+ * said, in the same words as any failure here, and its drawer fetches it from the API. --no-drawers
+ * leaves them all out, as it does for fetch-tree.
+ *
  * What it says when it fails names the file, the field of it that was refused, the key, the
  * HTTP status and S3's error code when it is a known one (ReadFailed): never a value refused
  * from a file (an address can carry a signature) and never S3's own message, neither of which
@@ -32,10 +38,13 @@
 
 import { parseArgs } from "node:util";
 
-import { ATTEMPTS, type FetchedTree, fetchTree, INDEX_URL, LIMITS, RETRY_WAIT_MS, TIMEOUT_MS } from "../site/scripts/fetch-tree";
+import { ATTEMPTS, drawerLines, type FetchedTree, fetchTree, INDEX_URL, LIMITS, type Limits, RETRY_WAIT_MS, TIMEOUT_MS } from "../site/scripts/fetch-tree";
 import { INDEX_PATH, TreeError, TwoPublications } from "../site/src/data/tree";
 import { S3ApiStore, S3Refused } from "./lib/api-upload";
 import { hasDotSegment } from "./lib/s3-create";
+
+/** How many of the drawers' Series files are read from the bucket at a time. */
+export const DRAWER_CONCURRENCY = 16;
 
 /** A key the reader may ask for: a plain path to a JSON file under v1/, as treePath gives it. */
 const KEY = /^v1\/[A-Za-z0-9._/-]+\.json$/;
@@ -73,7 +82,9 @@ export type ReadOptions = {
 	endpoint?: string;
 	region?: string;
 	timeoutMs?: number;
-	limits?: { index: number; seriesList: number; prices: number };
+	limits?: Limits;
+	/** False: leave the drawers' Series files out of the tree. */
+	drawers?: boolean;
 	attempts?: number;
 	retryWaitMs?: number;
 	/** The keys to use, asked for before every request; without it, the environment's. */
@@ -99,6 +110,9 @@ export async function readApiTree(bucket: string, dir: string, options: ReadOpti
 			attempts: options.attempts ?? ATTEMPTS,
 			retryWaitMs: options.retryWaitMs ?? RETRY_WAIT_MS,
 			...(options.onMismatch === undefined ? {} : { onMismatch: options.onMismatch }),
+			...(options.drawers === undefined ? {} : { drawers: options.drawers }),
+			drawerConcurrency: DRAWER_CONCURRENCY,
+			describe: failureWords,
 			read: async (file, limit) => {
 				if (!KEY.test(file.path) || hasDotSegment(file.path) || (file.path !== INDEX_PATH && !file.url.endsWith(`/${file.path}`))) {
 					throw new ReadFailed("a link of the table of contents is not a plain path to a JSON file under v1/: it is not read");
@@ -117,12 +131,12 @@ export async function readApiTree(bucket: string, dir: string, options: ReadOpti
 	}
 }
 
-const USAGE = "usage: bun scripts/read-api-tree.ts --bucket NAME --out DIR [--region REGION] [--endpoint URL]";
+const USAGE = "usage: bun scripts/read-api-tree.ts --bucket NAME --out DIR [--region REGION] [--endpoint URL] [--no-drawers]";
 
 async function main(): Promise<void> {
-	let values: { bucket?: string; out?: string; region?: string; endpoint?: string };
+	let values: { bucket?: string; out?: string; region?: string; endpoint?: string; "no-drawers"?: boolean };
 	try {
-		({ values } = parseArgs({ options: { bucket: { type: "string" }, out: { type: "string" }, region: { type: "string" }, endpoint: { type: "string" } } }));
+		({ values } = parseArgs({ options: { bucket: { type: "string" }, out: { type: "string" }, region: { type: "string" }, endpoint: { type: "string" }, "no-drawers": { type: "boolean" } } }));
 	} catch {
 		console.error(USAGE);
 		process.exit(2);
@@ -136,9 +150,11 @@ async function main(): Promise<void> {
 		const tree = await readApiTree(bucket, out, {
 			...(region === undefined ? {} : { region }),
 			...(endpoint === undefined ? {} : { endpoint }),
+			...(values["no-drawers"] ? { drawers: false } : {}),
 			onMismatch: (attempt, mismatches) => console.error(`attempt ${attempt}: the files are of two publications (they differ in ${mismatchNames(mismatches).join("; ")}); reading them again`),
 		});
-		for (const file of tree.files) console.log(`${file.path}  ${file.bytes.toLocaleString("en")} bytes  from s3://${bucket}/${file.path}`);
+		for (const file of tree.files) if (!file.path.startsWith("v1/series/")) console.log(`${file.path}  ${file.bytes.toLocaleString("en")} bytes  from s3://${bucket}/${file.path}`);
+		for (const line of drawerLines(tree.drawers)) console.log(line);
 		console.log(`wrote the tree to ${tree.dir}: newest Run ${tree.newestRunStartedAt}; ${tree.hasRecentRounds ? "the table of contents gives recent_rounds" : "the table of contents gives no recent_rounds"}`);
 	} catch (error) {
 		console.error(`no tree written: ${failureWords(error)}`);

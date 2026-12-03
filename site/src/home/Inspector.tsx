@@ -1,4 +1,4 @@
-// The drawer under a timetable row: the row's Series, fetched whole from the data API when opened.
+// The drawer under a timetable row: the row's Series, from the site's drawers pack, or fetched whole from the data API (./loader.ts).
 // Leads with the visual (pooled histogram, or a loop's Runs across machines and over time) and concise key numbers; the
 // measured code, the Series' configuration, its Runs and its pricing stay one click away under Code & config
 // (./Provenance.tsx). Every printed figure comes straight from the Series file (in another unit at most).
@@ -6,93 +6,13 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import { binLower, binWidth } from "../../../methods/requests/v1/numbers";
 import { type CostKey, COST_UNITS, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
 import { opPath } from "../data/ops";
+import type { Load, Loader } from "./loader";
 import { Provenance } from "./Provenance";
 import { duration, exactly, logShare, rate, said, usd } from "./format";
 
 type Loose = Record<string, any>;
 
-export type Load = { state: "loading" } | { state: "ok"; file: Loose } | { state: "error"; message: string };
-
-/** At most this many prefetches in flight while only background ("low") ones wait; hovered ("high") ones may use HIGH_LIMIT. */
-const LOW_LIMIT = 6;
-const HIGH_LIMIT = 10;
-
-/**
- * The Series files this tab has fetched, each once. `ensure` is what a drawer asks for: fetched at
- * once, whatever is queued, its failure shown (and fetched again when asked again). `prefetch`
- * queues files a drawer may soon ask for, so that it finds them held: "high" ones (a row the
- * pointer or focus is on) ahead of "low" ones, never more than a few in flight. Nothing is fetched
- * on load or scroll: the data API limits requests per reader. A prefetch that fails is forgotten
- * quietly, so that `ensure` fetches it again.
- */
-export function createLoader() {
-	const [files, setFiles] = createSignal<Record<string, Load>>({});
-	const put = (url: string, load: Load) => setFiles((now) => ({ ...now, [url]: load }));
-	const held = new Set<string>();
-	const inFlight = new Set<string>();
-	/** The URLs a drawer has asked for: only their failures are shown. */
-	const wanted = new Set<string>();
-	const high: string[] = [];
-	const low: string[] = [];
-	let active = 0;
-
-	const fetchOne = (url: string, priority: "high" | "low") => {
-		inFlight.add(url);
-		active++;
-		fetch(url, { mode: "cors", credentials: "omit", priority } as RequestInit)
-			.then((response) => {
-				if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
-				return response.json();
-			})
-			.then(
-				(file: Loose) => {
-					held.add(url);
-					put(url, { state: "ok", file });
-				},
-				(error: unknown) => {
-					if (wanted.has(url)) put(url, { state: "error", message: error instanceof Error ? error.message : String(error) });
-				},
-			)
-			.finally(() => {
-				inFlight.delete(url);
-				active--;
-				pump();
-			});
-	};
-	const pump = () => {
-		while (high.length || low.length) {
-			if (active >= (high.length ? HIGH_LIMIT : LOW_LIMIT)) return;
-			const fromHigh = high.length > 0;
-			const url = (fromHigh ? high : low).shift()!;
-			if (!held.has(url) && !inFlight.has(url)) fetchOne(url, fromHigh ? "high" : "low");
-		}
-	};
-	const unqueue = (url: string) => {
-		for (const q of [high, low]) {
-			const i = q.indexOf(url);
-			if (i >= 0) q.splice(i, 1);
-		}
-	};
-	const ensure = (url: string) => {
-		wanted.add(url);
-		if (held.has(url)) return;
-		unqueue(url);
-		if (files()[url]?.state !== "loading") put(url, { state: "loading" });
-		if (!inFlight.has(url)) fetchOne(url, "high");
-	};
-	const prefetch = (urls: readonly string[], priority: "high" | "low") => {
-		const fresh = urls.filter((url, i) => urls.indexOf(url) === i && !held.has(url) && !inFlight.has(url));
-		if (priority === "high") {
-			fresh.forEach(unqueue);
-			high.unshift(...fresh);
-		} else {
-			for (const url of fresh) if (!high.includes(url) && !low.includes(url)) low.push(url);
-		}
-		pump();
-	};
-	return { files, ensure, prefetch };
-}
-export type Loader = ReturnType<typeof createLoader>;
+export { createLoader, type Load, type Loader } from "./loader";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const PHASE_LABELS: Record<string, string> = {

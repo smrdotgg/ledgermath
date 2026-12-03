@@ -2,7 +2,7 @@
  * Fetches from the data API the files the site is built from, into a new directory laid out as
  * the API serves them: a tree for `bun run build --tree DIR`.
  *
- *     bun run fetch-tree DIR [--index URL]     (URL defaults to https://api.ledgermath.com/v1/index.json)
+ *     bun run fetch-tree DIR [--index URL] [--no-drawers]     (URL defaults to https://api.ledgermath.com/v1/index.json)
  *
  * It fetches the table of contents at URL, the one address it is given, and after that only the
  * addresses the table of contents gives for the files the site reads (treeFiles in
@@ -25,6 +25,19 @@
  * older one. The files are written, byte for byte as served, once all three are fetched and
  * checked: into a directory beside DIR, which then takes DIR's name.
  *
+ * Then the drawers' Series files (drawerFiles in src/data/drawers.ts): each Series file a drawer
+ * of `/` or `/regions` opens, at the address its row in the Series list gives, at most
+ * DRAWER_CONCURRENCY at a time (a few hundred files, well under the API's limit of requests per
+ * reader), each checked to be that Series' file of the same publication (seriesFileProblem). They
+ * are what the build trims into the site's drawers pack (scripts/build.ts); a drawer whose file is
+ * not in the tree fetches it from the API when opened, as it did before, so a Series file that
+ * cannot be had is left out and said, and does not stop the tree. --no-drawers leaves them all out.
+ *
+ * The API's firewall answers a reader that asks too much with 403 or 429. On either, over HTTPS,
+ * every request of the reader waits (Retry-After, when the answer gives one, else THROTTLE_WAIT_MS,
+ * doubled each time) and the file is asked for again, up to THROTTLE_RETRIES times, so that runs
+ * back to back slow down rather than fail.
+ *
  * The same reading, check, retry and writing serve another source: given `read`, fetchTree reads
  * each file through it instead of over HTTPS, by the file's place in the tree (its key), which
  * comes from the link the table of contents gives. The runs workflow's rebuild reads the API
@@ -36,7 +49,8 @@
 
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { INDEX_PATH, parseIndex, parsePrices, parseSeriesList, publicationMismatches, TreeError, treeFiles, TwoPublications } from "../src/data/tree";
+import { drawerFiles, publicationOf, seriesFileProblem } from "../src/data/drawers";
+import { baseOf, INDEX_PATH, parseIndex, parsePrices, parseSeriesList, publicationMismatches, TreeError, treeFiles, TwoPublications } from "../src/data/tree";
 
 export const INDEX_URL = "https://api.ledgermath.com/v1/index.json";
 /** How long one request may take, answer and body together. */
@@ -46,7 +60,16 @@ export const TIMEOUT_MS = 30_000;
  * own check holds its files to (scripts/lib/api-check.ts), so the API's check, not this, is
  * what a growing file meets first.
  */
-export const LIMITS = { index: 1_000_000, seriesList: 10_000_000, prices: 10_000_000 } as const;
+export const LIMITS = { index: 1_000_000, seriesList: 10_000_000, prices: 10_000_000, series: 15_000_000 } as const;
+/** The size limits a reader is given; a Series file's is LIMITS.series when it gives none. */
+export type Limits = { index: number; seriesList: number; prices: number; series?: number };
+/** How many of the drawers' Series files are fetched at a time over HTTPS. */
+export const DRAWER_CONCURRENCY = 4;
+/** How many times a file answered 403 or 429 is asked for again, and the first wait before it (doubled each time). */
+export const THROTTLE_RETRIES = 3;
+export const THROTTLE_WAIT_MS = 2_000;
+/** The longest a Retry-After makes a reader wait. */
+const MAX_THROTTLE_WAIT_MS = 60_000;
 /** How many times the whole set is fetched while its files are of two publications, and how long it waits between. */
 export const ATTEMPTS = 3;
 export const RETRY_WAIT_MS = 10_000;
@@ -66,14 +89,63 @@ export type FetchOptions = {
 	/** Reads each file instead of fetching it over HTTPS from its address. */
 	read?: ReadFile;
 	timeoutMs?: number;
-	limits?: { index: number; seriesList: number; prices: number };
+	limits?: Limits;
 	attempts?: number;
 	retryWaitMs?: number;
 	/** Told of each attempt whose files were of two publications, before the next. */
 	onMismatch?: (attempt: number, mismatches: string[]) => void;
+	/** False: leave the drawers' Series files out of the tree. */
+	drawers?: boolean;
+	/** How many of the drawers' Series files are read at a time (DRAWER_CONCURRENCY by default). */
+	drawerConcurrency?: number;
+	/** How many times a file answered 403 or 429 is asked for again (THROTTLE_RETRIES), and the first wait (THROTTLE_WAIT_MS). */
+	throttleRetries?: number;
+	throttleWaitMs?: number;
+	/** Told of each wait after a 403 or 429. */
+	onThrottle?: (url: string, status: number, waitMs: number) => void;
+	/** What a drawer's Series file that could not be had says of why; the error's message by default. */
+	describe?: (error: unknown) => string;
 };
 
-export type FetchedTree = { dir: string; files: { path: string; url: string; bytes: number }[]; newestRunStartedAt: string | null; hasRecentRounds: boolean };
+/** The drawers' Series files: how many the pages open, and those left out of the tree, with why. */
+export type DrawerFiles = { wanted: number; fetched: number; missing: { id: string; path: string; why: string }[]; skipped?: string };
+
+export type FetchedTree = { dir: string; files: { path: string; url: string; bytes: number }[]; newestRunStartedAt: string | null; hasRecentRounds: boolean; drawers: DrawerFiles };
+
+/** F of each of ITEMS, at most LIMIT at a time, in ITEMS' order. */
+export async function inTurn<T, R>(items: readonly T[], limit: number, f: (item: T) => Promise<R>): Promise<R[]> {
+	const out = new Array<R>(items.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < items.length) {
+			const i = next++;
+			out[i] = await f(items[i]!);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
+	return out;
+}
+
+/** An answer of 403 or 429: the API's firewall asking the reader to slow down. */
+class Throttled extends Error {
+	constructor(
+		message: string,
+		readonly status: number,
+		/** What its Retry-After asks, in ms, if it gives one a reader can read. */
+		readonly retryAfterMs: number | null,
+	) {
+		super(message);
+	}
+}
+
+/** A Retry-After header, in seconds or as a date, in ms from now; null when it gives neither. */
+export function retryAfterMs(header: string | null, now = Date.now()): number | null {
+	if (!header) return null;
+	const trimmed = header.trim();
+	if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+	const at = Date.parse(trimmed);
+	return Number.isNaN(at) ? null : Math.max(0, at - now);
+}
 
 /** The body at URL, at most LIMIT bytes, within TIMEOUT ms; throws, saying why, on anything else. */
 async function fetchBytes(url: string, limit: number, timeout: number, get: Fetch): Promise<Uint8Array> {
@@ -86,7 +158,10 @@ async function fetchBytes(url: string, limit: number, timeout: number, get: Fetc
 	}
 	if (response.status !== 200) {
 		const location = response.headers.get("location");
-		throw new Error(`${url} answered ${response.status}${location ? ` (Location: ${location})` : ""}, not 200`);
+		const message = `${url} answered ${response.status}${location ? ` (Location: ${location})` : ""}, not 200`;
+		await response.body?.cancel().catch(() => {});
+		if (response.status === 403 || response.status === 429) throw new Throttled(message, response.status, retryAfterMs(response.headers.get("retry-after")));
+		throw new Error(message);
 	}
 	const declared = Number(response.headers.get("content-length") ?? NaN);
 	if (Number.isFinite(declared) && declared > limit && !response.headers.get("content-encoding")) {
@@ -148,14 +223,33 @@ export async function fetchTree(dir: string, options: FetchOptions = {}): Promis
 	const attempts = Math.max(1, options.attempts ?? ATTEMPTS);
 	const wait = options.retryWaitMs ?? RETRY_WAIT_MS;
 
-	const readFile: ReadFile = options.read ?? ((file, limit) => fetchBytes(file.url, limit, timeout, get));
+	const retries = Math.max(0, options.throttleRetries ?? THROTTLE_RETRIES);
+	const throttleWait = options.throttleWaitMs ?? THROTTLE_WAIT_MS;
+	// Shared by every request: one 403 or 429 makes them all wait, not only the one that met it.
+	let pausedUntil = 0;
+	const paced = async (url: string, limit: number): Promise<Uint8Array> => {
+		for (let attempt = 0; ; attempt++) {
+			const pause = pausedUntil - Date.now();
+			if (pause > 0) await Bun.sleep(pause);
+			try {
+				return await fetchBytes(url, limit, timeout, get);
+			} catch (error) {
+				if (!(error instanceof Throttled) || attempt >= retries) throw error;
+				const waitMs = Math.min(MAX_THROTTLE_WAIT_MS, error.retryAfterMs ?? throttleWait * 2 ** attempt);
+				pausedUntil = Math.max(pausedUntil, Date.now() + waitMs);
+				options.onThrottle?.(url, error.status, waitMs);
+			}
+		}
+	};
+	const readFile: ReadFile = options.read ?? ((file, limit) => paced(file.url, limit));
+	const describe = options.describe ?? ((error: unknown) => (error instanceof Error ? error.message : String(error)));
 
 	/** The table of contents and the files it links, fetched and checked once, with what they disagree on. */
 	const fetchSet = async () => {
 		const indexBytes = await readFile({ url: indexUrl, path: INDEX_PATH }, limits.index);
 		const index = parseIndex(parseJson(indexBytes, indexUrl), indexUrl);
 		if (index.url !== indexUrl) throw new TreeError(indexUrl, "url", `${indexUrl} gives its own address as ${index.url}: fetch the table of contents from where it says it is`);
-		const files = [{ path: INDEX_PATH, url: indexUrl, bytes: indexBytes }];
+		const files: { path: string; url: string; bytes: Uint8Array }[] = [{ path: INDEX_PATH, url: indexUrl, bytes: indexBytes }];
 		let list: ReturnType<typeof parseSeriesList> | null = null;
 		let prices: ReturnType<typeof parsePrices> | null = null;
 		for (const file of treeFiles(index, indexUrl)) {
@@ -165,7 +259,7 @@ export async function fetchTree(dir: string, options: FetchOptions = {}): Promis
 			else prices = parsePrices(json, file.url);
 			files.push({ path: file.path, url: file.url, bytes });
 		}
-		return { index, files, mismatches: publicationMismatches(index, list!, prices!) };
+		return { index, files, list: list!, prices: prices!, mismatches: publicationMismatches(index, list!, prices!) };
 	};
 
 	let set = await fetchSet();
@@ -177,7 +271,39 @@ export async function fetchTree(dir: string, options: FetchOptions = {}): Promis
 		await Bun.sleep(wait);
 		set = await fetchSet();
 	}
-	const { index, files } = set;
+	const { index, list, prices } = set;
+	const files = [...set.files];
+
+	// The drawers' Series files, once the three files agree: see the comment at the top.
+	const drawers: DrawerFiles = { wanted: 0, fetched: 0, missing: [] };
+	if (options.drawers === false) drawers.skipped = "--no-drawers";
+	else {
+		let wanted: ReturnType<typeof drawerFiles> = [];
+		try {
+			const [seriesFile, pricesFile] = treeFiles(index, indexUrl);
+			wanted = drawerFiles({ dir: out, base: baseOf(index.url, indexUrl), index, seriesList: list, prices, paths: { index: INDEX_PATH, seriesList: seriesFile!.path, prices: pricesFile!.path } });
+		} catch (error) {
+			// The build says why it cannot use this tree; the tree is written without the drawers' files.
+			drawers.skipped = `the pages' tables could not be made from the tree (${describe(error)})`;
+		}
+		drawers.wanted = wanted.length;
+		const limit = limits.series ?? LIMITS.series;
+		type Read = { path: string; url: string; bytes: Uint8Array } | { id: string; path: string; why: string };
+		const read = await inTurn(wanted, options.drawerConcurrency ?? DRAWER_CONCURRENCY, async ({ row, url, path }): Promise<Read> => {
+			try {
+				const bytes = await readFile({ url, path }, limit);
+				const problem = seriesFileProblem(parseJson(bytes, url), row, publicationOf(index));
+				return problem ? { id: row.id, path, why: problem } : { path, url, bytes };
+			} catch (error) {
+				return { id: row.id, path, why: describe(error) };
+			}
+		});
+		for (const r of read) {
+			if ("bytes" in r) files.push(r);
+			else drawers.missing.push(r);
+		}
+		drawers.fetched = wanted.length - drawers.missing.length;
+	}
 
 	const work = `${out}.fetching-${process.pid}`;
 	rmSync(work, { recursive: true, force: true });
@@ -197,29 +323,44 @@ export async function fetchTree(dir: string, options: FetchOptions = {}): Promis
 		files: files.map((file) => ({ path: file.path, url: file.url, bytes: file.bytes.byteLength })),
 		newestRunStartedAt: index.newest_run_started_at,
 		hasRecentRounds: index.recent_rounds !== undefined,
+		drawers,
 	};
+}
+
+/** What a reader says of the drawers' Series files it wrote, one line, then one per file left out. */
+export function drawerLines(drawers: DrawerFiles): string[] {
+	if (drawers.skipped) return [`the drawers' Series files were not read: ${drawers.skipped}; the drawers will fetch them from the API`];
+	return [
+		`${drawers.fetched} of the ${drawers.wanted} Series files the drawers of / and /regions open, for the site's drawers pack`,
+		...drawers.missing.map((m) => `left out ${m.path} (Series ${m.id}): ${m.why}; its drawer will fetch it from the API`),
+	];
 }
 
 if (import.meta.main) {
 	const args = process.argv.slice(2);
 	let index: string | undefined;
+	let drawers = true;
 	const words: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
-		if (arg === "--index") index = args[++i];
+		if (arg === "--no-drawers") drawers = false;
+		else if (arg === "--index") index = args[++i];
 		else if (arg.startsWith("--index=")) index = arg.slice("--index=".length);
 		else words.push(arg);
 	}
 	if (words.length !== 1 || (index !== undefined && !/^https:\/\//.test(index))) {
-		console.error("usage: bun run fetch-tree DIR [--index https://…/v1/index.json]");
+		console.error("usage: bun run fetch-tree DIR [--index https://…/v1/index.json] [--no-drawers]");
 		process.exit(2);
 	}
 	try {
 		const tree = await fetchTree(words[0]!, {
 			index,
+			drawers,
 			onMismatch: (attempt, mismatches) => console.error(`attempt ${attempt}: the files are of two publications (${mismatches.join("; ")}); fetching them again`),
+			onThrottle: (url, status, waitMs) => console.error(`${url} answered ${status}: waiting ${waitMs} ms before asking again`),
 		});
-		for (const file of tree.files) console.log(`${file.path}  ${file.bytes.toLocaleString("en")} bytes  from ${file.url}`);
+		for (const file of tree.files) if (!file.path.startsWith("v1/series/")) console.log(`${file.path}  ${file.bytes.toLocaleString("en")} bytes  from ${file.url}`);
+		for (const line of drawerLines(tree.drawers)) console.log(line);
 		console.log(
 			`wrote the tree to ${tree.dir}: newest Run ${tree.newestRunStartedAt}; ${tree.hasRecentRounds ? "the table of contents gives recent_rounds" : "the table of contents gives no recent_rounds, so the page will be built without \"Latest runs\""}`,
 		);

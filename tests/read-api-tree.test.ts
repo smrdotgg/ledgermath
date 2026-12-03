@@ -11,7 +11,8 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { readApiTree } from "../scripts/read-api-tree";
+import { DRAWER_CONCURRENCY, readApiTree } from "../scripts/read-api-tree";
+import { fixtureSeriesFiles } from "../site/fixtures/series-files";
 import { S3Standin } from "./s3-standin";
 
 setDefaultTimeout(60_000);
@@ -24,6 +25,9 @@ const READER = "AKIASITEJOBEXAMPLE00";
 const KEYS = ["v1/index.json", "v1/series.json", "v1/prices/2026-11-19.json"] as const;
 const scratch = mkdtempSync(join(tmpdir(), "read-api-tree-test-"));
 
+/** The Series files the drawers of / and /regions open, which the fixture tree does not hold: stand-ins. */
+const DRAWERS = fixtureSeriesFiles();
+const DRAWER_KEYS = DRAWERS.map((f) => f.path);
 const fixture = (key: string) => readFileSync(join(FIXTURE, key));
 const json = (key: string) => JSON.parse(fixture(key).toString()) as Record<string, any>;
 let made = 0;
@@ -43,21 +47,52 @@ describe("reading the tree from the API bucket", () => {
 		standin.start();
 		standin.bucket(BUCKET, { readers: [READER] });
 		for (const key of KEYS) standin.put(BUCKET, key, fixture(key), "application/json");
-		// Files the site does not read, which the reader must leave alone.
-		standin.put(BUCKET, "v1/series/a0faf4326dd7.json", "{}", "application/json");
+		for (const f of DRAWERS) standin.put(BUCKET, f.path, f.body, "application/json");
+		// Files the site does not read, which the reader must leave alone: a Series no drawer opens, an older price file.
+		expect(DRAWER_KEYS).not.toContain("v1/series/unopened.json");
+		standin.put(BUCKET, "v1/series/unopened.json", "{}", "application/json");
 		standin.put(BUCKET, "v1/prices/2026-11-18.json", "{}", "application/json");
 	});
 	afterEach(() => standin.stop());
 
-	test("reads the table of contents and only the two files its links give, each with one signed GET by the job's key, and writes them byte for byte", async () => {
+	test("reads the table of contents, the two files its links give, and the drawers' Series files the Series list's links give, each with one signed GET by the job's key, and writes them byte for byte", async () => {
 		const dir = out();
 		const read: string[] = [];
 		const tree = await readApiTree(BUCKET, dir, options({ onRead: (key) => read.push(key) }));
-		expect(read).toEqual([...KEYS]);
-		expect(standin.requests).toEqual(KEYS.map((key) => ({ method: "GET", bucket: BUCKET, key, keyId: READER, ifNoneMatch: null })));
+		expect(DRAWER_KEYS.length).toBeGreaterThan(40);
+		expect(read.slice(0, 3)).toEqual([...KEYS]);
+		expect(read.slice(3).sort()).toEqual([...DRAWER_KEYS].sort());
+		expect([...standin.requests].sort((a, b) => a.key.localeCompare(b.key))).toEqual(
+			[...KEYS, ...DRAWER_KEYS].sort().map((key) => ({ method: "GET", bucket: BUCKET, key, keyId: READER, ifNoneMatch: null })),
+		);
 		for (const key of KEYS) expect(readFileSync(join(dir, key))).toEqual(fixture(key));
+		for (const f of DRAWERS) expect(readFileSync(join(dir, f.path), "utf8")).toBe(f.body);
+		expect(existsSync(join(dir, "v1/series/unopened.json"))).toBe(false);
 		expect(tree).toMatchObject({ dir, newestRunStartedAt: json("v1/index.json").newest_run_started_at, hasRecentRounds: true });
-		expect(tree.files.map((file) => file.path)).toEqual([...KEYS]);
+		expect(tree.files.map((file) => file.path)).toEqual([...KEYS, ...DRAWER_KEYS]);
+		expect(tree.drawers).toEqual({ wanted: DRAWERS.length, fetched: DRAWERS.length, missing: [] });
+		expect(DRAWER_CONCURRENCY).toBe(16);
+	});
+
+	test("a drawer's Series file that is missing or of another publication is left out, in words that hold no value of it; the tree is written", async () => {
+		const [gone, later] = DRAWERS;
+		standin.buckets.get(BUCKET)?.objects.delete(gone!.path);
+		standin.put(BUCKET, later!.path, JSON.stringify({ ...JSON.parse(later!.body), newest_run_started_at: "2026-11-20T00:00:00.000000000Z" }), "application/json");
+		const dir = out();
+		const tree = await readApiTree(BUCKET, dir, options());
+		expect(tree.drawers.missing).toEqual([
+			{ id: gone!.id, path: gone!.path, why: `GET s3://${BUCKET}/${gone!.path} answered 404 NoSuchKey` },
+			{ id: later!.id, path: later!.path, why: "its newest Run is not the Series list's: it is of another publication" },
+		]);
+		expect(existsSync(join(dir, gone!.path))).toBe(false);
+		expect(existsSync(join(dir, later!.path))).toBe(false);
+		expect(existsSync(join(dir, DRAWERS[2]!.path))).toBe(true);
+	});
+
+	test("drawers: false reads only the three files", async () => {
+		const tree = await readApiTree(BUCKET, out(), options({ drawers: false }));
+		expect(standin.requests.map((r) => r.key)).toEqual([...KEYS]);
+		expect(tree.drawers.skipped).toBe("--no-drawers");
 	});
 
 	test("files of two publications are read again while an upload is under way, and the set that agrees is written", async () => {
@@ -79,7 +114,8 @@ describe("reading the tree from the API bucket", () => {
 		expect(told).toEqual([1]);
 		expect(readFileSync(join(dir, "v1/index.json"))).toEqual(fixture("v1/index.json"));
 		expect(tree.newestRunStartedAt).toBe(index.newest_run_started_at);
-		expect(standin.requests.length).toBe(6);
+		// The three files twice, then the drawers' files once.
+		expect(standin.requests.length).toBe(6 + DRAWERS.length);
 	});
 
 	test("files that still disagree after every attempt: nothing is written", async () => {
@@ -215,6 +251,16 @@ describe("the command line", () => {
 			expect({ args, code: (await script(args)).code }).toEqual({ args, code: 2 });
 		}
 		expect((await script(["--bucket", "", "--out", out()])).stderr).toContain("is the repository variable API_BUCKET set?");
+	});
+
+	test("--no-drawers reads only the three files, and says the drawers' files were not read", async () => {
+		const dir = out();
+		const done = await script(["--bucket", BUCKET, "--out", dir, "--endpoint", standin.url, "--no-drawers"]);
+		expect(done.code).toBe(0);
+		expect(done.stdout).toContain("the drawers' Series files were not read: --no-drawers");
+		expect(existsSync(join(dir, "v1/index.json"))).toBe(true);
+		expect(existsSync(join(dir, "v1/series"))).toBe(false);
+		expect((await script(["--bucket", BUCKET, "--out", out(), "--endpoint", standin.url, "--no-drawers=yes"])).code).toBe(2);
 	});
 
 	test("prints no value refused from a file and no message of S3's: it names the file, the field, the key, the status and a known code", async () => {
