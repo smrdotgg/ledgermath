@@ -69,7 +69,7 @@ export const OP_META: readonly OpMeta[] = [
 	{ benchmark: "ec2_launch_probe", title: "Launch an EC2 instance", kind: "machine", cost: null, metric: "ec2_probe_latency" },
 	{ benchmark: "http_head", title: "S3 HEAD", kind: "service", cost: "usd_per_1m_ops", prefer: "s3-head", open: ["connection"] },
 	{ benchmark: "http_get", title: "S3 GET", kind: "service", cost: "usd_per_1m_ops", prefer: "s3-get", open: ["connection"] },
-	{ benchmark: "http_put", title: "S3 PUT", kind: "service", cost: "usd_per_1m_ops", open: ["service", "condition"] },
+	{ benchmark: "http_put", title: "S3 PUT", kind: "service", cost: "usd_per_1m_ops", prefer: "s3-put-cas", open: ["service", "condition"] },
 	{ benchmark: "s3_throughput", title: "S3 GET throughput", kind: "sweep", sweep: "concurrency", cost: "usd_per_gb_s", metric: "get_latency" },
 ];
 
