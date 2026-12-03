@@ -744,9 +744,18 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
 .mctbl { min-width: 62rem; }
 .mctbl th:first-child, .mctbl td:first-child, .mcprof th:first-child, .mcprof td:first-child { padding-left: 0; }
 .mctbl thead th:first-child { text-align: left; }
+/* A row says it is a link at rest: its name underlined in the rule's grey and an arrow at its right
+   edge, in a gutter the S3 column's head keeps too. Hovering anywhere on it, or focusing its link,
+   tints the whole row and darkens both. The tint is opaque so the sticky name cell stays solid. */
 .mctbl .row.can { cursor: pointer; }
-.mctbl .row.can:hover > * { background: color-mix(in srgb, var(--fg) 5%, transparent); }
-.mctbl .lead a { color: var(--fg); }
+.mctbl .row.can:hover > *, .mctbl .row.can:has(:focus-visible) > * { background: color-mix(in srgb, var(--fg) 5%, var(--bg)); }
+.mctbl .lead a { color: var(--fg); text-decoration-color: var(--rule); text-underline-offset: .2em; }
+.mctbl .row.can:hover .lead a, .mctbl .lead a:focus-visible { text-decoration-color: currentColor; }
+.mctbl tr > :last-child { padding-right: 1.4rem; }
+.mctbl .row.can > :last-child { position: relative; }
+.mctbl .row.can > :last-child::after { content: "\2192"; position: absolute; right: .15rem; top: 50%; transform: translateY(-50%); color: var(--rule); transition: color .2s, transform .2s; }
+.mctbl .row.can:hover > :last-child::after, .mctbl .row.can:has(:focus-visible) > :last-child::after { color: var(--fg); transform: translate(.15rem, -50%); }
+@media (prefers-reduced-motion: reduce) { .mctbl .row.can > :last-child::after { transition: none; } }
 .mctbl .variant { width: auto; }
 .mc-caption { margin-top: .9rem; font-size: .75rem; overflow-wrap: anywhere; }
 .mc-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: .9rem 2rem; margin: 1.75rem 0 0; font-size: .875rem; }
@@ -761,7 +770,10 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
 .mc-pending { margin-top: 1.5rem; padding: .6rem .85rem; border: 1px solid var(--rule); font-size: .8125rem; }
 .mcprof { min-width: 52rem; }
 .mcprof .lead { width: 17rem; }
-.mcprof .lead a { color: var(--fg); }
+/* An operation's name is underlined in the rule's grey, as the directory's names are. */
+.mcprof .lead a { color: var(--fg); text-decoration-color: var(--rule); text-underline-offset: .2em; }
+.mcprof .lead a:hover, .mcprof .lead a:focus-visible { text-decoration-color: currentColor; }
+.mcprof .row:hover > * { background: color-mix(in srgb, var(--fg) 5%, var(--bg)); }
 .mcprof .row.dim .lead a { color: var(--muted); }
 .mcprof .row.dim .lead a:hover, .mcprof .row.dim .lead a:focus-visible { color: var(--fg); }
 .mcprof .badge.tier { color: var(--fg); border-color: var(--rule); }
