@@ -299,6 +299,17 @@ export function Timetable(props: { data: PageData }) {
 			if (!d) return cell();
 			return destCells()[dest() ?? d.self] ?? cell();
 		};
+		// Any other row: the drawer may inspect another machine than the page's (Across machines),
+		// until the reader picks other Machines above.
+		const [inspect, setInspect] = createSignal<{ at: number; index: number } | null>(null);
+		const inspectedIndex = () => {
+			const o = inspect();
+			return o && o.at === slice() && isCell(row.cells[o.index]) ? o.index : picked().index;
+		};
+		const inspected = () => {
+			const c = row.cells[inspectedIndex()];
+			return isCell(c) ? c : cell();
+		};
 		const p50 = () => {
 			const c = cell();
 			return c && c.p50 !== null ? duration(c.p50, row) : null;
@@ -387,7 +398,18 @@ export function Timetable(props: { data: PageData }) {
 							<Show when={row.destinations}>
 								{(d) => <Destinations from={props.data.region} regions={d().regions} cells={destCells} active={() => dest() ?? d().self} onPick={setDest} />}
 							</Show>
-							<Inspector row={row} cell={() => shown()!} host={() => host()!} loader={loader} docs={benchmarkDocsUrl(row.benchmark)} />
+							<Inspector
+								row={row}
+								cell={() => (row.destinations ? shown()! : inspected()!)}
+								host={() => (row.destinations ? host()! : machines[inspectedIndex()]!)}
+								loader={loader}
+								docs={benchmarkDocsUrl(row.benchmark)}
+								across={
+									row.destinations
+										? undefined
+										: { machines, cells: () => row.cells.map((c) => (isCell(c) ? c : null)), active: inspectedIndex, onPick: (index) => setInspect({ at: slice(), index }) }
+								}
+							/>
 						</td>
 					</tr>
 				</Show>

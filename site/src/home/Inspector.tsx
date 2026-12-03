@@ -1,11 +1,11 @@
 // The drawer under a timetable row: the row's Series, fetched whole from the data API when opened.
-// Leads with the visual (pooled histogram or run spread) and concise key numbers; machine-level
+// Leads with the visual (pooled histogram, or a loop's Runs across machines and over time) and concise key numbers; machine-level
 // provenance (Series ID, Method, split facts, pricing formulas and AWS SKUs) stays one click away
 // under Details. Every printed figure comes straight from the Series file (in another unit at most).
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { binLower, binWidth } from "../../../methods/requests/v1/numbers";
 import { type CostKey, COST_UNITS, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
-import { duration, exactly, logShare, said, usd } from "./format";
+import { duration, exactly, logShare, rate, said, usd } from "./format";
 
 type Loose = Record<string, any>;
 
@@ -80,7 +80,10 @@ function shortDateTime(iso: string): string {
 	return `${shortDay(iso)}, ${at.minute}`;
 }
 
-export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell; host: () => PageMachine; loader: Loader; docs: string }) {
+/** The row's cell on every machine type, and which one the drawer inspects: a runs v1 drawer compares them. */
+export type Across = { machines: readonly PageMachine[]; cells: () => (TimetableCell | null)[]; active: () => number; onPick: (index: number) => void };
+
+export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell; host: () => PageMachine; loader: Loader; docs: string; across?: Across }) {
 	const row = props.row;
 	createEffect(
 		() => props.cell().url,
@@ -94,6 +97,9 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 
 	return (
 		<div class="inspector">
+			<Show when={props.across && props.cell().method === "runs_v1" && props.across.cells().filter(Boolean).length >= 2}>
+				<AcrossMachines row={row} across={props.across!} />
+			</Show>
 			<Show when={load().state !== "ok"}>
 				<div class="ins-wait" role="status">
 					{load().state === "error" ? (
@@ -167,7 +173,7 @@ function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; fil
 	const current = () => tallies().find((x) => x.name === chosen()) ?? tallies()[0] ?? null;
 
 	return (
-		<Show when={props.cell().method !== "runs_v1"} fallback={<RunsSpread row={props.row} cell={props.cell} file={props.file} />}>
+		<Show when={props.cell().method !== "runs_v1"} fallback={<OverTime row={props.row} cell={props.cell} file={props.file} />}>
 			<Show
 					when={current()}
 					fallback={
@@ -361,25 +367,120 @@ export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[
 	);
 }
 
-// ---------------------------------------------------------------- a loop's Runs
+// ---------------------------------------------------------------- a loop's Runs: across machines
 
-function RunsSpread(props: { row: TimetableRow; cell: () => TimetableCell; file: () => Loose }) {
+type Bar = { index: number; machine: PageMachine; cell: TimetableCell; value: number | null; text: string };
+
+/**
+ * The row on every machine type that has a cell, as bars: by speed (the median rate, longest
+ * fastest; or the median time, shortest fastest) or by unit cost (shortest cheapest). A bar's
+ * length is drawing only. A bar picks the machine the drawer inspects.
+ */
+function AcrossMachines(props: { row: TimetableRow; across: Across }) {
+	const [by, setBy] = createSignal<"speed" | "cost">("speed");
+	const all = () => props.across.machines.flatMap((machine, index) => (props.across.cells()[index] ? [{ machine, index, cell: props.across.cells()[index]! }] : []));
+	const costed = () => !!props.row.cost && all().filter((x) => x.cell.cost != null).length >= 2;
+	const byRate = () => all().some((x) => x.cell.rate != null);
+	const bars = (): Bar[] => {
+		const mode = costed() ? by() : "speed";
+		const list = all().map((x): Bar => {
+			if (mode === "cost") {
+				const v = x.cell.cost;
+				return { ...x, value: v, text: v != null ? `$${usd(v).short} ${COST_UNITS[props.row.cost!].short}` : "—" };
+			}
+			if (byRate()) {
+				const v = x.cell.rate;
+				return { ...x, value: v, text: v != null ? said(rate(v)) : "—" };
+			}
+			const v = x.cell.p50;
+			return { ...x, value: v, text: v != null ? said(duration(v, props.row)) : "—" };
+		});
+		const descending = mode === "speed" && byRate();
+		return list.sort((a, b) => (a.value === null ? 1 : b.value === null ? -1 : descending ? b.value - a.value : a.value - b.value));
+	};
+	const most = () => Math.max(0, ...bars().map((b) => b.value ?? 0));
+	const title = (b: Bar) => {
+		const parts = [b.machine.instanceType];
+		if (b.cell.rate != null) parts.push(`median ${exactly(rate(b.cell.rate))}`);
+		if (b.cell.p50 != null) parts.push(`P50 ${exactly(duration(b.cell.p50, props.row))}`);
+		if (props.row.cost && b.cell.cost != null) parts.push(`$${usd(b.cell.cost).full} ${COST_UNITS[props.row.cost].long}`);
+		return parts.join(" · ");
+	};
+	return (
+		<section class="across">
+			<div class="ins-title">
+				<h3>Across machines</h3>
+				<Show when={costed()}>
+					<div class="seg" role="group" aria-label="Order by">
+						<button type="button" aria-pressed={by() === "speed" ? "true" : "false"} onClick={() => setBy("speed")}>
+							Speed
+						</button>
+						<button type="button" aria-pressed={by() === "cost" ? "true" : "false"} onClick={() => setBy("cost")}>
+							$/perf
+						</button>
+					</div>
+				</Show>
+			</div>
+			<div class="bars" role="group" aria-label="Machine to inspect">
+				<For each={bars()}>
+					{(b) => (
+						<button type="button" class="dest" aria-pressed={props.across.active() === b.index ? "true" : "false"} title={title(b)} onClick={() => props.across.onPick(b.index)}>
+							<span class="dest-name">{b.machine.instanceType}</span>
+							<span class="dest-track" aria-hidden="true">
+								<span class="dest-bar" style={{ width: `${b.value !== null && most() > 0 ? ((b.value / most()) * 100).toFixed(2) : 0}%` }} />
+							</span>
+							<span class="dest-val">{b.text}</span>
+						</button>
+					)}
+				</For>
+			</div>
+		</section>
+	);
+}
+
+// ---------------------------------------------------------------- a loop's Runs: over time
+
+const SW = 1000;
+const SH = 100;
+
+/**
+ * The inspected machine's newest counted Runs, oldest left, by when they started, with the median
+ * dashed across. The y-axis spans at least 15% either side of the median, so that a steady
+ * benchmark draws flat; a change of group (a new build or kernel) is marked where it happens.
+ */
+function OverTime(props: { row: TimetableRow; cell: () => TimetableCell; file: () => Loose }) {
 	const r = () => props.cell().runs;
-	const points = (): Loose[] => ((props.file().derivations?.runs_v1?.newest_points ?? []) as Loose[]).filter((p) => p.counted && typeof p.time_per_repetition_ns === "number");
-	const domain = () => {
-		const vs = points().map((p) => p.time_per_repetition_ns as number);
-		const q = r();
-		for (const v of [q?.p5, q?.p95, q?.p50]) if (typeof v === "number") vs.push(v);
-		if (vs.length === 0) return null;
-		const lo = Math.min(...vs);
-		const hi = Math.max(...vs);
-		const pad = (hi - lo) * 0.08 || lo * 0.01 || 1;
-		return { lo: lo - pad, hi: hi + pad };
+	const points = () =>
+		((props.file().derivations?.runs_v1?.newest_points ?? []) as Loose[])
+			.filter((p) => p.counted && typeof p.time_per_repetition_ns === "number")
+			.map((p) => ({ at: Date.parse(p.started_at), started: p.started_at as string, v: p.time_per_repetition_ns as number, group: (p.group as string | undefined) ?? null }))
+			.sort((a, b) => a.at - b.at);
+	const median = () => r()?.p50 ?? null;
+	const yDomain = () => {
+		const vs = points().map((p) => p.v);
+		const m = median() ?? (vs.length ? vs[Math.floor(vs.length / 2)]! : null);
+		if (m === null) return null;
+		return { lo: Math.min(m * 0.85, ...vs), hi: Math.max(m * 1.15, ...vs) };
 	};
-	const x = (v: number) => {
-		const d = domain()!;
-		return ((v - d.lo) / (d.hi - d.lo)) * 100;
+	const x = (at: number) => {
+		const ps = points();
+		const t0 = ps[0]!.at;
+		const t1 = ps[ps.length - 1]!.at;
+		return t1 > t0 ? (at - t0) / (t1 - t0) : 0.5;
 	};
+	const y = (v: number) => {
+		const d = yDomain()!;
+		return 1 - (v - d.lo) / (d.hi - d.lo);
+	};
+	const line = () =>
+		points()
+			.map((p, i) => `${i ? "L" : "M"}${(x(p.at) * SW).toFixed(1)} ${(y(p.v) * SH).toFixed(1)}`)
+			.join("");
+	const changes = () =>
+		points().flatMap((p, i, ps) => {
+			const prev = ps[i - 1];
+			return prev && p.group !== prev.group ? [{ at: (x(prev.at) + x(p.at)) / 2, group: p.group ?? "?" }] : [];
+		});
 	const quantiles = () =>
 		(
 			[
@@ -389,32 +490,56 @@ function RunsSpread(props: { row: TimetableRow; cell: () => TimetableCell; file:
 			] as const
 		).flatMap(([name, v]) => (typeof v === "number" ? [{ name, v }] : []));
 	const unit = () => (props.row.perCount ? props.row.perCount.of : (props.row.per ?? "repetition"));
+	const pct = (share: number) => `${(share * 100).toFixed(3)}%`;
 	return (
 		<>
 			<div class="ins-title">
-				<h3>Across {formatCount(r()?.count ?? 0).full} runs</h3>
-				<span class="muted small">per {unit()}</span>
+				<h3>Over time</h3>
+				<span class="muted small">
+					{formatCount(points().length).full} runs · per {unit()}
+				</span>
 			</div>
-			<Show when={domain()} fallback={<p class="muted">No runs recorded yet.</p>}>
-				<div class="spread">
-					<span class="spread-axis" aria-hidden="true" />
-					<For each={points()}>
-						{(p) => (
-							<span
-								class="spread-dot"
-								style={{ left: `${x(p.time_per_repetition_ns).toFixed(3)}%` }}
-								title={`${shortDateTime(p.started_at)} · ${said(duration(p.time_per_repetition_ns, props.row))}`}
-							/>
-						)}
-					</For>
-					<For each={quantiles()}>
-						{(q) => (
-							<span class="spread-mark" style={{ left: `${x(q.v).toFixed(3)}%` }} aria-hidden="true">
-								<span>{q.name}</span>
-							</span>
-						)}
-					</For>
-				</div>
+			<Show when={points().length > 0 && yDomain()} fallback={<p class="muted">No runs recorded yet.</p>}>
+				<figure class="trend">
+					<div class="trend-plot">
+						<svg viewBox={`0 0 ${SW} ${SH}`} preserveAspectRatio="none" aria-hidden="true">
+							<Show when={median() !== null}>
+								<line class="trend-median" x1="0" x2={SW} y1={y(median()!) * SH} y2={y(median()!) * SH} vector-effect="non-scaling-stroke" />
+							</Show>
+							<path class="trend-line" d={line()} vector-effect="non-scaling-stroke" />
+						</svg>
+						<For each={changes()}>
+							{(c) => (
+								<span class="trend-group" style={{ left: pct(c.at) }} aria-hidden="true">
+									<span>{c.group}</span>
+								</span>
+							)}
+						</For>
+						<For each={points()}>
+							{(p) => (
+								<span
+									class="trend-dot"
+									style={{ left: pct(x(p.at)), top: `calc(.5rem + ${y(p.v).toFixed(4)} * (100% - 1rem))` }}
+									title={`${shortDateTime(p.started)} · ${said(duration(p.v, props.row))}${p.group ? ` · group ${p.group}` : ""}`}
+								/>
+							)}
+						</For>
+						<span class="trend-y top" aria-hidden="true">
+							{said(duration(yDomain()!.hi, props.row, 3))}
+						</span>
+						<span class="trend-y bottom" aria-hidden="true">
+							{said(duration(yDomain()!.lo, props.row, 3))}
+						</span>
+					</div>
+					<div class="trend-x" aria-hidden="true">
+						<span>{shortDateTime(points()[0]!.started)}</span>
+						<Show when={points().length > 1}>
+							<span>{shortDateTime(points()[points().length - 1]!.started)}</span>
+						</Show>
+					</div>
+				</figure>
+			</Show>
+			<Show when={quantiles().length > 0}>
 				<p class="hist-legend">
 					<For each={quantiles()}>
 						{(q) => (
@@ -423,6 +548,7 @@ function RunsSpread(props: { row: TimetableRow; cell: () => TimetableCell; file:
 							</span>
 						)}
 					</For>
+					<span class="muted">across {formatCount(r()?.count ?? 0).full} runs</span>
 				</p>
 			</Show>
 		</>
