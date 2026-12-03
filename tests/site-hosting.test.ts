@@ -77,7 +77,7 @@ const STACK = readFileSync(join(ROOT, "infra", "site", "site-stack.ts"), "utf8")
  * RELEASE GATE: the states the switches are committed at. Each commit that
  * changes SITE_HOSTING or PREVIEW_HOSTING changes these with it, on purpose.
  */
-const RELEASED_SITE = { stage: "production-site", state: "on", plan: "code", dns: "hold", errorPage: true };
+const RELEASED_SITE = { stage: "production-site", state: "on", plan: "code", dns: "live", errorPage: true };
 const RELEASED_PREVIEWS = { stage: "preview-site", state: "on", plan: "code", errorPage: true };
 
 describe("the -site stages", () => {
@@ -106,7 +106,7 @@ describe("the switches", () => {
 	test("a setting the code does not know, or naming another stage, is refused, in every state", () => {
 		const site = (change: Record<string, unknown>) => ({ ...RELEASED_SITE, ...change });
 		expect(() => checkHostingSetting(WEBSITE, site({ stage: "production-runs" }))).toThrow('SITE_HOSTING may name production-site alone, and names "production-runs"');
-		expect(() => checkHostingSetting(WEBSITE, site({ stage: "preview-site", state: "off" }))).toThrow("may name production-site alone");
+		expect(() => checkHostingSetting(WEBSITE, site({ stage: "preview-site", state: "off", dns: "hold" }))).toThrow("may name production-site alone");
 		expect(() => checkHostingSetting(WEBSITE, site({ state: "up" }))).toThrow('SITE_HOSTING.state is "up"');
 		expect(() => checkHostingSetting(WEBSITE, site({ plan: "pro" }))).toThrow('SITE_HOSTING.plan is "pro"');
 		expect(() => checkHostingSetting(WEBSITE, site({ dns: "vercel" }))).toThrow('SITE_HOSTING.dns is "vercel"');
@@ -218,7 +218,7 @@ describe("the distribution", () => {
 		noRouteFunctionArn: "no-route",
 		certificateArn: "certificate",
 	};
-	const plan = (state: string, errorPage = true) => hostingPlan(WEBSITE, { ...RELEASED_SITE, state, errorPage }, "production-site");
+	const plan = (state: string, errorPage = true) => hostingPlan(WEBSITE, { ...RELEASED_SITE, state, dns: "hold", errorPage }, "production-site");
 
 	test("one origin through Origin Access Control, one behaviour: GET and HEAD, plain HTTP redirected, managed policies only, compressed", () => {
 		const on = siteDistributionArgs(WEBSITE, refs, plan("on") as NonNullable<ReturnType<typeof plan>>);
@@ -613,10 +613,10 @@ describe("the data API's guard and watch, judging the website's distributions", 
 	});
 
 	test("the deploy says what it made and what comes next", () => {
-		const darkPlan = hostingPlan(WEBSITE, { ...RELEASED_SITE, state: "dark" }, "production-site");
+		const darkPlan = hostingPlan(WEBSITE, { ...RELEASED_SITE, state: "dark", dns: "hold" }, "production-site");
 		if (darkPlan === null) throw new Error("no plan");
 		expect(hostingReminder(WEBSITE, darkPlan, "tabot-production").join("\n")).toContain('then set SITE_HOSTING.state to "on", commit, and deploy');
-		const onPlan = hostingPlan(WEBSITE, { ...RELEASED_SITE, state: "on" }, "production-site");
+		const onPlan = hostingPlan(WEBSITE, { ...RELEASED_SITE, state: "on", dns: "hold" }, "production-site");
 		if (onPlan === null) throw new Error("no plan");
 		expect(hostingReminder(WEBSITE, onPlan, undefined).join("\n")).toContain("curl --resolve ledgermath.com:443:");
 	});

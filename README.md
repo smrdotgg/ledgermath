@@ -4439,7 +4439,7 @@ any other account's (`infra/runs/deploy-account.ts`).
   `on` while a record of the apex or `www` still points at it, as the zone says (going back
   to `hold` keeps the records, so they are pointed elsewhere by hand first; once they are,
   `dark` is allowed even from `live`, the way back after the watch disables it).
-  Committed at `on` and `hold`. `live` writes the apex and `www` alike, A and AAAA aliases
+  Committed at `on` and `live`. `live` writes the apex and `www` alike, A and AAAA aliases
   of the distribution over Vercel's A records: `www` is A records, not Vercel's CNAME, whose
   own CAA record kept ACM from validating the certificate.
 - **Previews** (`PREVIEW_HOSTING`): one bucket and one distribution for every pull
