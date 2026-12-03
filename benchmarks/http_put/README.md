@@ -31,6 +31,16 @@ latency in nanoseconds (`time_per_repetition_ns`). Each request records full pha
 The benchmark's Series and their figures are listed at
 [https://api.ledgermath.com/v1/benchmarks/http_put.json](https://api.ledgermath.com/v1/benchmarks/http_put.json).
 
+The schedule runs it on `c8i.2xlarge` and `c8g.2xlarge`, over a reused connection, to the
+scratch bucket (`s3_scratch`, S3 Standard) and the S3 Express One Zone bucket
+(`s3_express`): 4 KiB objects under each `condition` (`if_match` on S3 Standard only), 50
+counted requests each; and 16 MiB objects (`object_bytes` 16777216, `condition` `none`),
+20 counted requests each, with `timeout_ms` 30000 and `budget_seconds` 90. A 16 MiB
+request's time is mostly the upload itself, so its figure is close to the time to send
+16 MiB to S3 on one connection; dividing 16 MiB by it gives one connection's upload rate.
+A Run of 16 MiB uploads 21 objects (336 MiB) under `scratch/`, which a lifecycle rule
+empties.
+
 | Variable | Quick default | Meaning |
 |---|---|---|
 | `LM_PARAM_OBJECT_BYTES` | `4096` | Payload size in bytes (1 to 1,073,741,824), filled with the Fixture pattern |
@@ -39,7 +49,7 @@ The benchmark's Series and their figures are listed at
 | `LM_PARAM_CONNECTION` | `new` | `new` (fresh DNS/TCP/TLS per request) or `reused` (single kept connection) |
 | `LM_PARAM_GAP_MEAN_MS` | `10` | Mean exponential inter-request pause in milliseconds (fixed seed) |
 | `LM_PARAM_BUDGET_SECONDS` | `60` | Wall-clock budget before ending the Run early |
-| `LM_PARAM_TIMEOUT_MS` | `5000` | Socket read/write/connect timeout in milliseconds |
+| `LM_PARAM_TIMEOUT_MS` | `5000` | Socket read/write/connect timeout in milliseconds, and each PUT's whole exchange (its write and its response) from its start: a receiver that takes the body a little at a time cannot hold it longer, and it fails as `timeout` |
 | `LM_PARAM_CA_FILE` | `/etc/pki/tls/certs/ca-bundle.crt` | PEM CA bundle for TLS certificate verification |
 | `LM_PARAM_RESOLV_CONF` | `/etc/resolv.conf` | Resolver file (first IPv4 `nameserver`, optional `:port`) |
 | `LM_PARAM_AUTH` | `sigv4` | `sigv4` (service `s3`), `s3express` (service `s3express`, `x-amz-s3session-token`), or `none` |

@@ -6,6 +6,7 @@
 #include <inttypes.h>
 #include <linux/tcp.h>
 #include <math.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,7 @@
 #include <sys/random.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -72,6 +74,65 @@ void lm_s3_sleep_until(uint64_t target_monotonic_ns) {
     struct timespec ts = { (time_t)(target_monotonic_ns / 1000000000ULL), (long)(target_monotonic_ns % 1000000000ULL) };
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {
     }
+}
+
+/* ---- an exchange's absolute deadline ---- */
+
+#ifndef sigev_notify_thread_id
+#define sigev_notify_thread_id _sigev_un._tid
+#endif
+
+static timer_t g_deadline_timer;
+static bool g_deadline_made;
+static volatile sig_atomic_t g_deadline_fd = -1;
+static volatile sig_atomic_t g_deadline_fired;
+
+/* At the deadline: the socket shut down both ways (async-signal-safe), so
+ * that the call blocked on it returns and every later one fails at once. */
+static void on_exchange_deadline(int sig) {
+    (void)sig;
+    int fd = g_deadline_fd;
+    if (fd < 0) return;
+    int saved = errno;
+    shutdown(fd, SHUT_RDWR);
+    errno = saved;
+    g_deadline_fired = 1;
+}
+
+void lm_s3_deadline_arm(int fd, uint64_t deadline_ns) {
+    if (!g_deadline_made) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = on_exchange_deadline;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0; /* no SA_RESTART: the blocked call returns */
+        if (sigaction(LM_S3_DEADLINE_SIGNAL, &sa, NULL) != 0) lm_die("sigaction: %s", strerror(errno));
+        struct sigevent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.sigev_notify = SIGEV_THREAD_ID;
+        ev.sigev_signo = LM_S3_DEADLINE_SIGNAL;
+        ev.sigev_notify_thread_id = (pid_t)syscall(SYS_gettid);
+        if (timer_create(CLOCK_MONOTONIC, &ev, &g_deadline_timer) != 0) lm_die("timer_create: %s", strerror(errno));
+        g_deadline_made = true;
+    }
+    g_deadline_fired = 0;
+    g_deadline_fd = fd;
+    struct itimerspec when;
+    memset(&when, 0, sizeof(when));
+    /* 0 disarms: a deadline at or before the clock's start is one already past. */
+    uint64_t at = deadline_ns != 0 ? deadline_ns : 1;
+    when.it_value.tv_sec = (time_t)(at / 1000000000ULL);
+    when.it_value.tv_nsec = (long)(at % 1000000000ULL);
+    if (timer_settime(g_deadline_timer, TIMER_ABSTIME, &when, NULL) != 0) lm_die("timer_settime: %s", strerror(errno));
+}
+
+bool lm_s3_deadline_disarm(void) {
+    if (!g_deadline_made) return false;
+    struct itimerspec none;
+    memset(&none, 0, sizeof(none));
+    if (timer_settime(g_deadline_timer, 0, &none, NULL) != 0) lm_die("timer_settime: %s", strerror(errno));
+    g_deadline_fd = -1;
+    return g_deadline_fired != 0;
 }
 
 /* ---- params, service, resolver, fixtures ---- */

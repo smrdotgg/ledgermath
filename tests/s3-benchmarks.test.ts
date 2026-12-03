@@ -508,6 +508,39 @@ describe.if(AVAILABLE)("http_put", () => {
 		}
 	});
 
+	test("a 16 MiB PUT on a reused connection, as the schedule runs it, sends the whole Fixture, with its SHA-256, and the stand-in gets every byte", () => {
+		const before = standinLog().length;
+		const r = runBin("http_put", {
+			...baseServiceEnv("ok", "sigv4"),
+			LM_SAMPLES: "2",
+			LM_PARAM_OBJECT_BYTES: "16777216",
+			LM_PARAM_KEY_PREFIX: "scratch/http_put/v1",
+			LM_PARAM_CONDITION: "none",
+			LM_PARAM_CONNECTION: "reused",
+			LM_PARAM_GAP_MEAN_MS: "1",
+			LM_PARAM_BUDGET_SECONDS: "90",
+			LM_PARAM_TIMEOUT_MS: "30000",
+		});
+		expect(r.status).toBe(0);
+		checkStream(r, 2);
+		const ops = of(r, "http_op_ended");
+		expect(ops.length).toBe(3);
+		for (const op of ops) {
+			expect(op.status).toBe(200);
+			expect(op.bytes_sent).toBe(16777216);
+		}
+		const reqs = standinLog().slice(before);
+		expect(reqs.length).toBe(3);
+		const nonce = opening(r).run_nonce as string;
+		expect(reqs.map((x) => x.target)).toEqual([0, 1, 2].map((n) => `/scratch/http_put/v1/${nonce}/${n}`));
+		for (const req of reqs) {
+			expect(req.body_len).toBe(16777216);
+			expect(req.body_sha256).toBe(opening(r).fixture_sha256);
+			expect(header(req, "content-length")).toBe("16777216");
+			verifySigV4(req, "s3");
+		}
+	});
+
 	test("condition=if_none_match sends If-None-Match: * with s3express and handles 412", () => {
 		const before = standinLog().length;
 		const r = runBin("http_put", {

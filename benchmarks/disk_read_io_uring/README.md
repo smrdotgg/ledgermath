@@ -79,13 +79,24 @@ can lie outside them: the API's figures are the current ones.
 The root volume's sets have `"disk": "root_volume", "dir": "/var/tmp/ledgermath/disk"`,
 the instance store's `"disk": "instance_store", "dir": "/mnt/lm/instance-store"`.
 
+Beside the 32 KiB sequential sets, each disk is read sequentially in 256 KiB requests at
+`queue_depth` 64: the root volume and the instance store on the types that have them, and
+`m6id.2xlarge`'s provisioned EBS volumes (`gp3_16k`, `io2_16k`, `io2_32k`, span 1 GiB).
+An SSD-backed EBS volume counts one I/O of up to 256 KiB as one operation against its IOPS
+limit. Consecutive 32 KiB reads reach a throughput limit only if the kernel or EBS merges
+them into larger operations (the root volume's did on 2026-11-11, above), which the binary
+does not control; a 256 KiB read is already as large as one operation counts, so it can
+reach the limit without merging: 125 MiB/s for the root gp3 volume and 1000 MiB/s for
+`gp3_16k` as provisioned, and for io2 what its IOPS allow at that size, each up to the
+instance's EBS bandwidth.
+
 | Variable | Scheduled | Meaning |
 |---|---|---|
 | `LM_PARAM_DISK` | `root_volume`, `instance_store`, `gp3_16k`, `io2_16k`, `io2_32k` | The Series' name for the disk (the last three a target's EBS volumes); never read here |
 | `LM_PARAM_DIR` | `/var/tmp/ledgermath/disk`, `/mnt/lm/instance-store`, `/mnt/lm/<volume>` | The directory holding the Fixture |
 | `LM_PARAM_ACCESS` | `sequential`, `random` | `sequential`: consecutive requests from the start of the span, wrapping at its end. `random`: the requests of a seeded permutation of the span's blocks (`disk_read_random`'s seed), each at most once until it is used up |
-| `LM_PARAM_REQUEST_BYTES` | `32768` with `sequential`, `4096` with `random` | Bytes per read; a multiple of 512, at most 16 MiB |
-| `LM_PARAM_QUEUE_DEPTH` | `64` | Reads the binary keeps submitted and not yet reaped; 1 to 4096 |
+| `LM_PARAM_REQUEST_BYTES` | `32768` and `262144` with `sequential`, `4096` with `random` | Bytes per read; a multiple of 512, at most 16 MiB |
+| `LM_PARAM_QUEUE_DEPTH` | `64` (every disk); `1`, `4`, `16`, `128`, `256` (`random`, on the instance store and the EBS volumes) | Reads the binary keeps submitted and not yet reaped; 1 to 4096 |
 | `LM_PARAM_SPAN_BYTES` | 1 GiB, 32 GiB | Bytes of the Fixture the reads cover; at least `queue_depth` requests |
 
 `--quick` uses `/var/tmp/ledgermath/disk`, `sequential`, 32 KiB and 64 when the variables

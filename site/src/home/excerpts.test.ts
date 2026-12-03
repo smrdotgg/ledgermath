@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AWS_REGIONS, TIMETABLE_ROWS } from "../data/timetable";
 import { MATRICES } from "../data/regions";
-import { EXCERPTS, excerptId, isArm } from "./excerpts";
+import { EXCERPTS, excerptId, isArm, lacksShaNi, pathTaken } from "./excerpts";
 
 const ROOT = join(import.meta.dir, "..", "..", "..");
 
@@ -50,7 +50,23 @@ describe("code excerpts", () => {
 		const used = new Set(rows.flatMap((r) => [false, true].map((arm) => excerptId(r.benchmark, r.params, arm))));
 		// A row's list of params ("one of") resolves by architecture alone; a Series names one of them.
 		for (const path of ["avx2", "neon"]) for (const threads of [1, "all"]) used.add(excerptId("memory_read", { threads, path }, false));
+		// SHA-256 on an x86_64 CPU without SHA-NI (m5.large) takes the scalar path.
+		for (const r of rows) used.add(excerptId(r.benchmark, r.params, false, pathTaken("m5.large", undefined)));
 		expect(Object.keys(EXCERPTS).filter((id) => !used.has(id))).toEqual([]);
+	});
+
+	test("hash's SHA-256 on m5.large (Skylake, no SHA-NI) shows the scalar loop it runs, of 64 B and of more", () => {
+		for (const t of ["m5.large", "m5d.xlarge", "c5.2xlarge", "r5n.large", "m5zn.large"]) expect(lacksShaNi(t)).toBe(true);
+		for (const t of ["m5a.large", "c5a.xlarge", "c8i.2xlarge", "c8a.2xlarge", "c6i.8xlarge", "i4i.2xlarge", "m6id.2xlarge", "c8g.2xlarge"]) expect(lacksShaNi(t)).toBe(false);
+		for (const [size, id] of [[64, "hash-sha256-64-x86-scalar"], [4096, "hash-sha256-x86-scalar"]] as const) {
+			expect(excerptId("hash", { algorithm: "sha256", size_bytes: size }, isArm("m5.large"), pathTaken("m5.large", undefined))).toBe(id);
+			expect(EXCERPTS[id]!.lines.some((l) => "text" in l && l.text.includes("sha256_compress_scalar"))).toBe(true);
+			expect(EXCERPTS[id]!.lines.some((l) => "text" in l && l.text.includes("sha256_compress_ni"))).toBe(false);
+		}
+		// A Run's own path_taken wins over the machine's.
+		expect(excerptId("hash", { algorithm: "sha256", size_bytes: 64 }, false, pathTaken("c8i.2xlarge", "scalar"))).toBe("hash-sha256-64-x86-scalar");
+		expect(excerptId("hash", { algorithm: "sha256", size_bytes: 64 }, false, pathTaken("m5.large", "sha-ni"))).toBe("hash-sha256-64-x86");
+		expect(excerptId("hash", { algorithm: "sha256", size_bytes: 64 }, false, pathTaken("c8i.2xlarge", undefined))).toBe("hash-sha256-64-x86");
 	});
 
 	test("Graviton instance types are arm64, the rest x86_64", () => {

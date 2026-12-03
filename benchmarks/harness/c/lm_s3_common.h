@@ -23,6 +23,7 @@
 #include "lm_tls.h"
 
 #include <netinet/in.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -85,6 +86,20 @@ static inline lm_s3_mark lm_s3_now_mark(void) {
 uint64_t lm_s3_cpu_clock_read_cost_ns(void);
 uint64_t lm_s3_next_gap_ns(uint64_t *rng, uint64_t gap_mean_ms);
 void lm_s3_sleep_until(uint64_t target_monotonic_ns);
+
+/* An exchange's absolute deadline, on CLOCK_MONOTONIC (lm_s3_monotonic_ns).
+ * A socket's own timeouts bound each read or write, not an exchange: a peer
+ * that reads or sends a little at a time restarts them, and can hold a large
+ * request open for as long as it likes. Armed for one connection's socket, a
+ * one-shot timer signals the calling thread (LM_S3_DEADLINE_SIGNAL) at the
+ * deadline, and its handler shuts the socket down both ways, so the call
+ * blocked then returns and every later read or write fails at once. No
+ * signal is sent before the deadline, and the measured calls are untouched.
+ * One deadline at a time, for one thread (the first to arm it); disarm
+ * returns whether it fired, in which case the socket is shut down. */
+#define LM_S3_DEADLINE_SIGNAL (SIGRTMIN + 1)
+void lm_s3_deadline_arm(int fd, uint64_t deadline_ns);
+bool lm_s3_deadline_disarm(void);
 
 /* ---- params, service, resolver, fixtures ---- */
 

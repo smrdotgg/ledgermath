@@ -23,65 +23,287 @@ export const githubUrl = (e: Excerpt) => `${REPOSITORY}/${e.path}#L${e.from}-L${
 
 const GAP = { gap: true } as const;
 
-/** hash's SHA-256 of 64 B on x86_64: two compressions with the SHA-NI instructions, chosen when the CPU has them; lm_measure times each call. */
-const HASH_SHA256_X86: Excerpt = {
+/** hash's SHA-256 of 64 B on x86_64: the July 2026 function, two compressions with the SHA-NI instructions, chosen when the CPU has them; lm_measure times each call. */
+const HASH_SHA256_64_X86: Excerpt = {
 	path: "benchmarks/hash/hash.c",
-	from: 265,
-	to: 602,
+	from: 404,
+	to: 863,
 	lines: [
-		{ line: 265, text: "static void sha256_finish_64(void (*compress)(uint32_t state[8], const uint8_t block[64])," },
-		{ line: 266, text: "                             const uint8_t *data, uint8_t digest[32]) {" },
-		{ line: 267, text: "    uint32_t state[8];" },
-		{ line: 268, text: "    memcpy(state, sha256_initial, sizeof(state));" },
-		{ line: 269, text: "    compress(state, data);" },
+		{ line: 404, text: "static void sha256_finish_64(void (*compress)(uint32_t state[8], const uint8_t block[64])," },
+		{ line: 405, text: "                             const uint8_t *data, uint8_t digest[32]) {" },
+		{ line: 406, text: "    uint32_t state[8];" },
+		{ line: 407, text: "    memcpy(state, sha256_initial, sizeof(state));" },
+		{ line: 408, text: "    compress(state, data);" },
 		GAP,
-		{ line: 275, text: "    compress(state, pad);" },
+		{ line: 414, text: "    compress(state, pad);" },
 		GAP,
-		{ line: 392, text: "static void sha256_ni_digest_64(const uint8_t *data, uint8_t digest[32]) {" },
-		{ line: 393, text: "    sha256_finish_64(sha256_compress_ni, data, digest);" },
-		{ line: 394, text: "}" },
+		{ line: 531, text: "static void sha256_ni_digest_64(const uint8_t *data, uint8_t digest[32]) {" },
+		{ line: 532, text: "    sha256_finish_64(sha256_compress_ni, data, digest);" },
+		{ line: 533, text: "}" },
 		GAP,
-		{ line: 419, text: "static uint64_t sha256_ni_run(void *arg) {" },
-		{ line: 420, text: "    hash_ctx_t *ctx = (hash_ctx_t *)arg;" },
-		{ line: 421, text: "    return sha256_ni_low64(ctx->input);" },
-		{ line: 422, text: "}" },
+		{ line: 583, text: "static uint64_t sha256_ni_64_run(void *arg) {" },
+		{ line: 584, text: "    hash_ctx_t *ctx = (hash_ctx_t *)arg;" },
+		{ line: 585, text: "    return sha256_ni_64(ctx->input);" },
+		{ line: 586, text: "}" },
 		GAP,
-		{ line: 546, text: "        if (__builtin_cpu_supports(\"sha\")) {" },
-		{ line: 547, text: "            if (sha256_ni_low64(ctx.input) != sha256_scalar_low64(ctx.input)) lm_die(\"sha256 (sha-ni) of the input is wrong\");" },
-		{ line: 548, text: "            run = sha256_ni_run;" },
+		{ line: 797, text: "        if (__builtin_cpu_supports(\"sha\")) {" },
+		{ line: 798, text: "            p = (hash_path_t){ \"sha-ni\", sha256_ni_low64, sha256_ni_run, sha256_ni_64, sha256_ni_64_run };" },
 		GAP,
-		{ line: 602, text: "    lm_measure(run, &ctx);" },
+		{ line: 853, text: "    /* 64 bytes: the July 2026 function, whose Series go back to it. */" },
+		{ line: 854, text: "    bool fixed = size_bytes == HASH64_BYTES;" },
+		{ line: 855, text: "    lm_fn run = fixed ? p.run64 : p.run;" },
+		GAP,
+		{ line: 863, text: "    lm_measure(run, &ctx);" },
 	],
 };
 
-/** hash's SHA-256 of 64 B on arm64 (Graviton): two compressions with the SHA2 crypto extension; lm_measure times each call. */
+/** hash's SHA-256 of 64 B on arm64 (Graviton): the July 2026 function, two compressions with the SHA2 crypto extension; lm_measure times each call. */
+const HASH_SHA256_64_ARM: Excerpt = {
+	path: "benchmarks/hash/hash.c",
+	from: 404,
+	to: 863,
+	lines: [
+		{ line: 404, text: "static void sha256_finish_64(void (*compress)(uint32_t state[8], const uint8_t block[64])," },
+		{ line: 405, text: "                             const uint8_t *data, uint8_t digest[32]) {" },
+		{ line: 406, text: "    uint32_t state[8];" },
+		{ line: 407, text: "    memcpy(state, sha256_initial, sizeof(state));" },
+		{ line: 408, text: "    compress(state, data);" },
+		GAP,
+		{ line: 414, text: "    compress(state, pad);" },
+		GAP,
+		{ line: 661, text: "static void sha256_ce_digest_64(const uint8_t *data, uint8_t digest[32]) {" },
+		{ line: 662, text: "    sha256_finish_64(sha256_compress_ce, data, digest);" },
+		{ line: 663, text: "}" },
+		GAP,
+		{ line: 684, text: "static uint64_t sha256_ce_64_run(void *arg) {" },
+		{ line: 685, text: "    hash_ctx_t *ctx = (hash_ctx_t *)arg;" },
+		{ line: 686, text: "    return sha256_ce_64(ctx->input);" },
+		{ line: 687, text: "}" },
+		GAP,
+		{ line: 829, text: "        if (hwcap & HWCAP_SHA2) {" },
+		{ line: 830, text: "            p = (hash_path_t){ \"sha2-ce\", sha256_ce_low64, sha256_ce_run, sha256_ce_64, sha256_ce_64_run };" },
+		GAP,
+		{ line: 853, text: "    /* 64 bytes: the July 2026 function, whose Series go back to it. */" },
+		{ line: 854, text: "    bool fixed = size_bytes == HASH64_BYTES;" },
+		{ line: 855, text: "    lm_fn run = fixed ? p.run64 : p.run;" },
+		GAP,
+		{ line: 863, text: "    lm_measure(run, &ctx);" },
+	],
+};
+
+/** hash's SHA-256 of any other size on x86_64: every whole block, then the padded tail on the stack, with the SHA-NI instructions; lm_measure times each call. */
+const HASH_SHA256_X86: Excerpt = {
+	path: "benchmarks/hash/hash.c",
+	from: 384,
+	to: 863,
+	lines: [
+		{ line: 384, text: "void sha256_digest(sha256_compress_fn compress, const uint8_t *data, size_t len, uint8_t digest[32]) {" },
+		{ line: 385, text: "    uint32_t state[8];" },
+		{ line: 386, text: "    memcpy(state, sha256_initial, sizeof(state));" },
+		{ line: 387, text: "    size_t whole = len & ~(size_t)63;" },
+		{ line: 388, text: "    for (size_t i = 0; i < whole; i += 64) compress(state, data + i);" },
+		GAP,
+		{ line: 390, text: "    size_t rest = len - whole;" },
+		{ line: 391, text: "    size_t tail_bytes = rest < 56 ? 64 : 128;" },
+		{ line: 392, text: "    uint8_t tail[128];" },
+		{ line: 393, text: "    memcpy(tail, data + whole, rest);" },
+		{ line: 394, text: "    tail[rest] = 0x80;" },
+		{ line: 395, text: "    memset(tail + rest + 1, 0, tail_bytes - 8 - (rest + 1));" },
+		{ line: 396, text: "    store_be64(tail + tail_bytes - 8, (uint64_t)len * 8);" },
+		{ line: 397, text: "    compress(state, tail);" },
+		{ line: 398, text: "    if (tail_bytes == 128) compress(state, tail + 64);" },
+		GAP,
+		{ line: 553, text: "static uint64_t sha256_ni_low64(const uint8_t *data, size_t len) {" },
+		{ line: 554, text: "    uint8_t digest[32];" },
+		{ line: 555, text: "    sha256_digest(sha256_compress_ni, data, len, digest);" },
+		{ line: 556, text: "    return load_be64(digest + 24);" },
+		{ line: 557, text: "}" },
+		GAP,
+		{ line: 578, text: "static uint64_t sha256_ni_run(void *arg) {" },
+		{ line: 579, text: "    hash_ctx_t *ctx = (hash_ctx_t *)arg;" },
+		{ line: 580, text: "    return sha256_ni_low64(ctx->input, ctx->len);" },
+		{ line: 581, text: "}" },
+		GAP,
+		{ line: 797, text: "        if (__builtin_cpu_supports(\"sha\")) {" },
+		{ line: 798, text: "            p = (hash_path_t){ \"sha-ni\", sha256_ni_low64, sha256_ni_run, sha256_ni_64, sha256_ni_64_run };" },
+		GAP,
+		{ line: 853, text: "    /* 64 bytes: the July 2026 function, whose Series go back to it. */" },
+		{ line: 854, text: "    bool fixed = size_bytes == HASH64_BYTES;" },
+		{ line: 855, text: "    lm_fn run = fixed ? p.run64 : p.run;" },
+		GAP,
+		{ line: 863, text: "    lm_measure(run, &ctx);" },
+	],
+};
+
+/** hash's SHA-256 of any other size on arm64 (Graviton): every whole block, then the padded tail on the stack, with the SHA2 crypto extension; lm_measure times each call. */
 const HASH_SHA256_ARM: Excerpt = {
 	path: "benchmarks/hash/hash.c",
-	from: 265,
-	to: 602,
+	from: 384,
+	to: 863,
 	lines: [
-		{ line: 265, text: "static void sha256_finish_64(void (*compress)(uint32_t state[8], const uint8_t block[64])," },
-		{ line: 266, text: "                             const uint8_t *data, uint8_t digest[32]) {" },
-		{ line: 267, text: "    uint32_t state[8];" },
-		{ line: 268, text: "    memcpy(state, sha256_initial, sizeof(state));" },
-		{ line: 269, text: "    compress(state, data);" },
+		{ line: 384, text: "void sha256_digest(sha256_compress_fn compress, const uint8_t *data, size_t len, uint8_t digest[32]) {" },
+		{ line: 385, text: "    uint32_t state[8];" },
+		{ line: 386, text: "    memcpy(state, sha256_initial, sizeof(state));" },
+		{ line: 387, text: "    size_t whole = len & ~(size_t)63;" },
+		{ line: 388, text: "    for (size_t i = 0; i < whole; i += 64) compress(state, data + i);" },
 		GAP,
-		{ line: 275, text: "    compress(state, pad);" },
+		{ line: 390, text: "    size_t rest = len - whole;" },
+		{ line: 391, text: "    size_t tail_bytes = rest < 56 ? 64 : 128;" },
+		{ line: 392, text: "    uint8_t tail[128];" },
+		{ line: 393, text: "    memcpy(tail, data + whole, rest);" },
+		{ line: 394, text: "    tail[rest] = 0x80;" },
+		{ line: 395, text: "    memset(tail + rest + 1, 0, tail_bytes - 8 - (rest + 1));" },
+		{ line: 396, text: "    store_be64(tail + tail_bytes - 8, (uint64_t)len * 8);" },
+		{ line: 397, text: "    compress(state, tail);" },
+		{ line: 398, text: "    if (tail_bytes == 128) compress(state, tail + 64);" },
 		GAP,
-		{ line: 497, text: "static void sha256_ce_digest_64(const uint8_t *data, uint8_t digest[32]) {" },
-		{ line: 498, text: "    sha256_finish_64(sha256_compress_ce, data, digest);" },
-		{ line: 499, text: "}" },
+		{ line: 666, text: "static uint64_t sha256_ce_low64(const uint8_t *data, size_t len) {" },
+		{ line: 667, text: "    uint8_t digest[32];" },
+		{ line: 668, text: "    sha256_digest(sha256_compress_ce, data, len, digest);" },
+		{ line: 669, text: "    return load_be64(digest + 24);" },
+		{ line: 670, text: "}" },
 		GAP,
-		{ line: 508, text: "static uint64_t sha256_ce_run(void *arg) {" },
-		{ line: 509, text: "    hash_ctx_t *ctx = (hash_ctx_t *)arg;" },
-		{ line: 510, text: "    return sha256_ce_low64(ctx->input);" },
-		{ line: 511, text: "}" },
+		{ line: 679, text: "static uint64_t sha256_ce_run(void *arg) {" },
+		{ line: 680, text: "    hash_ctx_t *ctx = (hash_ctx_t *)arg;" },
+		{ line: 681, text: "    return sha256_ce_low64(ctx->input, ctx->len);" },
+		{ line: 682, text: "}" },
 		GAP,
-		{ line: 584, text: "        if (hwcap & HWCAP_SHA2) {" },
-		{ line: 585, text: "            if (sha256_ce_low64(ctx.input) != sha256_scalar_low64(ctx.input)) lm_die(\"sha256 (sha2-ce) of the input is wrong\");" },
-		{ line: 586, text: "            run = sha256_ce_run;" },
+		{ line: 829, text: "        if (hwcap & HWCAP_SHA2) {" },
+		{ line: 830, text: "            p = (hash_path_t){ \"sha2-ce\", sha256_ce_low64, sha256_ce_run, sha256_ce_64, sha256_ce_64_run };" },
 		GAP,
-		{ line: 602, text: "    lm_measure(run, &ctx);" },
+		{ line: 853, text: "    /* 64 bytes: the July 2026 function, whose Series go back to it. */" },
+		{ line: 854, text: "    bool fixed = size_bytes == HASH64_BYTES;" },
+		{ line: 855, text: "    lm_fn run = fixed ? p.run64 : p.run;" },
+		GAP,
+		{ line: 863, text: "    lm_measure(run, &ctx);" },
+	],
+};
+
+/** hash's SHA-256 of 64 B on an x86_64 CPU without SHA-NI (m5.large's Skylake): the July 2026 function, two compressions by the scalar loop of FIPS 180-4's 64 rounds; lm_measure times each call. */
+const HASH_SHA256_64_X86_SCALAR: Excerpt = {
+	path: "benchmarks/hash/hash.c",
+	from: 335,
+	to: 863,
+	lines: [
+		{ line: 335, text: "static void sha256_compress_scalar(uint32_t state[8], const uint8_t block[64]) {" },
+		{ line: 336, text: "    uint32_t w[64];" },
+		{ line: 337, text: "    sha256_schedule(w, block);" },
+		GAP,
+		{ line: 348, text: "    for (int i = 0; i < 64; i++) {" },
+		{ line: 349, text: "        uint32_t s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);" },
+		{ line: 350, text: "        uint32_t ch = (e & f) ^ (~e & g);" },
+		{ line: 351, text: "        uint32_t t1 = h + s1 + ch + sha256_k[i] + w[i];" },
+		{ line: 352, text: "        uint32_t s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);" },
+		{ line: 353, text: "        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);" },
+		{ line: 354, text: "        uint32_t t2 = s0 + maj;" },
+		{ line: 355, text: "        h = g;" },
+		{ line: 356, text: "        g = f;" },
+		{ line: 357, text: "        f = e;" },
+		{ line: 358, text: "        e = d + t1;" },
+		{ line: 359, text: "        d = c;" },
+		{ line: 360, text: "        c = b;" },
+		{ line: 361, text: "        b = a;" },
+		{ line: 362, text: "        a = t1 + t2;" },
+		{ line: 363, text: "    }" },
+		GAP,
+		{ line: 404, text: "static void sha256_finish_64(void (*compress)(uint32_t state[8], const uint8_t block[64])," },
+		{ line: 405, text: "                             const uint8_t *data, uint8_t digest[32]) {" },
+		{ line: 406, text: "    uint32_t state[8];" },
+		{ line: 407, text: "    memcpy(state, sha256_initial, sizeof(state));" },
+		{ line: 408, text: "    compress(state, data);" },
+		GAP,
+		{ line: 414, text: "    compress(state, pad);" },
+		GAP,
+		{ line: 419, text: "static void sha256_scalar_digest_64(const uint8_t *data, uint8_t digest[32]) {" },
+		{ line: 420, text: "    sha256_finish_64(sha256_compress_scalar, data, digest);" },
+		{ line: 421, text: "}" },
+		GAP,
+		{ line: 544, text: "__attribute__((noinline))" },
+		{ line: 545, text: "static uint64_t sha256_scalar_64(const uint8_t *data) {" },
+		{ line: 546, text: "    uint8_t digest[32];" },
+		{ line: 547, text: "    sha256_scalar_digest_64(data, digest);" },
+		{ line: 548, text: "    return load_be64(digest + 24);" },
+		{ line: 549, text: "}" },
+		GAP,
+		{ line: 572, text: "static uint64_t sha256_scalar_64_run(void *arg) {" },
+		{ line: 573, text: "    hash_ctx_t *ctx = (hash_ctx_t *)arg;" },
+		{ line: 574, text: "    return sha256_scalar_64(ctx->input);" },
+		{ line: 575, text: "}" },
+		GAP,
+		{ line: 801, text: "        } else {" },
+		{ line: 802, text: "            p = (hash_path_t){ \"scalar\", sha256_scalar_low64, sha256_scalar_run, sha256_scalar_64, sha256_scalar_64_run };" },
+		GAP,
+		{ line: 853, text: "    /* 64 bytes: the July 2026 function, whose Series go back to it. */" },
+		{ line: 854, text: "    bool fixed = size_bytes == HASH64_BYTES;" },
+		{ line: 855, text: "    lm_fn run = fixed ? p.run64 : p.run;" },
+		GAP,
+		{ line: 863, text: "    lm_measure(run, &ctx);" },
+	],
+};
+
+/** hash's SHA-256 of any other size on an x86_64 CPU without SHA-NI (m5.large's Skylake): every whole block, then the padded tail on the stack, each by the scalar loop of 64 rounds; lm_measure times each call. */
+const HASH_SHA256_X86_SCALAR: Excerpt = {
+	path: "benchmarks/hash/hash.c",
+	from: 335,
+	to: 863,
+	lines: [
+		{ line: 335, text: "static void sha256_compress_scalar(uint32_t state[8], const uint8_t block[64]) {" },
+		{ line: 336, text: "    uint32_t w[64];" },
+		{ line: 337, text: "    sha256_schedule(w, block);" },
+		GAP,
+		{ line: 348, text: "    for (int i = 0; i < 64; i++) {" },
+		{ line: 349, text: "        uint32_t s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);" },
+		{ line: 350, text: "        uint32_t ch = (e & f) ^ (~e & g);" },
+		{ line: 351, text: "        uint32_t t1 = h + s1 + ch + sha256_k[i] + w[i];" },
+		{ line: 352, text: "        uint32_t s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);" },
+		{ line: 353, text: "        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);" },
+		{ line: 354, text: "        uint32_t t2 = s0 + maj;" },
+		{ line: 355, text: "        h = g;" },
+		{ line: 356, text: "        g = f;" },
+		{ line: 357, text: "        f = e;" },
+		{ line: 358, text: "        e = d + t1;" },
+		{ line: 359, text: "        d = c;" },
+		{ line: 360, text: "        c = b;" },
+		{ line: 361, text: "        b = a;" },
+		{ line: 362, text: "        a = t1 + t2;" },
+		{ line: 363, text: "    }" },
+		GAP,
+		{ line: 384, text: "void sha256_digest(sha256_compress_fn compress, const uint8_t *data, size_t len, uint8_t digest[32]) {" },
+		{ line: 385, text: "    uint32_t state[8];" },
+		{ line: 386, text: "    memcpy(state, sha256_initial, sizeof(state));" },
+		{ line: 387, text: "    size_t whole = len & ~(size_t)63;" },
+		{ line: 388, text: "    for (size_t i = 0; i < whole; i += 64) compress(state, data + i);" },
+		GAP,
+		{ line: 390, text: "    size_t rest = len - whole;" },
+		{ line: 391, text: "    size_t tail_bytes = rest < 56 ? 64 : 128;" },
+		{ line: 392, text: "    uint8_t tail[128];" },
+		{ line: 393, text: "    memcpy(tail, data + whole, rest);" },
+		{ line: 394, text: "    tail[rest] = 0x80;" },
+		{ line: 395, text: "    memset(tail + rest + 1, 0, tail_bytes - 8 - (rest + 1));" },
+		{ line: 396, text: "    store_be64(tail + tail_bytes - 8, (uint64_t)len * 8);" },
+		{ line: 397, text: "    compress(state, tail);" },
+		{ line: 398, text: "    if (tail_bytes == 128) compress(state, tail + 64);" },
+		GAP,
+		{ line: 537, text: "__attribute__((noinline))" },
+		{ line: 538, text: "static uint64_t sha256_scalar_low64(const uint8_t *data, size_t len) {" },
+		{ line: 539, text: "    uint8_t digest[32];" },
+		{ line: 540, text: "    sha256_digest(sha256_compress_scalar, data, len, digest);" },
+		{ line: 541, text: "    return load_be64(digest + 24);" },
+		{ line: 542, text: "}" },
+		GAP,
+		{ line: 567, text: "static uint64_t sha256_scalar_run(void *arg) {" },
+		{ line: 568, text: "    hash_ctx_t *ctx = (hash_ctx_t *)arg;" },
+		{ line: 569, text: "    return sha256_scalar_low64(ctx->input, ctx->len);" },
+		{ line: 570, text: "}" },
+		GAP,
+		{ line: 801, text: "        } else {" },
+		{ line: 802, text: "            p = (hash_path_t){ \"scalar\", sha256_scalar_low64, sha256_scalar_run, sha256_scalar_64, sha256_scalar_64_run };" },
+		GAP,
+		{ line: 853, text: "    /* 64 bytes: the July 2026 function, whose Series go back to it. */" },
+		{ line: 854, text: "    bool fixed = size_bytes == HASH64_BYTES;" },
+		{ line: 855, text: "    lm_fn run = fixed ? p.run64 : p.run;" },
+		GAP,
+		{ line: 863, text: "    lm_measure(run, &ctx);" },
 	],
 };
 
@@ -220,6 +442,87 @@ const MEMORY_READ_ALL_NEON: Excerpt = {
 		{ line: 197, text: "    pthread_barrier_wait(&pool->done);" },
 		GAP,
 		{ line: 310, text: "        lm_measure(pool_run, &pool);" },
+	],
+};
+
+/** memory_write in order on every CPU, x86_64: each pinned worker writes its own slice with AVX2 stores, between two barriers. */
+const MEMORY_WRITE_ALL_AVX2: Excerpt = {
+	path: "benchmarks/memory_write/memory_write.c",
+	from: 81,
+	to: 347,
+	lines: [
+		{ line: 81, text: "__attribute__((target(\"avx2\")))" },
+		{ line: 82, text: "static void fill_element(memory_element_t *element, uint64_t v) {" },
+		{ line: 83, text: "    __m256i value = _mm256_set1_epi64x((long long)v);" },
+		{ line: 84, text: "    _mm256_store_si256((__m256i *)(void *)&element->w[0], value);" },
+		{ line: 85, text: "    _mm256_store_si256((__m256i *)(void *)&element->w[4], value);" },
+		{ line: 86, text: "}" },
+		GAP,
+		{ line: 94, text: "__attribute__((noinline, target(\"avx2\")))" },
+		{ line: 95, text: "static uint64_t memory_write_sequential(void *arg) {" },
+		{ line: 96, text: "    memory_write_ctx_t *ctx = (memory_write_ctx_t *)arg;" },
+		{ line: 97, text: "    uint64_t checksum = 0;" },
+		{ line: 98, text: "    for (size_t i = 0; i < ctx->elements; i++) {" },
+		{ line: 99, text: "        fill_element(&ctx->data[i], (uint64_t)i);" },
+		{ line: 100, text: "        checksum += *(const volatile uint64_t *)&ctx->data[i].w[7];" },
+		{ line: 101, text: "    }" },
+		{ line: 102, text: "    return checksum;" },
+		{ line: 103, text: "}" },
+		GAP,
+		{ line: 231, text: "    for (;;) {" },
+		{ line: 232, text: "        pthread_barrier_wait(&pool->go);" },
+		{ line: 233, text: "        if (pool->stop) break;" },
+		{ line: 234, text: "        w->checksum = pool->write(&w->ctx);" },
+		{ line: 235, text: "        pthread_barrier_wait(&pool->done);" },
+		{ line: 236, text: "    }" },
+		GAP,
+		{ line: 245, text: "static uint64_t pool_run(void *arg) {" },
+		{ line: 246, text: "    pool_t *pool = (pool_t *)arg;" },
+		{ line: 247, text: "    pthread_barrier_wait(&pool->go);" },
+		{ line: 248, text: "    pthread_barrier_wait(&pool->done);" },
+		GAP,
+		{ line: 347, text: "        lm_measure(pool_run, &pool);" },
+	],
+};
+
+/** memory_write in order on every CPU, arm64: each pinned worker writes its own slice with NEON stores, between two barriers. */
+const MEMORY_WRITE_ALL_NEON: Excerpt = {
+	path: "benchmarks/memory_write/memory_write.c",
+	from: 118,
+	to: 347,
+	lines: [
+		{ line: 118, text: "static void fill_element(memory_element_t *element, uint64_t v) {" },
+		{ line: 119, text: "    uint64x2_t value = vdupq_n_u64(v);" },
+		{ line: 120, text: "    vst1q_u64(&element->w[0], value);" },
+		{ line: 121, text: "    vst1q_u64(&element->w[2], value);" },
+		{ line: 122, text: "    vst1q_u64(&element->w[4], value);" },
+		{ line: 123, text: "    vst1q_u64(&element->w[6], value);" },
+		{ line: 124, text: "}" },
+		GAP,
+		{ line: 131, text: "__attribute__((noinline))" },
+		{ line: 132, text: "static uint64_t memory_write_sequential(void *arg) {" },
+		{ line: 133, text: "    memory_write_ctx_t *ctx = (memory_write_ctx_t *)arg;" },
+		{ line: 134, text: "    uint64_t checksum = 0;" },
+		{ line: 135, text: "    for (size_t i = 0; i < ctx->elements; i++) {" },
+		{ line: 136, text: "        fill_element(&ctx->data[i], (uint64_t)i);" },
+		{ line: 137, text: "        checksum += *(const volatile uint64_t *)&ctx->data[i].w[7];" },
+		{ line: 138, text: "    }" },
+		{ line: 139, text: "    return checksum;" },
+		{ line: 140, text: "}" },
+		GAP,
+		{ line: 231, text: "    for (;;) {" },
+		{ line: 232, text: "        pthread_barrier_wait(&pool->go);" },
+		{ line: 233, text: "        if (pool->stop) break;" },
+		{ line: 234, text: "        w->checksum = pool->write(&w->ctx);" },
+		{ line: 235, text: "        pthread_barrier_wait(&pool->done);" },
+		{ line: 236, text: "    }" },
+		GAP,
+		{ line: 245, text: "static uint64_t pool_run(void *arg) {" },
+		{ line: 246, text: "    pool_t *pool = (pool_t *)arg;" },
+		{ line: 247, text: "    pthread_barrier_wait(&pool->go);" },
+		{ line: 248, text: "    pthread_barrier_wait(&pool->done);" },
+		GAP,
+		{ line: 347, text: "        lm_measure(pool_run, &pool);" },
 	],
 };
 
@@ -662,30 +965,30 @@ const HTTP_GET_NEW: Excerpt = {
 	],
 };
 
-/** http_put's request: write the headers and the 4 KiB body, read the response to its end. */
+/** http_put's request: write the headers and the body, read the response to its end. */
 const HTTP_PUT: Excerpt = {
 	path: "benchmarks/http_put/http_put.c",
-	from: 424,
-	to: 468,
+	from: 464,
+	to: 508,
 	lines: [
-		{ line: 424, text: "static outcome do_put_exchange(lm_s3_conn *c, const put_request *rq, put_exchange *x) {" },
-		{ line: 425, text: "    lm_s3_failure_none(&x->f);" },
-		{ line: 426, text: "    int e = write_put_request(c, rq);" },
+		{ line: 464, text: "static outcome put_exchange_io(lm_s3_conn *c, const put_request *rq, put_exchange *x) {" },
+		{ line: 465, text: "    lm_s3_failure_none(&x->f);" },
+		{ line: 466, text: "    int e = write_put_request(c, rq);" },
 		GAP,
-		{ line: 432, text: "    x->sent = lm_s3_now_mark();" },
-		{ line: 433, text: "    x->wrote = true;" },
+		{ line: 472, text: "    x->sent = lm_s3_now_mark();" },
+		{ line: 473, text: "    x->wrote = true;" },
 		GAP,
-		{ line: 440, text: "        long n = direct ? lm_tls_read(c->tls, where, room) : lm_tls_read(c->tls, g_scratch, sizeof(g_scratch));" },
-		{ line: 441, text: "        if (n > 0) {" },
-		{ line: 442, text: "            if (!x->got_first) {" },
-		{ line: 443, text: "                x->first = lm_s3_now_mark();" },
-		{ line: 444, text: "                x->got_first = true;" },
-		{ line: 445, text: "            }" },
+		{ line: 480, text: "        long n = direct ? lm_tls_read(c->tls, where, room) : lm_tls_read(c->tls, g_scratch, sizeof(g_scratch));" },
+		{ line: 481, text: "        if (n > 0) {" },
+		{ line: 482, text: "            if (!x->got_first) {" },
+		{ line: 483, text: "                x->first = lm_s3_now_mark();" },
+		{ line: 484, text: "                x->got_first = true;" },
+		{ line: 485, text: "            }" },
 		GAP,
-		{ line: 465, text: "            if (resp->state == LM_HTTP_DONE) {" },
-		{ line: 466, text: "                if (surplus_found(c, x, unread)) return DONE_FAILED;" },
-		{ line: 467, text: "                x->end = lm_s3_now_mark();" },
-		{ line: 468, text: "                return DONE_RESPONSE;" },
+		{ line: 505, text: "            if (resp->state == LM_HTTP_DONE) {" },
+		{ line: 506, text: "                if (surplus_found(c, x, unread)) return DONE_FAILED;" },
+		{ line: 507, text: "                x->end = lm_s3_now_mark();" },
+		{ line: 508, text: "                return DONE_RESPONSE;" },
 	],
 };
 
@@ -720,13 +1023,19 @@ const S3_THROUGHPUT: Excerpt = {
 
 /** Every excerpt, by id. */
 export const EXCERPTS: Readonly<Record<string, Excerpt>> = {
+	"hash-sha256-64-x86": HASH_SHA256_64_X86,
+	"hash-sha256-64-arm": HASH_SHA256_64_ARM,
 	"hash-sha256-x86": HASH_SHA256_X86,
 	"hash-sha256-arm": HASH_SHA256_ARM,
+	"hash-sha256-64-x86-scalar": HASH_SHA256_64_X86_SCALAR,
+	"hash-sha256-x86-scalar": HASH_SHA256_X86_SCALAR,
 	"memory-read-random": MEMORY_READ_RANDOM,
 	"memory-read-1t-avx2": MEMORY_READ_1T_AVX2,
 	"memory-read-1t-neon": MEMORY_READ_1T_NEON,
 	"memory-read-all-avx2": MEMORY_READ_ALL_AVX2,
 	"memory-read-all-neon": MEMORY_READ_ALL_NEON,
+	"memory-write-all-avx2": MEMORY_WRITE_ALL_AVX2,
+	"memory-write-all-neon": MEMORY_WRITE_ALL_NEON,
 	"compressed-memory-read": COMPRESSED_MEMORY_READ,
 	"sort": SORT,
 	"mutex": MUTEX,
@@ -751,16 +1060,41 @@ export const EXCERPTS: Readonly<Record<string, Excerpt>> = {
 export const isArm = (instanceType: string) => /^[a-z]+\d+[a-z]*g[a-z]*\./.test(instanceType);
 
 /**
+ * Whether an instance type's Intel CPU (Skylake or Cascade Lake: c5, m5, r5 and their d, n, dn
+ * and zn kin, not the AMD a ones) lacks the SHA extensions, so that hash's SHA-256 takes its
+ * scalar path there: m5.large.
+ */
+export const lacksShaNi = (instanceType: string) => /^[cmr]5(?:d|n|dn|zn)?\./.test(instanceType);
+
+/**
+ * The path a Series' Runs took where its code has more than one on an architecture: the Run's
+ * own path_taken where the Series file gives it, and otherwise the one its machine forces
+ * ("scalar" for SHA-256 on a CPU without SHA-NI); undefined for the CPU's best.
+ */
+export function pathTaken(instanceType: string, recorded: unknown): string | undefined {
+	if (typeof recorded === "string" && recorded !== "") return recorded;
+	return lacksShaNi(instanceType) ? "scalar" : undefined;
+}
+
+/**
  * The excerpt of the code a Series measured, by its benchmark and params (a list, as a row's
- * may hold, is "one of"), and, where the code differs by architecture, whether it ran on arm64:
+ * may hold, is "one of"), and, where the code differs by architecture, whether it ran on arm64
+ * and the path it took there (pathTaken):
  * undefined for params no row measures, and otherwise an id EXCERPTS may lack (the benchmark's
  * name, dashed). It reads no excerpt, so that the pages ship none of their text.
  */
-export function excerptId(benchmark: string, params: Readonly<Record<string, unknown>>, arm: boolean): string | undefined {
+export function excerptId(benchmark: string, params: Readonly<Record<string, unknown>>, arm: boolean, path?: string): string | undefined {
 	const p = (key: string) => params[key];
 	switch (benchmark) {
-		case "hash":
-			return p("algorithm") === "sha256" ? `hash-sha256-${arm ? "arm" : "x86"}` : undefined;
+		case "hash": {
+			if (p("algorithm") !== "sha256") return undefined;
+			// 64 B runs the July 2026 function; every other size, the streaming one. An x86_64 CPU
+			// without SHA-NI (path "scalar") runs each by the scalar loop.
+			const machine = arm ? "arm" : path === "scalar" ? "x86-scalar" : "x86";
+			return `hash-sha256-${Number(p("size_bytes")) === 64 ? "64-" : ""}${machine}`;
+		}
+		case "memory_write":
+			return String(p("threads")) === "all" && p("order") === "sequential" ? `memory-write-all-${arm ? "neon" : "avx2"}` : undefined;
 		case "memory_read": {
 			const threads = String(p("threads"));
 			const path = p("path");
