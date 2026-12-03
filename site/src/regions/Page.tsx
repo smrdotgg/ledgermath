@@ -65,6 +65,11 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 		const now = picked();
 		setPicked(now && now.from === from && now.to === to ? null : { from, to });
 	};
+	// A cell's Series file, fetched when the cell is pointed at or focused, so that it opens at once.
+	const soon = (from: number, to: number) => {
+		const c = cellAt(from, to);
+		if (c) loader.prefetch([c.url], "high");
+	};
 	const detail = createMemo(() => {
 		const p = picked();
 		const c = p ? cellAt(p.from, p.to) : null;
@@ -174,6 +179,8 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 															style={{ background: shade(value(c())) }}
 															title={s() ? `${from} → ${to}: ${exactly(s()!)}` : `${from} → ${to}: ${c() ? "no figure yet" : "not measured"}`}
 															onClick={() => pick(i(), j())}
+															onPointerEnter={() => soon(i(), j())}
+															onFocus={() => soon(i(), j())}
 														>
 															{s() ? (
 																<>

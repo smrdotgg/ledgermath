@@ -323,10 +323,28 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 			const c = cell();
 			return c ? tail(c.p50, c.p99) : null;
 		};
+		// What the drawer could show, fetched when the row is pointed at or focused (never on load or
+		// scroll: the API's limits are per reader), the cell it opens on first: every machine's cell,
+		// for Across machines; or, for a cross-region row, each destination's on the machine shown.
+		const soon = () => {
+			const at = picked().index;
+			const d = row.destinations;
+			const cells = d ? [d.self, ...d.regions.keys()].map((i) => d.cells[i]?.[at]) : [row.cells[at], ...row.cells];
+			loader.prefetch(
+				cells.flatMap((c) => (isCell(c) ? [c.url] : [])),
+				"high",
+			);
+		};
 		const perLabel = () => (row.perCount ? `/ ${row.perCount.of}` : row.per ? `/ ${row.per}` : cell()?.method === "ops_v1" ? "/ op" : "/ request");
 		return (
 			<>
-				<tr id={`row-${row.key}`} class={{ row: true, dim: !p50(), open: isOpen(), can: !!cell() }} onClick={() => cell() && toggle(row)}>
+				<tr
+					id={`row-${row.key}`}
+					class={{ row: true, dim: !p50(), open: isOpen(), can: !!cell() }}
+					onPointerEnter={soon}
+					onFocusIn={soon}
+					onClick={() => cell() && toggle(row)}
+				>
 					<th scope="row">
 						<div class="op-cell">
 							<span class="chev" aria-hidden="true">

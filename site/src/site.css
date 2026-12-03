@@ -279,11 +279,32 @@ tbody:first-of-type .section th { padding-top: 0; }
 .fail { text-decoration: underline dotted; text-underline-offset: .25em; cursor: help; }
 .prov-wrap { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--off); }
 .prov { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .4rem 1.25rem; color: var(--muted); font-size: .75rem; }
+.prov-toggle { margin-right: 1rem; color: var(--fg); white-space: nowrap; }
 .prov-actions { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .4rem 1rem; }
-.ins-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .6rem 1.5rem; margin: .75rem 0 0; padding-top: .75rem; border-top: 1px dashed var(--off); font-size: .75rem; }
-.ins-details dt { color: var(--muted); margin-bottom: .1rem; }
-.ins-details dd { margin: 0; overflow-wrap: anywhere; }
-.ins-details-wide { grid-column: 1 / -1; }
+/* A drawer's Provenance (home/Provenance.tsx): proof links, the measured code, what the Series fixed, one plain line. */
+.pv { margin-top: 1rem; padding-top: .85rem; border-top: 1px solid var(--off); font-size: .75rem; }
+.pv-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .4rem 1.25rem; margin-bottom: .75rem; }
+.pv-head h3 { margin: 0; }
+.pv-links { display: inline-flex; flex-wrap: wrap; gap: .4rem 1rem; color: var(--muted); }
+.pv-body { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 1rem 1.5rem; align-items: start; }
+.pv-code { display: block; min-width: 0; max-width: 100%; border: 1px solid var(--off); text-decoration: none; color: var(--fg); transition: border-color .2s; }
+.pv-code:hover, .pv-code:focus-visible { border-color: var(--muted); text-decoration: none; }
+.pv-code-bar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; padding: .35rem .6rem; border-bottom: 1px solid var(--off); color: var(--muted); font-size: .6875rem; }
+.pv-code:hover .pv-code-bar span:last-child, .pv-code:focus-visible .pv-code-bar span:last-child { color: var(--fg); }
+.pv-code pre { margin: 0; padding: .5rem 0; overflow-x: auto; max-width: 100%; font: inherit; font-size: .6875rem; line-height: 1.55; }
+.pv-ln { display: grid; grid-template-columns: 3.25rem max-content; white-space: pre; }
+.pv-no { padding-right: .85rem; text-align: right; color: var(--muted); user-select: none; }
+.pv-ln.gap { color: var(--muted); }
+/* Syntax colours, from the build (scripts/excerpts.ts): GitHub's dark theme, or its light one. */
+.tk { color: var(--d); }
+@media (prefers-color-scheme: light) { .tk { color: var(--l); } }
+.pv-env h4 { margin: 0 0 .4rem; font-size: .6875rem; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.pv-env ul { display: grid; gap: .1rem; }
+.pv-env li { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 0 .75rem; overflow-wrap: anywhere; }
+.pv-summary { margin-top: .85rem; padding-top: .6rem; border-top: 1px dashed var(--off); overflow-wrap: anywhere; }
+.pv-price { margin-top: .25rem; overflow-wrap: anywhere; }
+.prov-wrap .pv { margin-top: .75rem; border-top-style: dashed; }
+@media (max-width: 60rem) { .pv-body { grid-template-columns: minmax(0, 1fr); } }
 .link { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: .25em; transition: color .2s, text-decoration-color .2s; }
 .link:hover, .link:focus-visible { color: var(--fg); text-decoration-color: var(--fg); outline: none; }
 @media (max-width: 60rem) {

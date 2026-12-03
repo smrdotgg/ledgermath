@@ -8,7 +8,8 @@
  * browser) at desktop size (1440×900) and phone size (390×844):
  *
  *  1. No console error, no uncaught error, no request that fails or answers 400 or more, and no
- *     request to another origin (each is refused, and counted).
+ *     request to another origin, the data API's included (each is refused, and counted): a page
+ *     fetches a Series file only when the reader points at or opens a row.
  *  2. The application takes the page over: the performance mark "hydrated" (src/app.tsx).
  *  3. At 390 px wide, no horizontal scroll of the page (a wide table may scroll in its own box).
  *  4. At desktop size, the header's links change the page in place: / → /regions → /docs/ → /,

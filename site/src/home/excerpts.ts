@@ -1,0 +1,781 @@
+// The measured code a drawer's Code & config shows: for each benchmark (and, where its code
+// differs, each row's params or the machine's architecture), lines copied verbatim from its C
+// source, with gaps where lines are left out. src/home/excerpts.test.ts holds every line to the
+// file, and every row of the timetable and of /regions to an excerpt. The pages ship none of
+// this text: scripts/excerpts.ts colours each excerpt at build time, and they read that.
+
+export type ExcerptLine = { line: number; text: string } | { gap: true };
+
+export type Excerpt = {
+	/** The file, from the repository's root. */
+	path: string;
+	/** The first and last line of the range the excerpt is taken from (and links to). */
+	from: number;
+	to: number;
+	lines: readonly ExcerptLine[];
+	/** Shiki's name for the language; default "c". */
+	lang?: string;
+};
+
+const REPOSITORY = "https://github.com/smrdotgg/ledgermath/blob/main";
+
+export const githubUrl = (e: Excerpt) => `${REPOSITORY}/${e.path}#L${e.from}-L${e.to}`;
+
+const GAP = { gap: true } as const;
+
+/** hash's SHA-256 of 64 B on x86_64: two compressions with the SHA-NI instructions, chosen when the CPU has them; lm_measure times each call. */
+const HASH_SHA256_X86: Excerpt = {
+	path: "benchmarks/hash/hash.c",
+	from: 265,
+	to: 602,
+	lines: [
+		{ line: 265, text: "static void sha256_finish_64(void (*compress)(uint32_t state[8], const uint8_t block[64])," },
+		{ line: 266, text: "                             const uint8_t *data, uint8_t digest[32]) {" },
+		{ line: 267, text: "    uint32_t state[8];" },
+		{ line: 268, text: "    memcpy(state, sha256_initial, sizeof(state));" },
+		{ line: 269, text: "    compress(state, data);" },
+		GAP,
+		{ line: 275, text: "    compress(state, pad);" },
+		GAP,
+		{ line: 392, text: "static void sha256_ni_digest_64(const uint8_t *data, uint8_t digest[32]) {" },
+		{ line: 393, text: "    sha256_finish_64(sha256_compress_ni, data, digest);" },
+		{ line: 394, text: "}" },
+		GAP,
+		{ line: 419, text: "static uint64_t sha256_ni_run(void *arg) {" },
+		{ line: 420, text: "    hash_ctx_t *ctx = (hash_ctx_t *)arg;" },
+		{ line: 421, text: "    return sha256_ni_low64(ctx->input);" },
+		{ line: 422, text: "}" },
+		GAP,
+		{ line: 546, text: "        if (__builtin_cpu_supports(\"sha\")) {" },
+		{ line: 547, text: "            if (sha256_ni_low64(ctx.input) != sha256_scalar_low64(ctx.input)) lm_die(\"sha256 (sha-ni) of the input is wrong\");" },
+		{ line: 548, text: "            run = sha256_ni_run;" },
+		GAP,
+		{ line: 602, text: "    lm_measure(run, &ctx);" },
+	],
+};
+
+/** hash's SHA-256 of 64 B on arm64 (Graviton): two compressions with the SHA2 crypto extension; lm_measure times each call. */
+const HASH_SHA256_ARM: Excerpt = {
+	path: "benchmarks/hash/hash.c",
+	from: 265,
+	to: 602,
+	lines: [
+		{ line: 265, text: "static void sha256_finish_64(void (*compress)(uint32_t state[8], const uint8_t block[64])," },
+		{ line: 266, text: "                             const uint8_t *data, uint8_t digest[32]) {" },
+		{ line: 267, text: "    uint32_t state[8];" },
+		{ line: 268, text: "    memcpy(state, sha256_initial, sizeof(state));" },
+		{ line: 269, text: "    compress(state, data);" },
+		GAP,
+		{ line: 275, text: "    compress(state, pad);" },
+		GAP,
+		{ line: 497, text: "static void sha256_ce_digest_64(const uint8_t *data, uint8_t digest[32]) {" },
+		{ line: 498, text: "    sha256_finish_64(sha256_compress_ce, data, digest);" },
+		{ line: 499, text: "}" },
+		GAP,
+		{ line: 508, text: "static uint64_t sha256_ce_run(void *arg) {" },
+		{ line: 509, text: "    hash_ctx_t *ctx = (hash_ctx_t *)arg;" },
+		{ line: 510, text: "    return sha256_ce_low64(ctx->input);" },
+		{ line: 511, text: "}" },
+		GAP,
+		{ line: 584, text: "        if (hwcap & HWCAP_SHA2) {" },
+		{ line: 585, text: "            if (sha256_ce_low64(ctx.input) != sha256_scalar_low64(ctx.input)) lm_die(\"sha256 (sha2-ce) of the input is wrong\");" },
+		{ line: 586, text: "            run = sha256_ce_run;" },
+		GAP,
+		{ line: 602, text: "    lm_measure(run, &ctx);" },
+	],
+};
+
+/** memory_read_random's pass: one read of every 64-byte line, in a shuffled order. */
+const MEMORY_READ_RANDOM: Excerpt = {
+	path: "benchmarks/memory_read_random/memory_read_random.c",
+	from: 80,
+	to: 130,
+	lines: [
+		{ line: 80, text: "__attribute__((noinline))" },
+		{ line: 81, text: "static uint64_t memory_read_random_run(void *arg) {" },
+		{ line: 82, text: "    const random_read_ctx_t *ctx = (const random_read_ctx_t *)arg;" },
+		{ line: 83, text: "    uint64_t sum = 0;" },
+		{ line: 84, text: "    for (size_t i = 0; i < ctx->elements; i++) {" },
+		{ line: 85, text: "        sum += ctx->data[ctx->order[i]].words[0];" },
+		{ line: 86, text: "    }" },
+		{ line: 87, text: "    return sum;" },
+		{ line: 88, text: "}" },
+		GAP,
+		{ line: 130, text: "    lm_measure(memory_read_random_run, &ctx);" },
+	],
+};
+
+/** memory_read on one thread, x86_64: four AVX2 accumulators over the whole buffer. */
+const MEMORY_READ_1T_AVX2: Excerpt = {
+	path: "benchmarks/memory_read/memory_read.c",
+	from: 60,
+	to: 291,
+	lines: [
+		{ line: 60, text: "__attribute__((noinline, target(\"avx2\")))" },
+		{ line: 61, text: "static uint64_t memory_read_avx2(const uint64_t *vec, size_t len) {" },
+		GAP,
+		{ line: 66, text: "    size_t i = 0;" },
+		{ line: 67, text: "    for (; i + 16 <= len; i += 16) {" },
+		{ line: 68, text: "        acc0 = _mm256_add_epi64(acc0, _mm256_loadu_si256((const __m256i *)(const void *)(vec + i)));" },
+		{ line: 69, text: "        acc1 = _mm256_add_epi64(acc1, _mm256_loadu_si256((const __m256i *)(const void *)(vec + i + 4)));" },
+		{ line: 70, text: "        acc2 = _mm256_add_epi64(acc2, _mm256_loadu_si256((const __m256i *)(const void *)(vec + i + 8)));" },
+		{ line: 71, text: "        acc3 = _mm256_add_epi64(acc3, _mm256_loadu_si256((const __m256i *)(const void *)(vec + i + 12)));" },
+		{ line: 72, text: "    }" },
+		GAP,
+		{ line: 141, text: "static uint64_t single_run(void *arg) {" },
+		{ line: 142, text: "    single_t *s = (single_t *)arg;" },
+		{ line: 143, text: "    return s->read(s->data, s->len);" },
+		{ line: 144, text: "}" },
+		GAP,
+		{ line: 291, text: "        lm_measure(single_run, &single);" },
+	],
+};
+
+/** memory_read on one thread, arm64: four NEON accumulators over the whole buffer. */
+const MEMORY_READ_1T_NEON: Excerpt = {
+	path: "benchmarks/memory_read/memory_read.c",
+	from: 104,
+	to: 291,
+	lines: [
+		{ line: 104, text: "__attribute__((noinline))" },
+		{ line: 105, text: "static uint64_t memory_read_neon(const uint64_t *vec, size_t len) {" },
+		GAP,
+		{ line: 110, text: "    size_t i = 0;" },
+		{ line: 111, text: "    for (; i + 8 <= len; i += 8) {" },
+		{ line: 112, text: "        acc0 = vaddq_u64(acc0, vld1q_u64(vec + i));" },
+		{ line: 113, text: "        acc1 = vaddq_u64(acc1, vld1q_u64(vec + i + 2));" },
+		{ line: 114, text: "        acc2 = vaddq_u64(acc2, vld1q_u64(vec + i + 4));" },
+		{ line: 115, text: "        acc3 = vaddq_u64(acc3, vld1q_u64(vec + i + 6));" },
+		{ line: 116, text: "    }" },
+		GAP,
+		{ line: 141, text: "static uint64_t single_run(void *arg) {" },
+		{ line: 142, text: "    single_t *s = (single_t *)arg;" },
+		{ line: 143, text: "    return s->read(s->data, s->len);" },
+		{ line: 144, text: "}" },
+		GAP,
+		{ line: 291, text: "        lm_measure(single_run, &single);" },
+	],
+};
+
+/** memory_read on every CPU, x86_64: each pinned worker sums its own slice with AVX2, between two barriers. */
+const MEMORY_READ_ALL_AVX2: Excerpt = {
+	path: "benchmarks/memory_read/memory_read.c",
+	from: 60,
+	to: 310,
+	lines: [
+		{ line: 60, text: "__attribute__((noinline, target(\"avx2\")))" },
+		{ line: 61, text: "static uint64_t memory_read_avx2(const uint64_t *vec, size_t len) {" },
+		GAP,
+		{ line: 66, text: "    size_t i = 0;" },
+		{ line: 67, text: "    for (; i + 16 <= len; i += 16) {" },
+		{ line: 68, text: "        acc0 = _mm256_add_epi64(acc0, _mm256_loadu_si256((const __m256i *)(const void *)(vec + i)));" },
+		{ line: 69, text: "        acc1 = _mm256_add_epi64(acc1, _mm256_loadu_si256((const __m256i *)(const void *)(vec + i + 4)));" },
+		{ line: 70, text: "        acc2 = _mm256_add_epi64(acc2, _mm256_loadu_si256((const __m256i *)(const void *)(vec + i + 8)));" },
+		{ line: 71, text: "        acc3 = _mm256_add_epi64(acc3, _mm256_loadu_si256((const __m256i *)(const void *)(vec + i + 12)));" },
+		{ line: 72, text: "    }" },
+		GAP,
+		{ line: 182, text: "    for (;;) {" },
+		{ line: 183, text: "        pthread_barrier_wait(&pool->go);" },
+		{ line: 184, text: "        if (pool->stop) break;" },
+		{ line: 185, text: "        w->checksum = pool->read(w->data, len);" },
+		{ line: 186, text: "        pthread_barrier_wait(&pool->done);" },
+		{ line: 187, text: "    }" },
+		GAP,
+		{ line: 194, text: "static uint64_t pool_run(void *arg) {" },
+		{ line: 195, text: "    pool_t *pool = (pool_t *)arg;" },
+		{ line: 196, text: "    pthread_barrier_wait(&pool->go);" },
+		{ line: 197, text: "    pthread_barrier_wait(&pool->done);" },
+		GAP,
+		{ line: 310, text: "        lm_measure(pool_run, &pool);" },
+	],
+};
+
+/** memory_read on every CPU, arm64: each pinned worker sums its own slice with NEON, between two barriers. */
+const MEMORY_READ_ALL_NEON: Excerpt = {
+	path: "benchmarks/memory_read/memory_read.c",
+	from: 104,
+	to: 310,
+	lines: [
+		{ line: 104, text: "__attribute__((noinline))" },
+		{ line: 105, text: "static uint64_t memory_read_neon(const uint64_t *vec, size_t len) {" },
+		GAP,
+		{ line: 110, text: "    size_t i = 0;" },
+		{ line: 111, text: "    for (; i + 8 <= len; i += 8) {" },
+		{ line: 112, text: "        acc0 = vaddq_u64(acc0, vld1q_u64(vec + i));" },
+		{ line: 113, text: "        acc1 = vaddq_u64(acc1, vld1q_u64(vec + i + 2));" },
+		{ line: 114, text: "        acc2 = vaddq_u64(acc2, vld1q_u64(vec + i + 4));" },
+		{ line: 115, text: "        acc3 = vaddq_u64(acc3, vld1q_u64(vec + i + 6));" },
+		{ line: 116, text: "    }" },
+		GAP,
+		{ line: 182, text: "    for (;;) {" },
+		{ line: 183, text: "        pthread_barrier_wait(&pool->go);" },
+		{ line: 184, text: "        if (pool->stop) break;" },
+		{ line: 185, text: "        w->checksum = pool->read(w->data, len);" },
+		{ line: 186, text: "        pthread_barrier_wait(&pool->done);" },
+		{ line: 187, text: "    }" },
+		GAP,
+		{ line: 194, text: "static uint64_t pool_run(void *arg) {" },
+		{ line: 195, text: "    pool_t *pool = (pool_t *)arg;" },
+		{ line: 196, text: "    pthread_barrier_wait(&pool->go);" },
+		{ line: 197, text: "    pthread_barrier_wait(&pool->done);" },
+		GAP,
+		{ line: 310, text: "        lm_measure(pool_run, &pool);" },
+	],
+};
+
+/** compressed_memory_read's repetition: unpack the next 256-value block of 8-bit integers. */
+const COMPRESSED_MEMORY_READ: Excerpt = {
+	path: "benchmarks/compressed_memory_read/compressed_memory_read.c",
+	from: 39,
+	to: 106,
+	lines: [
+		{ line: 39, text: "__attribute__((noinline))" },
+		{ line: 40, text: "static uint64_t decompress_one_block(compressed_ctx_t *ctx) {" },
+		{ line: 41, text: "    uint8_t *in = ctx->compressed + ctx->index * COMPRESSED_BYTES_PER_BLOCK;" },
+		{ line: 42, text: "    uint64_t checksum = 0;" },
+		{ line: 43, text: "    for (uint32_t i = 0; i < BLOCK_LEN; i++) {" },
+		{ line: 44, text: "        uint32_t v = (uint32_t)in[i];" },
+		{ line: 45, text: "        ctx->out[i] = v;" },
+		{ line: 46, text: "        checksum += v;" },
+		{ line: 47, text: "    }" },
+		{ line: 48, text: "    ctx->index++;" },
+		{ line: 49, text: "    if (ctx->index == ctx->blocks) ctx->index = 0;" },
+		{ line: 50, text: "    return checksum;" },
+		GAP,
+		{ line: 53, text: "static uint64_t compressed_run(void *arg) {" },
+		{ line: 54, text: "    return decompress_one_block((compressed_ctx_t *)arg);" },
+		{ line: 55, text: "}" },
+		GAP,
+		{ line: 106, text: "    lm_measure(compressed_run, &ctx);" },
+	],
+};
+
+/** sort's repetition: copy the unsorted input, then an 8-pass LSD radix sort of 64-bit keys. */
+const SORT: Excerpt = {
+	path: "benchmarks/sort/sort.c",
+	from: 46,
+	to: 131,
+	lines: [
+		{ line: 46, text: "static void radix_sort_u64(uint64_t *values, uint64_t *tmp, size_t len) {" },
+		GAP,
+		{ line: 52, text: "    for (unsigned shift = 0; shift < 64; shift += 8) {" },
+		{ line: 53, text: "        memset(counts, 0, sizeof(counts));" },
+		{ line: 54, text: "        for (size_t i = 0; i < len; i++) {" },
+		{ line: 55, text: "            counts[(in[i] >> shift) & 0xffU]++;" },
+		{ line: 56, text: "        }" },
+		GAP,
+		{ line: 64, text: "        for (size_t i = 0; i < len; i++) {" },
+		{ line: 65, text: "            unsigned bucket = (unsigned)((in[i] >> shift) & 0xffU);" },
+		{ line: 66, text: "            out[offsets[bucket]++] = in[i];" },
+		{ line: 67, text: "        }" },
+		GAP,
+		{ line: 99, text: "__attribute__((noinline))" },
+		{ line: 100, text: "static uint64_t sort_run(void *arg) {" },
+		{ line: 101, text: "    sort_ctx_t *ctx = (sort_ctx_t *)arg;" },
+		{ line: 102, text: "    memcpy(ctx->scratch, ctx->input, ctx->len * sizeof(uint64_t));" },
+		{ line: 103, text: "    radix_sort_u64(ctx->scratch, ctx->tmp, ctx->len);" },
+		{ line: 104, text: "    return checksum_u64(ctx->scratch, ctx->len);" },
+		{ line: 105, text: "}" },
+		GAP,
+		{ line: 131, text: "    lm_measure(sort_run, &ctx);" },
+	],
+};
+
+/** mutex's repetition: 10,000 critical sections, each one lock, one increment, one unlock. */
+const MUTEX: Excerpt = {
+	path: "benchmarks/mutex/mutex.c",
+	from: 148,
+	to: 661,
+	lines: [
+		{ line: 148, text: "__attribute__((noinline))" },
+		{ line: 149, text: "static uint64_t critical_sections(shared_t *s, uint64_t target, int lines) {" },
+		{ line: 150, text: "    pthread_mutex_t *mutex = &s->lock.mutex;" },
+		{ line: 151, text: "    uint64_t mine = 0;" },
+		{ line: 152, text: "    for (;;) {" },
+		{ line: 153, text: "        int rc = pthread_mutex_lock(mutex);" },
+		GAP,
+		{ line: 161, text: "        s->lines[0].value = counter + 1;" },
+		{ line: 162, text: "        for (int i = 1; i < lines; i++) s->lines[i].value++;" },
+		{ line: 163, text: "        rc = pthread_mutex_unlock(mutex);" },
+		{ line: 164, text: "        if (__builtin_expect(rc != 0, 0)) lm_die(\"pthread_mutex_unlock: %s\", strerror(rc));" },
+		{ line: 165, text: "        mine++;" },
+		GAP,
+		{ line: 189, text: "static uint64_t mutex_run(void *arg) {" },
+		{ line: 190, text: "    ctx_t *c = (ctx_t *)arg;" },
+		{ line: 191, text: "    uint64_t target = c->base + K;" },
+		{ line: 192, text: "    c->control->target = target;" },
+		{ line: 193, text: "    uint64_t generation = publish(c, CMD_RUN);" },
+		{ line: 194, text: "    count(&c->threads[0], critical_sections(c->shared, target, c->lines));" },
+		GAP,
+		{ line: 661, text: "    lm_measure(mutex_run, &c);" },
+	],
+};
+
+/** syscall's getpid: the raw system call, not glibc's cached getpid(). */
+const SYSCALL_GETPID: Excerpt = {
+	path: "benchmarks/syscall/syscall.c",
+	from: 42,
+	to: 108,
+	lines: [
+		{ line: 42, text: "__attribute__((noinline))" },
+		{ line: 43, text: "static uint64_t syscall_getpid_run(void *arg) {" },
+		{ line: 44, text: "    syscall_ctx_t *ctx = (syscall_ctx_t *)arg;" },
+		{ line: 45, text: "    long pid = syscall(SYS_getpid);" },
+		{ line: 46, text: "    if (pid < 0) lm_die(\"syscall(SYS_getpid): %s\", strerror(errno));" },
+		{ line: 47, text: "    ctx->checksum += (uint64_t)pid;" },
+		{ line: 48, text: "    return ctx->checksum;" },
+		{ line: 49, text: "}" },
+		GAP,
+		{ line: 108, text: "    lm_measure(run, &ctx);" },
+	],
+};
+
+/** tcp_echo's repetition: send the whole buffer over loopback and read the echo back. */
+const TCP_ECHO: Excerpt = {
+	path: "benchmarks/tcp_echo/tcp_echo.c",
+	from: 66,
+	to: 233,
+	lines: [
+		{ line: 66, text: "static void send_all(int fd, const uint8_t *buf, size_t len) {" },
+		{ line: 67, text: "    size_t off = 0;" },
+		{ line: 68, text: "    while (off < len) {" },
+		{ line: 69, text: "        ssize_t n = send(fd, buf + off, len - off, MSG_NOSIGNAL);" },
+		GAP,
+		{ line: 79, text: "static void recv_exact(int fd, uint8_t *buf, size_t len) {" },
+		{ line: 80, text: "    size_t off = 0;" },
+		{ line: 81, text: "    while (off < len) {" },
+		{ line: 82, text: "        ssize_t n = recv(fd, buf + off, len - off, 0);" },
+		GAP,
+		{ line: 103, text: "/* One repetition: one round trip of the whole buffer. */" },
+		{ line: 104, text: "static uint64_t tcp_echo_run(void *arg) {" },
+		{ line: 105, text: "    tcp_echo_ctx_t *ctx = (tcp_echo_ctx_t *)arg;" },
+		{ line: 106, text: "    send_all(ctx->client_fd, ctx->send_buf, ctx->bytes);" },
+		{ line: 107, text: "    recv_exact(ctx->client_fd, ctx->recv_buf, ctx->bytes);" },
+		{ line: 108, text: "    return checksum_echo(ctx->recv_buf, ctx->bytes);" },
+		{ line: 109, text: "}" },
+		GAP,
+		{ line: 233, text: "    lm_measure(tcp_echo_run, &tcp);" },
+	],
+};
+
+/** disk_read_latency's operation: one O_DIRECT pread at the next offset of a shuffled order, timed one by one. */
+const DISK_READ_LATENCY: Excerpt = {
+	path: "benchmarks/disk_read_latency/disk_read_latency.c",
+	from: 57,
+	to: 137,
+	lines: [
+		{ line: 57, text: "__attribute__((noinline))" },
+		{ line: 58, text: "static uint64_t read_next(void *arg) {" },
+		{ line: 59, text: "    ctx_t *c = (ctx_t *)arg;" },
+		{ line: 60, text: "    uint64_t offset = (uint64_t)c->order[c->next] * c->request;" },
+		{ line: 61, text: "    ssize_t n = pread(c->fd, c->buf, c->request, (off_t)offset);" },
+		GAP,
+		{ line: 66, text: "    c->sum += c->buf[0];" },
+		{ line: 67, text: "    c->reads++;" },
+		{ line: 68, text: "    if (++c->next == c->blocks) {" },
+		{ line: 69, text: "        c->next = 0;" },
+		{ line: 70, text: "        c->passes++;" },
+		{ line: 71, text: "    }" },
+		{ line: 72, text: "    return c->sum;" },
+		{ line: 73, text: "}" },
+		GAP,
+		{ line: 137, text: "    lm_hist_measure(read_next, &c, WARMUP_READS, QUICK_SAMPLES, &g_latency);" },
+	],
+};
+
+/** disk_write_latency's operation: one pwrite, then fdatasync, timed together. */
+const DISK_WRITE_LATENCY: Excerpt = {
+	path: "benchmarks/disk_write_latency/disk_write_latency.c",
+	from: 107,
+	to: 220,
+	lines: [
+		{ line: 107, text: "__attribute__((noinline))" },
+		{ line: 108, text: "static uint64_t write_next(void *arg) {" },
+		{ line: 109, text: "    ctx_t *c = (ctx_t *)arg;" },
+		{ line: 110, text: "    uint64_t t = tag(c->offset);" },
+		{ line: 111, text: "    c->buf[0] = t;" },
+		{ line: 112, text: "    ssize_t n = pwrite(c->fd, c->buf, c->request, (off_t)c->offset);" },
+		GAP,
+		{ line: 117, text: "    if (c->sync) {" },
+		{ line: 118, text: "        if (__builtin_expect(fdatasync(c->fd) != 0, 0)) lm_die(\"fdatasync: %s\", strerror(errno));" },
+		{ line: 119, text: "        c->syncs++;" },
+		{ line: 120, text: "    }" },
+		{ line: 121, text: "    c->sum += t;" },
+		{ line: 122, text: "    c->writes++;" },
+		{ line: 123, text: "    c->offset += c->request;" },
+		GAP,
+		{ line: 128, text: "    return c->sum;" },
+		{ line: 129, text: "}" },
+		GAP,
+		{ line: 220, text: "    lm_hist_measure(write_next, &c, WARMUP_WRITES, QUICK_SAMPLES, &latency);" },
+	],
+};
+
+/** disk_read_io_uring's operation: from submission to the completion seen, with QD reads kept in flight. */
+const DISK_READ_IO_URING: Excerpt = {
+	path: "benchmarks/disk_read_io_uring/disk_read_io_uring.c",
+	from: 202,
+	to: 346,
+	lines: [
+		{ line: 202, text: "    if (c->pending) {" },
+		{ line: 203, text: "        uint64_t now = lm_now_ns();" },
+		{ line: 204, text: "        for (unsigned i = 0; i < c->pending; i++) c->submit_ns[c->pending_slots[i]] = now;" },
+		GAP,
+		{ line: 225, text: "static inline unsigned reap(ctx_t *c) {" },
+		{ line: 226, text: "    ring_t *r = &c->ring;" },
+		{ line: 227, text: "    unsigned head = atomic_load_explicit(r->cq_head, memory_order_relaxed);" },
+		{ line: 228, text: "    while (head == atomic_load_explicit(r->cq_tail, memory_order_acquire)) enter(c, true);" },
+		{ line: 229, text: "    uint64_t now = c->timing ? lm_now_ns() : 0;" },
+		GAP,
+		{ line: 233, text: "    atomic_store_explicit(r->cq_head, head + 1, memory_order_release);" },
+		{ line: 234, text: "    if (c->timing) lm_hist_add(c->times[c->counted], now - c->submit_ns[slot]);" },
+		GAP,
+		{ line: 248, text: "__attribute__((noinline))" },
+		{ line: 249, text: "static uint64_t complete_one(void *arg) {" },
+		{ line: 250, text: "    ctx_t *c = (ctx_t *)arg;" },
+		{ line: 251, text: "    unsigned slot = reap(c);" },
+		{ line: 252, text: "    prepare(c, slot);" },
+		{ line: 253, text: "    return c->sum;" },
+		{ line: 254, text: "}" },
+		GAP,
+		{ line: 346, text: "    lm_deferred_measure(&samples, complete_one, &c, on_phase);" },
+	],
+};
+
+/** disk_write_io_uring's operation: an RWF_DSYNC write, from submission to the completion seen, with QD writes kept in flight. */
+const DISK_WRITE_IO_URING: Excerpt = {
+	path: "benchmarks/disk_write_io_uring/disk_write_io_uring.c",
+	from: 223,
+	to: 427,
+	lines: [
+		{ line: 223, text: "    sqe->rw_flags = c->dsync ? RWF_DSYNC : 0;" },
+		GAP,
+		{ line: 235, text: "    if (c->pending) {" },
+		{ line: 236, text: "        uint64_t now = lm_now_ns();" },
+		{ line: 237, text: "        for (unsigned i = 0; i < c->pending; i++) c->submit_ns[c->pending_slots[i]] = now;" },
+		GAP,
+		{ line: 258, text: "static inline unsigned reap(ctx_t *c) {" },
+		{ line: 259, text: "    ring_t *r = &c->ring;" },
+		{ line: 260, text: "    unsigned head = atomic_load_explicit(r->cq_head, memory_order_relaxed);" },
+		{ line: 261, text: "    while (head == atomic_load_explicit(r->cq_tail, memory_order_acquire)) enter(c, true);" },
+		{ line: 262, text: "    uint64_t now = c->timing ? lm_now_ns() : 0;" },
+		GAP,
+		{ line: 266, text: "    atomic_store_explicit(r->cq_head, head + 1, memory_order_release);" },
+		{ line: 267, text: "    if (c->timing) lm_hist_add(c->times[c->counted], now - c->submit_ns[slot]);" },
+		GAP,
+		{ line: 280, text: "__attribute__((noinline))" },
+		{ line: 281, text: "static uint64_t complete_one(void *arg) {" },
+		{ line: 282, text: "    ctx_t *c = (ctx_t *)arg;" },
+		{ line: 283, text: "    unsigned slot = reap(c);" },
+		{ line: 284, text: "    prepare(c, slot);" },
+		{ line: 285, text: "    return c->sum;" },
+		{ line: 286, text: "}" },
+		GAP,
+		{ line: 427, text: "    lm_deferred_measure(&samples, complete_one, &c, on_phase);" },
+	],
+};
+
+/** disk_read_sequential's read: buffered preads in order through a region made cold before each sample. */
+const DISK_READ_SEQUENTIAL: Excerpt = {
+	path: "benchmarks/disk_read_sequential/disk_read_sequential.c",
+	from: 71,
+	to: 153,
+	lines: [
+		{ line: 71, text: "__attribute__((noinline))" },
+		{ line: 72, text: "static uint64_t read_next(void *arg) {" },
+		{ line: 73, text: "    ctx_t *c = (ctx_t *)arg;" },
+		{ line: 74, text: "    ssize_t n = pread(c->fd, c->buf, c->request, (off_t)c->offset);" },
+		{ line: 75, text: "    if (__builtin_expect((uint64_t)n != c->request, 0)) {" },
+		{ line: 76, text: "        if (n < 0) lm_die(\"pread of %\" PRIu64 \" bytes at %\" PRIu64 \": %s\", c->request, c->offset, strerror(errno));" },
+		{ line: 77, text: "        lm_die(\"pread of %\" PRIu64 \" bytes at %\" PRIu64 \" returned %zd\", c->request, c->offset, n);" },
+		{ line: 78, text: "    }" },
+		{ line: 79, text: "    c->sum += c->buf[0];" },
+		{ line: 80, text: "    c->offset += c->request;" },
+		{ line: 81, text: "    c->reads++;" },
+		{ line: 82, text: "    return c->sum;" },
+		{ line: 83, text: "}" },
+		GAP,
+		{ line: 153, text: "    lm_measure_fixed(read_next, make_cold, &c, per_sample / request, WARMUP_SAMPLES);" },
+	],
+};
+
+/** net_rtt's sample: send a frame to the peer and read its echo, timed around both. */
+const NET_RTT_ECHO: Excerpt = {
+	path: "benchmarks/net_rtt/net_rtt.c",
+	from: 223,
+	to: 251,
+	lines: [
+		{ line: 223, text: "    for (unsigned sample = 0; sample < total; sample++) {" },
+		{ line: 224, text: "        bool is_warmup = sample < warmup;" },
+		{ line: 225, text: "        uint64_t t0, t1;" },
+		{ line: 226, text: "        if (P.proto == PROTO_ECHO) {" },
+		{ line: 227, text: "            fill_frame(sample);" },
+		{ line: 228, text: "            t0 = lm_now_ns();" },
+		{ line: 229, text: "            bool sent = lm_net_send_all(fd, g_send, g_frame);" },
+		{ line: 230, text: "            bool read = sent && lm_net_recv_exact(fd, g_recv, g_frame);" },
+		{ line: 231, text: "            t1 = lm_now_ns();" },
+		GAP,
+		{ line: 236, text: "            if (memcmp(g_send, g_recv, g_frame) != 0) lm_die(\"sample %u: the echo is not the frame sent\", sample);" },
+		{ line: 237, text: "            checksum = lm_fnv1a64(checksum, g_recv, g_frame);" },
+		GAP,
+		{ line: 250, text: "        lm_net_sample(sample, is_warmup, 1, t0, t1);" },
+		{ line: 251, text: "        if (!is_warmup) lm_hist_add(&hist, t1 - t0);" },
+	],
+};
+
+/** net_throughput's sample: every stream sends its share of the bytes, timed from the start barrier to the end one. */
+const NET_THROUGHPUT: Excerpt = {
+	path: "benchmarks/net_throughput/net_throughput.c",
+	from: 192,
+	to: 312,
+	lines: [
+		{ line: 192, text: "static void transfer(stream *s) {" },
+		GAP,
+		{ line: 203, text: "    uint64_t left = s->bytes;" },
+		{ line: 204, text: "    while (left > 0) {" },
+		{ line: 205, text: "        size_t n = left < P.chunk ? (size_t)left : P.chunk;" },
+		{ line: 206, text: "        if (!lm_net_send_all(s->fd, s->chunk, n)) {" },
+		{ line: 207, text: "            s->error = errno;" },
+		{ line: 208, text: "            return;" },
+		{ line: 209, text: "        }" },
+		{ line: 210, text: "        left -= n;" },
+		{ line: 211, text: "    }" },
+		GAP,
+		{ line: 309, text: "        uint64_t t0 = lm_now_ns();" },
+		{ line: 310, text: "        pthread_barrier_wait(&g_start);" },
+		{ line: 311, text: "        pthread_barrier_wait(&g_end);" },
+		{ line: 312, text: "        uint64_t t1 = lm_now_ns();" },
+	],
+};
+
+/** net_region_mesh's probe: DNS, then the TCP handshake (the figure), then TLS, each timed apart. */
+const NET_REGION_MESH: Excerpt = {
+	path: "benchmarks/net_region_mesh/net_region_mesh.c",
+	from: 226,
+	to: 433,
+	lines: [
+		{ line: 226, text: "    p->t0 = lm_now_ns();" },
+		{ line: 227, text: "    const char *why = lm_net_resolve_a(&g_resolver, P.host, P.timeout_ms, &p->address);" },
+		{ line: 228, text: "    p->t_dns = lm_now_ns();" },
+		GAP,
+		{ line: 237, text: "    struct sockaddr_in peer = { .sin_family = AF_INET, .sin_port = htons(P.port) };" },
+		{ line: 238, text: "    peer.sin_addr.s_addr = p->address;" },
+		{ line: 239, text: "    int r = connect(fd, (struct sockaddr *)&peer, sizeof(peer));" },
+		{ line: 240, text: "    p->t_tcp = lm_now_ns();" },
+		GAP,
+		{ line: 250, text: "    int e = lm_tls_handshake(tls, fd);" },
+		{ line: 251, text: "    p->t_tls = lm_now_ns();" },
+		GAP,
+		{ line: 432, text: "            lm_hist_add(&tcp_hist, p.t_tcp - p.t_dns);" },
+		{ line: 433, text: "            lm_hist_add(&tls_hist, p.t_tls - p.t_tcp);" },
+	],
+};
+
+/** http_head's request on a reused connection: write the HEAD, read until the header block ends. */
+const HTTP_HEAD: Excerpt = {
+	path: "benchmarks/http_head/http_head.c",
+	from: 217,
+	to: 253,
+	lines: [
+		{ line: 217, text: "static outcome do_head_exchange(lm_s3_conn *c, const head_request *rq, head_exchange *x) {" },
+		{ line: 218, text: "    lm_s3_failure_none(&x->f);" },
+		{ line: 219, text: "    int e = lm_tls_write(c->tls, rq->text, rq->len);" },
+		GAP,
+		{ line: 225, text: "    x->sent = lm_s3_now_mark();" },
+		{ line: 226, text: "    x->wrote = true;" },
+		{ line: 227, text: "    lm_http_response *resp = &x->resp;" },
+		{ line: 228, text: "    for (;;) {" },
+		{ line: 229, text: "        long n = lm_tls_read(c->tls, g_scratch, sizeof(g_scratch));" },
+		{ line: 230, text: "        if (n > 0) {" },
+		{ line: 231, text: "            if (!x->got_first) {" },
+		{ line: 232, text: "                x->first = lm_s3_now_mark();" },
+		{ line: 233, text: "                x->got_first = true;" },
+		{ line: 234, text: "            }" },
+		{ line: 235, text: "            size_t used = lm_http_feed(resp, g_scratch, (size_t)n);" },
+		GAP,
+		{ line: 239, text: "            if (resp->state != LM_HTTP_HEAD) {" },
+		{ line: 240, text: "                /* HEAD response ends right after the header block: never read a body. */" },
+		{ line: 241, text: "                x->head = lm_s3_now_mark();" },
+		{ line: 242, text: "                x->got_head = true;" },
+		GAP,
+		{ line: 252, text: "                x->end = lm_s3_now_mark();" },
+		{ line: 253, text: "                return DONE_RESPONSE;" },
+	],
+};
+
+/** http_get's request on a reused connection: write the GET, read the headers and the whole body. */
+const HTTP_GET_REUSED: Excerpt = {
+	path: "benchmarks/http_get/http_get.c",
+	from: 982,
+	to: 1026,
+	lines: [
+		{ line: 982, text: "static outcome do_exchange(connection *c, const request *rq, exchange *x) {" },
+		{ line: 983, text: "    failure_none(&x->f);" },
+		{ line: 984, text: "    int e = lm_tls_write(c->tls, rq->text, rq->len);" },
+		GAP,
+		{ line: 990, text: "    x->sent = now_mark();" },
+		{ line: 991, text: "    x->wrote = true;" },
+		GAP,
+		{ line: 998, text: "        long n = direct ? lm_tls_read(c->tls, where, room) : lm_tls_read(c->tls, g_scratch, sizeof(g_scratch));" },
+		{ line: 999, text: "        if (n > 0) {" },
+		{ line: 1000, text: "            if (!x->got_first) {" },
+		{ line: 1001, text: "                x->first = now_mark();" },
+		{ line: 1002, text: "                x->got_first = true;" },
+		{ line: 1003, text: "            }" },
+		GAP,
+		{ line: 1012, text: "                    if (resp->state != LM_HTTP_HEAD) {" },
+		{ line: 1013, text: "                        x->head = now_mark();" },
+		{ line: 1014, text: "                        x->got_head = true;" },
+		{ line: 1015, text: "                    }" },
+		GAP,
+		{ line: 1023, text: "            if (resp->state == LM_HTTP_DONE) {" },
+		{ line: 1024, text: "                if (surplus_found(c, x, unread)) return DONE_FAILED;" },
+		{ line: 1025, text: "                x->end = now_mark();" },
+		{ line: 1026, text: "                return DONE_RESPONSE;" },
+	],
+};
+
+/** http_get's request on a new connection: DNS, TCP and TLS first, then the GET, all inside the sample. */
+const HTTP_GET_NEW: Excerpt = {
+	path: "benchmarks/http_get/http_get.c",
+	from: 982,
+	to: 1265,
+	lines: [
+		{ line: 982, text: "static outcome do_exchange(connection *c, const request *rq, exchange *x) {" },
+		{ line: 983, text: "    failure_none(&x->f);" },
+		{ line: 984, text: "    int e = lm_tls_write(c->tls, rq->text, rq->len);" },
+		GAP,
+		{ line: 990, text: "    x->sent = now_mark();" },
+		GAP,
+		{ line: 1023, text: "            if (resp->state == LM_HTTP_DONE) {" },
+		{ line: 1024, text: "                if (surplus_found(c, x, unread)) return DONE_FAILED;" },
+		{ line: 1025, text: "                x->end = now_mark();" },
+		{ line: 1026, text: "                return DONE_RESPONSE;" },
+		GAP,
+		{ line: 1259, text: "    s.start = now_mark();" },
+		{ line: 1260, text: "    bool ok = open_connection(conn, &q, &s);" },
+		{ line: 1261, text: "    outcome o = DONE_FAILED;" },
+		{ line: 1262, text: "    if (ok) {" },
+		{ line: 1263, text: "        o = do_exchange(conn, rq, x);" },
+		{ line: 1264, text: "        conn->requests++;" },
+		{ line: 1265, text: "    }" },
+	],
+};
+
+/** http_put's request: write the headers and the 4 KiB body, read the response to its end. */
+const HTTP_PUT: Excerpt = {
+	path: "benchmarks/http_put/http_put.c",
+	from: 424,
+	to: 468,
+	lines: [
+		{ line: 424, text: "static outcome do_put_exchange(lm_s3_conn *c, const put_request *rq, put_exchange *x) {" },
+		{ line: 425, text: "    lm_s3_failure_none(&x->f);" },
+		{ line: 426, text: "    int e = write_put_request(c, rq);" },
+		GAP,
+		{ line: 432, text: "    x->sent = lm_s3_now_mark();" },
+		{ line: 433, text: "    x->wrote = true;" },
+		GAP,
+		{ line: 440, text: "        long n = direct ? lm_tls_read(c->tls, where, room) : lm_tls_read(c->tls, g_scratch, sizeof(g_scratch));" },
+		{ line: 441, text: "        if (n > 0) {" },
+		{ line: 442, text: "            if (!x->got_first) {" },
+		{ line: 443, text: "                x->first = lm_s3_now_mark();" },
+		{ line: 444, text: "                x->got_first = true;" },
+		{ line: 445, text: "            }" },
+		GAP,
+		{ line: 465, text: "            if (resp->state == LM_HTTP_DONE) {" },
+		{ line: 466, text: "                if (surplus_found(c, x, unread)) return DONE_FAILED;" },
+		{ line: 467, text: "                x->end = lm_s3_now_mark();" },
+		{ line: 468, text: "                return DONE_RESPONSE;" },
+	],
+};
+
+/** s3_throughput's timed request: from t0 to t1, reading 64 KiB at a time into SHA-256, then the digest's check and the histogram. */
+const S3_THROUGHPUT: Excerpt = {
+	path: "benchmarks/s3_throughput/s3_throughput.c",
+	from: 414,
+	to: 564,
+	lines: [
+		{ line: 414, text: "    uint64_t t0 = lm_now_ns();" },
+		{ line: 415, text: "    int we = lm_tls_write(w->conn.tls, req_buf, req_len);" },
+		GAP,
+		{ line: 434, text: "    while (resp.state == LM_HTTP_HEAD) {" },
+		{ line: 435, text: "        long n = bounded_read(w, w->buf, sizeof(w->buf), &late);" },
+		{ line: 436, text: "        if (n > 0) {" },
+		{ line: 437, text: "            size_t used = lm_http_feed(&resp, w->buf, (size_t)n);" },
+		GAP,
+		{ line: 483, text: "        while (fail_kind < 0 && remaining > 0) {" },
+		{ line: 484, text: "            size_t want = remaining < sizeof(w->buf) ? (size_t)remaining : sizeof(w->buf);" },
+		{ line: 485, text: "            long n = bounded_read(w, w->buf, want, &late);" },
+		{ line: 486, text: "            if (n > 0) {" },
+		{ line: 487, text: "                if (ok_status) SHA256_Update(&sha, w->buf, (size_t)n);" },
+		GAP,
+		{ line: 539, text: "    uint64_t t1 = lm_now_ns();" },
+		GAP,
+		{ line: 555, text: "        SHA256_Final(digest, &sha);" },
+		{ line: 556, text: "        bool fixture_ok = (body_len == P.object_bytes && memcmp(digest, g_fixture_sha256, 32) == 0);" },
+		GAP,
+		{ line: 564, text: "            if (g_sample_counted) lm_hist_add(&w->lat, t1 >= t0 ? t1 - t0 : 0);" },
+	],
+};
+
+/** Every excerpt, by id. */
+export const EXCERPTS: Readonly<Record<string, Excerpt>> = {
+	"hash-sha256-x86": HASH_SHA256_X86,
+	"hash-sha256-arm": HASH_SHA256_ARM,
+	"memory-read-random": MEMORY_READ_RANDOM,
+	"memory-read-1t-avx2": MEMORY_READ_1T_AVX2,
+	"memory-read-1t-neon": MEMORY_READ_1T_NEON,
+	"memory-read-all-avx2": MEMORY_READ_ALL_AVX2,
+	"memory-read-all-neon": MEMORY_READ_ALL_NEON,
+	"compressed-memory-read": COMPRESSED_MEMORY_READ,
+	"sort": SORT,
+	"mutex": MUTEX,
+	"syscall-getpid": SYSCALL_GETPID,
+	"tcp-echo": TCP_ECHO,
+	"disk-read-latency": DISK_READ_LATENCY,
+	"disk-write-latency": DISK_WRITE_LATENCY,
+	"disk-read-io-uring": DISK_READ_IO_URING,
+	"disk-write-io-uring": DISK_WRITE_IO_URING,
+	"disk-read-sequential": DISK_READ_SEQUENTIAL,
+	"net-rtt-echo": NET_RTT_ECHO,
+	"net-throughput": NET_THROUGHPUT,
+	"net-region-mesh": NET_REGION_MESH,
+	"http-head": HTTP_HEAD,
+	"http-get-reused": HTTP_GET_REUSED,
+	"http-get-new": HTTP_GET_NEW,
+	"http-put": HTTP_PUT,
+	"s3-throughput": S3_THROUGHPUT,
+};
+
+/** Whether an instance type is a Graviton (arm64) one: c8g, i4g, m6gd, c7gn. */
+export const isArm = (instanceType: string) => /^[a-z]+\d+[a-z]*g[a-z]*\./.test(instanceType);
+
+/**
+ * The excerpt of the code a Series measured, by its benchmark and params (a list, as a row's
+ * may hold, is "one of"), and, where the code differs by architecture, whether it ran on arm64:
+ * undefined for params no row measures, and otherwise an id EXCERPTS may lack (the benchmark's
+ * name, dashed). It reads no excerpt, so that the pages ship none of their text.
+ */
+export function excerptId(benchmark: string, params: Readonly<Record<string, unknown>>, arm: boolean): string | undefined {
+	const p = (key: string) => params[key];
+	switch (benchmark) {
+		case "hash":
+			return p("algorithm") === "sha256" ? `hash-sha256-${arm ? "arm" : "x86"}` : undefined;
+		case "memory_read": {
+			const threads = String(p("threads"));
+			const path = p("path");
+			const simd = typeof path === "string" ? ({ avx2: "avx2", neon: "neon" } as Record<string, string>)[path] : arm ? "neon" : "avx2";
+			return simd && (threads === "1" || threads === "all") ? `memory-read-${threads === "1" ? "1t" : "all"}-${simd}` : undefined;
+		}
+		case "syscall":
+			return p("call") === "getpid" ? "syscall-getpid" : undefined;
+		case "net_rtt":
+			return p("protocol") === "tcp_echo" ? "net-rtt-echo" : undefined;
+		case "http_head":
+			return p("connection") === "new" ? undefined : "http-head";
+		case "http_get":
+			return p("connection") === "new" ? "http-get-new" : "http-get-reused";
+		default:
+			return benchmark.replace(/_/g, "-");
+	}
+}

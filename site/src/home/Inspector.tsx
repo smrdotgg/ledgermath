@@ -1,45 +1,98 @@
 // The drawer under a timetable row: the row's Series, fetched whole from the data API when opened.
-// Leads with the visual (pooled histogram, or a loop's Runs across machines and over time) and concise key numbers; machine-level
-// provenance (Series ID, Method, split facts, pricing formulas and AWS SKUs) stays one click away
-// under Details. Every printed figure comes straight from the Series file (in another unit at most).
+// Leads with the visual (pooled histogram, or a loop's Runs across machines and over time) and concise key numbers; the
+// measured code, the Series' configuration, its Runs and its pricing stay one click away under Code & config
+// (./Provenance.tsx). Every printed figure comes straight from the Series file (in another unit at most).
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { binLower, binWidth } from "../../../methods/requests/v1/numbers";
 import { type CostKey, COST_UNITS, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
+import { Provenance } from "./Provenance";
 import { duration, exactly, logShare, rate, said, usd } from "./format";
 
 type Loose = Record<string, any>;
 
 export type Load = { state: "loading" } | { state: "ok"; file: Loose } | { state: "error"; message: string };
 
-/** The Series files this tab has fetched, each once (until a failed one is asked for again). */
+/** At most this many prefetches in flight while only background ("low") ones wait; hovered ("high") ones may use HIGH_LIMIT. */
+const LOW_LIMIT = 6;
+const HIGH_LIMIT = 10;
+
+/**
+ * The Series files this tab has fetched, each once. `ensure` is what a drawer asks for: fetched at
+ * once, whatever is queued, its failure shown (and fetched again when asked again). `prefetch`
+ * queues files a drawer may soon ask for, so that it finds them held: "high" ones (a row the
+ * pointer or focus is on) ahead of "low" ones, never more than a few in flight. Nothing is fetched
+ * on load or scroll: the data API limits requests per reader. A prefetch that fails is forgotten
+ * quietly, so that `ensure` fetches it again.
+ */
 export function createLoader() {
 	const [files, setFiles] = createSignal<Record<string, Load>>({});
-	const asked = new Map<string, Promise<unknown>>();
 	const put = (url: string, load: Load) => setFiles((now) => ({ ...now, [url]: load }));
-	const ensure = (url: string) => {
-		if (asked.has(url)) return;
-		put(url, { state: "loading" });
-		asked.set(
-			url,
-			fetch(url, { mode: "cors", credentials: "omit" })
-				.then((response) => {
-					if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
-					return response.json();
-				})
-				.then(
-					(file: Loose) => put(url, { state: "ok", file }),
-					(error: unknown) => {
-						asked.delete(url);
-						put(url, { state: "error", message: error instanceof Error ? error.message : String(error) });
-					},
-				),
-		);
+	const held = new Set<string>();
+	const inFlight = new Set<string>();
+	/** The URLs a drawer has asked for: only their failures are shown. */
+	const wanted = new Set<string>();
+	const high: string[] = [];
+	const low: string[] = [];
+	let active = 0;
+
+	const fetchOne = (url: string, priority: "high" | "low") => {
+		inFlight.add(url);
+		active++;
+		fetch(url, { mode: "cors", credentials: "omit", priority } as RequestInit)
+			.then((response) => {
+				if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
+				return response.json();
+			})
+			.then(
+				(file: Loose) => {
+					held.add(url);
+					put(url, { state: "ok", file });
+				},
+				(error: unknown) => {
+					if (wanted.has(url)) put(url, { state: "error", message: error instanceof Error ? error.message : String(error) });
+				},
+			)
+			.finally(() => {
+				inFlight.delete(url);
+				active--;
+				pump();
+			});
 	};
-	return { files, ensure };
+	const pump = () => {
+		while (high.length || low.length) {
+			if (active >= (high.length ? HIGH_LIMIT : LOW_LIMIT)) return;
+			const fromHigh = high.length > 0;
+			const url = (fromHigh ? high : low).shift()!;
+			if (!held.has(url) && !inFlight.has(url)) fetchOne(url, fromHigh ? "high" : "low");
+		}
+	};
+	const unqueue = (url: string) => {
+		for (const q of [high, low]) {
+			const i = q.indexOf(url);
+			if (i >= 0) q.splice(i, 1);
+		}
+	};
+	const ensure = (url: string) => {
+		wanted.add(url);
+		if (held.has(url)) return;
+		unqueue(url);
+		if (files()[url]?.state !== "loading") put(url, { state: "loading" });
+		if (!inFlight.has(url)) fetchOne(url, "high");
+	};
+	const prefetch = (urls: readonly string[], priority: "high" | "low") => {
+		const fresh = urls.filter((url, i) => urls.indexOf(url) === i && !held.has(url) && !inFlight.has(url));
+		if (priority === "high") {
+			fresh.forEach(unqueue);
+			high.unshift(...fresh);
+		} else {
+			for (const url of fresh) if (!high.includes(url) && !low.includes(url)) low.push(url);
+		}
+		pump();
+	};
+	return { files, ensure, prefetch };
 }
 export type Loader = ReturnType<typeof createLoader>;
 
-const METHOD_NAMES: Record<string, string> = { ops_v1: "ops v1", requests_v1: "requests v1", requests_v2: "requests v2", runs_v1: "runs v1" };
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const PHASE_LABELS: Record<string, string> = {
 	total: "Total",
@@ -94,12 +147,19 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 		() => props.cell().url,
 		(url) => props.loader.ensure(url),
 	);
+	// The other machines' files, which Across machines and All machines switch to: next in line.
+	createEffect(
+		() => (props.across ? props.across.cells().flatMap((c) => (c ? [c.url] : [])) : []),
+		(urls) => props.loader.prefetch(urls, "high"),
+	);
 	createEffect(
 		() => (allMachines() && hasAcross() ? props.across!.cells().flatMap((c) => (c ? [c.url] : [])) : []),
 		(urls) => {
 			for (const url of urls) props.loader.ensure(url);
 		},
 	);
+	/** Whether Code & config is open: held here, so that it stays open while another machine's or Region's file loads. */
+	const [details, setDetails] = createSignal(false);
 	const load = (): Load => props.loader.files()[props.cell().url] ?? { state: "loading" };
 	const file = (): Loose | null => {
 		const l = load();
@@ -155,7 +215,7 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 								</Show>
 							</div>
 						</div>
-						<MethodProvenanceBar row={row} cell={props.cell} host={props.host} file={f} docs={props.docs} />
+						<MethodProvenanceBar row={row} cell={props.cell} host={props.host} file={f} docs={props.docs} open={details} onToggle={() => setDetails((v) => !v)} />
 					</>
 				)}
 			</Show>
@@ -889,7 +949,7 @@ function NewestRuns(props: { row: TimetableRow; cell: () => TimetableCell; file:
 	);
 }
 
-// ---------------------------------------------------------------- compact cost line (formula & SKUs live in Details)
+// ---------------------------------------------------------------- compact cost line (its formula and price file are under Code & config)
 
 function CostSummary(props: { costKey: CostKey; economics: () => Loose | undefined }) {
 	const ratio = () => props.economics()?.ratios?.[props.costKey] as Loose | null | undefined;
@@ -907,39 +967,14 @@ function CostSummary(props: { costKey: CostKey; economics: () => Loose | undefin
 
 // ---------------------------------------------------------------- compact footer + collapsible provenance
 
-export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => TimetableCell; host?: () => PageMachine; file: () => Loose; docs: string }) {
-	const derivation = () => props.file().derivations?.[props.cell().method] as Loose | undefined;
-	const runsV1 = () => props.file().derivations?.runs_v1 as Loose | undefined;
-	const economics = () => props.file().derivations?.economics_v1 as Loose | undefined;
-	const ratio = () => (props.row.cost ? (economics()?.ratios?.[props.row.cost] as Loose | null | undefined) : null);
-	const method = () => {
-		const m = derivation()?.method;
-		return m ? `${m.name} v${m.version}` : METHOD_NAMES[props.cell().method];
-	};
-	const split = () => ((runsV1()?.split_on ?? []) as Loose[]).map((s) => s.fact as string);
-	const groups = () => (Array.isArray(runsV1()?.groups) ? (runsV1()!.groups as unknown[]).length : props.cell().groups);
-	const newest = () => {
-		const pts = ((derivation()?.newest_points ?? runsV1()?.newest_points ?? []) as Loose[]).filter((p) => p.evidence);
-		return pts.length ? pts[pts.length - 1]! : null;
-	};
-	const [showDetails, setShowDetails] = createSignal(false);
-	const [copied, setCopied] = createSignal(false);
-	const copy = () => {
-		const url = props.cell().url;
-		const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
-		if (!clip) return;
-		clip.writeText(url).then(
-			() => {
-				setCopied(true);
-				setTimeout(() => setCopied(false), 1800);
-			},
-			() => {},
-		);
-	};
+export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => TimetableCell; host?: () => PageMachine; file: () => Loose; docs: string; open: () => boolean; onToggle: () => void }) {
 	return (
 		<div class="prov-wrap">
 			<div class="prov">
 				<span class="prov-meta">
+					<button type="button" class="link prov-toggle" aria-expanded={props.open() ? "true" : "false"} onClick={props.onToggle}>
+						{props.open() ? "▾ Code & config" : "▸ Code & config"}
+					</button>
 					{props.cell().az ? `${props.cell().az}` : props.host?.().instanceType ?? ""}
 					{props.cell().newestRunStartedAt ? (
 						<>
@@ -951,67 +986,10 @@ export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => Time
 				<span class="prov-actions">
 					<a href={props.docs}>How it works</a>
 					<a href={props.cell().url}>JSON</a>
-					<button type="button" class="link" onClick={copy}>
-						{copied() ? "Copied" : "Copy URL"}
-					</button>
-					<button type="button" class="link" aria-expanded={showDetails() ? "true" : "false"} onClick={() => setShowDetails((v) => !v)}>
-						{showDetails() ? "▾ Details" : "▸ Details"}
-					</button>
 				</span>
 			</div>
-			<Show when={showDetails()}>
-				<dl class="ins-details">
-					<div>
-						<dt>Series</dt>
-						<dd>
-							<a href={props.cell().url}>{props.cell().id}</a>
-						</dd>
-					</div>
-					<div>
-						<dt>Method</dt>
-						<dd>{method()}</dd>
-					</div>
-					<div>
-						<dt>Runs</dt>
-						<dd>
-							{formatCount(derivation()?.counted_runs ?? props.cell().counted).full} counted · {formatCount(derivation()?.failed_runs ?? props.cell().failed).full} failed
-						</dd>
-					</div>
-					<div>
-						<dt>Groups</dt>
-						<dd title={split().length ? `Split on: ${split().join(", ")}` : undefined}>
-							{formatCount(groups()).full}
-							{split().length ? ` (split on ${split().length} facts)` : ""}
-						</dd>
-					</div>
-					<Show when={newest()}>
-						{(p) => (
-							<div>
-								<dt>Evidence</dt>
-								<dd>
-									<a href={p().evidence}>Newest run JSON</a>
-								</dd>
-							</div>
-						)}
-					</Show>
-					<Show when={ratio()?.covered ? ratio() : null}>
-						{(r) => (
-							<div class="ins-details-wide">
-								<dt>Pricing</dt>
-								<dd>
-									<div>{r().formula}</div>
-									<For each={(r().citations ?? []) as Loose[]}>
-										{(c) => (
-											<div class="muted" title={`rate code ${c.rate_code} · rule ${c.rule}`}>
-												SKU {c.sku} · ${String(c.price_usd)} per {c.unit} · {c.price_file}
-											</div>
-										)}
-									</For>
-								</dd>
-							</div>
-						)}
-					</Show>
-				</dl>
+			<Show when={props.open()}>
+				<Provenance row={props.row} cell={props.cell} file={props.file} docs={props.docs} />
 			</Show>
 		</div>
 	);
