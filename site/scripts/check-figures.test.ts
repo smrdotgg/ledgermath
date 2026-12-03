@@ -6,9 +6,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { instanceTypeOf, readTree, type Tree } from "../src/data/tree";
+import { instanceTypeOf, readTree, regionOf, type Tree } from "../src/data/tree";
+import { cellOf, matchesRow, TIMETABLE_ROWS } from "../src/data/timetable";
+import { profileCells } from "../src/machines/said";
 import { NO_TREE, REPOSITORY } from "./build";
-import { checkCompareFigures, checkFigures, checkMachineFigures, checkOpFigures } from "./check-figures";
+import { checkCompareFigures, checkFigures, checkMachineFigures, checkOpFigures, rawCellProblems } from "./check-figures";
 import { SHOWDOWN_META } from "../src/data/showdowns";
 import { opBenchmarks } from "../src/data/ops";
 import { checkOutput } from "./check-output";
@@ -359,6 +361,54 @@ describe("the machine pages", () => {
 		expect(spot).not.toBe(html);
 		expect(machineProblems(spot, "c8i.2xlarge").some((p) => p.includes("Spot price is not the dash"))).toBe(true);
 		expect(machineProblems(html.replace("</main>", "<p>c8i is 23% faster.</p></main>"), "c8i.2xlarge")).toEqual(['machines/c8i.2xlarge/index.html: a figure this check does not know, in <p>: "c8i is 23% faster."']);
+	});
+
+	test("refuse a price or figure cell with a number appended, a Spot dash that says anything else, and an untitled dash", () => {
+		const html = withoutHydration(readFileSync(machineFile(fixture, "c8i.2xlarge"), "utf8"));
+		const price = html.replace(/(<div data-fact="price"[\s\S]*?<dd>[\s\S]*?<\/span><\/span>)/, "$1 9");
+		expect(price).not.toBe(html);
+		expect(machineProblems(price, "c8i.2xlarge").some((p) => p.includes("On-Demand price shows"))).toBe(true);
+		const figure = html.replace(/(<tr[^>]* data-row="hash-sha256"[\s\S]*?<td class="num"><span title="P50 [^"]+">[\s\S]*?<\/span><\/span>)/, "$1<span>2</span>");
+		expect(figure).not.toBe(html);
+		expect(machineProblems(figure, "c8i.2xlarge")).toEqual([expect.stringMatching(/cpu "SHA-256 of 64 B" P50 shows .*; expected/)]);
+		const free = html.replace(/(<div data-fact="spot"[\s\S]*?<dd><span class="dash"[^>]*>)(—|&#8212;)/, "$1Free");
+		expect(free).not.toBe(html);
+		expect(machineProblems(free, "c8i.2xlarge").some((p) => p.includes("Spot price is not the dash"))).toBe(true);
+		const directory = withoutHydration(readFileSync(machineFile(fixture, null), "utf8"));
+		const listed = directory.replace(/(<tr[^>]* data-machine="c8i\.2xlarge"[\s\S]*?<span title="[^"]+">\$[\s\S]*?<\/span><\/span>)/, "$1 9");
+		expect(listed).not.toBe(directory);
+		expect(machineProblems(listed, null)).toEqual([expect.stringMatching(/machines\/index\.html: c8i\.2xlarge \$\/hr shows .*; expected/)]);
+		// Every dash, a row's Runs and Rate too, says why in its title (as a type with no Series says of its rows).
+		expect(html).toContain('title="No figure: no Runs yet."');
+		expect(html).toContain('title="No figure: No rate for this benchmark."');
+		const untitled = html.replace(/<span class="dash" title="No figure: no Runs yet\.">/, '<span class="dash">');
+		expect(untitled).not.toBe(html);
+		expect(machineProblems(untitled, "c8i.2xlarge").some((p) => p.includes("1 of its dashes have no title"))).toBe(true);
+	});
+
+	test("hold a rate to ops v1's own where ops v1 publishes one, to runs v1's otherwise, and say which in its title", () => {
+		const tree = structuredClone(fixture.tree);
+		const def = TIMETABLE_ROWS.find((d) => d.rate && d.metric && tree.seriesList.series.some((r) => matchesRow(d, r) && r.derivations.runs_v1))!;
+		const row = tree.seriesList.series.find((r) => matchesRow(def, r) && r.derivations.runs_v1)!;
+		const type = instanceTypeOf(row)!;
+		const region = regionOf(row)!;
+		const d = row.derivations as Record<string, any>;
+		d.runs_v1.percentiles = { ...d.runs_v1.percentiles, bytes_per_second: { p50: 1_000_000, count: 3 } };
+		// ops v1 with no pooled rate: the rate falls back to runs v1's, and says so.
+		d.ops_v1 = { counted_runs: 3, failed_runs: 0, pool: { metrics: { [def.metric!]: { p50_ns: 1000, p99_ns: 4000, count: 300 } } } };
+		const fallback = cellOf(def, row);
+		expect([fallback.method, fallback.rate, fallback.rateMethod]).toEqual(["ops_v1", 1_000_000, "runs_v1"]);
+		expect(rawCellProblems(fallback, def, tree, type, region)).toEqual([]);
+		const said = (cell: typeof fallback) => profileCells({ key: def.key, subsystem: def.subsystem, label: def.label, benchmark: def.benchmark, rate: true, cost: def.cost, badges: [], cell, linked: true }).rate;
+		expect(said(fallback)).toMatchObject({ title: expect.stringMatching(/^Median throughput \(runs v1\): /) });
+		// ops v1 publishes its own, different rate: the cell is ops v1's, and a cell with runs v1's is refused.
+		d.ops_v1.pool.bytes_per_second = { p50: 2_500_000, count: 300 };
+		const own = cellOf(def, row);
+		expect([own.rate, own.rateMethod]).toEqual([2_500_000, "ops_v1"]);
+		expect(rawCellProblems(own, def, tree, type, region)).toEqual([]);
+		expect(said(own)).toMatchObject({ title: expect.stringMatching(/^Median throughput \(ops v1\): /) });
+		expect(rawCellProblems({ ...own, rate: 1_000_000, rateMethod: "runs_v1" }, def, tree, type, region)).toEqual([`Series ${row.id}'s rate is 2500000 in the tree, the page's 1000000`]);
+		expect(rawCellProblems({ ...own, rateMethod: "runs_v1" }, def, tree, type, region)).toEqual([`Series ${row.id}'s rate is ops_v1's in the tree, the page says runs_v1's`]);
 	});
 
 	test("refuse a directory figure changed, a type missing, and a Spot price the Series list would publish", () => {

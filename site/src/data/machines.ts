@@ -70,7 +70,7 @@ export type SpotProbe = {
 	zone: string | null;
 	/** The instance type the probe ran on. */
 	from: string | null;
-	/** The calls' median time, in nanoseconds, and how many calls it rests on; null when the Series has none. */
+	/** The calls' median time, in nanoseconds, and how many probe samples (each times both EC2 calls) it rests on; null when the Series has none. */
 	p50: number | null;
 	calls: number | null;
 	counted: number;

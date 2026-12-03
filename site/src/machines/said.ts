@@ -20,6 +20,9 @@ export const dashTitle = (why: string) => `No figure: ${why}.`;
 /** What one P50 is per: one of a repetition's parts (mutex), what a repetition is, an operation or a request (the timetable's words). */
 export const perLabel = (row: ProfileRow) => (row.perCount ? `/ ${row.perCount.of}` : row.per ? `/ ${row.per}` : isMachineCell(row.cell) && row.cell.method === "ops_v1" ? "/ op" : "/ request");
 
+/** A Method in the words of a title: "ops v1", "runs v1". */
+const methodWords = (method: string) => method.replace("_v", " v");
+
 /** A row's P50, P99 (with its multiple of the P50), rate, unit cost and Runs, as the home timetable says them for the same cell. */
 export function profileCells(row: ProfileRow): { p50: Cell; p99: Cell; rate: Cell; cost: Cell; runs: Cell } {
 	const cell = isMachineCell(row.cell) ? row.cell : null;
@@ -35,10 +38,10 @@ export function profileCells(row: ProfileRow): { p50: Cell; p99: Cell; rate: Cel
 		const w = tail(cell.p50, cell.p99);
 		p99 = { short: d.short, unit: d.unit, title: `P99 ${exactly(d)}${w ? ` · P99/P50 = ${w.ratio.toFixed(2)}` : ""}`, ...(w ? { mult: w.text, wide: w.ratio >= 2 } : {}) };
 	}
-	let r: Cell = { why: row.rate ? (cell ? "No throughput observed" : absent) : "" };
+	let r: Cell = { why: row.rate ? (cell ? "No throughput observed" : absent) : "No rate for this benchmark" };
 	if (cell?.rate != null) {
 		const s = rate(cell.rate);
-		r = { short: s.short, unit: s.unit, title: `Median throughput: ${exactly(s)}` };
+		r = { short: s.short, unit: s.unit, title: `Median throughput (${methodWords(cell.rateMethod ?? "runs_v1")}): ${exactly(s)}` };
 	}
 	let cost: Cell = { why: !row.cost ? "No unit cost for this benchmark" : cell ? "Not covered by pricing" : absent };
 	if (row.cost && cell?.cost != null) {
@@ -49,9 +52,9 @@ export function profileCells(row: ProfileRow): { p50: Cell; p99: Cell; rate: Cel
 		? {
 				short: formatCount(cell.counted).full,
 				unit: cell.failed > 0 ? `+${formatCount(cell.failed).full} failed` : "",
-				title: `${formatCount(cell.counted).full} counted Runs, ${formatCount(cell.failed).full} failed (${cell.method.replace("_v", " v")}), Series ${cell.id}`,
+				title: `${formatCount(cell.counted).full} counted Runs, ${formatCount(cell.failed).full} failed (${methodWords(cell.method)}), Series ${cell.id}`,
 			}
-		: { why: "" };
+		: { why: "no Runs yet" };
 	return { p50, p99, rate: r, cost, runs };
 }
 
@@ -87,11 +90,11 @@ export function spotWhy(type: string, spot: Spot): string {
 	return `ec2_launch_probe reads the Spot price of ${type} in ${zones}, and the Series list gives it only the time of its EC2 calls, not the price read`;
 }
 
-/** A Spot probe's calls, as the profile says them: their median time and how many calls. */
+/** A Spot probe's calls, as the profile says them: their median time and how many probe samples (each times both EC2 calls). */
 export function probeFig(probe: Spot["probes"][number]): Cell {
-	if (probe.p50 === null) return { why: probe.counted === 0 ? "no Run of this Series counts yet" : "too few calls for a median" };
+	if (probe.p50 === null) return { why: probe.counted === 0 ? "no Run of this Series counts yet" : "too few probe samples for a median" };
 	const d = duration(probe.p50, {});
-	return { short: d.short, unit: d.unit, title: `P50 ${exactly(d)} / both calls, over ${formatCount(probe.calls ?? 0).full} calls (ops v1, ec2_probe_latency), Series ${probe.id}` };
+	return { short: d.short, unit: d.unit, title: `P50 ${exactly(d)} / both calls, over ${formatCount(probe.calls ?? 0).full} probe samples (ops v1, ec2_probe_latency), Series ${probe.id}` };
 }
 
 /** A probe's line on a profile, before its figure. */

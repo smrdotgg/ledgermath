@@ -1061,8 +1061,12 @@ export function rawCellProblems(cell: TimetableCell, def: (typeof TIMETABLE_ROWS
 	const p99 = def.metric ? d.ops_v1?.pool?.metrics?.[def.metric]?.p99_ns : requests ? requests.pool?.phases?.total?.p99 : null;
 	if ((p50 ?? null) !== cell.p50 && !(def.benchmark.startsWith("http_") && !requests && cell.p50 === null)) out.push(`Series ${cell.id}'s P50 is ${p50} in the tree, the page's ${cell.p50}`);
 	if ((p99 ?? null) !== cell.p99) out.push(`Series ${cell.id}'s P99 is ${p99} in the tree, the page's ${cell.p99}`);
-	const rate = def.rate ? (d.runs_v1?.percentiles?.bytes_per_second?.p50 ?? null) : null;
+	// The rate: ops v1's own pooled rate where the cell's percentiles are ops v1's and it publishes one; runs v1's otherwise.
+	const opsRate = def.metric ? d.ops_v1?.pool?.bytes_per_second : undefined;
+	const rate = !def.rate ? null : opsRate != null ? (opsRate.p50 ?? null) : (d.runs_v1?.percentiles?.bytes_per_second?.p50 ?? null);
+	const rateMethod = rate === null ? null : opsRate != null ? "ops_v1" : "runs_v1";
 	if (rate !== cell.rate) out.push(`Series ${cell.id}'s rate is ${rate} in the tree, the page's ${cell.rate}`);
+	else if (rateMethod !== cell.rateMethod) out.push(`Series ${cell.id}'s rate is ${rateMethod}'s in the tree, the page says ${cell.rateMethod}'s`);
 	const cost = def.cost && d.economics_v1?.covered ? (d.economics_v1.figures?.[def.cost] ?? null) : null;
 	if (cost !== cell.cost) out.push(`Series ${cell.id}'s ${def.cost} is ${cost} in the tree, the page's ${cell.cost}`);
 	return out;
@@ -1099,12 +1103,12 @@ export function checkMachineFigures(html: string, tree: Tree, type: string | nul
 		const title = span?.attributes.get("title") ?? "";
 		if (isMachineFig(cell)) {
 			const text = normalizeSpace(`${cell.short} ${cell.unit}${cell.mult ?? ""}`);
-			if (!span || squash(textOf(span)) !== squash(text) || title !== cell.title) say(`${where} shows ${JSON.stringify(el ? normalizeSpace(textOf(el)) : "")} (${JSON.stringify(title)}); expected ${JSON.stringify(text)} (${JSON.stringify(cell.title)})`);
+			if (!span || !el || squash(textOf(span)) !== squash(text) || squash(textOf(el)) !== squash(text) || title !== cell.title) say(`${where} shows ${JSON.stringify(el ? normalizeSpace(textOf(el)) : "")} (${JSON.stringify(title)}); expected ${JSON.stringify(text)} (${JSON.stringify(cell.title)})`);
 			else figures += 1;
 			if (el && cell.wide !== undefined && hasClass(el, "wide") !== cell.wide) say(`${where}'s tail is ${cell.wide ? "not " : ""}marked wide; its P99/P50 is ${cell.wide ? "" : "not "}2 or more`);
 		} else {
 			const want = cell.why ? dashTitle(cell.why) : "";
-			if (!span || !hasClass(span, "dash") || normalizeSpace(textOf(span)) !== "—" || title !== want) say(`${where} has ${JSON.stringify(el ? normalizeSpace(textOf(el)) : "")} (${JSON.stringify(title)}); expected the dash ${JSON.stringify(want)}`);
+			if (!span || !el || !hasClass(span, "dash") || normalizeSpace(textOf(span)) !== "—" || normalizeSpace(textOf(el)) !== "—" || title !== want) say(`${where} has ${JSON.stringify(el ? normalizeSpace(textOf(el)) : "")} (${JSON.stringify(title)}); expected the dash ${JSON.stringify(want)}`);
 			else dashes += 1;
 		}
 		if (span) claimedTitles.add(span);
@@ -1205,7 +1209,7 @@ export function checkMachineFigures(html: string, tree: Tree, type: string | nul
 		const spotDd = dd("spot");
 		const spotDash = spotDd ? children(spotDd, "span")[0] : undefined;
 		const spotWant = dashTitle(spotWhy(type, profile.spot));
-		if (!spotDash || !hasClass(spotDash, "dash") || spotDash.attributes.get("title") !== spotWant) say(`its Spot price is not the dash ${JSON.stringify(spotWant)}`);
+		if (!spotDash || !hasClass(spotDash, "dash") || normalizeSpace(textOf(spotDash)) !== "—" || spotDash.attributes.get("title") !== spotWant) say(`its Spot price is not the dash ${JSON.stringify(spotWant)}`);
 		else {
 			dashes += 1;
 			claimedTitles.add(spotDash);
@@ -1229,6 +1233,9 @@ export function checkMachineFigures(html: string, tree: Tree, type: string | nul
 		if ([...azsHere].sort().join() !== [...azsShown].sort().join()) say(`it names the zones ${[...azsShown].join(", ")}; the tree's Series of ${type} ran in ${[...azsHere].join(", ")}`);
 		const pending = elements(body, (e) => hasClass(e, "mc-pending"))[0];
 		if ((f.series === 0) !== !!pending) say(f.series === 0 ? "it has no Series and does not say so" : "it says it has no Series, and it has");
+		// The profile says every dash gives its reason in its title: hold it to that.
+		const untitled = elements(body, (e) => hasClass(e, "dash") && !e.attributes.get("title")).length;
+		if (untitled) say(`${untitled} of its dashes have no title saying why`);
 		const sections = elements(body, (e) => e.tag === "section" && hasClass(e, "cmp-section"));
 		for (const group of profile.groups) {
 			const section = sections.find((s) => s.attributes.get("id") === group.key);
