@@ -1,7 +1,7 @@
 // The header and footer every page has, as design v9 draws them (src/home/Page.tsx). Their
 // links come from the data module's `links`: the site's own pages and the API's addresses. The
-// header names the site's pages (Numbers, Compare, Regions, Machines, Docs); the API is the
-// footer's, which every page has too.
+// header names the site's pages (Numbers, Compare, Regions, Machines, Findings, Docs); the API and
+// the scratchpad (Math) are the footer's, which every page has too.
 //
 // The router marks every link to the page on screen with aria-current="page" (and data-active),
 // in the built HTML and after each click, so the header's "Docs" says it is the page on /docs/
@@ -37,11 +37,12 @@ export function Header(props: { links: PageData["links"] }) {
 	);
 }
 
-// "Licences" is a text file, not a page: target="_self" leaves it to the browser too.
+// "Math" is the scratchpad (/math), every page's way to it. "Licences" is a text file, not a page: target="_self" leaves it to the browser too.
 export function Footer(props: { links: PageData["links"] }) {
 	return (
 		<footer class="wrap">
 			<a href={props.links.docs}>Docs</a>
+			<a href="/math">Math</a>
 			<a href={props.links.index}>API</a>
 			<a href={props.links.prices}>Prices</a>
 			<a href={props.links.licences} target="_self">

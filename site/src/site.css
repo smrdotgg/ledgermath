@@ -720,6 +720,66 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
 /* On a narrow screen the directory scrolls in its box, its machine names staying at the left. */
 @media (max-width: 60rem) { .mctbl th:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); padding-right: .6rem; } }
 
+/* ---------------------------------------------------------------- the scratchpad (math/Page.tsx)
+   One column of sections: the framing, presets, the workload's rows (inputs, then what each adds),
+   traffic, the totals, the assumptions, and the catalog. Grey only: no colour says anything here. */
+.nm-frame { margin-top: 1.25rem; padding: .85rem 1rem; border: 1px solid var(--fg); font-size: .8125rem; line-height: 1.6; max-width: 52rem; overflow-wrap: anywhere; }
+.nm-frame strong { font-weight: 600; }
+.nm-section { margin-top: 2.25rem; min-width: 0; }
+.nm-section h2 { font-size: 1rem; border-bottom: 1px solid var(--rule); padding-bottom: .35rem; }
+.nm-section h2.nm-sub { margin-top: 1.25rem; }
+.nm-presets { margin-top: .85rem; }
+.nm-hint { margin-top: .6rem; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+.nm-rows { display: grid; gap: 1rem; margin-top: .9rem; }
+.nm-row { border: 1px solid var(--rule); padding: .8rem .9rem; display: grid; gap: .6rem; min-width: 0; }
+.nm-inputs { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .6rem .9rem; margin-top: .2rem; }
+.nm-field { display: grid; gap: .25rem; min-width: 0; font-size: .8125rem; }
+.nm-name { color: var(--muted); font-size: .75rem; }
+.nm-op { flex: 1 1 16rem; }
+.nm-op select { width: 100%; }
+.nm-qty input { font: inherit; font-size: .8125rem; color: var(--fg); background: var(--bg); border: 1px solid var(--rule); border-radius: 0; padding: .28rem .5rem; width: 8rem; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+.nm-qty input:focus-visible { outline: none; border-color: var(--fg); }
+.nm-remove { margin-left: auto; }
+.nm-add { margin-top: .9rem; }
+.nm-add:disabled { opacity: .4; cursor: default; }
+.nm-out { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .25rem 1.25rem; margin: 0; }
+.nm-out > div, .nm-sum > div { display: flex; justify-content: space-between; align-items: baseline; gap: .75rem; min-width: 0; border-bottom: 1px solid var(--off); padding-bottom: .2rem; }
+.nm-out dt, .nm-sum dt { flex: none; color: var(--muted); font-size: .75rem; }
+.nm-out dd, .nm-sum dd { margin: 0; min-width: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; font-size: .8125rem; }
+.nm-how { color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
+.nm-how:empty { display: none; }
+.nm-sum { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .75rem 1.5rem; margin: .9rem 0 0; }
+.nm-sum > div { flex-direction: column; align-items: flex-start; gap: .15rem; padding-bottom: .35rem; }
+.nm-sum dd { font-size: 1.125rem; text-align: left; white-space: nowrap; }
+.nm-bill { display: grid; gap: .2rem; margin-top: .9rem; max-width: 40rem; font-size: .8125rem; }
+.nm-bill li { display: flex; justify-content: space-between; gap: 1rem; border-bottom: 1px dotted var(--off); }
+.nm-bill-op { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.nm-share { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem 1rem; margin-top: 1.1rem; }
+.nm-copied { color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; min-width: 0; }
+.nm-list { display: grid; gap: .35rem; margin-top: .75rem; font-size: .8125rem; max-width: 52rem; }
+.nm-list li { padding-left: 1.1rem; text-indent: -1.1rem; overflow-wrap: anywhere; }
+.nm-list li::before { content: "— "; color: var(--muted); }
+.nm-group { margin-top: 1.25rem; }
+.nm-group h3 { margin: 0; font: inherit; font-size: .8125rem; color: var(--muted); }
+.nm-cat { margin-top: .35rem; font-size: .8125rem; table-layout: fixed; }
+.nm-cat th, .nm-cat td { padding: .38rem 0 .38rem .85rem; }
+.nm-cat thead th { color: var(--muted); font-weight: normal; border-bottom: 1px solid var(--rule); }
+.nm-cat tbody th { font-weight: normal; white-space: normal; }
+.nm-cat tbody tr { border-bottom: 1px solid var(--off); }
+.nm-cat th:first-child { width: 34%; }
+.nm-per { display: block; color: var(--muted); font-size: .75rem; }
+@media (max-width: 44rem) {
+  .nm-out { grid-template-columns: minmax(0, 1fr); }
+  .nm-qty input { width: 6.5rem; }
+  .nm-cat, .nm-cat tbody, .nm-cat tr, .nm-cat th, .nm-cat td { display: block; width: auto; }
+  .nm-cat thead { display: none; }
+  .nm-cat tbody tr { padding: .45rem 0; }
+  .nm-cat tbody th, .nm-cat td { padding: .1rem 0; text-align: left; }
+  .nm-cat th:first-child { width: auto; }
+  .nm-cat td { display: flex; justify-content: space-between; gap: 1rem; white-space: normal; }
+  .nm-cat td::before { content: attr(data-label); color: var(--muted); }
+}
+
 /* ---------------------------------------------------------------- the Run inspector (runs/Page.tsx)
    One Run as a receipt: its facts in the machine profile's grid, its parameters and build as key =
    value lines, and its evidence (events, dumps) in boxes that scroll on their own, never the page.

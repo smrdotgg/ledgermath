@@ -16,14 +16,14 @@ import { DOC_BODIES, DOC_PAGES } from "virtual:ledgermath-docs";
 import { PAGE_BODIES } from "virtual:ledgermath-pages";
 import { App, docSitePage, MACHINE_PAGES, OP_PAGES } from "./app";
 import Document from "./Document";
-import { COMPARE_PAGES, FINDINGS, PAGES, RUNS, type SitePage } from "./pages.text";
+import { COMPARE_PAGES, FINDINGS, MATH, PAGES, RUNS, type SitePage } from "./pages.text";
 
-/** Each page's HTML: the pages of PAGES, the operation pages, the showdowns, the machine pages, the findings, the Run inspector, then the documentation's, in its navigation's order. */
+/** Each page's HTML: the pages of PAGES, the operation pages, the showdowns, the machine pages, the findings, the scratchpad, the Run inspector, then the documentation's, in its navigation's order. */
 export type RenderedSite = { page: SitePage; html: string }[];
 
 export async function render(): Promise<RenderedSite> {
 	await Promise.all([...Object.values(PAGE_BODIES), ...Object.values(DOC_BODIES)].map((body) => body.preload()));
-	return [...PAGES, ...OP_PAGES, ...COMPARE_PAGES, ...MACHINE_PAGES, FINDINGS, RUNS, ...DOC_PAGES.map(docSitePage)].map((page) => ({
+	return [...PAGES, ...OP_PAGES, ...COMPARE_PAGES, ...MACHINE_PAGES, FINDINGS, MATH, RUNS, ...DOC_PAGES.map(docSitePage)].map((page) => ({
 		page,
 		html: renderToString(
 			() => (
