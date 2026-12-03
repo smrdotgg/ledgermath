@@ -15,9 +15,22 @@
  * production account, every other -runs stage to the development account.
  * infra/runs/deploy-account.ts stops SST when the environment would send a
  * -runs stage elsewhere.
+ *
+ * A stage whose name ends in -site is the website's hosting, and nothing
+ * else: infra/site/site-stack.ts. Its own stage, so deploying it cannot touch
+ * a -runs stage. production-site goes to the production account, every other
+ * -site stage to the development account (infra/site/stages.ts), with the
+ * same refusal of foreign credentials.
  */
 export default $config({
 	async app(input) {
+		if (input?.stage?.endsWith("-site")) {
+			const { siteStageApp } = await import("./infra/site/stages");
+			// As for a -runs stage: before SST makes any request.
+			const { refuseForeignCredentials } = await import("./infra/runs/deploy-account");
+			refuseForeignCredentials(input.stage);
+			return siteStageApp(input.stage);
+		}
 		if (input?.stage?.endsWith("-runs")) {
 			const { runsStageApp } = await import("./infra/runs/stages");
 			// Before SST makes any request: nothing in the environment, or in the
@@ -41,6 +54,10 @@ export default $config({
 		};
 	},
 	async run() {
+		if ($app.stage.endsWith("-site")) {
+			const { siteStack } = await import("./infra/site/site-stack");
+			return siteStack();
+		}
 		if ($app.stage.endsWith("-runs")) {
 			const { runsStack } = await import("./infra/runs/stack");
 			return runsStack();

@@ -113,7 +113,7 @@ export async function createObject(request: CreateObjectRequest): Promise<Create
 	});
 	const sent: Record<string, string> = Object.fromEntries(headers.filter(([name]) => name !== "host"));
 	sent.authorization = signed.authorization;
-	const response = await (request.fetcher ?? fetch)(url, { method: "PUT", headers: sent, body: request.body });
+	const response = await (request.fetcher ?? fetch)(url, { method: "PUT", headers: sent, body: request.body as BodyInit });
 	const text = await response.text().catch(() => "");
 	if (response.status === 200) return "created";
 	if (response.status === 412) return "exists";

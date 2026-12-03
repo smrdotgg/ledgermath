@@ -29,6 +29,7 @@ as the base the build started from (last section).
 | `scripts/check-targets.ts` | Checks `schedule.json`'s targets' `vcpus`, their zone offerings and `vcpu_quota.limit` against AWS, read-only, in the account of the stage it is given; needs AWS access, so not part of `bun test` |
 | `scripts/box-in-container/` | Boots `runner/box.sh` in Amazon Linux 2023 with S3 and shutdown stubbed, in several scenarios, `http_get` against a stand-in for S3 among them |
 | `infra/runs/` | The `-runs` SST stage: stack, launch Lambda, reaper, user-data, the schedule's check (`schedule.ts`), the targets and their launch schedules (`placement.ts`), which account a stage deploys to and which one stage is scheduled (`stages.ts`), what stops SST acting on another account than a stage's (`deploy-account.ts`), the workflow's AWS role, the `s3_fixtures` Service's bucket, objects and role (`fixtures.ts`), AWS-LC's source archive (`tls-archive.ts`), the data API's private bucket and the workflow's permission to upload to it (`api-bucket.ts`), the public data API's CloudFront distribution on the Free plan at `api.ledgermath.com`, for one stage, behind one switch (`public-blobs.ts`, named for the design it grew from; what a deploy may do from what is deployed, `public-blobs-guard.ts`; the resources, `public-blobs-stack.ts`; the watch that disables it without a plan, `plan-watch.ts`, `plan-watch-handler.ts`) |
+| `infra/site/` | The `-site` SST stages, being built (issue #119; "Moving to AWS" below): which account each deploys to (`stages.ts`), the website's and the previews' buckets, distributions, certificates, records and deploy roles behind one switch each (`site-hosting.ts`, `site-stack.ts`), their CloudFront Functions (`site-functions.ts`) and the 404 page (`not-found-page.ts`); `site/deploy/upload-aws.ts` uploads a built site |
 | `methods/` | Methods, versioned, turning Runs into Derivations (`methods/README.md`): `series.ts` the Series, LedgerMath's own, which no Method redefines; `runs` v1 (`runs/v1/`) one number per Run for every Series; `requests` v1 (`requests/v1/`) each phase of a request across requests, for the Series of requests; `records.ts` the reduced record of a stream, kept between runs |
 | `scripts/copy-runs.ts` | The copy job: the bucket's Run files and boot summaries into the Runs repository |
 | `scripts/copy-bucket.ts` | Copies one `-runs` bucket into another, across two accounts, only ever adding, and checks the copy (`scripts/lib/bucket-copy.ts`): the move to the production account |
@@ -4411,6 +4412,52 @@ The Vercel project was set up once by hand, not as infrastructure code. To repea
 The box never sees it built or run: a box builds the benchmarks and runs `runner/`, nothing
 else. `site/` is in the source archive a deploy makes (a `git archive` of the whole commit),
 but not in a Run's runner manifest, which lists `runner/` alone.
+
+### Moving to AWS (issue #119)
+
+The site is moving from Vercel to CloudFront, in two pull requests: this one builds the
+stacks, the functions and the upload, and leaves Vercel serving and the workflows as they
+are; the next one switches the workflows over and removes Vercel. Until then nothing here
+serves a reader.
+
+Two SST stages, kept apart from the `-runs` ones (`infra/site/stages.ts`):
+`production-site`, in the production account, protected, its resources kept on removal;
+and every other `-site` stage, `preview-site` among them, in the development account. Each
+is deployed like a `-runs` stage, with the account's keys in a subshell, and refused with
+any other account's (`infra/runs/deploy-account.ts`).
+
+- **The website** (`SITE_HOSTING` in `infra/site/site-hosting.ts`): a private bucket, read
+  only by its CloudFront distribution (origin access control), on the Free plan, at
+  `ledgermath.com` and `www.ledgermath.com`, behind the same switch as the public data API
+  (`off`, `dark`, `closed`, `on`; README, "The public data API") with the same guard and
+  plan watch, and a second setting, `dns`: in `hold` the certificate is validated and the
+  distribution carries both names, but the apex and `www` records still point at Vercel;
+  `live` (only with `on`) writes them to the distribution. Committed at `dark` and `hold`.
+- **Previews** (`PREVIEW_HOSTING`): one bucket and one distribution for every pull
+  request, at `pr-<n>.preview.ledgermath.com`, each preview under the key prefix `pr-<n>/`,
+  removed by the bucket 30 days after it was last written, and served with
+  `X-Robots-Tag: noindex, nofollow`. Committed at `dark`.
+
+Each distribution's viewer-request function (`infra/site/site-functions.ts`) answers
+`www` with a 308 to the apex, any other host with 404, and any method but GET and HEAD
+with 405; it serves a Run's address from `runs/index.html`, a documentation page as
+Markdown when the `Accept` header asks for it at full weight (read by a scan, not a regular
+expression; a header over 256 characters is read as asking for HTML, as CloudFront stops a
+function after a fixed number of instructions), and any other address without an extension
+from its `index.html`, so a machine's page with a dot in its name is a page. The
+viewer-response function adds `Vary: Accept` to the documentation, and HSTS.
+
+`site/deploy/upload-aws.ts` uploads a built site to a bucket: the hashed files under
+`assets/` first, then everything that is not a page, then the pages, then deletes what the
+build no longer has (a hashed file only 7 days after it left the build, so an open tab
+still finds its scripts), then one invalidation; only what changed is written. With
+`--prefix pr-<n>` it writes and deletes that preview's keys alone. Each workflow's deploy
+role (`SiteDeployRole`, trusted from `main`; `PreviewSiteDeployRole`, trusted from pull
+requests and writing `pr-*/*` alone) is allowed that and nothing more. A dry run:
+
+```sh
+(cd site && bun run build) && (eval "$(aws configure export-credentials --profile tabot-production --format env)" && bun site/deploy/upload-aws.ts --dir site/dist/client --bucket <website.bucket> --dry-run)
+```
 
 ## July's pipeline (`benchmarks/c/`, stage `smr`)
 

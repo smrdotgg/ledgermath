@@ -1,11 +1,17 @@
 /**
- * Checks the site as it is served under BASE, and fails unless each answer is 200, without a
- * redirect, of the media type it should be:
+ * Checks the site as it is served under BASE, and fails unless each answer is 200 (or the status
+ * the check names), without a redirect, of the media type it should be:
  *
  *  - the home page: HTML holding each of its fixed words (src/pages.text.ts) in its body outside
  *    any script or style, the same test `bun run check` makes of the built files (missingText in
  *    check-output.ts). So the page is up, is this site's, and reads with JavaScript off. The
- *    figures change with every tree, so they are not what it looks for;
+ *    figures change with every tree, so they are not what it looks for. Under an https BASE, with
+ *    Strict-Transport-Security of at least a year (HSTS_MIN_AGE);
+ *  - the addresses a host most easily gets wrong (servingChecks): a documentation page with no
+ *    .html in its address (/docs/glossary), a machine's page whose name holds a dot
+ *    (/machines/c6i.8xlarge, a page, not a file), a Run's page, which one file serves for every
+ *    Run (/runs/<id>), each HTML with the header's and footer's words; and an address with no page,
+ *    which must answer 404, not 200 and not a redirect;
  *  - the documentation's first page as Markdown, /docs/index.md (text/markdown), starting with its
  *    title: the host serves the Markdown beside the page;
  *  - /docs/ as HTML holding the header's and footer's words and that Markdown's title and
@@ -40,7 +46,29 @@ type Fetch = (url: string, init: RequestInit) => Promise<Response>;
  * hold (for HTML, in its body outside any script; for Markdown or text, anywhere), asked for with
  * Accept: text/markdown when `markdown` is set, which also wants Vary: Accept.
  */
-export type LiveCheck = { url: string; type: "text/html" | "text/markdown" | "text/plain"; text: readonly string[]; markdown?: boolean };
+export type LiveCheck = {
+	url: string;
+	/** The media type of the answer; null, any (an answer with no page, whose body the host writes). */
+	type: "text/html" | "text/markdown" | "text/plain" | null;
+	text: readonly string[];
+	markdown?: boolean;
+	/** The status wanted; 200 when absent. */
+	status?: number;
+	/** Wants Strict-Transport-Security with a max-age of at least HSTS_MIN_AGE. */
+	hsts?: boolean;
+};
+
+/** A year, in seconds: the least max-age a Strict-Transport-Security header passes with. */
+export const HSTS_MIN_AGE = 31_536_000;
+
+/** What is wrong with a Strict-Transport-Security header's VALUE (null, none sent); null when it passes. */
+export function hstsProblem(value: string | null): string | null {
+	if (value === null) return "answered without Strict-Transport-Security";
+	const age = /(?:^|;)\s*max-age\s*=\s*"?(\d+)"?\s*(?:;|$)/i.exec(value)?.[1];
+	if (age === undefined) return `answered with Strict-Transport-Security ${JSON.stringify(value)}, which has no max-age`;
+	if (Number(age) < HSTS_MIN_AGE) return `answered with Strict-Transport-Security ${JSON.stringify(value)}, a max-age under a year (${HSTS_MIN_AGE})`;
+	return null;
+}
 
 /** What is wrong with the answer to CHECK, once; empty when it passes. */
 export async function checkLiveOnce(check: LiveCheck, get: Fetch = fetch): Promise<string[]> {
@@ -52,16 +80,20 @@ export async function checkLiveOnce(check: LiveCheck, get: Fetch = fetch): Promi
 	} catch (error) {
 		return [`${where}: ${error instanceof Error ? error.message : String(error)}`];
 	}
-	if (response.status !== 200) {
+	const status = check.status ?? 200;
+	if (response.status !== status) {
 		const location = response.headers.get("location");
-		return [`${where} answered ${response.status}${location ? ` (Location: ${location})` : ""}, not 200`];
+		await response.arrayBuffer().catch(() => undefined);
+		return [`${where} answered ${response.status}${location ? ` (Location: ${location})` : ""}, not ${status}`];
 	}
 	const type = response.headers.get("content-type") ?? "";
 	// The media type is what comes before any `;` parameter, and is case-insensitive.
-	if (type.split(";", 1)[0]!.trim().toLowerCase() !== wanted) {
+	if (wanted !== null && type.split(";", 1)[0]!.trim().toLowerCase() !== wanted) {
 		return [`${where} answered with Content-Type ${JSON.stringify(type)}, not ${wanted}`];
 	}
 	const problems: string[] = [];
+	const hsts = check.hsts ? hstsProblem(response.headers.get("strict-transport-security")) : null;
+	if (hsts !== null) problems.push(`${where} ${hsts}`);
 	if (check.markdown && !(response.headers.get("vary") ?? "").split(",").some((name) => name.trim().toLowerCase() === "accept")) {
 		problems.push(`${where} answered without Vary: Accept, so a cache could give it to a reader who asked for HTML`);
 	}
@@ -93,8 +125,32 @@ export async function checkLive(check: LiveCheck, { attempts = 3, wait = 10_000,
 /** BASE with a trailing slash. */
 const rooted = (base: string) => (base.endsWith("/") ? base : `${base}/`);
 
-/** The home page's check under BASE. */
-export const homeCheck = (base: string): LiveCheck => ({ url: rooted(base), type: "text/html", text: HOME.text });
+/** The home page's check under BASE; under https, wanting Strict-Transport-Security. */
+export const homeCheck = (base: string): LiveCheck => ({ url: rooted(base), type: "text/html", text: HOME.text, ...(rooted(base).startsWith("https:") ? { hsts: true } : {}) });
+
+/** A documentation page with no .html or slash in its address. */
+export const GLOSSARY_PAGE = "docs/glossary";
+/** A machine whose name holds a dot, so its address looks like a file's. */
+export const DOTTED_MACHINE = "c6i.8xlarge";
+/** A Run's page: one file serves every Run's address. */
+export const RUN_ADDRESS = "runs/01a23888-9a92-7b99-89f3-1daeb662c2e5";
+/** An address with no page. */
+export const NO_PAGE = "this-page-does-not-exist-ledgermath-check";
+
+/**
+ * The checks of the addresses a host most easily gets wrong, under BASE: the glossary, a dotted
+ * machine's page, a Run's page, each HTML with the header's and footer's words, and an address
+ * with no page, which answers 404 with whatever body the host writes.
+ */
+export function servingChecks(base: string): LiveCheck[] {
+	const at = (path: string) => new URL(path, rooted(base)).href;
+	return [
+		{ url: at(GLOSSARY_PAGE), type: "text/html", text: [...HEADER_AND_FOOTER, "Glossary"] },
+		{ url: at(`machines/${DOTTED_MACHINE}`), type: "text/html", text: [...HEADER_AND_FOOTER, DOTTED_MACHINE] },
+		{ url: at(RUN_ADDRESS), type: "text/html", text: [...HEADER_AND_FOOTER] },
+		{ url: at(NO_PAGE), type: null, text: [], status: 404 },
+	];
+}
 
 /** The documentation's first page as Markdown, under BASE: /docs/index.md. */
 export const docsMarkdownUrl = (base: string): string => new URL("docs/index.md", rooted(base)).href;
@@ -142,10 +198,11 @@ if (import.meta.main) {
 			failed = true;
 			for (const problem of problems) console.error(problem);
 		} else {
-			console.log(`${check.url}${check.markdown ? " (Accept: text/markdown)" : ""}: 200, ${check.type}, holding all ${check.text.length} of its words`);
+			console.log(`${check.url}${check.markdown ? " (Accept: text/markdown)" : ""}: ${check.status ?? 200}, ${check.type ?? "any type"}, holding all ${check.text.length} of its words${check.hsts ? ", with Strict-Transport-Security" : ""}`);
 		}
 	};
 	await run(homeCheck(base));
+	for (const check of servingChecks(base)) await run(check);
 	// /docs/'s words come from its Markdown as served, which is checked first.
 	let markdown: string | null = null;
 	for (let attempt = 1; attempt <= 3 && markdown === null; attempt++) {

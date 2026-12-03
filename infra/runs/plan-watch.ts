@@ -43,7 +43,7 @@
  * can stand them in; plan-watch-handler.ts gives the real ones.
  */
 
-import { CLOSED_GRACE_MS, coverage, type PlanVerdict, parseComment, type SubscriptionSummary } from "./public-blobs-guard";
+import { CLOSED_GRACE_MS, coverage, type GuardedDistribution, type PlanVerdict, parseComment, type SubscriptionSummary } from "./public-blobs-guard";
 
 /** The tag that says the watch could not tell, and since when. */
 export const UNKNOWN_MARKER_TAG = "ledgermath-plan-watch-unknown-since";
@@ -70,6 +70,8 @@ export interface WatchClients {
 export interface WatchConfig {
 	stage: string;
 	distributionArn: string;
+	/** Which kind of distribution it watches, for reading its comment: the public API's when absent (infra/site/site-hosting.ts has the website's two). */
+	distribution?: GuardedDistribution;
 }
 
 export interface WatchResult {
@@ -152,7 +154,7 @@ export async function watchOnce(clients: WatchClients, config: WatchConfig, now:
 	}
 	if (distribution !== null && !distribution.enabled) return { action: "none", reason: `the distribution is disabled (${distribution.status})`, warnings: [] };
 	// A comment that records no state is treated like "on": the plan must cover it.
-	const recorded = distribution === null ? null : parseComment(distribution.comment, config.stage);
+	const recorded = distribution === null ? null : parseComment(distribution.comment, config.stage, config.distribution);
 	const warnings: string[] =
 		distribution === null ? [`the distribution could not be read (${unreadable}), so it is taken to be enabled, and not a closed one within its grace`] : [];
 	const disable = async (reason: string): Promise<WatchResult> => {

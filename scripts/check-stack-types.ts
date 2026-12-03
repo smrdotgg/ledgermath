@@ -1,7 +1,8 @@
 /**
- * Type-checks the -runs stage's wiring, which `bunx tsc --noEmit` leaves out
- * (tsconfig.json excludes infra/runs/stack.ts and infra/runs/public-blobs-stack.ts:
- * they use SST's globals, whose types are in .sst/platform):
+ * Type-checks the -runs and -site stages' wiring, which `bunx tsc --noEmit` leaves out
+ * (tsconfig.json excludes infra/runs/stack.ts, infra/runs/public-blobs-stack.ts
+ * and infra/site/site-stack.ts: they use SST's globals, whose types are in
+ * .sst/platform):
  *
  *     bunx sst install                    # once: writes .sst/platform; asks AWS nothing
  *     bun scripts/check-stack-types.ts [--tsc PATH]
@@ -60,7 +61,7 @@ function within(root: string, file: string): string {
 const ROOT = real(join(import.meta.dir, ".."));
 const CONFIG = "tsconfig.stack.json";
 /** The files the check is for: every one must be in the program. */
-export const STACK_FILES = ["infra/runs/stack.ts", "infra/runs/public-blobs-stack.ts"] as const;
+export const STACK_FILES = ["infra/runs/stack.ts", "infra/runs/public-blobs-stack.ts", "infra/site/site-stack.ts"] as const;
 
 export interface Sorted {
 	/** Errors in this project's files, or not tied to a file: each fails the check. */
@@ -169,10 +170,10 @@ function main(): void {
 	const judgement = judge(run(tsc, []), ROOT);
 	if (judgement.problems.length > 0) {
 		for (const line of judgement.problems) console.error(line);
-		console.error(`the -runs stage's wiring does not pass its type check: ${judgement.problems.length} problem${judgement.problems.length === 1 ? "" : "s"} (and ${judgement.sst} errors in SST's own sources, left aside)`);
+		console.error(`the -runs and -site stages' wiring does not pass its type check: ${judgement.problems.length} problem${judgement.problems.length === 1 ? "" : "s"} (and ${judgement.sst} errors in SST's own sources, left aside)`);
 		process.exit(1);
 	}
-	console.log(`the -runs stage's wiring type-checks: ${STACK_FILES.join(", ")} and what they import, against SST's platform types (${judgement.sst} errors in SST's own sources, left aside)`);
+	console.log(`the -runs and -site stages' wiring type-checks: ${STACK_FILES.join(", ")} and what they import, against SST's platform types (${judgement.sst} errors in SST's own sources, left aside)`);
 }
 
 if (import.meta.main) main();

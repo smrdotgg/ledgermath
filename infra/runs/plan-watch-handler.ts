@@ -9,15 +9,32 @@ import {
 } from "@aws-sdk/client-cloudfront";
 import { ListSubscriptionsCommand, PricingPlanManagerClient } from "@aws-sdk/client-pricing-plan-manager";
 
+import { WATCHED_SITE_DISTRIBUTIONS } from "../site/site-hosting";
 import { disableDistribution, UNKNOWN_MARKER_TAG, type WatchClients, type WatchResult, watchOnce } from "./plan-watch";
 import { GLOBAL_REGION } from "./public-blobs";
-import { type SubscriptionSummary, subscriptionsPage } from "./public-blobs-guard";
+import { type GuardedDistribution, PUBLIC_API_DISTRIBUTION, type SubscriptionSummary, subscriptionsPage } from "./public-blobs-guard";
 
 /**
  * The watch's Lambda (infra/runs/plan-watch.ts says what it decides). Its
  * role may list the account's plan subscriptions, and read, update and tag
- * this one distribution; nothing else (infra/runs/public-blobs-stack.ts).
+ * this one distribution; nothing else (infra/runs/public-blobs-stack.ts,
+ * infra/site/site-stack.ts).
+ *
+ * LEDGERMATH_WATCHED names the kind of distribution it watches, by the key of
+ * WATCHED: unset, the public API's, as before the website had one; "website"
+ * or "previews" for the website's (infra/site/site-hosting.ts). An unknown
+ * name fails every run, which shows as the function's errors.
  */
+
+export const WATCHED: Readonly<Record<string, GuardedDistribution>> = { "public-api": PUBLIC_API_DISTRIBUTION, ...WATCHED_SITE_DISTRIBUTIONS };
+
+/** The kind of distribution LEDGERMATH_WATCHED names: the public API's when it is unset or empty. */
+export function watchedDistribution(name: string | undefined): GuardedDistribution {
+	if (name === undefined || name === "") return PUBLIC_API_DISTRIBUTION;
+	const found = WATCHED[name];
+	if (found === undefined) throw new Error(`LEDGERMATH_WATCHED is ${JSON.stringify(name)}, which is none of ${Object.keys(WATCHED).join(", ")}`);
+	return found;
+}
 
 const cloudfront = new CloudFrontClient({ region: GLOBAL_REGION });
 const plans = new PricingPlanManagerClient({ region: GLOBAL_REGION });
@@ -80,17 +97,18 @@ export async function handler(): Promise<WatchResult> {
 	const stage = required("LEDGERMATH_STAGE");
 	const id = required("LEDGERMATH_DISTRIBUTION_ID");
 	const arn = required("LEDGERMATH_DISTRIBUTION_ARN");
+	const watched = watchedDistribution(process.env.LEDGERMATH_WATCHED);
 	try {
-		const result = await watchOnce(realClients(id, arn), { stage, distributionArn: arn }, new Date());
-		const log = { message: `public API watch: ${result.action}`, stage, distribution: id, reason: result.reason, warnings: result.warnings };
-		if (result.action === "disabled") console.error(JSON.stringify({ ...log, message: "public API watch: DISABLED the distribution" }));
+		const result = await watchOnce(realClients(id, arn), { stage, distributionArn: arn, distribution: watched }, new Date());
+		const log = { message: `${watched.label} watch: ${result.action}`, stage, distribution: id, reason: result.reason, warnings: result.warnings };
+		if (result.action === "disabled") console.error(JSON.stringify({ ...log, message: `${watched.label} watch: DISABLED the distribution` }));
 		else if (result.warnings.length > 0 || result.action === "marked") console.warn(JSON.stringify(log));
 		else console.log(JSON.stringify(log));
 		return result;
 	} catch (error) {
 		// Thrown so the invocation counts as an error: the distribution had to
 		// be disabled and could not be.
-		console.error(JSON.stringify({ message: "public API watch FAILED", stage, distribution: id, error: error instanceof Error ? error.message : String(error) }));
+		console.error(JSON.stringify({ message: `${watched.label} watch FAILED`, stage, distribution: id, error: error instanceof Error ? error.message : String(error) }));
 		throw error;
 	}
 }

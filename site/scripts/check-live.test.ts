@@ -3,12 +3,14 @@
 
 import { describe, expect, test } from "bun:test";
 import { HEADER_AND_FOOTER, HOME } from "../src/pages.text";
-import { checkLive, checkLiveOnce, docsChecks, docsMarkdownUrl, homeCheck, type LiveCheck, markdownOnlyChecks } from "./check-live";
+import { checkLive, checkLiveOnce, docsChecks, docsMarkdownUrl, HSTS_MIN_AGE, homeCheck, hstsProblem, type LiveCheck, markdownOnlyChecks, servingChecks } from "./check-live";
 
 describe("what is checked", () => {
 	test("the home page, with its own fixed words, under any base", () => {
-		expect(homeCheck("https://ledgermath.com/")).toEqual({ url: "https://ledgermath.com/", type: "text/html", text: HOME.text });
+		expect(homeCheck("https://ledgermath.com/")).toEqual({ url: "https://ledgermath.com/", type: "text/html", text: HOME.text, hsts: true });
 		expect(homeCheck("https://ledgermath.com").url).toBe("https://ledgermath.com/");
+		// A local server, over plain HTTP, sends no Strict-Transport-Security.
+		expect(homeCheck("http://localhost:4173/")).toEqual({ url: "http://localhost:4173/", type: "text/html", text: HOME.text });
 		expect(docsMarkdownUrl("https://preview.example.test")).toBe("https://preview.example.test/docs/index.md");
 	});
 
@@ -19,6 +21,15 @@ describe("what is checked", () => {
 			{ url: "https://ledgermath.com/docs/", type: "text/html", text: [...HEADER_AND_FOOTER, "Documentation", "Every page, by section."] },
 			{ url: "https://ledgermath.com/docs/", type: "text/markdown", text: ["# Documentation\n"], markdown: true },
 			{ url: "https://ledgermath.com/llms.txt", type: "text/plain", text: ["# LedgerMath\n", "https://ledgermath.com/docs/index.md"] },
+		]);
+	});
+
+	test("the addresses a host most easily gets wrong: the glossary, a dotted machine, a Run, and an address with no page", () => {
+		expect(servingChecks("https://ledgermath.com")).toEqual([
+			{ url: "https://ledgermath.com/docs/glossary", type: "text/html", text: [...HEADER_AND_FOOTER, "Glossary"] },
+			{ url: "https://ledgermath.com/machines/c6i.8xlarge", type: "text/html", text: [...HEADER_AND_FOOTER, "c6i.8xlarge"] },
+			{ url: "https://ledgermath.com/runs/01a23888-9a92-7b99-89f3-1daeb662c2e5", type: "text/html", text: [...HEADER_AND_FOOTER] },
+			{ url: "https://ledgermath.com/this-page-does-not-exist-ledgermath-check", type: null, text: [], status: 404 },
 		]);
 	});
 
@@ -153,5 +164,28 @@ describe("checkLive", () => {
 		};
 		expect(await checkLive(CHECK, { attempts: 3, wait: 0, get })).toEqual([`${URL} answered 503, not 200`]);
 		expect(calls).toBe(3);
+	});
+});
+
+describe("checkLiveOnce, for a status other than 200 and for Strict-Transport-Security", () => {
+	const MISSING: LiveCheck = { url: URL, type: null, text: [], status: 404 };
+
+	test("an address with no page passes with 404 and any body, and fails with 200 or a redirect", async () => {
+		expect(await checkLiveOnce(MISSING, answer("The page could not be found", { status: 404, headers: { "content-type": "text/plain" } }))).toEqual([]);
+		expect(await checkLiveOnce(MISSING, answer("<!doctype html>Not found", { status: 404, headers: HTML }))).toEqual([]);
+		expect(await checkLiveOnce(MISSING, answer(PAGE))).toEqual([`${URL} answered 200, not 404`]);
+		expect(await checkLiveOnce(MISSING, answer("", { status: 308, headers: { location: "https://example.test/" } }))).toEqual([`${URL} answered 308 (Location: https://example.test/), not 404`]);
+	});
+
+	test("Strict-Transport-Security of at least a year passes; none, none with max-age, or a shorter one fails", async () => {
+		const check: LiveCheck = { ...CHECK, hsts: true };
+		const withHsts = (value: string) => answer(PAGE, { headers: { ...HTML, "strict-transport-security": value } });
+		expect(await checkLiveOnce(check, withHsts("max-age=63072000"))).toEqual([]);
+		expect(await checkLiveOnce(check, withHsts("max-age=63072000; includeSubDomains"))).toEqual([]);
+		expect(await checkLiveOnce(check, withHsts(`includeSubDomains; max-age=${HSTS_MIN_AGE}`))).toEqual([]);
+		expect(await checkLiveOnce(check, answer(PAGE))).toEqual([`${URL} answered without Strict-Transport-Security`]);
+		expect(await checkLiveOnce(check, withHsts("max-age=300"))).toEqual([`${URL} answered with Strict-Transport-Security "max-age=300", a max-age under a year (31536000)`]);
+		expect(hstsProblem("includeSubDomains")).toBe('answered with Strict-Transport-Security "includeSubDomains", which has no max-age');
+		expect(hstsProblem("max-age=315360000x")).toBe('answered with Strict-Transport-Security "max-age=315360000x", which has no max-age');
 	});
 });
