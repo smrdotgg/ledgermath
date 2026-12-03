@@ -30,7 +30,10 @@
  *
  * And CORS: a page of the site, or of anyone, reads the tree and its
  * evidence from another origin, so every question carries Origin:
- * https://ledgermath.com (PROBE_ORIGIN), and every answer that serves a file
+ * https://ledgermath.com (PROBE_ORIGIN), and Priority: u=1, i, as Chromium
+ * sends with every fetch() (PROBE_HEADERS: CloudFront's managed CORS policy
+ * left Access-Control-Allow-Origin off any request carrying it, which a
+ * question with Origin alone never showed), and every answer that serves a file
  * (2xx, or 304) must carry Access-Control-Allow-Origin, * or that origin; one
  * that lacks it stops the upload too. Beside the tree's kinds, one Run file
  * (a point's evidence), one boot summary (a point's boot_summary) and one
@@ -59,6 +62,16 @@ import { API_DOMAIN, EDGE_NOT_FOUND_OPENING, isServedKey, PUBLIC_API, type Publi
 export const EDGE_TIMEOUT_MS = 10_000;
 /** The origin every question says it comes from: the site's, the first page that reads the API from another origin. */
 export const PROBE_ORIGIN = "https://ledgermath.com";
+/**
+ * The headers every question carries: a browser's fetch() from the site, as
+ * Chromium makes it. Priority (RFC 9218) is on every Chromium fetch(), and is
+ * not a CORS-safelisted header: CloudFront's managed CORS-and-SecurityHeadersPolicy
+ * allows no request header, and left Access-Control-Allow-Origin off every
+ * answer to a request carrying it until the tree had its own response function
+ * (infra/runs/public-blobs.ts, TREE_RESPONSE_FUNCTION_CODE; 2026-12-03). A
+ * question with Origin alone got the header, and so passed.
+ */
+export const PROBE_HEADERS: Readonly<Record<string, string>> = { accept: "application/json", origin: PROBE_ORIGIN, priority: "u=1, i" };
 /** The most bytes of a 404's body read to tell the edge's refusal: its words are about 150 bytes. */
 const BODY_BYTES = 4096;
 
@@ -260,7 +273,7 @@ export async function probeEdge(tree: string, options: EdgeOptions = {}): Promis
 		const signal = AbortSignal.timeout(timeout);
 		let answer: EdgeAnswer;
 		try {
-			const response = await get(url, { method: "GET", redirect: "manual", signal, headers: { accept: "application/json", origin: PROBE_ORIGIN } });
+			const response = await get(url, { method: "GET", redirect: "manual", signal, headers: { ...PROBE_HEADERS } });
 			const allowOrigin = response.headers.get("access-control-allow-origin");
 			const serves = (response.status >= 200 && response.status < 300) || response.status === 304;
 			const cors = !serves ? "not checked" : allowOrigin === "*" || allowOrigin === PROBE_ORIGIN ? "allowed" : "missing";

@@ -29,6 +29,7 @@ import {
 	runsBucketArgs,
 	servedPrefixes,
 	TOTAL_RULE,
+	TREE_RESPONSE_FUNCTION_CODE,
 	webAclRules,
 } from "../infra/runs/public-blobs";
 import { apiBucketArgs } from "../infra/runs/api-bucket";
@@ -212,30 +213,39 @@ run("the public API's resources, built for each state under Pulumi's mocks", () 
 		}
 	});
 
-	test("on: enabled; the served behaviours run the request function (and the evidence its response function); the default answers 404", () => {
+	test("on: enabled; the served behaviours run the request function, and the tree's or the evidence's response function; the default answers 404", () => {
 		const b = get("on code");
 		const d = distribution(b);
 		expect(d.enabled).toBe(true);
 		expect(d.defaultCacheBehavior.functionAssociations).toEqual([{ eventType: "viewer-request", functionArn: functionArn(b, "PublicApiNoRouteFunction") }]);
 		for (const behaviour of d.orderedCacheBehaviors) {
-			const expected = [{ eventType: "viewer-request", functionArn: functionArn(b, "PublicApiRequestFunction") }];
-			if (behaviour.pathPattern !== "v1/*") expected.push({ eventType: "viewer-response", functionArn: functionArn(b, "PublicApiEvidenceResponseFunction") });
-			expect(behaviour.functionAssociations).toEqual(expected);
+			const response = behaviour.pathPattern === "v1/*" ? "PublicApiTreeResponseFunction" : "PublicApiEvidenceResponseFunction";
+			expect(behaviour.functionAssociations).toEqual([
+				{ eventType: "viewer-request", functionArn: functionArn(b, "PublicApiRequestFunction") },
+				{ eventType: "viewer-response", functionArn: functionArn(b, response) },
+			]);
 		}
 		expect(b.byName("PublicApiRequestFunction").inputs).toMatchObject({ code: REQUEST_FUNCTION_CODE, runtime: "cloudfront-js-2.0", publish: true, name: "ledgermath-production-runs-request" });
-		expect(b.byName("PublicApiEvidenceResponseFunction").inputs).toMatchObject({ code: EVIDENCE_RESPONSE_FUNCTION_CODE });
+		expect(b.byName("PublicApiTreeResponseFunction").inputs).toMatchObject({ code: TREE_RESPONSE_FUNCTION_CODE, runtime: "cloudfront-js-2.0", publish: true, name: "ledgermath-production-runs-tree-response" });
+		expect(b.byName("PublicApiEvidenceResponseFunction").inputs).toMatchObject({ code: EVIDENCE_RESPONSE_FUNCTION_CODE, name: "ledgermath-production-runs-evidence-response" });
 		expect(b.byName("PublicApiNoRouteFunction").inputs).toMatchObject({ code: NO_ROUTE_FUNCTION_CODE });
 	});
 
-	test("in every state: the Runs bucket, as the API bucket, has no CORS configuration of its own; the evidence's responses allow every origin and expose the ETag", () => {
+	test("in every state: the Runs bucket, as the API bucket, has no CORS configuration of its own; the tree's and the evidence's responses allow every origin and expose the ETag", () => {
 		for (const transform of [null, () => undefined]) {
 			expect(runsBucketArgs(transform)).toMatchObject({ versioning: true, cors: false });
 			expect(apiBucketArgs(transform)).toMatchObject({ cors: false });
 		}
 		for (const b of built.values()) {
-			const code = String(b.byName("PublicApiEvidenceResponseFunction").inputs.code);
-			expect(code).toContain("response.headers['access-control-allow-origin'] = { value: '*' };");
-			expect(code).toContain("response.headers['access-control-expose-headers'] = { value: 'ETag' };");
+			for (const name of ["PublicApiTreeResponseFunction", "PublicApiEvidenceResponseFunction"]) {
+				const code = String(b.byName(name).inputs.code);
+				expect(code).toContain("response.headers['access-control-allow-origin'] = { value: '*' };");
+				expect(code).toContain("response.headers['access-control-expose-headers'] = { value: 'ETag' };");
+			}
+			// Every served behaviour has one, in every state: the managed policy's own CORS does not reach a browser that sends Priority.
+			for (const behaviour of distribution(b).orderedCacheBehaviors) {
+				expect(behaviour.functionAssociations.filter((association: Any) => association.eventType === "viewer-response").length).toBe(1);
+			}
 		}
 	});
 

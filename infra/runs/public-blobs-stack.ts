@@ -68,6 +68,7 @@ import {
 	reminder,
 	SUBSCRIPTION_TYPE,
 	subscriptionState,
+	TREE_RESPONSE_FUNCTION_CODE,
 	VALIDATION_RECORD_TTL,
 	WATCH_SCHEDULE,
 	WEB_ACL_DESCRIPTION,
@@ -247,6 +248,13 @@ function createResources(
 		code: REQUEST_FUNCTION_CODE,
 		publish: true,
 	});
+	const treeResponseFunction = new aws.cloudfront.Function("PublicApiTreeResponseFunction", {
+		name: names.treeResponseFunction,
+		runtime: "cloudfront-js-2.0",
+		comment: "LedgerMath public API: CORS on the tree's successes, whatever headers the browser sent",
+		code: TREE_RESPONSE_FUNCTION_CODE,
+		publish: true,
+	});
 	const evidenceResponseFunction = new aws.cloudfront.Function("PublicApiEvidenceResponseFunction", {
 		name: names.evidenceResponseFunction,
 		runtime: "cloudfront-js-2.0",
@@ -291,6 +299,7 @@ function createResources(
 				originAccessControlId: oac.id,
 				webAclArn: webAcl.arn,
 				requestFunctionArn: requestFunction.arn,
+				treeResponseFunctionArn: treeResponseFunction.arn,
 				evidenceResponseFunctionArn: evidenceResponseFunction.arn,
 				noRouteFunctionArn: noRouteFunction.arn,
 				certificateArn: certificateValidation.certificateArn,
@@ -341,6 +350,7 @@ function createResources(
 		PublicApiWebAcl: webAcl,
 		PublicApiOac: oac,
 		PublicApiRequestFunction: requestFunction,
+		PublicApiTreeResponseFunction: treeResponseFunction,
 		PublicApiEvidenceResponseFunction: evidenceResponseFunction,
 		PublicApiNoRouteFunction: noRouteFunction,
 		PublicApiCertificate: certificate,
