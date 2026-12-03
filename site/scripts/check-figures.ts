@@ -26,6 +26,13 @@
  *    the tree and no other; its table's rows the Series its default filter shows, each figure
  *    and title as the tree gives it; the charts' marks' titles, the checked rows' labels, the
  *    README's words and the code and configuration of the row checked last.
+ *  - The showdowns' index (`compare/index.html`, checkCompareFigures): one card per showdown, in
+ *    order, each headline figure (or dash, with its reason) as the showdown's table says it, and
+ *    its state (how many figures are live, and why the others are not).
+ *  - Each showdown (`compare/<slug>/index.html`, checkCompareFigures): every entry of every
+ *    section, in order, its label, its machine (with its facts and price) and each column's figure
+ *    or dash as the tree gives it; the charts' marks' titles; the code and configuration of its
+ *    first entry.
  *  - Anything else on a page that holds a digit, in its text or in a `title`, must be one of the
  *    page's fixed words (row labels, badges, subsystem titles, region names): otherwise it is a
  *    figure this check does not know, and fails.
@@ -49,11 +56,14 @@ import {
 	type TimetableRow,
 } from "../src/data";
 import { dimValue, opBenchmarks, opData, type AboutSegment, type OpRow, paramsOf } from "../src/data/ops";
+import { statusOf } from "../src/data/compare";
 import { readTree, type Tree } from "../src/data/tree";
 import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
 import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
 import { costSaid, duration, exactly, rate, said, tail } from "../src/home/format";
-import { HOME, PAGES, REGIONS } from "../src/pages.text";
+import { COMPARE, HOME, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
+import { compareCards, compareData, entryRow } from "../src/data/compare";
+import { COLUMN_HEAD, entryCells, knownIndexWords, knownWords, primaryOf, statusWords } from "../src/compare/said";
 import { NO_TREE, REPOSITORY, treeArgument } from "./build";
 import { decodeEntities } from "./check-output";
 import { aboutOf, readmeOf } from "./op-pages";
@@ -749,6 +759,178 @@ export function checkOpFigures(html: string, tree: Tree, benchmark: string, repo
 	return { problems, figures, prices, rounds: 0, dashes };
 }
 
+// ---------------------------------------------------------------- the showdowns (/compare, /compare/<slug>)
+
+/**
+ * Checks the figures of the showdowns' index (SLUG null, compare/index.html) or of one showdown
+ * (compare/<slug>/index.html) against TREE: every figure and dash a table or a card shows is the
+ * one src/data/compare.ts chooses, said as src/compare/said.ts says it; anything else holding a
+ * digit must be one of the page's known words (its labels, badges, notes, its charts' titles), as
+ * on the other pages.
+ */
+export function checkCompareFigures(html: string, tree: Tree, slug: string | null, repository: string): FiguresResult {
+	const page = slug ? `compare/${slug}/index.html` : COMPARE.file;
+	const problems: string[] = [];
+	const say = (what: string) => problems.push(`${page}: ${what}`);
+	const doc = parseHtml(html);
+	const body = elements(doc, (e) => e.tag === "body")[0];
+	if (!body) return { problems: [`${page}: has no <body>`], figures: 0, prices: 0, rounds: 0, dashes: 0 };
+	const data = siteData(tree);
+	const shows = compareData(data.series, data.region, data.machines.map((m) => m.instanceType));
+	const claimed = new Set<Node>();
+	const claimedTitles = new Set<Element>();
+	const claim = (node: Node) => claimed.add(node);
+	let texts = new Set<string>([data.region]);
+	let titles = new Set<string>();
+	let figures = 0;
+	let dashes = 0;
+	let prices = 0;
+
+	/** A cell's figure or dash, as the showdown's own words give it. */
+	const checkCell = (el: Element | undefined, cell: ReturnType<typeof entryCells>["cells"]["p50"], where: string) => {
+		const span = el ? children(el, "span")[0] : undefined;
+		const title = span?.attributes.get("title") ?? "";
+		if (isFig(cell)) {
+			const text = normalizeSpace(`${cell.short} ${cell.unit}`);
+			if (!span || normalizeSpace(textOf(span)) !== text || title !== cell.title) say(`${where} shows ${JSON.stringify(el ? normalizeSpace(textOf(el)) : "")} (${JSON.stringify(title)}); expected ${JSON.stringify(text)} (${JSON.stringify(cell.title)})`);
+			else figures += 1;
+		} else {
+			const why = `No figure: ${cell.why}.`;
+			if (!span || !hasClass(span, "dash") || title !== why) say(`${where} has ${JSON.stringify(title)}; expected the dash ${JSON.stringify(why)}`);
+			else dashes += 1;
+		}
+		if (span) claimedTitles.add(span);
+	};
+
+	if (!slug) {
+		const cards = compareCards(shows);
+		texts = new Set([...texts, ...knownIndexWords(cards)]);
+		const sub = elements(body, (e) => hasClass(e, "op-sub"))[0];
+		const subWant = `Showdowns: a few Series side by side, each answering one question, every figure as the data give it · AWS ${data.region}`;
+		if (!sub || normalizeSpace(textOf(sub)) !== subWant) say(`the index's line says ${JSON.stringify(sub ? normalizeSpace(textOf(sub)) : "")}; expected ${JSON.stringify(subWant)}`);
+		else claim(sub);
+		const lis = elements(body, (e) => e.tag === "li" && hasClass(e, "cmp-card"));
+		if (lis.length !== cards.length) say(`the index has ${lis.length} cards; expected ${cards.length}`);
+		cards.forEach((card, i) => {
+			const li = lis[i];
+			if (!li) return;
+			const h2 = elements(li, (e) => e.tag === "h2")[0];
+			if (!h2 || normalizeSpace(textOf(h2)) !== card.title) say(`card ${i + 1} is ${JSON.stringify(h2 ? textOf(h2) : "")}; expected ${JSON.stringify(card.title)}`);
+			const words = statusWords(card.status);
+			const status = elements(li, (e) => hasClass(e, "cmp-status"))[0];
+			if (!status || normalizeSpace(textOf(status)) !== words.line) say(`card ${card.slug} says ${JSON.stringify(status ? textOf(status) : "")}; expected ${JSON.stringify(words.line)}`);
+			const shown = elements(li, (e) => e.tag === "li" && !!e.parent && hasClass(e.parent, "cmp-notes")).map((n) => normalizeSpace(textOf(n)));
+			if (shown.join(" | ") !== words.notes.join(" | ")) say(`card ${card.slug} notes ${JSON.stringify(shown)}; expected ${JSON.stringify(words.notes)}`);
+			const dds = elements(li, (e) => e.tag === "dd");
+			if (dds.length !== card.headlines.length) say(`card ${card.slug} shows ${dds.length} headline figures; expected ${card.headlines.length}`);
+			card.headlines.forEach((h, j) => {
+				const dt = elements(li, (e) => e.tag === "dt")[j];
+				if (!dt || squash(textOf(dt)) !== squash(`${h.label} ${h.section}`)) say(`card ${card.slug} headline ${j + 1} is ${JSON.stringify(dt ? normalizeSpace(textOf(dt)) : "")}; expected ${JSON.stringify(`${h.label} ${h.section}`)}`);
+				checkCell(dds[j], entryCells(h.op, h.row, h.entry).cells[h.column], `card ${card.slug} headline ${JSON.stringify(h.label)}`);
+				if (dds[j]) claim(dds[j]!);
+			});
+		});
+	} else {
+		const show = shows.find((s) => s.slug === slug);
+		if (!show) return { problems: [`${page}: src/data/compare.ts has no showdown ${slug}`], figures: 0, prices: 0, rounds: 0, dashes: 0 };
+		const known = knownWords(show, data.machines);
+		texts = new Set([...texts, ...known.texts]);
+		titles = known.titles;
+		const words = statusWords(statusOf(show));
+		const status = elements(body, (e) => hasClass(e, "cmp-status"))[0];
+		const line = normalizeSpace(`${words.badge} ${words.line} · AWS ${data.region}`);
+		if (!status || squash(textOf(status)) !== squash(line)) say(`the showdown's state says ${JSON.stringify(status ? normalizeSpace(textOf(status)) : "")}; expected ${JSON.stringify(line)}`);
+		else claim(status);
+		const machineOf = (type: string | null) => data.machines.find((m) => m.instanceType === type);
+		const trs = elements(body, (e) => e.tag === "tr" && e.attributes.has("data-entry"));
+		const want = show.sections.flatMap((section) => section.entries.map((_, i) => `${section.key}/${i}`));
+		const have = trs.map((tr) => tr.attributes.get("data-entry")!);
+		if (have.join() !== want.join()) say(`the tables show entries ${have.join(", ")}; expected ${want.join(", ")}`);
+		const heads = elements(body, (e) => e.tag === "table" && hasClass(e, "cmptbl")).map((t) => elements(t, (e) => e.tag === "th" && e.attributes.get("scope") === "col").map((th) => normalizeSpace(textOf(th))));
+		show.sections.forEach((section, k) => {
+			const expected = ["Colour", "Setup", "Variant", "Machine", ...section.columns.map((c) => COLUMN_HEAD[c]), "Runs"];
+			if ((heads[k] ?? []).join(" | ") !== expected.join(" | ")) say(`section ${section.key}'s columns are ${JSON.stringify(heads[k])}; expected ${JSON.stringify(expected)}`);
+			section.entries.forEach((entry, i) => {
+				const tr = trs.find((t) => t.attributes.get("data-entry") === `${section.key}/${i}`);
+				if (!tr) return;
+				const where = `${section.key} ${JSON.stringify(entry.label)}`;
+				const op = show.ops[entry.benchmark];
+				const row = entryRow(show, entry);
+				const lead = elements(tr, (e) => hasClass(e, "lead"))[0];
+				const link = lead ? elements(lead, (e) => e.tag === "a")[0] : undefined;
+				if (entry.linked ? !link || normalizeSpace(textOf(link)) !== entry.label || link.attributes.get("href") !== `/op/${entry.benchmark}` : !lead || !!link || normalizeSpace(textOf(lead)) !== entry.label) say(`${where} is not named ${JSON.stringify(entry.label)}${entry.linked ? ` with a link to /op/${entry.benchmark}` : ", unlinked (the site has no page for its benchmark)"}`);
+				const host = elements(tr, (e) => hasClass(e, "host"))[0];
+				const hostSpan = host ? children(host, "span")[0] : undefined;
+				const m = machineOf(row?.type ?? null);
+				if (row && m) {
+					if (!hostSpan || normalizeSpace(textOf(hostSpan)) !== row.type || hostSpan.attributes.get("title") !== opHostTitle(m, row.az)) say(`${where} ran on ${JSON.stringify(hostSpan ? textOf(hostSpan) : "")}; expected ${row.type} with its facts`);
+					else {
+						claimedTitles.add(hostSpan);
+						prices += 1;
+					}
+				} else if (!hostSpan || normalizeSpace(textOf(hostSpan)) !== entry.preferred) say(`${where} names ${JSON.stringify(hostSpan ? textOf(hostSpan) : "")}; expected ${entry.preferred}`);
+				const badges = elements(tr, (e) => hasClass(e, "badge")).map((b) => normalizeSpace(textOf(b)));
+				const wantBadges = [...entry.badges, ...(entry.machine && entry.machine !== entry.preferred ? [`instead of ${entry.preferred}`] : [])];
+				if (badges.join(" | ") !== wantBadges.join(" | ")) say(`${where} has badges ${JSON.stringify(badges)}; expected ${JSON.stringify(wantBadges)}`);
+				const { cells, runs } = entryCells(op, row, entry);
+				const nums = children(tr, "td").filter((td) => hasClass(td, "num"));
+				if (nums.length !== section.columns.length + 1) {
+					say(`${where} has ${nums.length} figure cells; expected ${section.columns.length + 1}`);
+					return;
+				}
+				section.columns.forEach((c, j) => checkCell(nums[j], cells[c], `${where} ${COLUMN_HEAD[c]}`));
+				const runsEl = nums[section.columns.length]!;
+				const runsSpan = children(runsEl, "span")[0];
+				if (runs) {
+					const text = normalizeSpace(`${runs.short} ${runs.unit}`);
+					if (!runsSpan || normalizeSpace(textOf(runsSpan)) !== text || runsSpan.attributes.get("title") !== runs.title) say(`${where} Runs shows ${JSON.stringify(normalizeSpace(textOf(runsEl)))}; expected ${JSON.stringify(text)}`);
+					else figures += 1;
+					if (runsSpan) claimedTitles.add(runsSpan);
+				} else if (!runsSpan || normalizeSpace(textOf(runsSpan)) !== "—") say(`${where} Runs has no dash`);
+				claim(tr);
+			});
+		});
+		// Code & config: the first entry with a Series, its excerpt and what its Series fixed.
+		const pv = elements(body, (e) => hasClass(e, "cmp-pv"))[0];
+		const primary = primaryOf(show);
+		if (pv && primary) {
+			const id = excerptId(primary.op.benchmark, paramsOf(primary.op, primary.row), isArm(primary.row.type ?? ""));
+			const excerpt = id ? EXCERPTS[id] : undefined;
+			const code = elements(pv, (e) => hasClass(e, "pv-code"))[0];
+			if (excerpt && (!code || code.attributes.get("href") !== githubUrl(excerpt))) say(`Code & config does not show the excerpt ${id} (${githubUrl(excerpt)})`);
+			else if (code) {
+				const numbers = elements(code, (e) => hasClass(e, "pv-no")).map((e) => normalizeSpace(textOf(e))).filter(Boolean);
+				const lines = excerpt!.lines.flatMap((l) => ("gap" in l ? [] : [String(l.line)]));
+				if (numbers.join(",") !== lines.join(",")) say(`the excerpt's line numbers are not ${id}'s`);
+				else claim(code);
+			}
+			const items = elements(pv, (e) => e.tag === "li" && !!e.parent && hasClass(e.parent.parent ?? e, "pv-env"));
+			const config = configLines(primary.op, primary.row).map(([k, v]) => squash(k + v));
+			const listed = items.map((li) => squash(textOf(li)));
+			if (listed.join(" | ") !== config.join(" | ")) say(`Configuration lists ${JSON.stringify(listed)}; expected ${JSON.stringify(config)}`);
+			else items.forEach(claim);
+		}
+	}
+
+	const accounted = (node: Node): boolean => {
+		for (let at: Node | null = node; at; at = at.parent) if (claimed.has(at)) return true;
+		return false;
+	};
+	for (const node of walk(body)) {
+		if (isElement(node)) {
+			if (node.tag === "script" || node.tag === "style") continue;
+			const title = node.attributes.get("title");
+			if (title && /\d/.test(title) && !claimedTitles.has(node) && !titles.has(title)) say(`a title this check does not know holds a digit, on ${describe(node)}: ${JSON.stringify(title)}`);
+			continue;
+		}
+		const t = normalizeSpace(node.text);
+		if (!/\d/.test(t) || accounted(node)) continue;
+		if (texts.has(t) || (hasClass(node.parent, "tick") && TICK.test(t))) continue;
+		say(`a figure this check does not know, in ${describe(node)}: ${JSON.stringify(t)}`);
+	}
+	return { problems, figures, prices, rounds: 0, dashes };
+}
+
 if (import.meta.main) {
 	const argv = process.argv.slice(2);
 	const treeDir = treeArgument(argv);
@@ -783,6 +965,21 @@ if (import.meta.main) {
 		opFigures += result.figures;
 	}
 	lines.push(`${built.length} operation pages: ${opFigures} figures`);
+	// The showdowns: the index, and each showdown.
+	let compareFigures = 0;
+	let compareDashes = 0;
+	for (const [slug, file] of [[null, COMPARE.file] as const, ...SHOWDOWN_PAGES.map((p) => [p.path.slice("/compare/".length), p.file] as const)]) {
+		const path = join(dir, file);
+		if (!existsSync(path)) {
+			problems.push(`${file} is missing (run \`bun run build\` first)`);
+			continue;
+		}
+		const result = checkCompareFigures(readFileSync(path, "utf8"), tree, slug, REPOSITORY);
+		problems.push(...result.problems);
+		compareFigures += result.figures;
+		compareDashes += result.dashes;
+	}
+	lines.push(`${SHOWDOWN_PAGES.length + 1} showdown pages: ${compareFigures} figures, ${compareDashes} dashes`);
 	if (problems.length > 0) {
 		for (const problem of problems) console.error(problem);
 		process.exit(1);

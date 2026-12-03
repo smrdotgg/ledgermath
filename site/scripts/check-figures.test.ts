@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { instanceTypeOf, readTree, type Tree } from "../src/data/tree";
 import { NO_TREE, REPOSITORY } from "./build";
-import { checkFigures, checkOpFigures } from "./check-figures";
+import { checkCompareFigures, checkFigures, checkOpFigures } from "./check-figures";
+import { SHOWDOWN_META } from "../src/data/showdowns";
 import { opBenchmarks } from "../src/data/ops";
 import { checkOutput } from "./check-output";
 
@@ -280,5 +281,35 @@ describe("the operation pages", () => {
 		const changed = html.replace(/(<span class="muted">params\.size_bytes<\/span><span>)(\d+)/, (_, open: string, n: string) => `${open}${Number(n) + 1}`);
 		expect(changed).not.toBe(html);
 		expect(opProblems(changed, "hash").some((p) => p.includes("Configuration lists"))).toBe(true);
+	});
+
+	const compareFile = (built: Built, slug: string | null) => join(built.out, "compare", ...(slug ? [slug] : []), "index.html");
+	const compareProblems = (html: string, slug: string | null, tree = fixture.tree) => checkCompareFigures(html, tree, slug, REPOSITORY).problems;
+
+	test("the showdowns: the index and each showdown, from every tree, as the build wrote them and without hydration markers", () => {
+		for (const built of [fixture, lacking, nulls, requestsOnly, failing]) {
+			for (const slug of [null, ...SHOWDOWN_META.map((m) => m.slug)]) {
+				const raw = readFileSync(compareFile(built, slug), "utf8");
+				expect(compareProblems(raw, slug, built.tree)).toEqual([]);
+				expect(compareProblems(withoutHydration(raw), slug, built.tree)).toEqual([]);
+			}
+		}
+		const x86 = checkCompareFigures(readFileSync(compareFile(fixture, "x86-vs-arm"), "utf8"), fixture.tree, "x86-vs-arm", REPOSITORY);
+		expect(x86.figures).toBeGreaterThan(10);
+	});
+
+	test("refuse a showdown's figure changed, an entry missing, a headline changed, and a figure the check does not know", () => {
+		const html = withoutHydration(readFileSync(compareFile(fixture, "x86-vs-arm"), "utf8"));
+		const changed = html.replace(/(<tr[^>]* data-entry="hash\/0"[\s\S]*?<td class="num"><span title="P50 [^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${figure.replace(/\d$/, (d) => String((Number(d) + 1) % 10))}`);
+		expect(changed).not.toBe(html);
+		expect(compareProblems(changed, "x86-vs-arm")).toEqual([expect.stringMatching(/compare\/x86-vs-arm\/index\.html: hash "c8i\.2xlarge" P50 shows .*; expected/)]);
+		const gone = html.replace(/<tr[^>]* data-entry="hash\/1"[\s\S]*?<\/tr>/, "");
+		expect(gone).not.toBe(html);
+		expect(compareProblems(gone, "x86-vs-arm").some((p) => p.includes("the tables show entries"))).toBe(true);
+		expect(compareProblems(html.replace("</main>", "<p>Graviton is 23% cheaper.</p></main>"), "x86-vs-arm")).toEqual(['compare/x86-vs-arm/index.html: a figure this check does not know, in <p>: "Graviton is 23% cheaper."']);
+		const index = withoutHydration(readFileSync(compareFile(fixture, null), "utf8"));
+		const headline = index.replace(/(<dd><span title="[^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${figure.replace(/\d$/, (d) => String((Number(d) + 1) % 10))}`);
+		expect(headline).not.toBe(index);
+		expect(compareProblems(headline, null).some((p) => p.includes("headline"))).toBe(true);
 	});
 });

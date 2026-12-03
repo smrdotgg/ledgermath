@@ -58,7 +58,7 @@ const tickRate = (bps: number) => said(rate(bps));
  * is a steady operation, a line that climbs at the right a long tail. A benchmark that times a loop
  * has no per-operation tail; its rows show runs v1's spread across Runs instead (P5, P50, P95).
  */
-export function TailPercentileCurve(props: { op: OpData; rows: () => OpRow[]; color: (row: OpRow) => string; label: (row: OpRow) => string }) {
+export function TailPercentileCurve(props: { op: OpData; rows: () => OpRow[]; color: (row: OpRow) => string; label: (row: OpRow) => string; opOf?: (row: OpRow) => OpData }) {
 	const spread = () => props.rows().every((row) => !row.q);
 	const names = () => (spread() ? SPREAD : PERCENTILES);
 	const pointsOf = (row: OpRow): { name: string; ns: number; i: number }[] => {
@@ -101,7 +101,7 @@ export function TailPercentileCurve(props: { op: OpData; rows: () => OpRow[]; co
 											<span
 												class="op-dot"
 												style={{ left: pct(x(p.i)), bottom: pct(ax().at(p.ns)), background: props.color(l.row) }}
-												title={(spread() ? spreadTitle : tailTitle)(props.op, props.label(l.row), p.name, p.ns)}
+												title={(spread() ? spreadTitle : tailTitle)(props.opOf?.(l.row) ?? props.op, props.label(l.row), p.name, p.ns)}
 											/>
 										)}
 									</For>
@@ -331,12 +331,13 @@ function LoadFailed(props: { held: () => Held[]; label: (row: OpRow) => string; 
 
 /**
  * The checked rows' pooled histograms, overlaid as outlines on one log time axis, each scaled to
- * its own tallest bin (so shapes compare, not counts). Each needs its Series' file.
+ * its own tallest bin (so shapes compare, not counts). Each needs its Series' file. OPOF gives a
+ * row's own benchmark where the rows are of several (a showdown, src/compare/Page.tsx).
  */
-export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[]; color: (row: OpRow) => string; label: (row: OpRow) => string; onLoad: () => void; onRetry: (url: string) => void }) {
+export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[]; color: (row: OpRow) => string; label: (row: OpRow) => string; onLoad: () => void; onRetry: (url: string) => void; opOf?: (row: OpRow) => OpData }) {
 	const lines = () =>
 		props.held().flatMap((h) => {
-			const bins = h.file ? histogramOf(props.op, h.row, h.file) : null;
+			const bins = h.file ? histogramOf(props.opOf?.(h.row) ?? props.op, h.row, h.file) : null;
 			return bins && bins.length ? [{ row: h.row, bins: bins.map(([bin, count]) => ({ lo: binLower(bin), hi: binLower(bin) + binWidth(bin), count })) }] : [];
 		});
 	const axis = () => {

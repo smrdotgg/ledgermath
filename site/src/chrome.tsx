@@ -26,6 +26,7 @@ export function Header(props: { links: PageData["links"] }) {
 					Numbers
 				</a>
 				<a href={props.links.regions}>Regions</a>
+				<a href="/compare">Compare</a>
 				<a href={props.links.docs}>Docs</a>
 				<a href={props.links.index}>API</a>
 			</nav>

@@ -15,6 +15,7 @@
 //
 // Plain TypeScript with no JSX, so the scripts can import it without the build.
 
+import { COMPARE_PATH, comparePath, SHOWDOWN_META } from "./data/showdowns";
 import { opMeta, opPath } from "./data/ops";
 import { SUBSYSTEMS, TIMETABLE_ROWS } from "./data/timetable";
 
@@ -61,7 +62,7 @@ export const NAPKIN_MATH = "https://github.com/sirupsen/napkin-math";
 export const OUTSIDE_LINKS: readonly string[] = [NAPKIN_MATH];
 
 /** The words of the header and footer every page has. */
-export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Regions", "Docs", "API", "Prices", "Licences"];
+export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Regions", "Compare", "Docs", "API", "Prices", "Licences"];
 
 export const HOME: SitePage = {
 	path: "/",
@@ -120,3 +121,27 @@ export function opPage(benchmark: string): SitePage {
 		text: [...HEADER_AND_FOOTER, ...OP_TEXT, meta.title, benchmark],
 	};
 }
+
+/** The showdowns' index (src/compare/Index.tsx): one card per showdown (src/data/showdowns.ts, src/data/compare.ts). */
+export const COMPARE: SitePage = {
+	path: COMPARE_PATH,
+	file: "compare/index.html",
+	title: "Compare: LedgerMath",
+	description: "Showdowns: local NVMe against EBS, S3 requests side by side, loopback to cross-Region, and x86 against Graviton, every figure from the data.",
+	text: [...HEADER_AND_FOOTER, "Showdowns: a few Series side by side", "Open the showdown →", "Operations", ...SHOWDOWN_META.map((s) => s.title)],
+};
+
+/** The words every showdown has, whatever it compares. */
+export const SHOWDOWN_TEXT: readonly string[] = ["← All showdowns", "Setup", "Variant", "Machine", "Runs", "Code & config", "Configuration", "How it works"];
+
+/** Each showdown's page (src/compare/Page.tsx), in SHOWDOWN_META's order. */
+export const SHOWDOWN_PAGES: readonly SitePage[] = SHOWDOWN_META.map((show) => ({
+	path: comparePath(show.slug),
+	file: `compare/${show.slug}/index.html`,
+	title: `${show.title}: LedgerMath`,
+	description: show.lede,
+	text: [...HEADER_AND_FOOTER, ...SHOWDOWN_TEXT, show.title],
+}));
+
+/** The index and every showdown: rendered by the build, their words and figures checked by `bun run check`. */
+export const COMPARE_PAGES: readonly SitePage[] = [COMPARE, ...SHOWDOWN_PAGES];

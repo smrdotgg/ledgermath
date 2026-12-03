@@ -4,8 +4,9 @@
  *     bun run check:browser [DIR]     (DIR defaults to dist/client)
  *
  * It serves DIR as a static host would, on 127.0.0.1 at a free port, and loads /, /regions,
- * /docs/ and up to three operation pages (/op/<benchmark>, those OP_PATHS names that DIR has, else
- * the first it has) in Playwright's Chromium (PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, when set, names the
+ * /docs/, up to three operation pages (/op/<benchmark>, those OP_PATHS names that DIR has, else
+ * the first it has) and the showdowns' index with two showdowns (COMPARE_PATHS, those DIR has) in
+ * Playwright's Chromium (PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, when set, names the
  * browser) at desktop size (1440×900) and phone size (390×844):
  *
  *  1. No console error, no uncaught error, no request that fails or answers 400 or more, and no
@@ -19,6 +20,10 @@
  *     first row with a figure, follow "Explore all variants →", and land on /op/<benchmark> with
  *     no new document. Opening a row fetches its Series file from the data API; here that request
  *     is refused without counting, and so is the console's word that it failed.
+ *  6. At desktop size, the showdowns change the page in place: / → the header's "Compare" →
+ *     the first card's showdown → its first entry's operation page, with no new document, and no
+ *     request to the data API before the operation page (where the pointer, resting on a row after
+ *     the click, may prefetch its Series file: refused without counting, as in 5).
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
@@ -29,6 +34,8 @@ import { chromium, type Page } from "playwright";
 const PATHS = ["/", "/regions", "/docs/"];
 /** The operation pages loaded when DIR has them: one of each kind (sweep, Service, machine). */
 const OP_PATHS = ["/op/disk_read_io_uring", "/op/http_get", "/op/hash"];
+/** The showdowns loaded when DIR has them: the index, one with a ladder and one with the most tables. */
+const COMPARE_PATHS = ["/compare", "/compare/network", "/compare/x86-vs-arm"];
 const API = "https://api.ledgermath.com";
 
 /** The operation pages of ROOT to load: those OP_PATHS names that it has, else the first it has. */
@@ -95,7 +102,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 	const browser = await chromium.launch(executablePath ? { executablePath } : undefined);
 	const results: { name: string; problems: string[] }[] = [];
 	try {
-		const paths = [...PATHS, ...opPaths(root)];
+		const paths = [...PATHS, ...opPaths(root), ...COMPARE_PATHS.filter((path) => existsSync(join(root, path.slice(1), "index.html")))];
 		for (const size of SIZES) {
 			for (const path of paths) {
 				const name = `${path} at ${size.name} size`;
@@ -170,6 +177,42 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			results.push({ name: "/ → a row's drawer → its operation page in place", problems: seen.problems });
+			await context.close();
+		}
+
+		// In-app navigation, through the showdowns.
+		if (existsSync(join(root, "compare", "index.html"))) {
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, API);
+			let api = 0;
+			page.on("request", (r) => r.url().startsWith(`${API}/`) && api++);
+			try {
+				await page.goto(`${origin}/`);
+				await hydrated(page);
+				await page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
+				await page.getByRole("navigation", { name: "Site" }).getByRole("link", { name: "Compare", exact: true }).click();
+				await page.waitForURL(/\/compare$/, { timeout: 10000 });
+				const open = page.locator("a.cmp-open").first();
+				const href = await open.getAttribute("href", { timeout: 10000 });
+				if (!href || !/^\/compare\/[a-z0-9-]+$/.test(href)) throw new Error(`the first card leads to ${href}, not a showdown`);
+				await open.click();
+				await page.waitForURL((url) => url.pathname === href, { timeout: 10000 });
+				await page.locator("main.cmp-page h1").waitFor({ timeout: 10000 });
+				const entry = page.locator("table.cmptbl th.lead a").first();
+				const to = await entry.getAttribute("href", { timeout: 10000 });
+				if (!to || !/^\/op\/[a-z0-9_]+$/.test(to)) throw new Error(`the first entry leads to ${to}, not an operation page`);
+				if (api > 0) seen.problems.push(`${api} requests to the data API before any was asked for`);
+				await entry.click();
+				await page.waitForURL((url) => url.pathname === to, { timeout: 10000 });
+				await page.locator("main.op-page h1").waitFor({ timeout: 10000 });
+				const kept = await page.evaluate(() => (window as unknown as { __smoke?: number }).__smoke === 1);
+				if (!kept) seen.problems.push(`${page.url()} was loaded as a new document, not changed in place`);
+				if (seen.documents !== 1) seen.problems.push(`${seen.documents} documents were loaded; only the first should be`);
+			} catch (error) {
+				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: "/ → /compare → a showdown → an operation page in place", problems: seen.problems });
 			await context.close();
 		}
 	} finally {

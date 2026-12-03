@@ -34,7 +34,7 @@ export const perLabel = (op: Pick<OpData, "per" | "perCount">, row: OpRow) =>
 export const time = (op: Pick<OpData, "perCount">, ns: number, significant = 4): Shown => duration(ns, { perCount: op.perCount ?? undefined }, significant);
 
 /** The cells of a row: P50, P99, rate, unit cost, Runs. */
-export function rowCells(op: OpData, row: OpRow): { p50: Cell; p99: Cell; rate: Cell; cost: Cell; runs: Fig } {
+export function rowCells(op: Pick<OpData, "cost" | "per" | "perCount">, row: OpRow): { p50: Cell; p99: Cell; rate: Cell; cost: Cell; runs: Fig } {
 	const per = perLabel(op, row);
 	const p50ns = row.q?.[0] ?? (row.method === "runs_v1" ? (row.runs?.[1] ?? null) : null);
 	const noRun = row.counted === 0 ? "no Run of this Series counts yet" : null;
@@ -199,10 +199,10 @@ export function groupName(op: OpData, row: OpRow, filter: Record<string, Scalar 
 }
 
 /** A percentile point's title on the tail chart. */
-export const tailTitle = (op: OpData, label: string, name: string, ns: number) => `${label}: ${name} ${exactly(time(op, ns))}`;
+export const tailTitle = (op: Pick<OpData, "perCount">, label: string, name: string, ns: number) => `${label}: ${name} ${exactly(time(op, ns))}`;
 
 /** A run-to-run spread point's title, for a benchmark that times a loop. */
-export const spreadTitle = (op: OpData, label: string, name: string, ns: number) => `${label}: ${name} ${exactly(time(op, ns))} per ${repetitionLabel(op)}`;
+export const spreadTitle = (op: Pick<OpData, "per" | "perCount">, label: string, name: string, ns: number) => `${label}: ${name} ${exactly(time(op, ns))} per ${repetitionLabel(op)}`;
 
 /** A daily history point's title: the row's figure of one Run, per what the row times. */
 export const historyTitle = (op: OpData, row: OpRow, label: string, moment: string, ns: number) => `${label} · ${moment} · ${exactly(time(op, ns))} per ${perLabel(op, row)}`;

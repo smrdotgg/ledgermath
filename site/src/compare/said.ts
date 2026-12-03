@@ -1,0 +1,178 @@
+// How the showdowns (./Page.tsx) say their figures: each through ../op/said's cells, which change a
+// figure's unit at most and give every digit in the title; and every other word with a digit the
+// pages show (labels, badges, notes, the charts' titles), listed by knownWords, which
+// scripts/check-figures.ts holds the pages to. Plain TypeScript, so the checks import it.
+import { formatCount } from "../data";
+import { type Column, type CompareEntry, type CompareSection, entryRow, SHOWDOWNS, type ShowdownCard, type ShowdownData, type ShowdownStatus, statusOf } from "../data/compare";
+import { opMeta, type OpData, type OpRow, speedOf } from "../data/ops";
+import { exactly, tail } from "../home/format";
+import { type Cell, type Fig, groupName, hostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowCells, SPREAD, spreadTitle, sweepCurves, omittedNote, sweepTitle, tailTitle, time, valueLabel, configLines, spreadSubtitle } from "../op/said";
+
+export type Units = Pick<OpData, "cost" | "per" | "perCount">;
+
+export const COLUMN_HEAD: Record<Column, string> = { p50: "P50", p99: "P99", tail: "P99/P50", rate: "Rate", cost: "Unit cost" };
+
+/**
+ * An entry's cells, one per column, and its Runs: its Series' figures as an operation page says them
+ * (rowCells), and P99 ÷ P50 as the home timetable says it (the one figure a page makes, of two
+ * percentiles one Method published for the same Series). An entry with no Series has a dash in every
+ * column, saying why; an entry whose Series has no figure yet says what it waits for.
+ */
+export function entryCells(op: Units | undefined, row: OpRow | null, entry: Pick<CompareEntry, "why" | "pending">): { cells: Record<Column, Cell>; runs: Fig | null } {
+	if (!row || !op) {
+		const d: Cell = { why: entry.why ?? "no Series" };
+		return { cells: { p50: d, p99: d, tail: d, rate: d, cost: d }, runs: null };
+	}
+	const c = rowCells(op, row);
+	const t = tail(row.q?.[0] ?? null, row.q?.[3] ?? null);
+	const tailCell: Cell = t ? { short: t.text, unit: "", title: `P99/P50 = ${t.ratio.toFixed(2)}` } : { why: !isFig(c.p99) ? c.p99.why : !isFig(c.p50) ? c.p50.why : "no P99/P50" };
+	const cells: Record<Column, Cell> = { p50: c.p50, p99: c.p99, tail: tailCell, rate: c.rate, cost: c.cost };
+	if (entry.pending && speedOf(row) === null) {
+		for (const key of ["p50", "p99", "tail", "rate"] as const) {
+			const cell = cells[key];
+			if (!isFig(cell)) cells[key] = { why: `${cell.why}: ${entry.pending}` };
+		}
+	}
+	return { cells, runs: c.runs };
+}
+
+/** The figure a ladder's bar stands for: the P50 per operation, else the median time per repetition; and the P99 where there is one. */
+export const ladderValues = (row: OpRow): { p50: number | null; p99: number | null } => ({ p50: row.q?.[0] ?? (row.method === "runs_v1" ? (row.runs?.[1] ?? null) : null), p99: row.q?.[3] ?? null });
+
+/** The ladder's subtitle. */
+export const LADDER_SUBTITLE = "P50 bar, P99 tick; log scale";
+
+/** A ladder mark's title. */
+export const ladderTitle = (op: Units, label: string, which: "P50" | "P99", ns: number) => `${label}: ${which} ${exactly(time(op, ns))}`;
+
+/** The words of a showdown's state, on its card and its page. */
+export function statusWords(status: ShowdownStatus): { badge: string; line: string; notes: string[] } {
+	const all = status.live === status.total;
+	return {
+		badge: all ? "live" : status.live === 0 ? "pending" : "partial",
+		line: `${formatCount(status.live).full} of ${formatCount(status.total).full} figures live`,
+		notes: [...status.fallbacks.map((f) => `${f.preferred} pending: shown on ${f.used.join(", ")}`), ...status.pending.map((p) => `No figure: ${p}`)],
+	};
+}
+
+/** A row's own benchmark, as an OpData: the showdown's, or a section's sweep's. */
+export const opOfRow = (show: Pick<ShowdownData, "ops">, row: OpRow): OpData | undefined => Object.values(show.ops).find((op) => op.rows.includes(row));
+
+/** The entries of a section with a Series, with their rows. */
+export function sectionRows(show: Pick<ShowdownData, "ops">, section: CompareSection): { entry: CompareEntry; row: OpRow; op: OpData }[] {
+	return section.entries.flatMap((entry) => {
+		const row = entryRow(show, entry);
+		const op = show.ops[entry.benchmark];
+		return row && op ? [{ entry, row, op }] : [];
+	});
+}
+
+/** The entry a showdown's Code & config shows: the first of its first section with a Series. */
+export function primaryOf(show: Pick<ShowdownData, "ops" | "sections">): { entry: CompareEntry; row: OpRow; op: OpData } | null {
+	for (const section of show.sections) {
+		const first = sectionRows(show, section)[0];
+		if (first) return first;
+	}
+	return null;
+}
+
+/** An operation page's name and benchmark, as a showdown's Code & config lists it. */
+export const opLinkText = (benchmark: string) => `${opMeta(benchmark).title} (${benchmark}) →`;
+
+/**
+ * Every word with a digit a showdown's page may show beside its tables' figures (texts), and every
+ * title (titles): its fixed words, its entries' labels and badges, its machines' facts, and the
+ * titles of every mark its charts draw on load. MACHINES are the page's (PageData's).
+ */
+export function knownWords(show: ShowdownData, machines: readonly Parameters<typeof hostTitle>[0][]): { texts: Set<string>; titles: Set<string> } {
+	const def = SHOWDOWNS.find((s) => s.slug === show.slug)!;
+	const texts = new Set<string>([show.title, show.lede, ...Object.values(COLUMN_HEAD), ...PERCENTILES, ...SPREAD, "Tail: P50 → P99.9", "Saturation: throughput against P99", "each phase's own P50, one scale", "No Series in this filter has both a rate and a P99.", LADDER_SUBTITLE]);
+	const titles = new Set<string>(["Each phase's own P50 median"]);
+	const words = statusWords(statusOf(show));
+	texts.add(words.line);
+	for (const n of words.notes) texts.add(n);
+	for (const t of show.tradeoffs) {
+		texts.add(t.who);
+		for (const p of t.points) texts.add(p);
+	}
+	for (const m of show.more) texts.add(m.text);
+	for (const section of def.sections) {
+		texts.add(section.title);
+		texts.add(section.note);
+		if (section.sweep) texts.add(section.sweep.title);
+	}
+	for (const section of show.sections) {
+		for (const entry of section.entries) {
+			texts.add(entry.label);
+			for (const b of entry.badges) texts.add(b);
+			if (entry.machine) texts.add(entry.machine);
+			texts.add(entry.preferred);
+			if (entry.machine && entry.machine !== entry.preferred) texts.add(`instead of ${entry.preferred}`);
+			texts.add(opLinkText(entry.benchmark));
+		}
+		const rows = sectionRows(show, section);
+		for (const { entry, row, op } of rows) {
+			for (const m of machines) if (m.instanceType === row.type) titles.add(hostTitle(m, row.az));
+			if (section.charts.includes("tail")) {
+				for (const [i, ns] of (row.q ?? []).entries()) if (ns !== null) titles.add(tailTitle(op, entry.label, PERCENTILES[i]!, ns));
+				for (const [i, ns] of (row.runs?.slice(0, 3) ?? []).entries()) if (typeof ns === "number") titles.add(spreadTitle(op, entry.label, SPREAD[i]!, ns));
+				texts.add(spreadSubtitle(op));
+			}
+			if (section.charts.includes("phases")) for (const [phase, ns] of Object.entries(row.phases ?? {})) titles.add(phaseTitle(entry.label, phase, ns));
+			if (section.charts.includes("ladder")) {
+				const v = ladderValues(row);
+				if (v.p50 !== null) titles.add(ladderTitle(op, entry.label, "P50", v.p50));
+				if (v.p99 !== null) titles.add(ladderTitle(op, entry.label, "P99", v.p99));
+			}
+		}
+		if (section.sweep) {
+			const op = section.sweep.op;
+			const filter = sweepFilter(op);
+			const { curves, total } = sweepCurves(op, op.rows, sweepChecked(show, section));
+			if (total > curves.length) texts.add(omittedNote(curves.length, total));
+			for (const row of op.rows) {
+				titles.add(sweepTitle(op, row, filter));
+				texts.add(groupName(op, row, filter));
+				texts.add(leadLabel(op, row));
+			}
+			for (const dim of op.dims) for (const v of dim.values) texts.add(valueLabel(dim.key, v));
+		}
+	}
+	const primary = primaryOf(show);
+	if (primary) {
+		texts.add(`${primary.entry.label} · ${primary.row.type ?? "unknown machine"}`);
+		for (const [k, v] of configLines(primary.op, primary.row)) {
+			texts.add(k);
+			texts.add(v);
+		}
+	}
+	return { texts, titles };
+}
+
+/** A sweep chart's filter: every value of every dim (the chart draws all the sweep's Series). */
+export const sweepFilter = (op: OpData) => Object.fromEntries(op.dims.map((dim) => [dim.key, "*" as const]));
+
+/** The sweep's points checked on load: the section's own entries' Series, where the sweep holds them. */
+export const sweepChecked = (show: Pick<ShowdownData, "ops">, section: CompareSection): string[] => {
+	const ids = new Set(section.sweep?.op.rows.map((row) => row.id) ?? []);
+	return section.entries.flatMap((entry) => (entry.id && ids.has(entry.id) ? [entry.id] : []));
+};
+
+/** The words with a digit the index may show beside its figures: each card's words and its headlines' labels. */
+export function knownIndexWords(cards: readonly ShowdownCard[]): Set<string> {
+	const texts = new Set<string>();
+	for (const card of cards) {
+		texts.add(card.title);
+		texts.add(card.lede);
+		const words = statusWords(card.status);
+		texts.add(words.line);
+		for (const n of words.notes) texts.add(n);
+		for (const h of card.headlines) {
+			texts.add(h.label);
+			texts.add(h.section);
+			if (h.row?.type) texts.add(h.row.type);
+		}
+		for (const b of card.benchmarks) texts.add(b.benchmark);
+	}
+	return texts;
+}
