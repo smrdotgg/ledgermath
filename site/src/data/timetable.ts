@@ -529,12 +529,12 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 	{
 		key: "net-region-eu-west-1-tls",
 		subsystem: "net",
-		label: "TLS 1.3 handshake, to eu-west-1",
+		label: "TLS handshake, to eu-west-1",
 		benchmark: "net_region_mesh",
 		params: { target_region: "eu-west-1" },
 		metric: "tls_rtt",
 		cost: null,
-		badges: ["us-east-2 → eu-west-1", "TLS 1.3"],
+		badges: ["us-east-2 → eu-west-1", "TLS handshake"],
 		ref: ["c8i.2xlarge", "c8g.2xlarge", "m5.large"],
 	},
 	// ---------------------------------------------------------------- S3
