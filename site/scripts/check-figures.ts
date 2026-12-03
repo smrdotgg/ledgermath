@@ -45,6 +45,11 @@
  *    Every figure is also held to the tree's own row of its Series, read without src/data
  *    (rawCellProblems). And should a Series of ec2_launch_probe ever carry a figure naming the Spot
  *    price, the check fails: the pages would then have one to show.
+ *  - The findings (`findings/index.html`, checkFindingsFigures): the kind and severity filters'
+ *    counts, each the API's own (by_kind, by_severity, count in v1/findings.json, or the table of
+ *    contents' list when the tree has no v1/findings.json); one card per finding, in the API's rank
+ *    order, each with its kind, severity, id, Series, summary (verbatim), figures, cited Runs and
+ *    links as the tree gives them; and its notes and empty state.
  *  - Anything else on a page that holds a digit, in its text or in a `title`, must be one of the
  *    page's fixed words (row labels, badges, subsystem titles, region names): otherwise it is a
  *    figure this check does not know, and fails.
@@ -74,7 +79,9 @@ import { matchesRow } from "../src/data/timetable";
 import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
 import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
 import { costSaid, duration, exactly, rate, said, tail } from "../src/home/format";
-import { COMPARE, HOME, MACHINES, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
+import { COMPARE, FINDINGS, HOME, MACHINES, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
+import { cardBenchmarks, contextLine, emptyNote, FINDINGS_DOCS, filterCards, KIND_TABS, runLabel, SEVERITY_ORDER } from "../src/data/findings";
+import { treeFindings } from "./findings-page";
 import { DIRECTORY_FIGURES, isMachineCell, machinePath, machinesData, PROFILE_GROUPS, type ProfileRow, type SpotProbe, tierOf } from "../src/data/machines";
 import { archLabel, type Cell as MachineSaidCell, dashTitle, DIRECTORY_CAPTION, directoryCell, isFig as isMachineFig, knownDirectoryWords, knownProfileWords, priceFig, probeFig, probeLine, profileCells, seriesCount, spotWhy } from "../src/machines/said";
 import { compareCards, compareData, entryRow } from "../src/data/compare";
@@ -1316,6 +1323,160 @@ export function checkMachineFigures(html: string, tree: Tree, type: string | nul
 	return { problems, figures, prices, rounds: 0, dashes };
 }
 
+// ---------------------------------------------------------------- the findings (/findings)
+
+/**
+ * Checks the findings page (findings/index.html) against TREE, as the build renders it into DIR: every
+ * filter's count, each as the API counts it; one card per finding in rank order, each word and
+ * figure of it the finding's own; the notes, or the empty state. Anything else holding a digit fails.
+ */
+export function checkFindingsFigures(html: string, tree: Tree, dir?: string): FiguresResult & { cards: number } {
+	const page = FINDINGS.file;
+	const problems: string[] = [];
+	const say = (what: string) => problems.push(`${page}: ${what}`);
+	const doc = parseHtml(html);
+	const body = elements(doc, (e) => e.tag === "body")[0];
+	if (!body) return { problems: [`${page}: has no <body>`], figures: 0, prices: 0, rounds: 0, dashes: 0, cards: 0 };
+	const data = treeFindings(tree);
+	const claimed = new Set<Node>();
+	const claimedTitles = new Set<Element>();
+	const claim = (node: Node) => claimed.add(node);
+	let figures = 0;
+
+	// The API's own counts: v1/findings.json's, else what the table of contents lists.
+	const file = tree.findings ?? null;
+	const listed = file ? file.findings : (tree.index.findings?.list ?? []);
+	const apiKind = (k: string) => (file ? file.by_kind[k as keyof typeof file.by_kind] : listed.filter((f) => f.kind === k).length);
+	const apiSeverity = (v: string) => (file ? file.by_severity[v as keyof typeof file.by_severity] : listed.filter((f) => f.severity === v).length);
+	if (data.cards.length !== listed.length) say(`the build made ${data.cards.length} cards of the ${listed.length} findings the tree lists`);
+
+	const sub = elements(body, (e) => hasClass(e, "op-sub"))[0];
+	const subWant = `What Method findings v1 reads from the data, each by a fixed rule, ranked by severity, kind and size · How the rules work${data.url ? " · findings.json" : ""}`;
+	const docsLink = sub ? elements(sub, (e) => e.tag === "a")[0] : undefined;
+	if (!sub || normalizeSpace(textOf(sub)) !== subWant) say(`its line says ${JSON.stringify(sub ? normalizeSpace(textOf(sub)) : "")}; expected ${JSON.stringify(subWant)}`);
+	else if (docsLink?.attributes.get("href") !== FINDINGS_DOCS) say(`"How the rules work" links to ${JSON.stringify(docsLink?.attributes.get("href"))}; expected ${FINDINGS_DOCS}`);
+	else if (data.url && elements(sub, (e) => e.tag === "a")[1]?.attributes.get("href") !== data.url) say(`"findings.json" does not link to ${data.url}`);
+	else claim(sub);
+
+	const notes = elements(body, (e) => hasClass(e, "fd-note")).map((n) => normalizeSpace(textOf(n)));
+	if (notes.join(" | ") !== data.notes.join(" | ")) say(`its notes are ${JSON.stringify(notes)}; expected ${JSON.stringify(data.notes)}`);
+	for (const n of elements(body, (e) => hasClass(e, "fd-note"))) claim(n);
+
+	// The filters: each pill's count, on load (every kind, every severity, every benchmark).
+	const pills = elements(body, (e) => e.tag === "button" && hasClass(e, "pill"));
+	const checkPill = (attribute: string, value: string, name: string, count: number, api: number) => {
+		const pill = pills.find((b) => b.attributes.get(attribute) === value);
+		const want = `${name} ${count}`;
+		if (!pill || normalizeSpace(textOf(pill)) !== want) say(`the ${attribute.slice(5)} filter ${JSON.stringify(name)} says ${JSON.stringify(pill ? normalizeSpace(textOf(pill)) : "")}; expected ${JSON.stringify(want)}`);
+		else if (count !== api) say(`the ${attribute.slice(5)} filter ${JSON.stringify(name)} counts ${count}; the API counts ${api}`);
+		else {
+			claim(pill);
+			figures += 1;
+		}
+		const pressed = value === "all" ? "true" : "false";
+		if (pill && pill.attributes.get("aria-pressed") !== pressed) say(`the ${attribute.slice(5)} filter ${JSON.stringify(name)} is ${pressed === "true" ? "not " : ""}pressed on load`);
+	};
+	checkPill("data-kind", "all", "All", filterCards(data.cards, "all", "all", "all").length, listed.length);
+	for (const t of KIND_TABS) checkPill("data-kind", t.kind, t.tab, filterCards(data.cards, t.kind, "all", "all").length, apiKind(t.kind));
+	checkPill("data-severity", "all", "All", filterCards(data.cards, "all", "all", "all").length, listed.length);
+	for (const v of SEVERITY_ORDER) checkPill("data-severity", v, v, filterCards(data.cards, "all", v, "all").length, apiSeverity(v));
+	if (file && file.count !== listed.length) say(`v1/findings.json counts ${file.count} findings and lists ${listed.length}`);
+	const options = elements(body, (e) => e.tag === "option");
+	const benchmarks = cardBenchmarks(data.cards);
+	const wantOptions = benchmarks.length > 1 ? ["All", ...benchmarks] : [];
+	// Each option's value, what the filter matches a card's benchmark against, as well as its label.
+	const wantValues = benchmarks.length > 1 ? ["all", ...benchmarks] : [];
+	const values = options.map((o) => o.attributes.get("value") ?? null);
+	if (options.map((o) => normalizeSpace(textOf(o))).join(" | ") !== wantOptions.join(" | ")) say(`the benchmark filter offers ${JSON.stringify(options.map((o) => normalizeSpace(textOf(o))))}; expected ${JSON.stringify(wantOptions)}`);
+	else if (values.join(" | ") !== wantValues.join(" | ")) say(`the benchmark filter's options have the values ${JSON.stringify(values)}; expected ${JSON.stringify(wantValues)}`);
+	else options.forEach(claim);
+
+	// The cards: one per finding, in rank order, each the finding's own.
+	const lis = elements(body, (e) => e.tag === "li" && hasClass(e, "fd-card"));
+	if (lis.map((li) => li.attributes.get("data-finding")).join() !== data.cards.map((c) => c.id).join()) say(`its cards are ${lis.length} findings (${lis.slice(0, 3).map((li) => li.attributes.get("data-finding")).join(", ")}…); expected the ${data.cards.length} the tree lists, in its order`);
+	// The operation pages the site has: DIR's, else those the build makes, one per benchmark of the tree.
+	const opFiles = new Set(dir ? opPages(dir).map((p) => p.path) : opBenchmarks(tree.seriesList.series).map((b) => `/op/${b}`));
+	data.cards.forEach((card, i) => {
+		const li = lis[i];
+		if (!li || li.attributes.get("data-finding") !== card.id) return;
+		const where = `card ${card.id}`;
+		const finding = listed[i] as Record<string, unknown> | undefined;
+		if (!finding || finding.id !== card.id) say(`${where} is not the tree's finding ${i + 1}`);
+		else if (finding.summary !== card.summary) say(`${where}'s summary is not the tree's, verbatim`);
+		else if (finding.url !== card.seriesUrl) say(`${where} links its Series as ${card.seriesUrl}; the tree gives ${String(finding.url)}`);
+		const one = (cls: string) => elements(li, (e) => hasClass(e, cls))[0];
+		const text = (el: Element | undefined) => (el ? normalizeSpace(textOf(el)) : "");
+		if (text(one("fd-kind")) !== card.kind) say(`${where}'s kind says ${JSON.stringify(text(one("fd-kind")))}; expected ${card.kind}`);
+		if (text(one("fd-sev")) !== card.severity || !hasClass(one("fd-sev")!, card.severity)) say(`${where}'s severity says ${JSON.stringify(text(one("fd-sev")))}; expected ${card.severity}`);
+		if (text(one("fd-id")) !== card.id) say(`${where}'s id says ${JSON.stringify(text(one("fd-id")))}`);
+		else claim(one("fd-id")!);
+		const ctx = one("fd-ctx");
+		const ctxWords = ctx ? children(ctx, "span").map((s) => normalizeSpace(textOf(s))) : [];
+		if (ctxWords.join(" · ") !== contextLine(card)) say(`${where} is of ${JSON.stringify(ctxWords.join(" · "))}; expected ${JSON.stringify(contextLine(card))}`);
+		else if (ctx) claim(ctx);
+		if (text(one("fd-summary")) !== normalizeSpace(card.summary)) say(`${where}'s summary is ${JSON.stringify(text(one("fd-summary")))}; expected the finding's, verbatim`);
+		else claim(one("fd-summary")!);
+		const rows = elements(li, (e) => e.tag === "div" && !!e.parent && hasClass(e.parent, "fd-figs"));
+		if (rows.length !== card.figures.length) say(`${where} shows ${rows.length} figures; expected ${card.figures.length}`);
+		card.figures.forEach((f, j) => {
+			const row = rows[j];
+			if (!row) return;
+			const dt = children(row, "dt")[0];
+			const dd = children(row, "dd")[0];
+			const title = dd?.attributes.get("title") ?? null;
+			if (text(dt) !== f.label || text(dd) !== f.text || title !== f.title) say(`${where}'s figure ${j + 1} is ${JSON.stringify(`${text(dt)}: ${text(dd)}`)} (${JSON.stringify(title)}); expected ${JSON.stringify(`${f.label}: ${f.text}`)} (${JSON.stringify(f.title)})`);
+			else {
+				claim(row);
+				if (dd) claimedTitles.add(dd);
+				figures += 1;
+			}
+		});
+		const runs = one("fd-runs");
+		const cited = runs ? elements(runs, (e) => (e.tag === "a" || e.tag === "code") && e.attributes.has("title")) : [];
+		const citedWant = card.runs.map((r) => `${r.id}|${r.href ?? ""}|${runLabel(r.id)}`);
+		const citedHave = cited.map((e) => `${e.attributes.get("title")}|${e.tag === "a" ? (e.attributes.get("href") ?? "") : ""}|${text(e)}`);
+		if (citedHave.join() !== citedWant.join()) say(`${where} cites Runs ${JSON.stringify(citedHave)}; expected ${JSON.stringify(citedWant)}`);
+		else if (runs) {
+			const moreWant = card.runsMore > 0 ? `+${card.runsMore} more in the Series JSON` : "";
+			const more = elements(runs, (e) => e.tag === "span" && hasClass(e, "muted")).map(text).filter((t) => t !== "Runs cited").join("");
+			if (more !== moreWant) say(`${where} says ${JSON.stringify(more)} of its other Runs; expected ${JSON.stringify(moreWant)}`);
+			else {
+				claim(runs);
+				cited.forEach((e) => claimedTitles.add(e));
+			}
+		}
+		const links = one("fd-links");
+		const hrefs = links ? elements(links, (e) => e.tag === "a").map((a) => `${text(a)}|${a.attributes.get("href")}`) : [];
+		const want = [...(card.opPath ? [`${card.opPath}|${card.opPath}`] : []), `Series JSON|${card.seriesUrl}`, ...card.related.map((r) => `${r.label}|${r.href}`)];
+		if (hrefs.join() !== want.join()) say(`${where} links ${JSON.stringify(hrefs)}; expected ${JSON.stringify(want)}`);
+		else if (links) claim(links);
+		if (card.opPath && !opFiles.has(card.opPath)) say(`${where} links ${card.opPath}, a page the site lacks`);
+		if (!card.opPath && card.benchmark && opFiles.has(`/op/${card.benchmark}`)) say(`${where} does not link /op/${card.benchmark}, which the site has`);
+	});
+	const empty = elements(body, (e) => hasClass(e, "fd-empty"))[0];
+	if (data.cards.length === 0) {
+		const want = emptyNote(data, "all");
+		if (text0(empty) !== want) say(`its empty state says ${JSON.stringify(text0(empty))}; expected ${JSON.stringify(want)}`);
+	} else if (empty) say("it shows its empty state, though the tree gives findings");
+
+	for (const node of walk(body)) {
+		if (isElement(node)) {
+			if (node.tag === "script" || node.tag === "style") continue;
+			const title = node.attributes.get("title");
+			if (title && /\d/.test(title) && !claimedTitles.has(node)) say(`a title this check does not know holds a digit, on ${describe(node)}: ${JSON.stringify(title)}`);
+			continue;
+		}
+		const t = normalizeSpace(node.text);
+		if (!/\d/.test(t)) continue;
+		let at: Node | null = node;
+		while (at && !claimed.has(at)) at = at.parent;
+		if (!at) say(`a figure this check does not know, in ${describe(node)}: ${JSON.stringify(t)}`);
+	}
+	return { problems, figures, prices: 0, rounds: 0, dashes: 0, cards: lis.length };
+}
+
+const text0 = (el: Element | undefined) => (el ? normalizeSpace(textOf(el)) : "");
+
 if (import.meta.main) {
 	const argv = process.argv.slice(2);
 	const treeDir = treeArgument(argv);
@@ -1385,6 +1546,16 @@ if (import.meta.main) {
 		machinePrices += result.prices;
 	}
 	lines.push(`${builtTypes.length + 1} machine pages: ${machineFigures} figures, ${machineDashes} dashes, ${machinePrices} prices`);
+	// The findings.
+	{
+		const path = join(dir, FINDINGS.file);
+		if (!existsSync(path)) problems.push(`${FINDINGS.file} is missing (run \`bun run build\` first)`);
+		else {
+			const result = checkFindingsFigures(readFileSync(path, "utf8"), tree, dir);
+			problems.push(...result.problems);
+			lines.push(`${FINDINGS.file}: ${result.cards} findings, ${result.figures} figures and counts`);
+		}
+	}
 	if (problems.length > 0) {
 		for (const problem of problems) console.error(problem);
 		process.exit(1);

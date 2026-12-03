@@ -536,6 +536,41 @@ tbody:first-of-type .section th { padding-top: 0; }
   .cmp-rung-axis > span:first-child { display: none; }
 }
 
+/* ---------------------------------------------------------------- the findings (findings/Page.tsx)
+   One card per finding, between rules, grey but for the summary and the figures; the severity's
+   badge the only filled mark (high), then outlined (medium), then quiet (info). */
+.fd-note { margin-top: .6rem; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+.fd-controls { display: grid; gap: .6rem; margin-top: 1.75rem; }
+.fd-controls .pill .n { margin-left: .2rem; color: inherit; opacity: .7; font-variant-numeric: tabular-nums; }
+.fd-select { font: inherit; font-size: .8125rem; color: var(--fg); background: var(--bg); border: 1px solid var(--rule); border-radius: 0; padding: .28rem .5rem; max-width: 100%; }
+.fd-select:focus-visible { outline: none; border-color: var(--fg); }
+.fd-rule { margin-top: 1rem; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+.fd-rule code { color: var(--fg); font: inherit; }
+.fd-empty { margin-top: 2rem; padding: 1.25rem 0; border-top: 1px solid var(--rule); color: var(--muted); font-size: .875rem; }
+.fd-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.75rem 2.5rem; margin-top: 1.75rem; }
+.fd-card { display: flex; flex-direction: column; gap: .6rem; min-width: 0; border-top: 1px solid var(--rule); padding-top: .9rem; font-size: .8125rem; }
+.fd-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem .5rem; }
+.fd-kind, .fd-sev { flex: none; font-size: .6875rem; line-height: 1.35; letter-spacing: .04em; padding: .05rem .4rem; border: 1px solid var(--rule); color: var(--muted); }
+.fd-kind { color: var(--fg); }
+.fd-sev { text-transform: uppercase; }
+.fd-sev.high { color: var(--bg); background: var(--fg); border-color: var(--fg); }
+.fd-sev.medium { color: var(--fg); border-color: var(--fg); }
+.fd-sev.info { border-color: var(--off); }
+.fd-id { margin-left: auto; color: var(--muted); font: inherit; font-size: .6875rem; }
+.fd-ctx { display: flex; flex-wrap: wrap; gap: .1rem .9rem; color: var(--muted); overflow-wrap: anywhere; }
+.fd-ctx .fd-bench { color: var(--fg); }
+.fd-summary { line-height: 1.55; overflow-wrap: anywhere; }
+.fd-figs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .25rem 1.25rem; margin: 0; }
+.fd-figs > div { display: flex; justify-content: space-between; align-items: baseline; gap: .75rem; min-width: 0; border-bottom: 1px solid var(--off); padding-bottom: .2rem; }
+.fd-figs dt { flex: none; color: var(--muted); font-size: .75rem; }
+.fd-figs dd { margin: 0; min-width: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.fd-runs { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .75rem; font-size: .75rem; }
+.fd-runs code { font: inherit; color: var(--muted); }
+.fd-links { display: flex; flex-wrap: wrap; gap: .25rem 1.1rem; margin-top: auto; padding-top: .2rem; overflow-wrap: anywhere; }
+.fd-links a { text-decoration-color: var(--rule); }
+@media (max-width: 60rem) { .fd-cards { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 44rem) { .fd-figs { grid-template-columns: minmax(0, 1fr); } }
+
 /* ---------------------------------------------------------------- the closing note
    Behind the flag `napkin` (pages.text.ts): hidden, and shown when the address has ?napkin, which
    Document.tsx's script turns into data-napkin on <html>. To show it to everyone, remove the

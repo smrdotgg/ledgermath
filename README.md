@@ -38,7 +38,7 @@ as the base the build started from (last section).
 | `scripts/lib/docs-addresses.ts` | The addresses of the documentation pages, the one list a link between pages is held to |
 | `scripts/fetch-api-sample.ts`, `docs/api-sample/` | Takes the fixed sample of the data API's files the reference's examples come from; the sample, as served, with its manifest `sample.json` |
 | `scripts/migrate-core-series.ts` | Once, for layout 3 (ADR-0038): empties the API bucket's `v1/` so layout 3 can be published whole; a dry run unless `--apply`, and refuses a bucket holding any key outside `v1/` (never the Runs bucket) or one already of layout 3. Its header gives the steps of the migration |
-| `scripts/read-api-tree.ts` | Reads from the API bucket itself the three files the website is built from (the table of contents, the Series list, the newest price file), of one publication, and the Series files the drawers of `/` and `/regions` open, for the production deploys (section "Where it is deployed") |
+| `scripts/read-api-tree.ts` | Reads from the API bucket itself the three files the website is built from (the table of contents, the Series list, the newest price file), and the list of findings (`v1/findings.json`) when the table of contents links it, of one publication, and the Series files the drawers of `/` and `/regions` open, for the production deploys (section "Where it is deployed") |
 | `scripts/alarm.ts` | Opens, or comments on, one issue when a watched Series has had no Run for 48 hours, the newest price file is more than 48 hours old, or the API bucket's table of contents is more than 14 hours old (or missing, or unreadable) |
 | `.github/workflows/runs.yml` | On a schedule: copy, push, derive, page, the data API's files, alarm; then publish the data API, and rebuild and deploy the website from what the API bucket holds |
 | `scripts/fetch-prices.ts`, `scripts/check-prices.ts` | Make the day's price file from AWS's public price lists; check a price file by downloading its sources again and cutting them again |
@@ -3665,6 +3665,19 @@ limit on every request, and refuses anything that does not parse or does not say
 is (`ledgermath.api.index/1` for the table of contents). The production deploys read the
 same three files from the API bucket itself instead, with the same check
 (`scripts/read-api-tree.ts`, "Where it is deployed"); the build needs only the directory.
+
+**The findings.** When the table of contents links the list of findings (`findings.url`,
+`v1/findings.json`: every finding Method findings v1 makes, with the figures each was read
+from), both readers fetch it with the three files, by that link, and hold it to the same
+publication (it names the table of contents' address and its own as the table of contents
+gives it, and lists and leaves out as many findings as the table of contents counts). The
+build renders `/findings` from it (`site/src/data/findings.ts`, `site/src/findings/Page.tsx`):
+one card per finding in the API's rank order, with its kind, severity, Series, summary
+verbatim, figures, cited Runs and links, filtered in place by kind, severity and benchmark, in
+a chunk of its own; `bun run check` holds every count and card to the tree. A cited Run links
+its Run file when a Series file the tree holds gives its address. A tree without the file (the
+test fixture, an older tree) builds the page from the table of contents' own `findings.list`, or
+with its empty state.
 
 **The drawers pack.** Once the three files agree, both readers also fetch the Series files
 (`v1/series/<id>.json`) that a drawer of `/` or `/regions` opens, by the addresses the
