@@ -9,6 +9,11 @@
  *    other Accept (a browser's, any type at all, text/markdown at a lower weight) gets the HTML;
  *  - Vary: Accept on every answer at a page's address, so that a cache keeps the two apart.
  *
+ * And, for every file of the site whose name carries its content's hash (HASHED_ASSET: the
+ * scripts, styles and fonts the build writes to assets/, and the drawers pack,
+ * assets/drawers-<hash>.json), Cache-Control: immutable for a year: a file of new content has a new
+ * name, so a browser need never ask again for one it holds. Vercel's own default asks every time.
+ *
  * One route per page, read from the files: a page's address may end in a slash or not, and only
  * the files say which Markdown is its. A page without its Markdown would answer an agent's request
  * with 404, so a documentation page without one stops the deploy (exit 1). An earlier experiment on
@@ -52,6 +57,14 @@ const FULL_WEIGHT = "[qQ]=1(?:\\.0{0,3})?";
 export const ACCEPTS_MARKDOWN = `^(?:(?:[^",]|${QUOTED})*,)*\\s*[tT][eE][xX][tT]/[mM][aA][rR][kK][dD][oO][wW][nN]\\s*(?:;\\s*(?:(?:${FULL_WEIGHT}|${PARAMETER_NOT_Q})\\s*)?)*(?:,|$)`;
 
 const MARKDOWN_TYPE = "text/markdown; charset=utf-8";
+
+/**
+ * A file of assets/ named for its content: <name>-<hash>.<js|css|woff2|json>, the hash the
+ * bundler's (8 or more characters of base64url) or the drawers pack's (12 hex digits). Its runs
+ * are bounded, so that it matches any address in a bounded time: the host runs it on every request.
+ */
+export const HASHED_ASSET = "^/assets/[^/]{1,200}-[A-Za-z0-9_-]{8,64}\\.(?:js|css|woff2|json)$";
+export const IMMUTABLE = "public, max-age=31536000, immutable";
 
 type Route = Record<string, unknown>;
 
@@ -101,6 +114,7 @@ export function vercelConfig(pages: readonly { address: string; markdown: string
 			});
 		}
 	}
+	routes.push({ src: HASHED_ASSET, headers: { "Cache-Control": IMMUTABLE }, continue: true });
 	return { version: 3, routes };
 }
 

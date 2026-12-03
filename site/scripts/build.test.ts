@@ -5,6 +5,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fixtureSeriesFiles } from "../fixtures/series-files";
 import { BUILD_AREA, BUILD_MARK, buildSite, option, outputProblem, REPOSITORY, SITE } from "./build";
 
 const FIXTURE = join(SITE, "fixtures", "tree");
@@ -186,6 +187,39 @@ describe("buildSite", () => {
 		expect(appCode).not.toContain("https://api.ledgermath.com/v1/series/");
 		expect(homeCode).toContain("https://api.ledgermath.com/v1/series/");
 	});
+
+	test("makes no drawers pack from a tree without the drawers' Series files: every drawer fetches from the API", () => {
+		const assets = readdirSync(join(work, "fresh", "assets"));
+		expect(assets.filter((name) => name.startsWith("drawers-"))).toEqual([]);
+		const homeChunk = assets.find((name) => name.startsWith("home-"))!;
+		expect(readFileSync(join(work, "fresh", "assets", homeChunk), "utf8")).not.toContain("/assets/drawers-");
+	});
+
+	test("writes the drawers pack from a tree with them: one static file, keyed by Series id, trimmed, that only / and /regions name, and no page loads or preloads", async () => {
+		const tree = join(work, "trees", "with-series");
+		cpSync(FIXTURE, tree, { recursive: true });
+		const files = fixtureSeriesFiles();
+		for (const f of files) {
+			mkdirSync(dirname(join(tree, f.path)), { recursive: true });
+			writeFileSync(join(tree, f.path), f.body);
+		}
+		const dir = join(work, "with-drawers");
+		const result = await buildSite({ tree, out: dir, quiet: true });
+		expect(result.drawers).toMatchObject({ series: files.length, wanted: files.length });
+		const file = result.drawers!.file;
+		expect(file).toMatch(/^assets\/drawers-[0-9a-f]{12}\.json$/);
+		expect(result.files).toContain(file);
+		const pack = JSON.parse(readFileSync(join(dir, file), "utf8")) as Record<string, { id: string; url: string; derivations: Record<string, { newest_points?: Record<string, unknown>[] }> }>;
+		expect(Object.keys(pack)).toEqual(files.map((f) => f.id));
+		for (const f of files) expect(pack[f.id]!.url).toBe(f.url);
+		expect(pack[files[0]!.id]!.derivations.runs_v1!.newest_points![0]).not.toHaveProperty("samples");
+		const assets = readdirSync(join(dir, "assets"));
+		for (const chunk of ["home-", "regions-"]) expect(readFileSync(join(dir, "assets", assets.find((name) => name.startsWith(chunk))!), "utf8")).toContain(`/${file}`);
+		const app = assets.find((name) => name.startsWith("app-"))!;
+		expect(readFileSync(join(dir, "assets", app), "utf8")).not.toContain("drawers-");
+		for (const page of ["index.html", join("regions", "index.html"), join("docs", "index.html")]) expect(readFileSync(join(dir, page), "utf8")).not.toContain("drawers-");
+		expect(leftovers(work)).toEqual([]);
+	}, 60_000);
 
 	test("the mark names nothing private: no path, no repository", () => {
 		const mark = readFileSync(join(work, "fresh", BUILD_MARK), "utf8");

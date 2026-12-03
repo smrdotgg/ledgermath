@@ -33,6 +33,7 @@
  *   docs/…/index.html, docs/….md  each documentation page, and its Markdown (scripts/docs.ts)
  *   llms.txt                      the index of the documentation for agents
  *   assets/…                      the application's script, the documentation's chunks, the stylesheet and the two fonts, their names hashed
+ *   assets/drawers-<hash>.json    the drawers pack: the Series files the drawers of / and /regions open, trimmed (scripts/drawers-pack.ts); none when the tree holds none
  *   third-party-notices.txt …     public/, copied as it is
  *   .ledgermath-site-build        BUILD_MARK: says a build of this script wrote the directory
  *
@@ -57,6 +58,7 @@ import { pageData, siteData } from "../src/data";
 import { readTree } from "../src/data/tree";
 import type { RenderedSite } from "../src/entry-server";
 import { buildDocs, chunkName, generateApiReference, llmsTxt, SITE_ORIGIN, writeDocsModules } from "./docs";
+import { type DrawersPack, drawersPack } from "./drawers-pack";
 import { writeExcerptsModule } from "./excerpts";
 import { writeCompareModules } from "./compare-pages";
 import { writeOpModules } from "./op-pages";
@@ -141,7 +143,7 @@ function filesUnder(dir: string): string[] {
 
 type Manifest = Record<string, { file: string; css?: string[]; imports?: string[] }>;
 
-export type BuildResult = { out: string; files: string[]; notes: readonly string[]; newestRunStartedAt: string | null };
+export type BuildResult = { out: string; files: string[]; notes: readonly string[]; newestRunStartedAt: string | null; drawers: DrawersPack | null };
 
 /** The name the application imports the documentation's module by (src/docs/content.d.ts). */
 const DOCS_MODULE = "virtual:ledgermath-docs";
@@ -153,9 +155,10 @@ const EXCERPTS_MODULE = "virtual:ledgermath-excerpts";
 /**
  * Writes the lazy route modules for `/` (holding `timetable`), `/regions` (holding `regions`) and
  * each operation page, /op/<benchmark> (holding that benchmark's Series: scripts/op-pages.ts), and
- * the module that lists them (virtual:ledgermath-pages); returns its path and the benchmarks.
+ * the module that lists them (virtual:ledgermath-pages); returns its path and the benchmarks. Each
+ * is given DRAWERS, the address of the drawers pack (or null), and nothing of it.
  */
-function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: string): { entry: string; benchmarks: string[]; compare: string[] } {
+function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: string, drawers: string | null): { entry: string; benchmarks: string[]; compare: string[] } {
 	const pagesDir = join(dir, "route-pages");
 	mkdirSync(pagesDir, { recursive: true });
 	const rel = (from: string, to: string) => relative(from, to).split(sep).join("/");
@@ -166,11 +169,11 @@ function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: 
 	const dataTarget = rel(pagesDir, join(root, "src", "data"));
 	writeFileSync(
 		homeFile,
-		`import type { PageData, TimetableRow } from ${JSON.stringify(dataTarget)};\nimport HomePage from ${JSON.stringify(homeTarget)};\nconst timetable: readonly TimetableRow[] = ${JSON.stringify(data.timetable)};\nexport default function Home(props: { data: PageData }) {\n\treturn <HomePage data={props.data} timetable={timetable} />;\n}\n`,
+		`import type { PageData, TimetableRow } from ${JSON.stringify(dataTarget)};\nimport HomePage from ${JSON.stringify(homeTarget)};\nconst timetable: readonly TimetableRow[] = ${JSON.stringify(data.timetable)};\nconst drawers: string | null = ${JSON.stringify(drawers)};\nexport default function Home(props: { data: PageData }) {\n\treturn <HomePage data={props.data} timetable={timetable} drawers={drawers} />;\n}\n`,
 	);
 	writeFileSync(
 		regionsFile,
-		`import type { PageData, RegionsData } from ${JSON.stringify(dataTarget)};\nimport RegionsPage from ${JSON.stringify(regionsTarget)};\nconst regions: RegionsData = ${JSON.stringify(data.regions)};\nexport default function Regions(props: { data: PageData }) {\n\treturn <RegionsPage data={props.data} regions={regions} />;\n}\n`,
+		`import type { PageData, RegionsData } from ${JSON.stringify(dataTarget)};\nimport RegionsPage from ${JSON.stringify(regionsTarget)};\nconst regions: RegionsData = ${JSON.stringify(data.regions)};\nconst drawers: string | null = ${JSON.stringify(drawers)};\nexport default function Regions(props: { data: PageData }) {\n\treturn <RegionsPage data={props.data} regions={regions} drawers={drawers} />;\n}\n`,
 	);
 	const ops = writeOpModules(
 		data.series,
@@ -179,6 +182,7 @@ function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: 
 		pagesDir,
 		root,
 		REPOSITORY,
+		drawers,
 	);
 	const compare = writeCompareModules(data.series, data.region, data.machines.map((m) => m.instanceType), pagesDir, root);
 	const entry = join(dir, "pages.tsx");
@@ -217,6 +221,8 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 	const out = realPath(options.out);
 	// What the pages render, as the JSON both bundles hold (src/data's pageData).
 	const data = siteData(tree);
+	// The drawers pack, from the tree's Series files: a static file of its own, its address all the pages hold of it.
+	const drawers = drawersPack(tree, data);
 	mkdirSync(dirname(out), { recursive: true });
 	mkdirSync(BUILD_AREA, { recursive: true });
 	// The build's own directories, new and named uniquely: the two bundles and the documentation's
@@ -235,7 +241,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		// module of it (virtual:ledgermath-docs), which the plugin below resolves for both bundles.
 		const docs = buildDocs(REPOSITORY, generateApiReference(REPOSITORY, docsWork));
 		const docsModule = writeDocsModules(docs, join(docsWork, "modules"), SITE);
-		const { entry: pagesModule, benchmarks, compare } = writePageModules(data, join(docsWork, "modules"), SITE);
+		const { entry: pagesModule, benchmarks, compare } = writePageModules(data, join(docsWork, "modules"), SITE, drawers.pack?.url ?? null);
 		const excerptsModule = await writeExcerptsModule(join(docsWork, "modules"));
 		const docsPlugin: Plugin = {
 			name: "ledgermath-docs",
@@ -353,6 +359,10 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 			writeFileSync(file, page.markdown);
 		}
 		writeFileSync(join(built, "llms.txt"), llmsTxt(docs));
+		if (drawers.pack) {
+			mkdirSync(join(built, "assets"), { recursive: true });
+			writeFileSync(join(built, drawers.pack.file), drawers.pack.json);
+		}
 		writeFileSync(join(built, BUILD_MARK), BUILD_MARK_TEXT);
 
 		// Into OUT's place: asked again now, since OUT may have changed while the site was built.
@@ -370,7 +380,13 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		} else {
 			renameSync(built, out);
 		}
-		return { out, files: filesUnder(out).map((file) => relative(out, file)), notes: [...data.notes, ...data.timetableNotes], newestRunStartedAt: tree.index.newest_run_started_at };
+		return {
+			out,
+			files: filesUnder(out).map((file) => relative(out, file)),
+			notes: [...data.notes, ...data.timetableNotes, ...drawers.notes],
+			newestRunStartedAt: tree.index.newest_run_started_at,
+			drawers: drawers.pack,
+		};
 	} finally {
 		if (nodeEnv === undefined) delete process.env.NODE_ENV;
 		else process.env.NODE_ENV = nodeEnv;
@@ -399,6 +415,8 @@ if (import.meta.main) {
 	try {
 		const result = await buildSite({ tree, out });
 		for (const note of result.notes) console.log(`note: ${note}`);
+		const pack = result.drawers;
+		console.log(pack ? `drawers pack: ${pack.file}, ${pack.series} of the ${pack.wanted} Series the drawers open, ${Buffer.byteLength(pack.json).toLocaleString("en")} bytes` : "drawers pack: none (the tree holds no Series file a drawer opens)");
 		console.log(
 			`built the site from the tree at ${tree} (newest Run ${result.newestRunStartedAt ?? "none"}) in ${Math.round(performance.now() - started)} ms -> ${relative(process.cwd(), result.out) || "."}: ${result.files.join(", ")}`,
 		);

@@ -6,7 +6,7 @@ import { formatCount } from "../data";
 import { type Column, type CompareEntry, type CompareSection, entryRow, SHOWDOWNS, type ShowdownCard, type ShowdownData, type ShowdownStatus, statusOf } from "../data/compare";
 import { opMeta, type OpData, type OpRow, speedOf } from "../data/ops";
 import { exactly, tail } from "../home/format";
-import { type Cell, type Fig, groupName, hostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowCells, SPREAD, spreadTitle, sweepCurves, omittedNote, sweepTitle, tailTitle, time, valueLabel, configLines, spreadSubtitle } from "../op/said";
+import { type Cell, type Fig, groupName, hostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowCells, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, sweepTitle, tailTitle, time, valueLabel, configLines, spreadSubtitle } from "../op/said";
 
 export type Units = Pick<OpData, "cost" | "per" | "perCount">;
 
@@ -41,6 +41,21 @@ export const ladderValues = (row: OpRow): { p50: number | null; p99: number | nu
 
 /** The ladder's subtitle. */
 export const LADDER_SUBTITLE = "P50 bar, P99 tick; log scale";
+
+/**
+ * What a ladder's bars are, entry by entry, in a line under it: a runs v1 Series' bar is the median
+ * Run's time per repetition, with no P99; the others' the P50 and P99 of every operation, pooled.
+ * Each entry is named with its last badge (what it echoes, or the handshake).
+ */
+export function ladderCaption(items: readonly { label: string; badges: readonly string[]; row: OpRow }[]): string | null {
+	const name = (it: (typeof items)[number]) => (it.badges.length ? `${it.label} (${it.badges.at(-1)})` : it.label);
+	const median = items.filter((it) => it.row.q?.[0] == null && it.row.method === "runs_v1");
+	const pooled = items.filter((it) => it.row.q?.[0] != null);
+	if (median.length === 0) return null;
+	const parts = [`${median.map(name).join(", ")}: the median Run's time per repetition (runs v1), with no P99`];
+	if (pooled.length) parts.push(`${pooled.map(name).join(", ")}: P50 and P99 of every operation, pooled across Runs`);
+	return `${parts.join(". ")}.`;
+}
 
 /** A ladder mark's title. */
 export const ladderTitle = (op: Units, label: string, which: "P50" | "P99", ns: number) => `${label}: ${which} ${exactly(time(op, ns))}`;
@@ -125,11 +140,17 @@ export function knownWords(show: ShowdownData, machines: readonly Parameters<typ
 				if (v.p99 !== null) titles.add(ladderTitle(op, entry.label, "P99", v.p99));
 			}
 		}
+		if (section.charts.includes("ladder")) {
+			const caption = ladderCaption(rows.filter(({ row }) => (ladderValues(row).p50 ?? 0) > 0).map(({ entry, row }) => ({ label: entry.label, badges: entry.badges, row })));
+			if (caption) texts.add(caption);
+		}
 		if (section.sweep) {
 			const op = section.sweep.op;
 			const filter = sweepFilter(op);
 			const { curves, total } = sweepCurves(op, op.rows, sweepChecked(show, section));
 			if (total > curves.length) texts.add(omittedNote(curves.length, total));
+			const missing = noP99Note(op, op.rows, filter);
+			if (missing) texts.add(missing);
 			for (const row of op.rows) {
 				titles.add(sweepTitle(op, row, filter));
 				texts.add(groupName(op, row, filter));

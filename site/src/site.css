@@ -29,6 +29,7 @@
   --mc-5: #fbbf24;
   --mc-6: #22d3ee;
   --mc-7: #f87171;
+  --mc-8: #a3e635;
 }
 @media (prefers-color-scheme: light) {
   :root {
@@ -53,6 +54,7 @@
     --mc-5: #d97706;
     --mc-6: #0891b2;
     --mc-7: #dc2626;
+    --mc-8: #4d7c0f;
   }
 }
 
@@ -462,6 +464,7 @@ tbody:first-of-type .section th { padding-top: 0; }
   .optbl { min-width: 40rem; }
   .optbl .lead { position: sticky; left: 0; z-index: 1; background: var(--bg); }
   .op-plot, .op-xaxis, .op-xends { margin-left: 3.5rem; }
+  .op-xaxis .tick.wide { display: none; }
   .op-xcats { margin-left: 3.5rem; }
   .op-yaxis { left: -3.5rem; width: 3.2rem; }
   .op-phase-row { grid-template-columns: minmax(0, 1fr); gap: .2rem; }
@@ -499,6 +502,7 @@ tbody:first-of-type .section th { padding-top: 0; }
 .cmp-chart-note { margin: 0 0 .35rem; font-size: .75rem; }
 .cmp-sweep { min-width: 0; }
 .cmp-ladder { display: grid; gap: .45rem; margin-top: .6rem; }
+.cmp-ladder-note { margin: .6rem 0 0; }
 .cmp-rung { display: grid; grid-template-columns: minmax(0, 13rem) minmax(0, 1fr); gap: .75rem; align-items: center; font-size: .75rem; }
 .cmp-rung-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmp-rung-track { position: relative; height: .85rem; border-left: 1px solid var(--rule); }

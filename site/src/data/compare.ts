@@ -15,6 +15,7 @@
  * Plain TypeScript with no file system: the build (scripts/build.ts), the checks
  * (scripts/check-figures.ts) and the pages (src/compare/Page.tsx) all import it.
  */
+import { formatBytes, formatCount } from "./figures";
 import { opData, type OpData, type OpRow, speedOf } from "./ops";
 import { candidates, cellOf, type CostKey, matchesRow, type RowDef, TIMETABLE_ROWS } from "./timetable";
 import { SHOWDOWN_META, type ShowdownMeta } from "./showdowns";
@@ -38,6 +39,19 @@ type EntryDef = {
 	machines: readonly string[];
 	/** Why it may have no Series yet, when that is known (said in its dash). */
 	pending?: string;
+	/** Params of the chosen Series to add as badges, in SHOWN_PARAMS' words: what differs between entries that look alike. */
+	show?: readonly (keyof typeof SHOWN_PARAMS)[];
+};
+
+/** The params a badge may show of an entry's chosen Series, each in a few words. */
+const SHOWN_PARAMS = {
+	span_bytes: (v: number) => `${bytes(v)} span`,
+	file_bytes: (v: number) => `${bytes(v)} file`,
+	duration_ms: (v: number) => `${formatCount(v).full} ms window`,
+} as const;
+const bytes = (v: number) => {
+	const b = formatBytes(v);
+	return `${b.full} ${b.unit}`;
 };
 
 type SectionDef = {
@@ -49,6 +63,8 @@ type SectionDef = {
 	entries: readonly EntryDef[];
 	/** The charts under the table, each drawn from the entries' figures (histograms: from their Series files, on request). */
 	charts?: readonly ("tail" | "phases" | "histogram" | "ladder")[];
+	/** Whether every entry is taken on one machine type: the first of the entries' that has a figure for each, when one does. */
+	sameMachine?: boolean;
 	/** A saturation sweep: the Series of BENCHMARK holding PARAMS, on the machine types the entries were taken on, along SWEEP. */
 	sweep?: { benchmark: string; params: Record<string, Scalar | readonly Scalar[]>; services?: readonly (string | null)[]; title: string };
 };
@@ -91,6 +107,7 @@ const perDisk = (benchmark: string, params: Record<string, Scalar>, badges: read
 		badges: [d.badge, ...badges],
 		select: { benchmark, params: { disk: d.disk, ...params } },
 		machines: d.machines,
+		show: ["span_bytes", "file_bytes"],
 		...("pending" in d ? { pending: d.pending } : {}),
 	}));
 
@@ -121,7 +138,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 			{
 				key: "read-idle",
 				title: "Random read, idle",
-				note: "One 8 KiB read at a time, O_DIRECT, queue depth 1",
+				note: "One 8 KiB read at a time, O_DIRECT, queue depth 1; each disk reads across its own span, shown on its row",
 				columns: ["p50", "p99", "tail", "cost"],
 				entries: perDisk("disk_read_latency", { request_bytes: 8192 }, ["O_DIRECT", "QD=1", "8 KiB"]),
 				charts: ["tail", "histogram"],
@@ -129,7 +146,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 			{
 				key: "read-qd64",
 				title: "Random read, saturated",
-				note: "4 KiB reads through io_uring, O_DIRECT, 64 in flight",
+				note: "4 KiB reads through io_uring, O_DIRECT, 64 in flight; each disk reads across its own span, shown on its row",
 				columns: ["p50", "p99", "rate", "cost"],
 				entries: perDisk("disk_read_io_uring", { access: "random", request_bytes: 4096, queue_depth: 64 }, ["O_DIRECT", "QD=64", "4 KiB"]),
 				charts: ["histogram"],
@@ -146,7 +163,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 			{
 				key: "write-qd64",
 				title: "Durable write, saturated",
-				note: "4 KiB writes through io_uring with RWF_DSYNC, 64 in flight",
+				note: "4 KiB writes through io_uring with RWF_DSYNC, 64 in flight; each disk writes across its own file, shown on its row",
 				columns: ["p50", "p99", "rate", "cost"],
 				entries: perDisk("disk_write_io_uring", { access: "random", request_bytes: 4096, queue_depth: 64, sync: "dsync" }, ["RWF_DSYNC", "QD=64", "4 KiB"]),
 				charts: ["histogram"],
@@ -157,8 +174,9 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 			{
 				who: "Where local NVMe wins",
 				points: [
-					"Latency: no network between the machine and the flash, so an idle read or a durable write returns sooner (P50 above).",
-					"The tail: the P99 stays closer to the median (P99/P50 above).",
+					"Latency: no network between the machine and the flash, so an idle read or a durable write returns sooner, at the median and at the P99 (P50 and P99 above).",
+					"The read tail: an idle read's P99 sits closer to its median than on gp3 (P99/P50 above).",
+					"Durable writes are a tradeoff in the tail: the drive's P99 is still far below gp3's, but its P99/P50 is wider, measured against a much lower median (P99/P50 above).",
 					"Throughput at depth: the drive takes as many requests in flight as the sweep gives it, with no provisioned IOPS ceiling.",
 					"Cost per IOPS: the drive comes with the instance, so economics v1 divides only the instance's price by the rate.",
 				],
@@ -178,7 +196,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 		...meta("s3"),
 		headlines: [
 			{ section: "small", entry: "Standard HEAD", column: "p50" },
-			{ section: "small", entry: "Standard GET, warm", column: "p50" },
+			{ section: "small", entry: "Standard repeated-key GET", column: "p50" },
 			{ section: "small", entry: "Standard GET, 48h aged, read once", column: "p50" },
 			{ section: "small", entry: "Express GET", column: "p50" },
 		],
@@ -190,7 +208,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 				columns: ["p50", "p99", "tail", "cost"],
 				entries: [
 					{ label: "Standard HEAD", badges: ["Standard", "reused"], select: { row: "s3-head" }, machines: S3 },
-					{ label: "Standard GET, warm", badges: ["Standard", "reused", "repeated key"], select: { row: "s3-get" }, machines: S3 },
+					{ label: "Standard repeated-key GET", badges: ["Standard", "reused", "same key every request"], select: { row: "s3-get" }, machines: S3 },
 					{ label: "Standard GET, 48h aged, read once", badges: ["Standard", "reused", "48h aged", "read once"], select: { row: "s3-get-aged" }, machines: S3, pending: AGED_PENDING },
 					{ label: "Standard PUT", badges: ["Standard", "unconditional"], select: { benchmark: "http_put", service: "s3_scratch", params: { auth: "sigv4", condition: "none", object_bytes: 4096 } }, machines: S3 },
 					{ label: "Standard PUT, If-None-Match", badges: ["Standard", "create only"], select: { row: "s3-put-cas" }, machines: S3 },
@@ -218,13 +236,14 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 			{
 				key: "throughput",
 				title: "GET throughput, 16 MiB objects",
-				note: "Parallel GETs of one 16 MiB object; both buckets measured from the same machine type",
+				note: "Parallel GETs of one 16 MiB object, from one machine type where both buckets were measured on it; each bucket's sample window is shown on its row",
 				columns: ["p50", "p99", "rate", "cost"],
+				sameMachine: true,
 				entries: [
-					{ label: "Standard, 1 connection", badges: ["Standard", "1 conn"], select: { benchmark: "s3_throughput", service: "s3_fixtures", params: { auth: "sigv4", concurrency: 1, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX },
-					{ label: "Express, 1 connection", badges: ["One Zone", "1 conn"], select: { benchmark: "s3_throughput", service: "s3_express", params: { auth: "s3express", concurrency: 1, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX },
-					{ label: "Standard, 64 connections", badges: ["Standard", "64 conns"], select: { benchmark: "s3_throughput", service: "s3_fixtures", params: { auth: "sigv4", concurrency: 64, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX },
-					{ label: "Express, 64 connections", badges: ["One Zone", "64 conns"], select: { benchmark: "s3_throughput", service: "s3_express", params: { auth: "s3express", concurrency: 64, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX },
+					{ label: "Standard, 1 connection", badges: ["Standard", "1 conn"], select: { benchmark: "s3_throughput", service: "s3_fixtures", params: { auth: "sigv4", concurrency: 1, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
+					{ label: "Express, 1 connection", badges: ["One Zone", "1 conn"], select: { benchmark: "s3_throughput", service: "s3_express", params: { auth: "s3express", concurrency: 1, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
+					{ label: "Standard, 64 connections", badges: ["Standard", "64 conns"], select: { benchmark: "s3_throughput", service: "s3_fixtures", params: { auth: "sigv4", concurrency: 64, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
+					{ label: "Express, 64 connections", badges: ["One Zone", "64 conns"], select: { benchmark: "s3_throughput", service: "s3_express", params: { auth: "s3express", concurrency: 64, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
 				],
 				sweep: { benchmark: "s3_throughput", params: { object_bytes: 16 * MIB }, services: ["s3_fixtures", "s3_express"], title: "16 MiB GETs, 1 to 64 connections" },
 			},
@@ -368,9 +387,9 @@ const hasFigure = (def: RowDef, row: SeriesRow) => {
 };
 
 /** The Series an entry takes, and on which machine type; or why it has none. */
-function choose(entry: EntryDef, series: readonly SeriesRow[], region: string): { row: SeriesRow | null; machine: string | null; why: string | null } {
+function choose(entry: EntryDef, series: readonly SeriesRow[], region: string, machines: readonly string[] = entry.machines): { row: SeriesRow | null; machine: string | null; why: string | null } {
 	const def = defOf(entry.select);
-	const found = entry.machines.map((type) => ({ type, rows: candidates(def, series, type, region) }));
+	const found = machines.map((type) => ({ type, rows: candidates(def, series, type, region) }));
 	const best = found.find((f) => f.rows.length > 0 && hasFigure(def, f.rows[0]!)) ?? found.find((f) => f.rows.length > 0);
 	if (best) return { row: best.rows[0]!, machine: best.type, why: null };
 	const anywhere = series.some((row) => matchesRow(def, row));
@@ -393,16 +412,26 @@ export function compareData(series: readonly SeriesRow[], region: string, machin
 		const chosen = new Map<string, SeriesRow[]>();
 		const metrics = new Map<string, string>();
 		const sections = show.sections.map((section) => {
+			// One machine type for every entry, when the section asks and one has a figure for each.
+			const shared = section.sameMachine
+				? [...new Set(section.entries.flatMap((e) => e.machines))].find((type) =>
+						section.entries.every((e) => {
+							const rows = candidates(defOf(e.select), series, type, region);
+							return rows.length > 0 && hasFigure(defOf(e.select), rows[0]!);
+						}),
+					)
+				: undefined;
 			const entries = section.entries.map((entry): CompareEntry => {
 				const def = defOf(entry.select);
-				const { row, machine, why } = choose(entry, series, region);
+				const { row, machine, why } = shared ? choose(entry, series, region, [shared]) : choose(entry, series, region);
 				if (row) {
 					const list = chosen.get(def.benchmark) ?? [];
 					if (!list.includes(row)) list.push(row);
 					chosen.set(def.benchmark, list);
 				}
 				if (def.metric) metrics.set(def.benchmark, def.metric);
-				return { label: entry.label, badges: [...entry.badges], benchmark: def.benchmark, id: row?.id ?? null, machine, preferred: entry.machines[0]!, why, pending: entry.pending ?? def.pending ?? null, linked: present.has(def.benchmark) };
+				const shown = (entry.show ?? []).flatMap((key) => (typeof row?.params[key] === "number" ? [SHOWN_PARAMS[key](row.params[key] as number)] : []));
+				return { label: entry.label, badges: [...entry.badges, ...shown], benchmark: def.benchmark, id: row?.id ?? null, machine, preferred: entry.machines[0]!, why, pending: entry.pending ?? def.pending ?? null, linked: present.has(def.benchmark) };
 			});
 			let sweep: CompareSection["sweep"] = null;
 			if (section.sweep) {

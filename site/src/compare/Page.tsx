@@ -22,7 +22,7 @@ import { colorOf, type Held, LatencyHistogramOverlay, PhaseBars, SaturationSweep
 import { configLines, hostTitle, isFig } from "../op/said";
 import { CODE } from "virtual:ledgermath-excerpts";
 import { REPOSITORY_FILES } from "../pages.text";
-import { COLUMN_HEAD, entryCells, LADDER_SUBTITLE, ladderTitle, ladderValues, opLinkText, opOfRow, primaryOf, sectionRows, statusWords, sweepChecked, sweepFilter } from "./said";
+import { COLUMN_HEAD, entryCells, LADDER_SUBTITLE, ladderCaption, ladderTitle, ladderValues, opLinkText, opOfRow, primaryOf, sectionRows, statusWords, sweepChecked, sweepFilter } from "./said";
 
 export default function ShowdownPage(props: { data: PageData; show: ShowdownData }) {
 	const data = props.data;
@@ -217,7 +217,7 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 						)}
 					</Show>
 					<Show when={section.charts.includes("ladder") && rows.length > 0}>
-						<LatencyLadder items={rows.map(({ entry, row, op }) => ({ label: entry.label, row, op }))} />
+						<LatencyLadder items={rows.map(({ entry, row, op }) => ({ label: entry.label, badges: entry.badges, row, op }))} />
 					</Show>
 					<Show when={section.charts.includes("tail") && rows.length > 0}>
 						<TailPercentileCurve op={rows[0]!.op} rows={() => rows.map((r) => r.row)} color={color} label={label} opOf={opOf} />
@@ -246,13 +246,14 @@ const TICK_NAMES: Record<number, string> = { 0: "1 ns", 1: "10 ns", 2: "100 ns",
  * Each entry's P50 as a bar, and its P99 as a tick, on one log time axis: round trips a thousand
  * times apart read on one line. Drawing only; every figure is in its mark's title.
  */
-function LatencyLadder(props: { items: { label: string; row: OpRow; op: OpData }[] }) {
+function LatencyLadder(props: { items: { label: string; badges: readonly string[]; row: OpRow; op: OpData }[] }) {
 	const items = props.items.map((it) => ({ ...it, v: ladderValues(it.row) })).filter((it) => it.v.p50 !== null && it.v.p50 > 0);
 	const all = items.flatMap((it) => [it.v.p50!, ...(it.v.p99 ? [it.v.p99] : [])]);
 	if (all.length === 0) return null;
 	const lo = Math.floor(Math.log10(Math.min(...all)));
 	const hi = Math.max(lo + 1, Math.ceil(Math.log10(Math.max(...all))));
 	const at = (ns: number) => `${(logShare(ns, lo, hi) * 100).toFixed(3)}%`;
+	const caption = ladderCaption(items);
 	return (
 		<section class="op-panel op-wide" aria-label="Round trips on one scale">
 			<div class="ins-title">
@@ -284,6 +285,7 @@ function LatencyLadder(props: { items: { label: string; row: OpRow; op: OpData }
 					</span>
 				</div>
 			</div>
+			<Show when={caption}>{(c) => <p class="muted small cmp-ladder-note">{c()}</p>}</Show>
 		</section>
 	);
 }

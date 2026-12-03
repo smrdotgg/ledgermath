@@ -33,10 +33,11 @@ function Segments(props: { parts: About["measures"] }) {
 	return <For each={props.parts}>{(part) => (typeof part === "string" ? part : <code>{part.code}</code>)}</For>;
 }
 
-export default function OpPage(props: { data: PageData; op: OpData; about: About }) {
+/** DRAWERS: the address of the site's drawers pack, used only when the tab already holds it (../home/loader.ts). */
+export default function OpPage(props: { data: PageData; op: OpData; about: About; drawers?: string | null }) {
 	const op = props.op;
 	const data = props.data;
-	const loader = createLoader();
+	const loader = createLoader(props.drawers, fetch, { ifHeld: true });
 	const byId = new Map(op.rows.map((row) => [row.id, row]));
 	const machine = (type: string | null) => data.machines.find((m) => m.instanceType === type);
 

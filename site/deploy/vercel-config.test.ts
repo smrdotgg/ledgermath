@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ACCEPTS_MARKDOWN, documentationPages, vercelConfig } from "./vercel-config";
+import { ACCEPTS_MARKDOWN, documentationPages, HASHED_ASSET, IMMUTABLE, vercelConfig } from "./vercel-config";
 
 const made: string[] = [];
 afterEach(() => {
@@ -67,8 +67,20 @@ describe("vercelConfig", () => {
 		expect(re(routes[0]!).test("/docs/glossary")).toBe(false);
 	});
 
-	test("writes no route for a site without documentation", () => {
-		expect(vercelConfig([])).toEqual({ version: 3, routes: [] });
+	const immutable = { src: HASHED_ASSET, headers: { "Cache-Control": "public, max-age=31536000, immutable" }, continue: true };
+
+	test("writes no documentation route for a site without documentation, only the hashed assets' Cache-Control", () => {
+		expect(vercelConfig([])).toEqual({ version: 3, routes: [immutable] });
+	});
+
+	test("makes every file of assets/ named for its content immutable for a year, the drawers pack among them, and nothing else", () => {
+		expect(IMMUTABLE).toBe("public, max-age=31536000, immutable");
+		expect(config.routes.at(-1)).toEqual(immutable);
+		const hashed = new RegExp(HASHED_ASSET);
+		for (const path of ["/assets/drawers-0123456789ab.json", "/assets/app-BrRYM0eU.js", "/assets/docs-api-series-list-Cp_3-g9G.js", "/assets/docs-benchmarks-disk_read_io_uring--ZTWrLnR.js", "/assets/GeistMono-Variable-BoRIzn25.woff2", "/assets/app-Dk3s9_aZ.css"]) expect([path, hashed.test(path)]).toEqual([path, true]);
+		for (const path of ["/", "/index.html", "/llms.txt", "/assets/app.js", "/assets/drawers.json", "/assets/drawers-abc.json", "/third-party-notices.txt", "/docs/glossary.md", "/assets/sub/app-BrRYM0eU.js", "/x/assets/app-BrRYM0eU.js"]) {
+			expect([path, hashed.test(path)]).toEqual([path, false]);
+		}
 	});
 });
 

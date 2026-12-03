@@ -94,7 +94,7 @@ describe("deploy.sh", () => {
 	});
 
 	test("hands Vercel a config.json of version 3, with a route that answers Accept: text/markdown for each documentation page", () => {
-		expect(deploy(JSON.stringify(READY)).config).toEqual({ version: 3, routes: [] });
+		expect(deploy(JSON.stringify(READY)).config?.routes.filter((route) => !("Cache-Control" in ((route.headers ?? {}) as object)))).toEqual([]);
 		const result = deploy(JSON.stringify(READY), { files: { "docs/index.html": "<!DOCTYPE html>", "docs/index.md": "# Docs\n", "docs/glossary/index.html": "<!DOCTYPE html>", "docs/glossary.md": "# Glossary\n" } });
 		expect(result.status).toBe(0);
 		expect(result.config?.version).toBe(3);

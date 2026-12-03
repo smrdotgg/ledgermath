@@ -59,11 +59,11 @@ import { dimValue, opBenchmarks, opData, type AboutSegment, type OpRow, paramsOf
 import { statusOf } from "../src/data/compare";
 import { readTree, type Tree } from "../src/data/tree";
 import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
-import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
+import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
 import { costSaid, duration, exactly, rate, said, tail } from "../src/home/format";
 import { COMPARE, HOME, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
 import { compareCards, compareData, entryRow } from "../src/data/compare";
-import { COLUMN_HEAD, entryCells, knownIndexWords, knownWords, primaryOf, statusWords } from "../src/compare/said";
+import { COLUMN_HEAD, entryCells, knownIndexWords, knownWords, ladderTitle, ladderValues, primaryOf, sectionRows, statusWords, sweepChecked, sweepFilter } from "../src/compare/said";
 import { NO_TREE, REPOSITORY, treeArgument } from "./build";
 import { decodeEntities } from "./check-output";
 import { aboutOf, readmeOf } from "./op-pages";
@@ -620,6 +620,8 @@ export function checkOpFigures(html: string, tree: Tree, benchmark: string, repo
 	if (op.kind === "sweep") {
 		const { curves, total } = sweepCurves(op, shown, op.checked);
 		if (total > curves.length) texts.add(omittedNote(curves.length, total));
+		const missing = noP99Note(op, shown, filter);
+		if (missing) texts.add(missing);
 	}
 	for (const row of shown) {
 		titles.add(sweepTitle(op, row, filter));
@@ -889,6 +891,41 @@ export function checkCompareFigures(html: string, tree: Tree, slug: string | nul
 				} else if (!runsSpan || normalizeSpace(textOf(runsSpan)) !== "—") say(`${where} Runs has no dash`);
 				claim(tr);
 			});
+			// Its charts: every mark the build draws for the section's figures is on the page, so a chart cannot go missing unseen.
+			const el = elements(body, (e) => e.tag === "section" && e.attributes.get("id") === section.key)[0];
+			const drawn = new Set(el ? elements(el, (e) => e.attributes.has("title")).map((e) => e.attributes.get("title")!) : []);
+			const rows = sectionRows(show, section);
+			const marks: [string, string[]][] = [];
+			if (section.charts.includes("tail")) {
+				const spread = rows.every(({ row }) => !row.q);
+				marks.push([
+					"tail",
+					rows.flatMap(({ entry, row, op }) => {
+						const values = spread ? (row.runs ? [row.runs[0], row.runs[1], row.runs[2]] : []) : (row.q ?? []);
+						return values.flatMap((v, i) => (typeof v === "number" && v > 0 ? [spread ? spreadTitle(op, entry.label, SPREAD[i]!, v) : tailTitle(op, entry.label, PERCENTILES[i]!, v)] : []));
+					}),
+				]);
+			}
+			if (section.charts.includes("phases")) marks.push(["phases", rows.flatMap(({ entry, row }) => Object.entries(row.phases ?? {}).flatMap(([phase, ns]) => (ns != null ? [phaseTitle(entry.label, phase, ns)] : [])))]);
+			if (section.charts.includes("ladder")) {
+				marks.push([
+					"ladder",
+					rows.flatMap(({ entry, row, op }) => {
+						const v = ladderValues(row);
+						if (v.p50 === null || v.p50 <= 0) return [];
+						return [ladderTitle(op, entry.label, "P50", v.p50), ...(v.p99 ? [ladderTitle(op, entry.label, "P99", v.p99)] : [])];
+					}),
+				]);
+			}
+			if (section.sweep) {
+				const op = section.sweep.op;
+				const { curves } = sweepCurves(op, op.rows, sweepChecked(show, section));
+				marks.push(["sweep", curves.flatMap((c) => c.points.map((row) => sweepTitle(op, row, sweepFilter(op))))]);
+			}
+			for (const [chart, want] of marks) {
+				const missing = want.filter((t) => !drawn.has(t));
+				if (missing.length) say(`section ${section.key}'s ${chart} chart lacks ${missing.length} of its ${want.length} marks, the first ${JSON.stringify(missing[0])}`);
+			}
 		});
 		// Code & config: the first entry with a Series, its excerpt and what its Series fixed.
 		const pv = elements(body, (e) => hasClass(e, "cmp-pv"))[0];

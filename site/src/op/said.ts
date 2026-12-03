@@ -245,6 +245,13 @@ export function sweepCurves(op: OpData, rows: readonly OpRow[], checked: readonl
 /** What the saturation chart says when it leaves groups out. */
 export const omittedNote = (shown: number, total: number) => `Showing ${shown} of ${total} groups — filter above to narrow`;
 
+/** The sweep's points with a rate but no P99, which the chart cannot place: named, or null when there are none. */
+export function noP99Note(op: OpData, rows: readonly OpRow[], filter: Record<string, Scalar | null>): string | null {
+	const missing = rows.filter((row) => row.rate !== null && row.q?.[3] == null);
+	if (missing.length === 0) return null;
+	return `Not plotted, no P99: ${missing.map((row) => `${groupName(op, row, filter)}, ${leadLabel(op, row)}`).join("; ")}`;
+}
+
 /** A sweep point's title. */
 export function sweepTitle(op: OpData, row: OpRow, filter: Record<string, Scalar | null>): string {
 	const parts = [`${groupName(op, row, filter)}, ${leadLabel(op, row)}`];
