@@ -995,8 +995,16 @@ function visibility(metricName: string): VisibilityConfig {
  * by its own rule, and does not use up everyone's allowance under the total.
  * Its name, TOTAL_RULE, says "ceiling"; it is a rate limit WAF enforces
  * approximately (TOTAL_RATE_LIMIT).
+ *
+ * The limits are the API's (RATE_LIMIT, TOTAL_RATE_LIMIT) unless given: the
+ * website's distributions give their own (infra/site/site-hosting.ts,
+ * SITE_RATE_LIMIT and SITE_TOTAL_RATE_LIMIT), the rules being otherwise the same.
  */
-export function webAclRules(metricPrefix: string): WebAclRule[] {
+export function webAclRules(
+	metricPrefix: string,
+	perAddressLimit: { requests: number; windowSeconds: number } = RATE_LIMIT,
+	totalLimit: { requests: number; windowSeconds: number } = TOTAL_RATE_LIMIT,
+): WebAclRule[] {
 	const managed = MANAGED_RULE_GROUPS.map(
 		(name, index): ManagedRule => ({
 			name,
@@ -1010,7 +1018,7 @@ export function webAclRules(metricPrefix: string): WebAclRule[] {
 		name: PER_ADDRESS_RULE,
 		priority: managed.length,
 		action: { block: {} },
-		statement: { rateBasedStatement: { limit: RATE_LIMIT.requests, aggregateKeyType: "IP", evaluationWindowSec: RATE_LIMIT.windowSeconds } },
+		statement: { rateBasedStatement: { limit: perAddressLimit.requests, aggregateKeyType: "IP", evaluationWindowSec: perAddressLimit.windowSeconds } },
 		visibilityConfig: visibility(`${metricPrefix}-rate-limit`),
 	};
 	const total: RateRule = {
@@ -1019,9 +1027,9 @@ export function webAclRules(metricPrefix: string): WebAclRule[] {
 		action: { block: {} },
 		statement: {
 			rateBasedStatement: {
-				limit: TOTAL_RATE_LIMIT.requests,
+				limit: totalLimit.requests,
 				aggregateKeyType: "CONSTANT",
-				evaluationWindowSec: TOTAL_RATE_LIMIT.windowSeconds,
+				evaluationWindowSec: totalLimit.windowSeconds,
 				// CONSTANT needs a scope-down; it must match every request, and the
 				// Free plan allows no string, size or regex match: everyRequest.
 				scopeDownStatement: everyRequest(),

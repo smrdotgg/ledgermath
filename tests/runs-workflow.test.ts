@@ -5,6 +5,7 @@ import { join, relative, sep } from "node:path";
 
 import { LATEST_START_MS } from "../infra/runs/launch-event";
 import { MAX_AGE_MS } from "../infra/runs/reap-boxes";
+import { STACK_FILES } from "../scripts/check-stack-types";
 import { MAX_PUBLISH_AGE_MS } from "../scripts/lib/api-freshness";
 import { bootRounds, scheduledMinutes } from "./runs-schedule";
 
@@ -901,7 +902,7 @@ describe("the stack's type check", () => {
 			[
 				"#!/usr/bin/env bun",
 				"const args = process.argv.slice(2);",
-				`if (args.includes("--listFilesOnly")) { console.log(${JSON.stringify(["infra/runs/stack.ts", "infra/runs/public-blobs-stack.ts"].map((file) => join(ROOT, file)).join("\n"))}); process.exit(0); }`,
+				`if (args.includes("--listFilesOnly")) { console.log(${JSON.stringify([...STACK_FILES].map((file) => join(ROOT, file)).join("\n"))}); process.exit(0); }`,
 				"const mode = process.env.LM_FAKE_TSC;",
 				'if (mode === "killed") process.kill(process.pid, "SIGKILL");',
 				'if (mode === "silent") process.exit(2);',
@@ -948,7 +949,7 @@ describe("the stack's type check", () => {
 			fake,
 			[
 				"#!/usr/bin/env bun",
-				`if (process.argv.includes("--listFilesOnly")) { console.log(${JSON.stringify(["infra/runs/stack.ts", "infra/runs/public-blobs-stack.ts"].map((file) => join(real(ROOT), file)).join("\n"))}); }`,
+				`if (process.argv.includes("--listFilesOnly")) { console.log(${JSON.stringify([...STACK_FILES].map((file) => join(real(ROOT), file)).join("\n"))}); }`,
 				"process.exit(0);",
 				"",
 			].join("\n"),
@@ -963,7 +964,8 @@ describe("the stack's type check", () => {
 		const stack = Bun.JSONC.parse(readFileSync(join(ROOT, "tsconfig.stack.json"), "utf8")) as { extends: string; include: string[] };
 		const root = Bun.JSONC.parse(readFileSync(join(ROOT, "tsconfig.json"), "utf8")) as { exclude: string[] };
 		expect(stack.extends).toBe("./tsconfig.json");
-		expect(stack.include).toEqual(["infra/runs/stack.ts", "infra/runs/public-blobs-stack.ts"]);
+		expect(stack.include).toEqual(["infra/runs/stack.ts", "infra/runs/public-blobs-stack.ts", "infra/site/site-stack.ts"]);
+		expect(stack.include).toEqual([...STACK_FILES]);
 		for (const file of stack.include) expect(root.exclude).toContain(file);
 	});
 });

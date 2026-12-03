@@ -216,7 +216,7 @@ export class S3Standin {
 			return new Response(null, { status: 204 });
 		}
 		if (request.method === "GET") {
-			return object === undefined ? error(404, "NoSuchKey", "The specified key does not exist.") : new Response(object.bytes, { headers: headers(object) });
+			return object === undefined ? error(404, "NoSuchKey", "The specified key does not exist.") : new Response(object.bytes as BodyInit, { headers: headers(object) });
 		}
 		if (writing) {
 			const secret = credential === null ? undefined : this.secrets.get(credential);

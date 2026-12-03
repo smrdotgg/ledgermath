@@ -26,6 +26,12 @@
  * reaches it; only SST's stage protection stops a removal, and the public API
  * is made only on a protected stage (stageRefusals).
  *
+ * The same rules judge the website's two distributions (infra/site/site-hosting.ts:
+ * ledgermath.com's, and the previews'), each described by a
+ * GuardedDistribution: what its comment says it is, the name it has in its
+ * stage's state, and the switch that sets it. Every function takes the
+ * public API's (PUBLIC_API_DISTRIBUTION) when it is given none.
+ *
  * Plain data: no SST global, no AWS client.
  */
 
@@ -36,39 +42,98 @@ import { API_DOMAIN, CLOSED_GRACE_MINUTES, DEPLOYED_STATES, type DeployedState, 
 export interface RecordedDeploy {
 	state: DeployedState;
 	plan: PlanAttachment;
+	/** The website's dns setting, which its comment also records (infra/site/site-hosting.ts); absent for every other distribution. */
+	dns?: RecordedDns;
 }
 
-/** distributionComment's form, with the stage, state and plan as groups. */
-const COMMENT = new RegExp(`^LedgerMath (\\S+) public API \\(${API_DOMAIN.name.replace(/\./g, "\\.")}\\): state=([a-z]+) plan=([a-z]+)$`);
-
-/** The state and plan attachment a distribution's comment records, for `stage`; null when it records none for it. */
-export function parseComment(comment: string, stage: string): RecordedDeploy | null {
-	const match = COMMENT.exec(comment);
-	if (match === null || match[1] !== stage) return null;
-	const state = DEPLOYED_STATES.find((s) => s === match[2]);
-	const plan = PLAN_ATTACHMENTS.find((p) => p === match[3]);
-	return state === undefined || plan === undefined ? null : { state, plan };
-}
-
-/**
- * Whether a comment says it is one of this stage's public API
- * distributions, recorded state or not. The stage is followed by " public
- * API", so no other stage's matches.
- */
-export function isStageComment(comment: string, stage: string): boolean {
-	return comment.startsWith(`LedgerMath ${stage} public API`);
-}
+/** What a comment may record of a distribution's dns setting. */
+export const RECORDED_DNS = ["hold", "live"] as const;
+export type RecordedDns = (typeof RECORDED_DNS)[number];
 
 /** The distribution's Pulumi type, and its name in the stage (public-blobs-stack.ts makes it under this name). */
 export const DISTRIBUTION_TYPE = "aws:cloudfront/distribution:Distribution";
 export const DISTRIBUTION_NAME = "PublicApiDistribution";
 
+/**
+ * A distribution the guard and the watch judge, as they tell it from any
+ * other: what its comment says it is (`label`, then `domain` in brackets), the
+ * name its stage's state holds it under, and the switch that sets its state,
+ * as their messages name it.
+ */
+export interface GuardedDistribution {
+	/** What it is, after the stage in its comment: "public API". */
+	label: string;
+	/** The name it serves, in brackets after the label: "api.ledgermath.com". */
+	domain: string;
+	/** Its name in the stage, which the stage's state records it under. */
+	resourceName: string;
+	/** The switch, as the messages name it: "PUBLIC_API". */
+	setting: string;
+	/** The file the switch is in. */
+	settingFile: string;
+	/**
+	 * Whether a state other than "off" needs a protected stage (stageRefusals).
+	 * The public API's and the website's do; the previews', in the development
+	 * account, do not: `sst remove` may take them down.
+	 */
+	needsProtectedStage: boolean;
+}
+
+/** The public data API's distribution (infra/runs/public-blobs.ts): what every function here judges when given none. */
+export const PUBLIC_API_DISTRIBUTION: GuardedDistribution = {
+	label: "public API",
+	domain: API_DOMAIN.name,
+	resourceName: DISTRIBUTION_NAME,
+	setting: "PUBLIC_API",
+	settingFile: "infra/runs/public-blobs.ts",
+	needsProtectedStage: true,
+};
+
+/**
+ * The comment of a guarded distribution, which records what the stage last
+ * deployed (for the public API, the same as distributionComment in
+ * public-blobs.ts): "LedgerMath <stage> <label> (<domain>): state=<state>
+ * plan=<plan>", then " dns=<dns>" for the website. At most 128
+ * characters, CloudFront's limit.
+ */
+export function guardedComment(distribution: GuardedDistribution, stage: string, state: DeployedState, plan: PlanAttachment, dns?: RecordedDns): string {
+	return `LedgerMath ${stage} ${distribution.label} (${distribution.domain}): state=${state} plan=${plan}${dns === undefined ? "" : ` dns=${dns}`}`;
+}
+
+const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** guardedComment's form, with the stage, state, plan and any dns as groups. */
+function commentPattern(distribution: GuardedDistribution): RegExp {
+	return new RegExp(`^LedgerMath (\\S+) ${escaped(distribution.label)} \\(${escaped(distribution.domain)}\\): state=([a-z]+) plan=([a-z]+)(?: dns=([a-z]+))?$`);
+}
+
+/** The state and plan attachment (and dns, if any) a distribution's comment records, for `stage`; null when it records none for it. */
+export function parseComment(comment: string, stage: string, distribution: GuardedDistribution = PUBLIC_API_DISTRIBUTION): RecordedDeploy | null {
+	const match = commentPattern(distribution).exec(comment);
+	if (match === null || match[1] !== stage) return null;
+	const state = DEPLOYED_STATES.find((s) => s === match[2]);
+	const plan = PLAN_ATTACHMENTS.find((p) => p === match[3]);
+	if (state === undefined || plan === undefined) return null;
+	if (match[4] === undefined) return { state, plan };
+	const dns = RECORDED_DNS.find((d) => d === match[4]);
+	return dns === undefined ? null : { state, plan, dns };
+}
+
+/**
+ * Whether a comment says it is one of this stage's distributions of this
+ * kind (its public API's, say), recorded state or not. The stage is followed
+ * by a space and the label (" public API"), so no other stage's matches.
+ */
+export function isStageComment(comment: string, stage: string, distribution: GuardedDistribution = PUBLIC_API_DISTRIBUTION): boolean {
+	return comment.startsWith(`LedgerMath ${stage} ${distribution.label}`);
+}
+
 /** The distribution the stage's state records: none (a deploy would create one), one by ID, or unknown. */
 export type Managed = { kind: "none" } | { kind: "one"; id: string; arn: string; comment: string } | { kind: "unknown"; reason: string };
 
-function isManagedDistribution(resource: unknown): boolean {
+function isManagedDistribution(resource: unknown, name: string): boolean {
 	const r = (resource ?? {}) as { type?: unknown; urn?: unknown };
-	return r.type === DISTRIBUTION_TYPE && typeof r.urn === "string" && r.urn.endsWith(`::${DISTRIBUTION_NAME}`);
+	return r.type === DISTRIBUTION_TYPE && typeof r.urn === "string" && r.urn.endsWith(`::${name}`);
 }
 
 /**
@@ -80,7 +145,7 @@ function isManagedDistribution(resource: unknown): boolean {
  * finish (Pulumi records those as pending), or when the record lacks its ID,
  * ARN or comment.
  */
-export function managedDistribution(file: unknown): Managed {
+export function managedDistribution(file: unknown, name: string = DISTRIBUTION_NAME): Managed {
 	const unknown = (reason: string): Managed => ({ kind: "unknown", reason });
 	const versioned = (file ?? {}) as { version?: unknown; checkpoint?: unknown };
 	if (versioned.version !== 3 || typeof versioned.checkpoint !== "object" || versioned.checkpoint === null) {
@@ -91,21 +156,21 @@ export function managedDistribution(file: unknown): Managed {
 	const resources = latest.resources ?? [];
 	const pending = latest.pending_operations ?? [];
 	if (!Array.isArray(resources) || !Array.isArray(pending)) return unknown("the stage's state has resources or pending_operations that are not lists");
-	const unfinished = pending.filter((operation) => isManagedDistribution((operation as { resource?: unknown }).resource));
+	const unfinished = pending.filter((operation) => isManagedDistribution((operation as { resource?: unknown }).resource, name));
 	if (unfinished.length > 0) {
 		const kinds = unfinished.map((operation) => String((operation as { type?: unknown }).type)).join(", ");
-		return unknown(`an operation on ${DISTRIBUTION_NAME} did not finish (${kinds}), so the state may not say which distribution it is`);
+		return unknown(`an operation on ${name} did not finish (${kinds}), so the state may not say which distribution it is`);
 	}
-	const records = resources.filter(isManagedDistribution) as Array<{ id?: unknown; delete?: unknown; outputs?: { arn?: unknown; comment?: unknown } }>;
+	const records = resources.filter((resource) => isManagedDistribution(resource, name)) as Array<{ id?: unknown; delete?: unknown; outputs?: { arn?: unknown; comment?: unknown } }>;
 	if (records.length === 0) return { kind: "none" };
 	if (records.length > 1 || records.some((record) => record.delete === true)) {
-		return unknown(`the stage's state records ${records.length} ${DISTRIBUTION_NAME}${records.length === 1 ? "" : "s"}, ${records.filter((record) => record.delete === true).length} of them awaiting deletion`);
+		return unknown(`the stage's state records ${records.length} ${name}${records.length === 1 ? "" : "s"}, ${records.filter((record) => record.delete === true).length} of them awaiting deletion`);
 	}
 	const record = records[0] as { id?: unknown; outputs?: { arn?: unknown; comment?: unknown } };
 	const arn = record.outputs?.arn;
 	const comment = record.outputs?.comment;
 	if (typeof record.id !== "string" || record.id === "" || typeof arn !== "string" || typeof comment !== "string") {
-		return unknown(`the stage's state records ${DISTRIBUTION_NAME} without an ID, an ARN or a comment`);
+		return unknown(`the stage's state records ${name} without an ID, an ARN or a comment`);
 	}
 	return { kind: "one", id: record.id, arn, comment };
 }
@@ -130,9 +195,9 @@ function firstLines(error: unknown): string {
 }
 
 /** The distribution the stage's state records, read from this run's copy; unknown when it cannot be read. */
-export function readManaged(readFile: (path: string) => string, backendUrl: string | undefined, app: string, stage: string): Managed {
+export function readManaged(readFile: (path: string) => string, backendUrl: string | undefined, app: string, stage: string, name: string = DISTRIBUTION_NAME): Managed {
 	try {
-		return managedDistribution(JSON.parse(readFile(stateFilePath(backendUrl, app, stage))));
+		return managedDistribution(JSON.parse(readFile(stateFilePath(backendUrl, app, stage))), name);
 	} catch (error) {
 		return { kind: "unknown", reason: `the stage's state could not be read: ${firstLines(error)}` };
 	}
@@ -145,6 +210,8 @@ export interface DistributionSummary {
 	enabled: boolean;
 	/** "Deployed" once every edge has the configuration; "InProgress" until then. */
 	status: string;
+	/** Its d123.cloudfront.net name, when the listing gives it. */
+	domainName?: string;
 }
 
 /** One page of `aws cloudfront list-distributions --no-paginate [--marker M]`, and the marker of the next, or null. */
@@ -162,7 +229,7 @@ export function distributionsPage(output: unknown): { items: DistributionSummary
 		if (typeof d.Id !== "string" || typeof d.ARN !== "string" || typeof d.Comment !== "string" || typeof d.Enabled !== "boolean" || typeof d.Status !== "string") {
 			throw new Error(`aws cloudfront list-distributions: distribution ${index} lacks Id, ARN, Comment, Enabled or Status`);
 		}
-		return { id: d.Id, arn: d.ARN, comment: d.Comment, enabled: d.Enabled, status: d.Status };
+		return { id: d.Id, arn: d.ARN, comment: d.Comment, enabled: d.Enabled, status: d.Status, ...(typeof d.DomainName === "string" ? { domainName: d.DomainName } : {}) };
 	});
 	if (list.IsTruncated && (typeof list.NextMarker !== "string" || list.NextMarker === "")) {
 		throw new Error("aws cloudfront list-distributions: truncated, with no NextMarker");
@@ -187,16 +254,17 @@ export type Deployed =
  * second, and its coverage says nothing about that one); the recorded one
  * missing from the listing, or with its comment gone or edited.
  */
-export function findDeployed(distributions: readonly DistributionSummary[], stage: string, managed: Managed): Deployed {
+export function findDeployed(distributions: readonly DistributionSummary[], stage: string, managed: Managed, distribution: GuardedDistribution = PUBLIC_API_DISTRIBUTION): Deployed {
 	const unknown = (reason: string): Deployed => ({ kind: "unknown", reason });
 	if (managed.kind === "unknown") return unknown(managed.reason);
-	const ours = distributions.filter((d) => isStageComment(d.comment, stage));
-	if (ours.length > 1) return unknown(`${ours.length} distributions say they are ${stage}'s public API (${ours.map((d) => d.id).join(", ")})`);
+	const what = `${stage}'s ${distribution.label}`;
+	const ours = distributions.filter((d) => isStageComment(d.comment, stage, distribution));
+	if (ours.length > 1) return unknown(`${ours.length} distributions say they are ${what} (${ours.map((d) => d.id).join(", ")})`);
 	const claimant = ours[0];
 	if (managed.kind === "none") {
 		if (claimant === undefined) return { kind: "absent" };
 		return unknown(
-			`distribution ${claimant.id} says it is ${stage}'s public API, but the stage's state records no distribution: it was made outside the stage's deploys, ` +
+			`distribution ${claimant.id} says it is ${what}, but the stage's state records no distribution: it was made outside the stage's deploys, ` +
 				"or by one whose record was lost, and a deploy would make another beside it",
 		);
 	}
@@ -204,11 +272,11 @@ export function findDeployed(distributions: readonly DistributionSummary[], stag
 	if (listed === undefined) return unknown(`the stage's state records distribution ${managed.id}, which AWS does not list (deleted outside the stage? \`sst refresh\` updates the state)`);
 	if (listed.arn !== managed.arn) return unknown(`distribution ${managed.id} has the ARN ${listed.arn}, not the ${managed.arn} the stage's state records`);
 	if (claimant === undefined) return unknown(`the stage's distribution ${listed.id} no longer carries the stage's comment: ${JSON.stringify(listed.comment)}`);
-	if (claimant.id !== listed.id) return unknown(`distribution ${claimant.id} says it is ${stage}'s public API, but the stage's state records ${listed.id}, whose comment is ${JSON.stringify(listed.comment)}`);
+	if (claimant.id !== listed.id) return unknown(`distribution ${claimant.id} says it is ${what}, but the stage's state records ${listed.id}, whose comment is ${JSON.stringify(listed.comment)}`);
 	if (listed.comment !== managed.comment) {
 		return unknown(`the comment of distribution ${listed.id} is ${JSON.stringify(listed.comment)}, not the ${JSON.stringify(managed.comment)} the stage last deployed: it was edited outside the stage`);
 	}
-	const recorded = parseComment(listed.comment, stage);
+	const recorded = parseComment(listed.comment, stage, distribution);
 	if (recorded === null) return unknown(`the comment of distribution ${listed.id} does not record a state and a plan: ${JSON.stringify(listed.comment)}`);
 	return { kind: "present", recorded, ...listed };
 }
@@ -344,30 +412,34 @@ export interface StageSettings {
  * with a stub that works only while the local session runs (the watch sets
  * dev: false and stays real), and redeploys whenever a file changes.
  */
-export function stageRefusals(state: PublicApiState, stage: StageSettings): string[] {
+export function stageRefusals(state: PublicApiState, stage: StageSettings, distribution: GuardedDistribution = PUBLIC_API_DISTRIBUTION): string[] {
 	if (state === "off") return [];
 	const refusals: string[] = [];
-	if (!stage.protect) {
+	if (!stage.protect && distribution.needsProtectedStage) {
 		refusals.push(
 			`the stage is not protected, so \`sst remove\` could destroy the distribution and cancel its plan with no check of what is deployed ` +
-				"(sst remove does not run this program). Public blobs are made only on a stage whose app settings in sst.config.ts say protect: true",
+				`(sst remove does not run this program). The ${distribution.label} is made only on a stage whose app settings in sst.config.ts say protect: true`,
 		);
 	}
 	if (stage.dev) {
 		refusals.push(
 			"this is sst dev (or sst deploy --dev), which deploys functions as stubs that work only while a local session runs and redeploys " +
-				'whenever a file changes. Deploy the public API with sst deploy; on this stage, sst dev only with PUBLIC_API.state "off"',
+				`whenever a file changes. Deploy the ${distribution.label} with sst deploy; on this stage, sst dev only with ${distribution.setting}.state "off"`,
 		);
 	}
 	return refusals;
 }
 
-const DARK_FIRST =
-	'Deploy with PUBLIC_API.state "dark" (infra/runs/public-blobs.ts) first, and wait until the distribution reports disabled ' +
-	"(Enabled false, Status Deployed: aws cloudfront list-distributions)";
+function darkFirst(distribution: GuardedDistribution): string {
+	return (
+		`Deploy with ${distribution.setting}.state "dark" (${distribution.settingFile}) first, and wait until the distribution reports disabled ` +
+		"(Enabled false, Status Deployed: aws cloudfront list-distributions)"
+	);
+}
 
 /** Whether `target` may be deployed over what is deployed. `verdict` is the plan check, needed for "on"; null when AWS could not be asked. */
-export function judgeTransition(deployed: Deployed, target: Target, verdict: PlanVerdict | null): Judgement {
+export function judgeTransition(deployed: Deployed, target: Target, verdict: PlanVerdict | null, distribution: GuardedDistribution = PUBLIC_API_DISTRIBUTION): Judgement {
+	const DARK_FIRST = darkFirst(distribution);
 	const warnings = verdict?.warnings ?? [];
 	const allow = (reason: string): Judgement => ({ allowed: true, reason, warnings });
 	const refuse = (reason: string): Judgement => ({ allowed: false, reason, warnings });
@@ -391,7 +463,7 @@ export function judgeTransition(deployed: Deployed, target: Target, verdict: Pla
 	if (target.plan !== recorded.plan) {
 		if (target.state === "dark" && quiet && recorded.state === "dark") return allow(`${now}: the plan attachment may change`);
 		return refuse(
-			`${now}. Changing PUBLIC_API.plan from "${recorded.plan}" to "${target.plan}" may add or cancel the subscription, so it is done only ` +
+			`${now}. Changing ${distribution.setting}.plan from "${recorded.plan}" to "${target.plan}" may add or cancel the subscription, so it is done only ` +
 				`in a deploy to "dark" from "dark". ${DARK_FIRST} with plan "${recorded.plan}", then change the plan.`,
 		);
 	}
@@ -402,7 +474,7 @@ export function judgeTransition(deployed: Deployed, target: Target, verdict: Pla
 				`enable it again (the stage still records it enabled). ${DARK_FIRST}; then check the plan, and deploy "${target.state}" again.`,
 		);
 	}
-	if (target.state === "closed") return allow(`${now}: "closed" serves no blob; the plan can be attached`);
+	if (target.state === "closed") return allow(`${now}: "closed" serves nothing; the plan can be attached`);
 	if (verdict === null) return refuse(`${now}, and AWS could not be asked whether an ACTIVE plan covers it, so "on" is not deployed.`);
 	if (!verdict.active) {
 		return refuse(
@@ -432,14 +504,14 @@ const MAX_PAGES = 100;
  * distribution (seen with aws-cli 2.39.7), which would read as no answer. A
  * failed call or an unreadable answer is "unknown", never "absent".
  */
-export function readDeployed(cli: AwsCli, stage: string, managed: Managed): Deployed {
+export function readDeployed(cli: AwsCli, stage: string, managed: Managed, distribution: GuardedDistribution = PUBLIC_API_DISTRIBUTION): Deployed {
 	try {
 		const all: DistributionSummary[] = [];
 		let marker: string | null = null;
 		for (let page = 0; page < MAX_PAGES; page++) {
 			const { items, nextMarker } = distributionsPage(cli(["cloudfront", "list-distributions", "--no-paginate", ...(marker === null ? [] : ["--marker", marker])]));
 			all.push(...items);
-			if (nextMarker === null) return findDeployed(all, stage, managed);
+			if (nextMarker === null) return findDeployed(all, stage, managed, distribution);
 			marker = nextMarker;
 		}
 		return { kind: "unknown", reason: `aws cloudfront list-distributions: more than ${MAX_PAGES} pages` };

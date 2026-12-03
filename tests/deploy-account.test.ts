@@ -236,18 +236,34 @@ describe("before SST makes any request: the environment", () => {
 		expect(runsBranch).toContain("refuseForeignCredentials(input.stage);\n\t\t\treturn runsStageApp(input.stage);");
 	});
 
+	test("sst.config.ts's app() refuses a -site stage in such an environment too, naming infra/site/stages.ts, before its own branch returns", async () => {
+		await expect(appOf("production-site", { AWS_PROFILE: "tabot-dev" })).rejects.toThrow(
+			"The stage production-site deploys to the production account, with the profile tabot-production (infra/site/stages.ts)",
+		);
+		await expect(appOf("preview-site", { AWS_PROFILE: "tabot-production" })).rejects.toThrow("The stage preview-site deploys to the development account, with the profile tabot-dev");
+		await expect(appOf("preview-site", { AWS_ACCESS_KEY_ID: "AKIAEXAMPLEKEYID0000", AWS_SECRET_ACCESS_KEY: "s" })).rejects.toThrow("unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY");
+		await expect(appOf("production-site", {}, { root: null })).rejects.toThrow("which could name another account");
+		expect(await appOf("production-site", { AWS_PROFILE: "tabot-production" })).toMatchObject({ protect: true, removal: "retain", providers: { aws: { profile: "tabot-production" } } });
+		expect(await appOf("preview-site")).toMatchObject({ protect: false, removal: "remove", providers: { aws: { profile: "tabot-dev" } } });
+		const siteBranch = CONFIG.slice(CONFIG.indexOf('if (input?.stage?.endsWith("-site")) {'), CONFIG.indexOf('if (input?.stage?.endsWith("-runs")) {'));
+		expect(siteBranch.indexOf("refuseForeignCredentials(input.stage);")).toBeGreaterThan(0);
+		expect(siteBranch.indexOf("refuseForeignCredentials(input.stage);")).toBeLessThan(siteBranch.indexOf("return siteStageApp(input.stage);"));
+		expect(siteBranch).not.toContain("tabot");
+	});
+
 	test("bundled and run as SST 4.17.0 runs it, from outside the checkout, app() reads the .env of the config's directory", async () => {
 		// A checkout holding what app() imports, bundled as pkg/project/project.go's New bundles it (the
 		// config imported by a few lines that print what app() returns, after a banner defining $config
 		// to return its argument) into <checkout>/.sst/platform/sst.config.<milliseconds>.mjs, and run
 		// with `node --no-warnings <that file>` from another directory.
 		const checkout = fresh("checkout");
-		for (const file of ["sst.config.ts", "infra/runs/stages.ts", "infra/runs/deploy-account.ts"]) {
+		for (const file of ["sst.config.ts", "infra/runs/stages.ts", "infra/runs/deploy-account.ts", "infra/site/stages.ts"]) {
 			mkdirSync(join(checkout, file, ".."), { recursive: true });
 			writeFileSync(join(checkout, file), readFileSync(join(ROOT, file)));
 		}
-		// run() is not called, and its stack not needed.
+		// run() is not called, and its stacks not needed.
 		writeFileSync(join(checkout, "infra", "runs", "stack.ts"), 'export function runsStack(): never {\n\tthrow new Error("not here");\n}\n');
+		writeFileSync(join(checkout, "infra", "site", "site-stack.ts"), 'export function siteStack(): never {\n\tthrow new Error("not here");\n}\n');
 		const evaluation = (stage: string): string =>
 			[
 				`import mod from ${JSON.stringify(join(checkout, "sst.config.ts"))};`,
@@ -279,12 +295,21 @@ describe("before SST makes any request: the environment", () => {
 		expect(clean.stderr).toBe("");
 		expect(clean.status).toBe(0);
 		expect(JSON.parse(clean.stdout.trim().slice(2))).toMatchObject({ providers: { aws: { profile: "tabot-production" } } });
+		const site = await evaluate("production-site");
+		expect(site.stderr).toBe("");
+		expect(site.status).toBe(0);
+		expect(JSON.parse(site.stdout.trim().slice(2))).toMatchObject({ protect: true, removal: "retain", providers: { aws: { profile: "tabot-production" } } });
 
 		writeFileSync(join(checkout, ".env"), "AWS_PROFILE=tabot-dev\n");
 		const refused = await evaluate("production-runs");
 		expect(refused.status).not.toBe(0);
 		expect(refused.stderr).toContain(`${join(checkout, ".env")} sets AWS_PROFILE=tabot-dev: SST loads that file into its environment after app()`);
 		expect(refused.stdout).not.toContain("~j");
+		// A -site stage is refused alike.
+		const refusedSite = await evaluate("production-site");
+		expect(refusedSite.status).not.toBe(0);
+		expect(refusedSite.stderr).toContain("The stage production-site deploys to the production account, with the profile tabot-production (infra/site/stages.ts)");
+		expect(refusedSite.stdout).not.toContain("~j");
 	}, 60_000);
 });
 
@@ -338,6 +363,25 @@ describe("before the stack declares anything: the account the provider acts in",
 			"sts get-caller-identity --profile tabot-production --query Account --output text",
 			"sts get-caller-identity --profile missing --query Account --output text",
 		]);
+	});
+
+	test("for a -site stage, against the profile infra/site/stages.ts names", () => {
+		const reaches = (profile: string): string => (profile === "tabot-production" ? "222222222222" : "111111111111");
+		expect(() => confirmDeployAccount("production-site", "222222222222", reaches)).not.toThrow();
+		expect(() => confirmDeployAccount("preview-site", "111111111111", reaches)).not.toThrow();
+		expect(() => confirmDeployAccount("production-site", "111111111111", reaches)).toThrow(
+			"The provider that makes the resources of production-site acts in the AWS account 111111111111, and the stage's profile, tabot-production (infra/site/stages.ts), reaches the account 222222222222.",
+		);
+		expect(() => confirmDeployAccount("production", "222222222222", reaches)).toThrow("is not a -runs stage");
+	});
+
+	test("is confirmed first thing in siteStack(), before any resource is declared", () => {
+		const site = readFileSync(join(ROOT, "infra", "site", "site-stack.ts"), "utf8");
+		expect(site).toContain('import { confirmDeployAccount } from "../runs/deploy-account";');
+		const body = site.slice(site.indexOf("export async function siteStack() {"));
+		expect(body.indexOf("confirmDeployAccount($app.stage, (await aws.getCallerIdentity({})).accountId);")).toBeGreaterThan(0);
+		expect(body.indexOf("confirmDeployAccount(")).toBeLessThan(body.indexOf("new "));
+		expect(body.indexOf("confirmDeployAccount(")).toBeLessThan(body.indexOf("prepareHosting("));
 	});
 
 	test("is confirmed first thing in runsStack(), before any resource is declared", () => {

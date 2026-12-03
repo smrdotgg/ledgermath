@@ -1,8 +1,8 @@
 /**
- * Keeps SST on the account infra/runs/stages.ts names for a -runs stage, or
- * stops it.
+ * Keeps SST on the account infra/runs/stages.ts names for a -runs stage, and
+ * infra/site/stages.ts for a -site stage, or stops it.
  *
- * stages.ts names the account by a profile of the AWS CLI, which app()
+ * Those files name the account by a profile of the AWS CLI, which app()
  * returns to SST. SST 4.17.0 does not always use it. What it does, read in
  * its source (pkg/project/provider/aws.go, pkg/project/project.go,
  * pkg/project/run.go, pkg/js/js.go, cmd/sst/cli/cli.go and
@@ -46,7 +46,7 @@
  * Two layers:
  *
  *   1. refuseForeignCredentials(), which sst.config.ts's app() runs for every
- *      -runs stage and every command (deploy, diff, dev, remove and the
+ *      -runs and -site stage and every command (deploy, diff, dev, remove and the
  *      rest), before SST makes any request: it refuses an AWS_PROFILE other
  *      than the stage's profile, SST_AWS_NO_PROFILE, keys or a web identity
  *      in the environment, and the same in the .env beside the config SST
@@ -56,7 +56,7 @@
  *      refuses. A .env line is refused even when the shell already sets the
  *      variable, so that SST would keep the shell's value: the same checkout,
  *      from a shell without it, would take the file's.
- *   2. confirmDeployAccount(), which runsStack() runs before it declares
+ *   2. confirmDeployAccount(), which runsStack() and siteStack() run before they declare
  *      anything: the account the provider acts in (aws.getCallerIdentity) must
  *      be the account the AWS CLI reaches with the stage's profile (`aws sts
  *      get-caller-identity --profile`, which no environment variable
@@ -71,7 +71,23 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { stageAccount, stageProfile } from "./stages";
+import { isSiteStage, siteStageAccount, siteStageProfile } from "../site/stages";
+import { stageAccount as runsStageAccount, stageProfile as runsStageProfile } from "./stages";
+
+/** The account a -runs or -site stage deploys to. Throws for any other stage. */
+function stageAccount(stage: string): string {
+	return isSiteStage(stage) ? siteStageAccount(stage) : runsStageAccount(stage);
+}
+
+/** The profile a -runs or -site stage deploys with. Throws for any other stage. */
+function stageProfile(stage: string): string {
+	return isSiteStage(stage) ? siteStageProfile(stage) : runsStageProfile(stage);
+}
+
+/** The file that names a stage's account. */
+function stagesFile(stage: string): string {
+	return isSiteStage(stage) ? "infra/site/stages.ts" : "infra/runs/stages.ts";
+}
 
 export type Environment = Record<string, string | undefined>;
 
@@ -219,7 +235,7 @@ export function tellTerminal(message: string): void {
  * anything, saying what to unset, or when the .env SST will load after app()
  * cannot be found because app() is not being evaluated where SST 4.17.0
  * evaluates it (`evaluatedIn`, process.argv[1]). sst.config.ts's app() calls
- * it for every -runs stage.
+ * it for every -runs and -site stage.
  */
 export function refuseForeignCredentials(
 	stage: string,
@@ -227,7 +243,7 @@ export function refuseForeignCredentials(
 	evaluatedIn: string | undefined = process.argv[1],
 	tell: (message: string) => void = tellTerminal,
 ): void {
-	const opening = `SST stops here, before any request to AWS. The stage ${stage} deploys to the ${stageAccount(stage)} account, with the profile ${stageProfile(stage)} (infra/runs/stages.ts)`;
+	const opening = `SST stops here, before any request to AWS. The stage ${stage} deploys to the ${stageAccount(stage)} account, with the profile ${stageProfile(stage)} (${stagesFile(stage)})`;
 	const root = sstProjectRoot(evaluatedIn);
 	if (root === null) {
 		const message = [
@@ -279,8 +295,8 @@ export const profileAccountWithAwsCli: ProfileAccount = (profile) => {
 
 /**
  * Stops the program, before it declares anything, unless the provider acts
- * in the account the stage's profile reaches. runsStack() calls it with
- * aws.getCallerIdentity()'s account.
+ * in the account the stage's profile reaches. runsStack() and siteStack()
+ * call it with aws.getCallerIdentity()'s account.
  */
 export function confirmDeployAccount(stage: string, providerAccount: string, profileAccount: ProfileAccount = profileAccountWithAwsCli): void {
 	const profile = stageProfile(stage);
@@ -288,7 +304,7 @@ export function confirmDeployAccount(stage: string, providerAccount: string, pro
 	if (providerAccount === expected) return;
 	throw new Error(
 		[
-			`The provider that makes the resources of ${stage} acts in the AWS account ${providerAccount}, and the stage's profile, ${profile} (infra/runs/stages.ts), reaches the account ${expected}.`,
+			`The provider that makes the resources of ${stage} acts in the AWS account ${providerAccount}, and the stage's profile, ${profile} (${stagesFile(stage)}), reaches the account ${expected}.`,
 			"Something in the environment chose the provider's credentials before the profile: keys (AWS_ACCESS_KEY_ID), a web identity (AWS_WEB_IDENTITY_TOKEN_FILE), or another source the provider's SDK reads. Unset it and run the command again.",
 			"Nothing was declared, so the provider made and changed nothing.",
 		].join("\n"),
