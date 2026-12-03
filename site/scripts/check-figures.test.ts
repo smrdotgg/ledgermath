@@ -479,6 +479,22 @@ describe("the machine pages", () => {
 		expect(machineProblems(untitled, "c8i.2xlarge").some((p) => p.includes("1 of its dashes have no title"))).toBe(true);
 	});
 
+	test("refuse a directory that loads unsorted by $/hr, says another column is sorted, or has a head that does not sort", () => {
+		const directory = withoutHydration(readFileSync(machineFile(fixture, null), "utf8"));
+		expect(directory).toContain('data-sort="price" aria-sort="ascending"');
+		const unsorted = directory.replace(' aria-sort="ascending"', "");
+		expect(machineProblems(unsorted, null)).toEqual(['machines/index.html: the directory\'s $/hr head has aria-sort null; the page loads sorted by price (ascending), so expected "ascending"']);
+		const other = directory.replace('data-sort="vcpu"', 'data-sort="vcpu" aria-sort="descending"');
+		expect(other).not.toBe(directory);
+		expect(machineProblems(other, null)).toEqual(['machines/index.html: the directory\'s vCPU head has aria-sort "descending"; the page loads sorted by price (ascending), so expected null']);
+		const plain = directory.replace(/(<th[^>]* data-sort="s3"[^>]*>)<button[^>]*>([\s\S]*?)<\/button>/, "$1$2");
+		expect(plain).not.toBe(directory);
+		expect(machineProblems(plain, null)).toEqual(["machines/index.html: the directory's S3 head is not a button that sorts by s3"]);
+		const arrowless = directory.replace(/(data-sort="ram"[\s\S]*?<span class="sorter-arrow"[^>]*>)[↑↓]/, "$1");
+		expect(arrowless).not.toBe(directory);
+		expect(machineProblems(arrowless, null)).toEqual(["machines/index.html: the directory's RAM head has no arrow (↑ or ↓, aria-hidden) to keep its room"]);
+	});
+
 	test("hold a rate to ops v1's own where ops v1 publishes one, to runs v1's otherwise, and say which in its title", () => {
 		const tree = structuredClone(fixture.tree);
 		const def = TIMETABLE_ROWS.find((d) => d.rate && d.metric && tree.seriesList.series.some((r) => matchesRow(d, r) && r.derivations.runs_v1))!;
