@@ -4439,11 +4439,13 @@ any other account's (`infra/runs/deploy-account.ts`).
   `on` while a record of the apex or `www` still points at it, as the zone says (going back
   to `hold` keeps the records, so they are pointed elsewhere by hand first; once they are,
   `dark` is allowed even from `live`, the way back after the watch disables it).
-  Committed at `dark` and `hold`.
+  Committed at `on` and `hold`. `live` writes the apex and `www` alike, A and AAAA aliases
+  of the distribution over Vercel's A records: `www` is A records, not Vercel's CNAME, whose
+  own CAA record kept ACM from validating the certificate.
 - **Previews** (`PREVIEW_HOSTING`): one bucket and one distribution for every pull
   request, at `pr-<n>.preview.ledgermath.com`, each preview under the key prefix `pr-<n>/`,
   removed by the bucket 30 days after it was last written, and served with
-  `X-Robots-Tag: noindex, nofollow`. Committed at `dark`.
+  `X-Robots-Tag: noindex, nofollow`. Committed at `on`.
 
 Each distribution's viewer-request function (`infra/site/site-functions.ts`) answers
 `www` with a 308 to the apex and any other host with 404 (any method but GET and HEAD
