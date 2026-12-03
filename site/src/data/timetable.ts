@@ -1,0 +1,695 @@
+/**
+ * The home page's timetable: one row per operation, fastest to slowest within six subsystems,
+ * each row one Series per machine type, chosen at build time by a written rule (TIMETABLE_ROWS)
+ * from the tree's Series list. Every figure a cell carries is copied from the list as the
+ * Methods derived it (runs v1, ops v1, requests v1 and v2, economics v1); nothing is computed
+ * here. Which figure fills which column:
+ *
+ *   P50    the per-operation median of ops v1 (the row's metric) or of requests v1/v2 (the
+ *          request's total), else the median across counted Runs of runs v1's time per
+ *          repetition (for a benchmark that times a loop, not single operations)
+ *   P99    the per-operation 99th percentile of ops v1 or requests v1/v2; none for runs v1 alone
+ *   Rate   runs v1's median bytes per second, where the benchmark observes bytes per repetition
+ *   Cost   one figure of economics v1, the one the row names (`cost`)
+ *
+ * How a cell is chosen: the Series of the row's benchmark and build whose params hold every one
+ * of the row's (a list is "one of"), whose params name none of `without`, whose Service is the
+ * row's, measured on the machine type in the price file's Region. When more than one matches
+ * (a param the row does not fix, such as s3_throughput's duration_ms), the one with the most
+ * counted Runs, then the newest Run, then the lowest id. That is a rule for picking one Series,
+ * not a statistic.
+ *
+ * The Reference stack shows, for each row, the first machine type of the row's `ref` whose cell
+ * has a figure: the host each tier is usually measured on, so that every subsystem is on one
+ * screen.
+ */
+import type { SeriesRow } from "./tree";
+import { instanceTypeOf, regionOf } from "./tree";
+
+export type Subsystem = "cpu" | "os" | "nvme" | "ebs" | "net" | "s3";
+
+export const SUBSYSTEMS: readonly { id: Subsystem; title: string; pill: string }[] = [
+	{ id: "cpu", title: "CPU & Memory", pill: "CPU & Memory" },
+	{ id: "os", title: "Operating system", pill: "OS" },
+	{ id: "nvme", title: "Local NVMe SSD", pill: "NVMe" },
+	{ id: "ebs", title: "Networked disk (EBS)", pill: "EBS" },
+	{ id: "net", title: "Network (EC2 & inter-Region)", pill: "Network" },
+	{ id: "s3", title: "Object storage (S3)", pill: "S3" },
+];
+
+/** The economics v1 figures a row may show, as the Series list names them. */
+export type CostKey = "usd_per_gb_s" | "usd_per_10k_iops" | "usd_per_1m_ops" | "compute_usd_per_1m_ops" | "transfer_usd_per_gb";
+
+/** How each economics v1 figure is said beside its value (the Method's own units, shortened). */
+export const COST_UNITS: Record<CostKey, { short: string; long: string }> = {
+	usd_per_gb_s: { short: "/GB/s·h", long: "USD per hour per GB/s of the rate (economics v1, usd_per_gb_s)" },
+	usd_per_10k_iops: { short: "/10k IOPS·h", long: "USD per hour per 10,000 IOPS (economics v1, usd_per_10k_iops)" },
+	usd_per_1m_ops: { short: "/1M req", long: "USD per 10^6 requests: AWS's request price (economics v1, usd_per_1m_ops)" },
+	compute_usd_per_1m_ops: { short: "/1M ops", long: "USD per 10^6 operations of the box's time (economics v1, compute_usd_per_1m_ops)" },
+	transfer_usd_per_gb: { short: "/GB moved", long: "USD per GB AWS charges for the bytes moved (economics v1, transfer_usd_per_gb)" },
+};
+
+type Scalar = string | number | boolean;
+
+export type RowDef = {
+	/** A stable name for the row: its DOM id and the ruler's link to it. */
+	key: string;
+	subsystem: Subsystem;
+	/** What one operation is, in a few words. */
+	label: string;
+	benchmark: string;
+	/** Default "static". */
+	build?: string;
+	/** Default null: no Service. */
+	service?: string | null;
+	params: Record<string, Scalar | readonly Scalar[]>;
+	/** Params the Series must not have. */
+	without?: readonly string[];
+	/** The ops v1 metric whose per-operation percentiles fill P50 and P99. */
+	metric?: string;
+	/** What runs v1's time is the time of, where P50 comes from it ("64 B hash"). */
+	per?: string;
+	/** Where one repetition is a power-of-ten count of smaller operations (mutex): the P50 is shown per one of them. */
+	perCount?: { count: number; of: string };
+	/** Show runs v1's median bytes per second in the Rate column. */
+	rate?: boolean;
+	/** The economics v1 figure of the Unit cost column; null when the Method gives none that fits. */
+	cost: CostKey | null;
+	/** Facts of the configuration (ADR-0004: what was set, never a judgement). */
+	badges: readonly string[];
+	/** The Reference stack's machine types for the row, in order of preference. */
+	ref: readonly string[];
+	/** Why no machine has the row yet, when that is known: said in the dash's title. */
+	pending?: string;
+	/**
+	 * The same measurement to every Region's S3 fixtures bucket (the drawer offers each): the row
+	 * itself is one of them, the one its `service` names.
+	 */
+	destinations?: boolean;
+	/** The row's name on the latency ruler, when it is drawn there. */
+	ruler?: string;
+};
+
+const X86_ARM = ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "i4i.2xlarge", "i4g.2xlarge", "m5.large", "m6id.2xlarge"];
+const NVME = ["i4i.2xlarge", "i4g.2xlarge", "m6id.2xlarge"];
+const PEER = ["c8g.2xlarge", "c8i.2xlarge"];
+const S3 = ["c8i.2xlarge", "c8g.2xlarge", "c6i.8xlarge"];
+const GIB = 1073741824;
+const SCRATCH = "/var/tmp/ledgermath/disk";
+const STORE = "/mnt/lm/instance-store";
+
+export const TIMETABLE_ROWS: readonly RowDef[] = [
+	// ---------------------------------------------------------------- CPU & memory
+	{
+		key: "hash-sha256",
+		subsystem: "cpu",
+		label: "SHA-256 of 64 B",
+		benchmark: "hash",
+		params: { algorithm: "sha256", size_bytes: 64 },
+		per: "hash",
+		rate: true,
+		cost: "compute_usd_per_1m_ops",
+		badges: ["64 B", "1 thread"],
+		ref: X86_ARM,
+	},
+	{
+		key: "memory-read-random",
+		subsystem: "cpu",
+		label: "Random-order read, one core",
+		benchmark: "memory_read_random",
+		params: { size_bytes: GIB, threads: 1 },
+		per: "1 GiB pass",
+		rate: true,
+		cost: null,
+		badges: ["1 GiB", "64 B lines", "1 thread"],
+		ref: X86_ARM,
+	},
+	{
+		key: "memory-read-1t",
+		subsystem: "cpu",
+		label: "Sequential read, one thread",
+		benchmark: "memory_read",
+		params: { size_bytes: GIB, threads: 1, path: ["avx2", "neon"] },
+		per: "1 GiB pass",
+		rate: true,
+		cost: "usd_per_gb_s",
+		badges: ["1 GiB", "1 thread", "SIMD"],
+		ref: X86_ARM,
+	},
+	{
+		key: "memory-read-all",
+		subsystem: "cpu",
+		label: "Sequential read, all cores",
+		benchmark: "memory_read",
+		params: { size_bytes: GIB, threads: "all", path: ["avx2", "neon"] },
+		per: "1 GiB pass",
+		rate: true,
+		cost: "usd_per_gb_s",
+		badges: ["1 GiB", "all threads", "SIMD"],
+		ref: X86_ARM,
+	},
+	{
+		key: "compressed-memory-read",
+		subsystem: "cpu",
+		label: "Decode bit-packed integers",
+		benchmark: "compressed_memory_read",
+		params: { bits: 8, blocks: 1000000 },
+		per: "256 B block",
+		rate: true,
+		cost: "usd_per_gb_s",
+		badges: ["8 bits", "10⁶ blocks"],
+		ref: X86_ARM,
+	},
+	{
+		key: "sort-1mib",
+		subsystem: "cpu",
+		label: "Sort 1 MiB",
+		benchmark: "sort",
+		params: { size_bytes: 1048576 },
+		per: "1 MiB sort",
+		rate: true,
+		cost: "compute_usd_per_1m_ops",
+		badges: ["1 MiB", "1 thread"],
+		ref: X86_ARM,
+	},
+	// ---------------------------------------------------------------- operating system
+	{
+		key: "mutex",
+		subsystem: "os",
+		label: "Lock and unlock a mutex",
+		benchmark: "mutex",
+		params: { threads: 1, idle_threads: 1, placement: "one_cpu", critical_section_lines: 1, lock: "pthread_mutex_default" },
+		perCount: { count: 10000, of: "critical section" },
+		cost: "compute_usd_per_1m_ops",
+		badges: ["1 thread", "+1 idle thread", "one CPU"],
+		ref: X86_ARM,
+		ruler: "mutex",
+	},
+	{
+		key: "syscall-getpid",
+		subsystem: "os",
+		label: "System call: getpid",
+		benchmark: "syscall",
+		params: { call: "getpid" },
+		per: "call",
+		cost: "compute_usd_per_1m_ops",
+		badges: ["getpid"],
+		ref: X86_ARM,
+		ruler: "getpid",
+	},
+	{
+		key: "tcp-echo",
+		subsystem: "os",
+		label: "TCP echo over loopback",
+		benchmark: "tcp_echo",
+		params: { size_bytes: 32768 },
+		per: "32 KiB round trip",
+		rate: true,
+		cost: null,
+		badges: ["32 KiB", "127.0.0.1"],
+		ref: X86_ARM,
+		ruler: "loopback 32 KiB",
+	},
+	// ---------------------------------------------------------------- local NVMe
+	{
+		key: "nvme-read",
+		subsystem: "nvme",
+		label: "Random read, idle",
+		benchmark: "disk_read_latency",
+		params: { disk: "instance_store", dir: STORE, request_bytes: 8192 },
+		metric: "read_latency",
+		cost: "usd_per_10k_iops",
+		badges: ["O_DIRECT", "QD=1", "8 KiB"],
+		ref: NVME,
+		ruler: "NVMe read",
+	},
+	{
+		key: "nvme-write",
+		subsystem: "nvme",
+		label: "Durable write, idle",
+		benchmark: "disk_write_latency",
+		params: { disk: "instance_store", dir: STORE, request_bytes: 8192, sync: "fdatasync" },
+		metric: "write_latency",
+		cost: "usd_per_10k_iops",
+		badges: ["fdatasync", "QD=1", "8 KiB"],
+		ref: NVME,
+	},
+	{
+		key: "nvme-write-qd4",
+		subsystem: "nvme",
+		label: "Durable write, io_uring",
+		benchmark: "disk_write_io_uring",
+		params: { disk: "instance_store", dir: STORE, access: "random", request_bytes: 4096, queue_depth: 4, sync: "dsync" },
+		metric: "io_uring_write_latency",
+		rate: true,
+		cost: "usd_per_10k_iops",
+		badges: ["RWF_DSYNC", "QD=4", "4 KiB"],
+		ref: NVME,
+	},
+	{
+		key: "nvme-write-qd64",
+		subsystem: "nvme",
+		label: "Durable write, io_uring, saturated",
+		benchmark: "disk_write_io_uring",
+		params: { disk: "instance_store", dir: STORE, access: "random", request_bytes: 4096, queue_depth: 64, sync: "dsync" },
+		metric: "io_uring_write_latency",
+		rate: true,
+		cost: "usd_per_10k_iops",
+		badges: ["RWF_DSYNC", "QD=64", "4 KiB"],
+		ref: NVME,
+	},
+	{
+		key: "nvme-read-qd64",
+		subsystem: "nvme",
+		label: "Random read, io_uring, saturated",
+		benchmark: "disk_read_io_uring",
+		params: { disk: "instance_store", dir: STORE, access: "random", request_bytes: 4096, queue_depth: 64 },
+		metric: "io_uring_read_latency",
+		rate: true,
+		cost: "usd_per_10k_iops",
+		badges: ["O_DIRECT", "QD=64", "4 KiB"],
+		ref: NVME,
+	},
+	{
+		key: "nvme-sequential",
+		subsystem: "nvme",
+		label: "Sequential read",
+		benchmark: "disk_read_sequential",
+		params: { disk: "instance_store", dir: STORE, request_bytes: 8192 },
+		per: "8 KiB pread",
+		rate: true,
+		cost: "usd_per_gb_s",
+		badges: ["buffered", "8 KiB", "page cache dropped"],
+		ref: NVME,
+	},
+	// ---------------------------------------------------------------- EBS
+	{
+		key: "ebs-read",
+		subsystem: "ebs",
+		label: "Random read, idle",
+		benchmark: "disk_read_latency",
+		params: { disk: "root_volume", dir: SCRATCH, request_bytes: 8192 },
+		metric: "read_latency",
+		cost: "usd_per_10k_iops",
+		badges: ["root gp3 3k", "O_DIRECT", "QD=1", "8 KiB"],
+		ref: ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "m5.large"],
+		ruler: "EBS gp3 read",
+	},
+	{
+		key: "ebs-write",
+		subsystem: "ebs",
+		label: "Durable write, idle",
+		benchmark: "disk_write_latency",
+		params: { disk: "root_volume", dir: SCRATCH, request_bytes: 8192, sync: "fdatasync" },
+		metric: "write_latency",
+		cost: "usd_per_10k_iops",
+		badges: ["root gp3 3k", "fdatasync", "QD=1", "8 KiB"],
+		ref: ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "m5.large"],
+	},
+	{
+		key: "ebs-read-qd64",
+		subsystem: "ebs",
+		label: "Random read, io_uring, saturated",
+		benchmark: "disk_read_io_uring",
+		params: { disk: "root_volume", dir: SCRATCH, access: "random", request_bytes: 4096, queue_depth: 64 },
+		metric: "io_uring_read_latency",
+		rate: true,
+		cost: "usd_per_10k_iops",
+		badges: ["root gp3 3k", "O_DIRECT", "QD=64", "4 KiB"],
+		ref: ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "m5.large"],
+	},
+	{
+		key: "ebs-gp3-16k-qd64",
+		subsystem: "ebs",
+		label: "Random read, gp3 16k IOPS",
+		benchmark: "disk_read_io_uring",
+		params: { disk: "gp3_16k", access: "random", request_bytes: 4096, queue_depth: 64 },
+		metric: "io_uring_read_latency",
+		rate: true,
+		cost: "usd_per_10k_iops",
+		badges: ["gp3 16k", "O_DIRECT", "QD=64", "4 KiB"],
+		ref: ["m6id.2xlarge"],
+		pending: "scheduled on m6id.2xlarge, which has reported no Run yet",
+	},
+	{
+		key: "ebs-io2-16k-qd64",
+		subsystem: "ebs",
+		label: "Random read, io2 16k IOPS",
+		benchmark: "disk_read_io_uring",
+		params: { disk: "io2_16k", access: "random", request_bytes: 4096, queue_depth: 64 },
+		metric: "io_uring_read_latency",
+		rate: true,
+		cost: "usd_per_10k_iops",
+		badges: ["io2 16k", "O_DIRECT", "QD=64", "4 KiB"],
+		ref: ["m6id.2xlarge"],
+		pending: "scheduled on m6id.2xlarge, which has reported no Run yet",
+	},
+	{
+		key: "ebs-io2-32k-qd64",
+		subsystem: "ebs",
+		label: "Random read, io2 32k IOPS",
+		benchmark: "disk_read_io_uring",
+		params: { disk: "io2_32k", access: "random", request_bytes: 4096, queue_depth: 64 },
+		metric: "io_uring_read_latency",
+		rate: true,
+		cost: "usd_per_10k_iops",
+		badges: ["io2 32k", "O_DIRECT", "QD=64", "4 KiB"],
+		ref: ["m6id.2xlarge"],
+		pending: "scheduled on m6id.2xlarge, which has reported no Run yet",
+	},
+	// ---------------------------------------------------------------- network
+	{
+		key: "net-rtt-same-az",
+		subsystem: "net",
+		label: "TCP round trip, same AZ",
+		benchmark: "net_rtt",
+		service: "net_peer_same_az",
+		params: { scope: "same_az", protocol: "tcp_echo", size_bytes: 64 },
+		metric: "rtt",
+		cost: "transfer_usd_per_gb",
+		badges: ["same AZ", "64 B"],
+		ref: PEER,
+		ruler: "same-AZ RTT",
+	},
+	{
+		key: "net-rtt-cross-az",
+		subsystem: "net",
+		label: "TCP round trip, cross AZ",
+		benchmark: "net_rtt",
+		service: "net_peer_cross_az",
+		params: { scope: "cross_az", protocol: "tcp_echo", size_bytes: 64 },
+		metric: "rtt",
+		cost: "transfer_usd_per_gb",
+		badges: ["cross AZ", "64 B"],
+		ref: PEER,
+		ruler: "cross-AZ RTT",
+	},
+	{
+		key: "net-throughput-same-az",
+		subsystem: "net",
+		label: "TCP throughput, same AZ",
+		benchmark: "net_throughput",
+		service: "net_peer_same_az",
+		params: { scope: "same_az", streams: 4 },
+		per: "256 MiB sample",
+		rate: true,
+		cost: "usd_per_gb_s",
+		badges: ["same AZ", "4 streams"],
+		ref: PEER,
+	},
+	{
+		key: "net-throughput-cross-az",
+		subsystem: "net",
+		label: "TCP throughput, cross AZ",
+		benchmark: "net_throughput",
+		service: "net_peer_cross_az",
+		params: { scope: "cross_az", streams: 4 },
+		per: "128 MiB sample",
+		rate: true,
+		cost: "transfer_usd_per_gb",
+		badges: ["cross AZ", "4 streams"],
+		ref: PEER,
+	},
+	{
+		key: "net-region-eu-west-1",
+		subsystem: "net",
+		label: "TCP connect, to eu-west-1",
+		benchmark: "net_region_mesh",
+		params: { target_region: "eu-west-1" },
+		metric: "tcp_rtt",
+		cost: null,
+		badges: ["us-east-2 → eu-west-1", "TCP handshake"],
+		ref: ["c8i.2xlarge", "c8g.2xlarge", "m5.large"],
+		ruler: "us-east-2 → eu-west-1",
+	},
+	// ---------------------------------------------------------------- S3
+	{
+		key: "s3x-head",
+		subsystem: "s3",
+		label: "S3 Express HEAD",
+		benchmark: "http_head",
+		service: "s3_express",
+		params: { auth: "s3express", connection: "reused" },
+		cost: "usd_per_1m_ops",
+		badges: ["One Zone", "reused", "4 KiB object"],
+		ref: S3,
+		ruler: "S3 Express HEAD",
+	},
+	{
+		key: "s3x-get",
+		subsystem: "s3",
+		label: "S3 Express GET 4 KiB",
+		benchmark: "http_get",
+		service: "s3_express",
+		params: { auth: "s3express", connection: "reused", object_bytes: 4096 },
+		cost: "usd_per_1m_ops",
+		badges: ["One Zone", "reused", "4 KiB"],
+		ref: S3,
+	},
+	{
+		key: "s3-head",
+		subsystem: "s3",
+		label: "S3 Standard HEAD",
+		benchmark: "http_head",
+		service: "s3_fixtures",
+		params: { auth: "sigv4", connection: "reused" },
+		cost: "usd_per_1m_ops",
+		badges: ["Standard", "reused", "4 KiB object"],
+		ref: S3,
+		ruler: "S3 HEAD",
+	},
+	{
+		key: "s3-get",
+		subsystem: "s3",
+		label: "S3 Standard GET 4 KiB",
+		benchmark: "http_get",
+		service: "s3_fixtures",
+		params: { auth: "sigv4", connection: "reused", object_bytes: 4096, key: "http_get/v1/4096" },
+		without: ["aged_days", "key_pool_size"],
+		cost: "usd_per_1m_ops",
+		badges: ["Standard", "reused", "4 KiB", "repeated key"],
+		ref: S3,
+		ruler: "S3 GET",
+	},
+	{
+		key: "s3-get-aged",
+		subsystem: "s3",
+		label: "S3 Standard GET, aged object",
+		benchmark: "http_get",
+		service: "s3_fixtures",
+		params: { auth: "sigv4", connection: "reused", object_bytes: 4096, aged_days: 2 },
+		cost: "usd_per_1m_ops",
+		badges: ["Standard", "reused", "4 KiB", "48h aged", "read once"],
+		ref: S3,
+		pending: "aged Runs fail until objects seeded two days earlier exist",
+	},
+	{
+		key: "s3-put-cas",
+		subsystem: "s3",
+		label: "S3 Standard PUT, conditional",
+		benchmark: "http_put",
+		service: "s3_scratch",
+		params: { auth: "sigv4", connection: "reused", condition: "if_none_match", object_bytes: 4096 },
+		cost: "usd_per_1m_ops",
+		badges: ["Standard", "If-None-Match", "4 KiB"],
+		ref: S3,
+	},
+	{
+		key: "s3-throughput-64",
+		subsystem: "s3",
+		label: "S3 Standard GET throughput",
+		benchmark: "s3_throughput",
+		service: "s3_fixtures",
+		params: { auth: "sigv4", concurrency: 64, object_bytes: 16777216 },
+		metric: "get_latency",
+		rate: true,
+		cost: "usd_per_gb_s",
+		badges: ["Standard", "same region", "16 MiB", "64 conns"],
+		ref: S3,
+	},
+	{
+		key: "s3-throughput-cross",
+		subsystem: "s3",
+		label: "S3 Standard GET throughput, cross-region",
+		benchmark: "s3_throughput",
+		service: "s3_fixtures_eu_west_1",
+		params: { auth: "sigv4", concurrency: 16, object_bytes: 16777216 },
+		metric: "get_latency",
+		rate: true,
+		cost: "usd_per_gb_s",
+		badges: ["Standard", "us-east-2 → eu-west-1", "16 MiB", "16 conns"],
+		ref: S3,
+		destinations: true,
+	},
+];
+
+/** The seven AWS Regions LedgerMath measures between: the home Region first, then the six remote ones. */
+export const AWS_REGIONS = ["us-east-2", "us-east-1", "us-west-2", "eu-west-1", "eu-central-1", "ap-northeast-1", "ap-southeast-1"] as const;
+
+/** The Service of a Region's S3 fixtures bucket: s3_fixtures for the home Region, s3_fixtures_eu_west_1 for eu-west-1. */
+export const s3FixturesService = (region: string) => (region === AWS_REGIONS[0] ? "s3_fixtures" : `s3_fixtures_${region.replace(/-/g, "_")}`);
+
+// ---------------------------------------------------------------- what the page carries
+
+export type MethodKey = "ops_v1" | "requests_v1" | "requests_v2" | "runs_v1";
+
+/** One cell: the figures of one Series, copied from the Series list, or why there are none. */
+export type TimetableCell = {
+	/** The Series' id and the address of its own file in the API. */
+	id: string;
+	url: string;
+	/** Availability Zone ID the Runs ran in. */
+	az: string | null;
+	/** The Method P50 and P99 come from. */
+	method: MethodKey;
+	/** Counted and failed Runs of that Method, and runs v1's split-fact groups. */
+	counted: number;
+	failed: number;
+	groups: number;
+	/** Nanoseconds. P50 per operation (ops, requests) or per repetition (runs); P99 per operation only. */
+	p50: number | null;
+	p99: number | null;
+	/** Runs v1's time per repetition across counted Runs, in nanoseconds. */
+	runs: { p5: number | null; p50: number | null; p95: number | null; count: number } | null;
+	/** Runs v1's median bytes per second, where the row shows a rate. */
+	rate: number | null;
+	/** The row's economics v1 figure, and the total price per hour it is made from. */
+	cost: number | null;
+	totalUsdPerHour: number | null;
+	newestRunStartedAt: string | null;
+	/** Why the cell shows no P50; null when it has one. */
+	absent: string | null;
+};
+
+export type Cells = (TimetableCell | { absent: string })[];
+
+export type TimetableRow = Omit<RowDef, "params" | "without" | "build" | "service" | "pending" | "destinations"> & {
+	/** One per machine type, in the order of the page's machines: a cell, or why there is none. */
+	cells: Cells;
+	/** For a row with `destinations`: the same cells for each Region's bucket, in AWS_REGIONS' order; `self` is the row's own. */
+	destinations?: { regions: readonly string[]; cells: Cells[]; self: number };
+	/**
+	 * The Reference stack's machine type for the row, an index into the machines: the first of `ref`
+	 * with a figure, else the first with a Series, else the first the price file names; null when it names none.
+	 */
+	refIndex: number | null;
+};
+
+const matchesParam = (value: unknown, want: Scalar | readonly Scalar[]) => (Array.isArray(want) ? want.includes(value as Scalar) : value === want);
+
+/** True when ROW is one the definition selects (its region aside). */
+export function matchesRow(def: RowDef, row: SeriesRow): boolean {
+	return (
+		row.benchmark === def.benchmark &&
+		row.build === (def.build ?? "static") &&
+		row.service === (def.service ?? null) &&
+		Object.entries(def.params).every(([key, want]) => matchesParam(row.params[key], want)) &&
+		(def.without ?? []).every((key) => !(key in row.params))
+	);
+}
+
+type Loose = Record<string, any>;
+
+export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
+	const d = row.derivations as Loose;
+	const runsV1 = d.runs_v1 as Loose | undefined;
+	const time = runsV1?.percentiles?.time_per_repetition_ns as Loose | null | undefined;
+	const bps = runsV1?.percentiles?.bytes_per_second as Loose | null | undefined;
+	const runs = time ? { p5: time.p5 ?? null, p50: time.p50 ?? null, p95: time.p95 ?? null, count: time.count } : null;
+	let method: MethodKey = "runs_v1";
+	let p50: number | null = runs?.p50 ?? null;
+	let p99: number | null = null;
+	let counted: number = runsV1?.counted_runs ?? 0;
+	let failed: number = runsV1?.failed_runs ?? 0;
+	let absent: string | null = runsV1 ? (runs ? (p50 === null ? "the median is given as null: infinite or undefined" : null) : "no Run of this Series counts yet") : "Method runs v1 does not derive this Series";
+	if (def.metric) {
+		const ops = d.ops_v1 as Loose | undefined;
+		const m = ops?.pool?.metrics?.[def.metric] as Loose | undefined;
+		method = "ops_v1";
+		counted = ops?.counted_runs ?? 0;
+		failed = ops?.failed_runs ?? failed;
+		p50 = m?.p50_ns ?? null;
+		p99 = m?.p99_ns ?? null;
+		absent = !ops ? "Method ops v1 does not derive this Series" : !m ? `no counted Run gave the ${def.metric} metric yet` : p50 === null ? "too few operations for a median" : null;
+	} else {
+		const key = d.requests_v2 ? "requests_v2" : d.requests_v1 ? "requests_v1" : null;
+		if (key) {
+			const r = d[key] as Loose;
+			const total = r.pool?.phases?.total as Loose | undefined;
+			method = key;
+			counted = r.counted_runs ?? 0;
+			failed = r.failed_runs ?? 0;
+			p50 = total?.p50 ?? null;
+			p99 = total?.p99 ?? null;
+			absent = !total ? "no counted Run gave a request yet" : p50 === null ? "too few requests for a median" : null;
+		} else if (def.benchmark.startsWith("http_")) {
+			absent = runsV1 && runsV1.counted_runs === 0 ? "no Run of this Series counts yet" : "Method requests does not derive this Series yet";
+			p50 = null;
+		}
+	}
+	const e = d.economics_v1 as Loose | undefined;
+	const figures = e?.covered ? (e.figures as Loose) : null;
+	return {
+		id: row.id,
+		url: row.url,
+		az: (row.target.availability_zone_id as string | null | undefined) ?? null,
+		method,
+		counted,
+		failed,
+		groups: runsV1?.groups ?? 0,
+		p50,
+		p99,
+		runs,
+		rate: def.rate && bps && bps.p50 !== null ? bps.p50 : null,
+		cost: def.cost && figures ? (figures[def.cost] ?? null) : null,
+		totalUsdPerHour: figures?.total_usd_per_hour ?? null,
+		newestRunStartedAt: (row.newest_run_started_at as string | undefined) ?? null,
+		absent,
+	};
+}
+
+/** The Series DEF selects among SERIES: measured on TYPE from REGION, most counted Runs first (then the newest, then the lowest id). */
+export function candidates(def: RowDef, series: readonly SeriesRow[], type: string, region: string): SeriesRow[] {
+	return series
+		.filter((row) => instanceTypeOf(row) === type && regionOf(row) === region && matchesRow(def, row))
+		.sort((a, b) => {
+			const ca = (a.derivations.runs_v1?.counted_runs ?? 0) as number;
+			const cb = (b.derivations.runs_v1?.counted_runs ?? 0) as number;
+			return cb - ca || String(b.newest_run_started_at ?? "").localeCompare(String(a.newest_run_started_at ?? "")) || a.id.localeCompare(b.id);
+		});
+}
+
+/** One cell per machine type: the Series DEF selects on it from REGION, or why there is none. */
+export function selectCells(def: RowDef, series: readonly SeriesRow[], machines: readonly string[], region: string): Cells {
+	return machines.map((type) => {
+		const found = candidates(def, series, type, region);
+		if (found.length === 0) {
+			const anywhere = series.some((row) => matchesRow(def, row));
+			return { absent: anywhere ? `not measured on ${type} in ${region}` : def.pending ? `no Series yet: ${def.pending}` : `no Series for this in the data yet` };
+		}
+		const cell = cellOf(def, found[0]!);
+		if (cell.absent && def.pending) cell.absent = `${cell.absent}: ${def.pending}`;
+		return cell;
+	});
+}
+
+/** The timetable, from every Series of the tree, for MACHINES (in the page's order), in REGION. */
+export function timetable(series: readonly SeriesRow[], machines: readonly string[], region: string, notes: string[] = []): TimetableRow[] {
+	return TIMETABLE_ROWS.map((def): TimetableRow => {
+		const { params: _p, without: _w, build: _b, service: _s, pending: _n, destinations: _d, ...shown } = def;
+		const cells = selectCells(def, series, machines, region);
+		const at = def.ref.map((type) => machines.indexOf(type)).filter((i) => i >= 0);
+		const has = (i: number, figure: boolean) => {
+			const cell = cells[i];
+			return !!cell && "id" in cell && (!figure || cell.p50 !== null);
+		};
+		const refIndex = at.find((i) => has(i, true)) ?? at.find((i) => has(i, false)) ?? at[0] ?? null;
+		if (refIndex === null || !has(refIndex, true)) notes.push(`timetable row ${def.key}: no machine of its Reference stack has a figure, so it shows a dash`);
+		const row: TimetableRow = { ...shown, cells, refIndex };
+		if (def.destinations) {
+			const all = AWS_REGIONS.map((to) => selectCells({ ...def, service: s3FixturesService(to) }, series, machines, region));
+			row.destinations = { regions: AWS_REGIONS, cells: all, self: AWS_REGIONS.findIndex((to) => s3FixturesService(to) === def.service) };
+		}
+		return row;
+	});
+}

@@ -138,6 +138,45 @@ export type BuildResult = { out: string; files: string[]; notes: readonly string
 
 /** The name the application imports the documentation's module by (src/docs/content.d.ts). */
 const DOCS_MODULE = "virtual:ledgermath-docs";
+/** The name the application imports the lazy data-page modules (`/` and `/regions`) by. */
+const PAGES_MODULE = "virtual:ledgermath-pages";
+
+/** Writes the lazy route modules for `/` (holding `timetable`) and `/regions` (holding `regions`). */
+function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: string): string {
+	const pagesDir = join(dir, "route-pages");
+	mkdirSync(pagesDir, { recursive: true });
+	const rel = (from: string, to: string) => relative(from, to).split(sep).join("/");
+	const homeFile = join(pagesDir, "home.tsx");
+	const regionsFile = join(pagesDir, "regions.tsx");
+	const homeTarget = rel(pagesDir, join(root, "src", "home", "Page"));
+	const regionsTarget = rel(pagesDir, join(root, "src", "regions", "Page"));
+	const dataTarget = rel(pagesDir, join(root, "src", "data"));
+	writeFileSync(
+		homeFile,
+		`import type { PageData, TimetableRow } from ${JSON.stringify(dataTarget)};\nimport HomePage from ${JSON.stringify(homeTarget)};\nconst timetable: readonly TimetableRow[] = ${JSON.stringify(data.timetable)};\nexport default function Home(props: { data: PageData }) {\n\treturn <HomePage data={props.data} timetable={timetable} />;\n}\n`,
+	);
+	writeFileSync(
+		regionsFile,
+		`import type { PageData, RegionsData } from ${JSON.stringify(dataTarget)};\nimport RegionsPage from ${JSON.stringify(regionsTarget)};\nconst regions: RegionsData = ${JSON.stringify(data.regions)};\nexport default function Regions(props: { data: PageData }) {\n\treturn <RegionsPage data={props.data} regions={regions} />;\n}\n`,
+	);
+	const entry = join(dir, "pages.tsx");
+	writeFileSync(
+		entry,
+		[
+			'import { type Component, lazy } from "solid-js";',
+			`import type { PageData } from ${JSON.stringify(rel(dir, join(root, "src", "data")))};`,
+			"export const PAGE_LOADED = new Set<string>();",
+			"const body = (address: string, load: () => Promise<{ default: Component<{ data: PageData }> }>, moduleUrl: string) =>",
+			"\tlazy(() => load().then((module) => (PAGE_LOADED.add(address), module)), undefined, moduleUrl);",
+			"export const PAGE_BODIES = {",
+			`\t"/": body("/", () => import(${JSON.stringify(`./${rel(dir, homeFile)}`)}), ${JSON.stringify(rel(root, homeFile))}),`,
+			`\t"/regions": body("/regions", () => import(${JSON.stringify(`./${rel(dir, regionsFile)}`)}), ${JSON.stringify(rel(root, regionsFile))}),`,
+			"};",
+			"",
+		].join("\n"),
+	);
+	return entry;
+}
 
 /**
  * The comment at the top of every page, for an agent reading the HTML: where the site is in
@@ -171,7 +210,12 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		// module of it (virtual:ledgermath-docs), which the plugin below resolves for both bundles.
 		const docs = buildDocs(REPOSITORY, generateApiReference(REPOSITORY, docsWork));
 		const docsModule = writeDocsModules(docs, join(docsWork, "modules"), SITE);
-		const docsPlugin: Plugin = { name: "ledgermath-docs", enforce: "pre", resolveId: (id) => (id === DOCS_MODULE ? docsModule : null) };
+		const pagesModule = writePageModules(data, join(docsWork, "modules"), SITE);
+		const docsPlugin: Plugin = {
+			name: "ledgermath-docs",
+			enforce: "pre",
+			resolveId: (id) => (id === DOCS_MODULE ? docsModule : id === PAGES_MODULE ? pagesModule : null),
+		};
 		const shared: InlineConfig = {
 			configFile: false,
 			root: SITE,
@@ -201,18 +245,27 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		const entry = Object.values(clientManifest).find((record) => record.file.startsWith("assets/app-"));
 		const app = entry?.file;
 		if (!entry || !app) throw new Error("the browser's build wrote no application script");
-		// The application's script and what it imports (Solid's runtime, which the documentation's
-		// chunks import too, so the bundler puts it in a chunk of its own: the page's <head> asks for
-		// it beside the script), and one chunk for each documentation page's body: nothing else.
+		// The application's script and what it imports (Solid's runtime), one chunk for each
+		// documentation page's body, one for `/` and `/regions`, and any shared chunk those route
+		// chunks import (such as Inspector): nothing else.
 		const imported = new Set((entry.imports ?? []).map((key) => clientManifest[key]?.file));
 		const scripts = filesUnder(client)
 			.filter((file) => /\.m?js$/.test(file))
 			.map((file) => relative(client, file).split(sep).join("/"));
-		const chunks = new Set(docs.map((page) => chunkName(page.address)));
+		const chunks = new Set([...docs.map((page) => chunkName(page.address)), "home", "regions"]);
 		const pageChunks = scripts.filter((file) => chunks.has(/^assets\/(.+)-[\w-]{8}\.js$/.exec(file)?.[1] ?? ""));
-		const stray = scripts.filter((file) => file !== app && !imported.has(file) && !pageChunks.includes(file));
-		if (stray.length > 0 || pageChunks.length !== docs.length) {
-			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${docs.length} documentation pages${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
+		const chunkImported = new Set<string>();
+		for (const record of Object.values(clientManifest)) {
+			if (pageChunks.includes(record.file)) {
+				for (const imp of record.imports ?? []) {
+					const f = clientManifest[imp]?.file;
+					if (f) chunkImported.add(f);
+				}
+			}
+		}
+		const stray = scripts.filter((file) => file !== app && !imported.has(file) && !pageChunks.includes(file) && !chunkImported.has(file));
+		if (stray.length > 0 || pageChunks.length !== docs.length + 2) {
+			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${docs.length} documentation pages plus home and regions${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
 		}
 
 		await build({
@@ -286,7 +339,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		} else {
 			renameSync(built, out);
 		}
-		return { out, files: filesUnder(out).map((file) => relative(out, file)), notes: data.notes, newestRunStartedAt: tree.index.newest_run_started_at };
+		return { out, files: filesUnder(out).map((file) => relative(out, file)), notes: [...data.notes, ...data.timetableNotes], newestRunStartedAt: tree.index.newest_run_started_at };
 	} finally {
 		if (nodeEnv === undefined) delete process.env.NODE_ENV;
 		else process.env.NODE_ENV = nodeEnv;

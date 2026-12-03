@@ -34,6 +34,8 @@
  *    build wrote, figure for figure. Nothing else of the tree reaches the browser.
  */
 
+import { regionMatrices, type RegionsData } from "./regions";
+import { timetable as timetableOf, type TimetableRow } from "./timetable";
 import { benchmarkDocsUrl, DOCS_URL, HEADLINE_CHOICES, type HeadlineChoice } from "./headline";
 import { instanceTypeOf, regionOf, type PriceFile, type SeriesRow, type Tree } from "./tree";
 
@@ -41,6 +43,9 @@ export * from "./figures";
 export { benchmarkDocsUrl, DOCS_URL, GRAPH_BENCHMARKS, HEADLINE_CHOICES } from "./headline";
 export type { HeadlineChoice, Section } from "./headline";
 export type { Percentiles, SeriesRow, Tree } from "./tree";
+export { AWS_REGIONS, COST_UNITS, SUBSYSTEMS, TIMETABLE_ROWS } from "./timetable";
+export type { MatrixKey, RegionMatrix, RegionsData } from "./regions";
+export type { Cells, CostKey, MethodKey, Subsystem, TimetableCell, TimetableRow } from "./timetable";
 
 // ---------------------------------------------------------------- what siteData gives
 
@@ -104,6 +109,8 @@ export type SiteLinks = {
 	home: string;
 	/** The home page's table. */
 	numbers: string;
+	/** The Region-to-Region matrices (/regions). */
+	regions: string;
 	/** The notices of what the site ships (public/third-party-notices.txt). */
 	licences: string;
 	/** The documentation (./headline). */
@@ -129,6 +136,12 @@ export type SiteData = {
 	headline: readonly HeadlineRow[];
 	/** The latest rounds of boots, newest first; null when the tree's table of contents gives none. */
 	rounds: readonly Round[] | null;
+	/** The home page's timetable (./timetable): one row per operation, one cell per machine type. */
+	timetable: readonly TimetableRow[];
+	/** What the build should say about the timetable: rows whose Reference stack has no figure. One line each. */
+	timetableNotes: readonly string[];
+	/** The /regions page's matrices (./regions): from each Region to each, on one machine type. */
+	regions: RegionsData;
 	/** The region the price file was cut for, and the Series ran in. */
 	region: string;
 	/** When the tree's newest Run started (UTC, to the nanosecond); null when the tree has no Series. */
@@ -273,17 +286,29 @@ export function siteData(tree: Tree): SiteData {
 	else if (recent.rounds.length === 0) notes.push(`${tree.paths.index} lists no round in recent_rounds: the page is built without "Latest runs"`);
 	else rounds = recent.rounds.map((r) => ({ startedAt: r.started_at, boots: r.boots, runs: r.runs, failedRuns: r.failed_runs }));
 
+	const timetableNotes: string[] = [];
+	const timetable = timetableOf(
+		series,
+		machines.map((m) => m.instanceType),
+		tree.prices.measured.region,
+		timetableNotes,
+	);
+
 	return {
 		series,
 		machines,
 		headline,
 		rounds,
+		timetable,
+		timetableNotes,
+		regions: regionMatrices(series),
 		region: tree.prices.measured.region,
 		newestRunStartedAt: tree.index.newest_run_started_at,
 		priceDate: tree.index.prices.newest.date,
 		links: {
 			home: "/",
 			numbers: "/#numbers",
+			regions: "/regions",
 			licences: "/third-party-notices.txt",
 			docs: DOCS_URL,
 			benchmarkDocs: benchmarkDocsUrl,
@@ -313,18 +338,21 @@ export type PageCell = {
 export type PageRow = { choice: HeadlineChoice; cells: PageCell[] };
 
 /**
- * Everything the pages render, and nothing else, as plain JSON (rule 5 above): the build renders
- * every page from it and compiles the same JSON into the application the browser loads.
+ * Everything the shared application shell renders across pages, as plain JSON: the build compiles
+ * it into the application, while `/` (`timetable`) and `/regions` (`regions`) each carry their own
+ * figure tables in their route's chunk so documentation pages never load them.
  */
 export type PageData = {
 	machines: PageMachine[];
-	headline: PageRow[];
 	rounds: Round[] | null;
+	/** When the tree's newest Run started, and the newest price file's date. */
+	newestRunStartedAt: string | null;
+	priceDate: string;
 	region: string;
-	links: Pick<SiteLinks, "home" | "numbers" | "licences" | "docs" | "index" | "prices">;
+	links: Pick<SiteLinks, "home" | "numbers" | "regions" | "licences" | "docs" | "index" | "prices">;
 };
 
-/** What the pages render of DATA, as plain JSON: JSON.parse(JSON.stringify(pageData(data))) is the same value. */
+/** What the application shell renders of DATA, as plain JSON: JSON.parse(JSON.stringify(pageData(data))) is the same value. */
 export function pageData(data: SiteData): PageData {
 	const machine = (m: Machine): PageMachine => ({
 		instanceType: m.instanceType,
@@ -333,15 +361,13 @@ export function pageData(data: SiteData): PageData {
 		processor: m.processor,
 		price: { usdPerHour: m.price.usdPerHour, description: m.price.description },
 	});
-	const { home, numbers, licences, docs, index, prices } = data.links;
+	const { home, numbers, regions, licences, docs, index, prices } = data.links;
 	return {
 		machines: data.machines.map(machine),
-		headline: data.headline.map((row) => ({
-			choice: row.choice,
-			cells: row.cells.map((cell) => ({ machine: machine(cell.machine), seriesUrl: cell.series ? data.links.seriesFile(cell.series) : null, figure: cell.figure, absent: cell.absent })),
-		})),
 		rounds: data.rounds ? data.rounds.map((round) => ({ ...round })) : null,
+		newestRunStartedAt: data.newestRunStartedAt,
+		priceDate: data.priceDate,
 		region: data.region,
-		links: { home, numbers, licences, docs, index, prices },
+		links: { home, numbers, regions, licences, docs, index, prices },
 	};
 }

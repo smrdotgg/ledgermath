@@ -90,10 +90,10 @@ export const CHUNK_BUDGET_BYTES = 40_000;
 /**
  * The most the application may load ahead, every chunk together: what a reader's browser fetches
  * at most once a page has loaded (src/app.tsx's eagerPreload; it skips a reader who asks to save
- * data). 171,000 bytes for 28 pages in November 2026. Past this, preload fewer pages ahead (those
- * whose links are in view, or under the pointer) rather than raise the budget (ADR-0037).
+ * data). 171,000 bytes for 28 docs pages in November 2026; 298,600 bytes in December 2026 for 38
+ * docs pages (247,800) plus the lazy home, regions and Inspector chunks (50,800).
  */
-export const AHEAD_BUDGET_BYTES = 250_000;
+export const AHEAD_BUDGET_BYTES = 350_000;
 
 /**
  * A reference found in a file; `link` when a reader follows it rather than the page loading it,

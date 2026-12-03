@@ -27,15 +27,18 @@ import { createRouter, eagerPreload, intentPreload, useBeforeLeave, useLocation,
 import { createEffect, onSettled, untrack } from "solid-js";
 import { isServer, type JSX, useHead } from "@solidjs/web";
 import { DOC_BODIES, DOC_PAGES, LOADED } from "virtual:ledgermath-docs";
+import { PAGE_BODIES, PAGE_LOADED } from "virtual:ledgermath-pages";
 import type { PageData } from "./data";
 import DocsShell from "./docs/Page";
 import type { DocMeta } from "./docs/sections";
-import HomePage from "./home/Page";
-import { HOME, PAGES, type SitePage } from "./pages.text";
+import { HOME, PAGES, REGIONS, type SitePage } from "./pages.text";
 
 /** What the pages render: scripts/build.ts compiles it in (Vite's `define`) from the tree the site is built from. */
 declare const __PAGE_DATA__: PageData;
 const data: PageData = __PAGE_DATA__;
+
+const HomeRoute = PAGE_BODIES[HOME.path]!;
+const RegionsRoute = PAGE_BODIES[REGIONS.path]!;
 
 /** A page's route: its address, and its file, which the host serves at its own address too (/docs/index.html). */
 const route = (page: SitePage, component: () => JSX.Element) => ({ path: [page.path, `/${page.file}`], component, info: { page } });
@@ -59,7 +62,8 @@ const docRoute = (meta: DocMeta) => ({
 
 export const Router = createRouter({
 	routes: [
-		route(HOME, () => <HomePage data={data} />),
+		route(HOME, () => <HomeRoute data={data} />),
+		route(REGIONS, () => <RegionsRoute data={data} />),
 		// The documentation: one layout, the header, the navigation and the footer, which stays while
 		// the reader goes from page to page, around each page's body.
 		{ path: "/docs", component: (props: { children?: JSX.Element }) => <DocsShell data={data}>{props.children}</DocsShell>, children: DOC_PAGES.map(docRoute) },
@@ -73,15 +77,18 @@ export const Router = createRouter({
 	scrollRestoration: false,
 });
 
+/** The lazy() component for PAGE, if its route loads a chunk of its own. */
+const lazyBodyOf = (page: SitePage | undefined) => (page?.markdown ? DOC_BODIES[page.path] : page ? PAGE_BODIES[page.path] : undefined);
+
 /**
- * Whether the page the browser opened can be taken over whole (src/entry-client.tsx): for a
- * documentation page, once its body's chunk has loaded; false if it cannot be, and the page is
- * then left as the static page it is.
+ * Whether the page the browser opened can be taken over whole (src/entry-client.tsx): once its
+ * route's chunk has loaded; false if it cannot be, and the page is then left as the static page it is.
  */
 export function landingBodyLoaded(): Promise<boolean> {
 	const page = Router.match(window.location.pathname).at(-1)?.info?.page as SitePage | undefined;
-	if (!page?.markdown) return Promise.resolve(true);
-	return DOC_BODIES[page.path]!.preload().then(
+	const body = lazyBodyOf(page);
+	if (!body) return Promise.resolve(true);
+	return body.preload().then(
 		() => true,
 		() => false,
 	);
@@ -174,9 +181,12 @@ function Layout(props: { children?: JSX.Element }) {
 	};
 	createEffect(() => location.pathname + location.search, () => arrive(), { defer: true });
 
-	// The documentation page the application took over has its body loaded: hydration imported it.
+	// The page the application took over has its chunk loaded: hydration imported it.
 	const landed = untrack(page);
-	if (landed?.markdown && !isServer) LOADED.add(landed.path);
+	if (landed && !isServer) {
+		if (landed.markdown) LOADED.add(landed.path);
+		else if (PAGE_BODIES[landed.path]) PAGE_LOADED.add(landed.path);
+	}
 
 	// Each navigation the router is asked for, counted: one held for its page's body goes on only if
 	// none has been asked for since and the address is still the one it was asked from.
@@ -193,7 +203,7 @@ function Layout(props: { children?: JSX.Element }) {
 			window.location.assign(e.to);
 			return;
 		}
-		// A documentation page whose body this tab has not loaded yet (the router loads them ahead,
+		// A page whose chunk this tab has not loaded yet (the router loads them ahead,
 		// so only a click that came first, or a reader who asked to save data, meets one): it is
 		// loaded first, the page on screen staying as it is, and the click then goes on; if it cannot
 		// be loaded (a deploy since this tab opened has replaced it, or the network is down), the
@@ -201,12 +211,14 @@ function Layout(props: { children?: JSX.Element }) {
 		// only while it is still the reader's latest wish: a click or a step back or forward made
 		// meanwhile has superseded it, and the page it went to stays.
 		const target = matched.at(-1)?.info?.page as SitePage | undefined;
-		if (target?.markdown && !LOADED.has(target.path)) {
+		const body = lazyBodyOf(target);
+		const already = target ? (target.markdown ? LOADED.has(target.path) : PAGE_LOADED.has(target.path)) : true;
+		if (target && body && !already) {
 			e.preventDefault();
 			const to = e.to;
 			const from = window.location.href;
 			const current = () => ask === asked && window.location.href === from;
-			DOC_BODIES[target.path]!.preload().then(
+			body.preload().then(
 				() => current() && e.retry(true),
 				() => current() && window.location.assign(to),
 			);

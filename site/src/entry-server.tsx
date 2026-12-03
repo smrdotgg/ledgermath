@@ -13,6 +13,7 @@
 import { renderToString } from "@solidjs/web";
 import manifest from "virtual:solid-manifest";
 import { DOC_BODIES, DOC_PAGES } from "virtual:ledgermath-docs";
+import { PAGE_BODIES } from "virtual:ledgermath-pages";
 import { App, docSitePage } from "./app";
 import Document from "./Document";
 import { PAGES, type SitePage } from "./pages.text";
@@ -21,7 +22,7 @@ import { PAGES, type SitePage } from "./pages.text";
 export type RenderedSite = { page: SitePage; html: string }[];
 
 export async function render(): Promise<RenderedSite> {
-	await Promise.all(Object.values(DOC_BODIES).map((body) => body.preload()));
+	await Promise.all([...Object.values(PAGE_BODIES), ...Object.values(DOC_BODIES)].map((body) => body.preload()));
 	return [...PAGES, ...DOC_PAGES.map(docSitePage)].map((page) => ({
 		page,
 		html: renderToString(
