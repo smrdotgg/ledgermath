@@ -51,8 +51,8 @@
  *
  * No regular expression in the functions can backtrack: the Accept header
  * is read by a scan of its characters (acceptsMarkdown), never matched with
- * an expression. The expression the Vercel deploy uses for it
- * (site/deploy/vercel-config.ts, ACCEPTS_MARKDOWN) stopped CloudFront
+ * an expression. The expression the Vercel deploy used for it (ACCEPTS_MARKDOWN,
+ * which tests/site-functions.test.ts keeps as this scan's reference) stopped CloudFront
  * Functions with "RangeError: Regex match recursion limit exceeded" on a long
  * header, in `aws cloudfront test-function` in the development account. The
  * two regular expressions left (a Run's address, a preview's host) have no
@@ -72,7 +72,12 @@ export const PREVIEW_ZONE = "preview.ledgermath.com";
 /** A preview's host: pr-<number>, the number with no leading zero. Its one group is the number. */
 export const PREVIEW_HOST = new RegExp(`^pr-([1-9][0-9]*)\\.${PREVIEW_ZONE.replace(/\./g, "\\.")}$`);
 
-/** The Run inspector's addresses, as site/deploy/vercel-config.ts's RUN_PAGE_ADDRESS has them, and its one page. */
+/**
+ * The Run inspector's addresses, /runs/<id> (a version 7 UUID, the Run
+ * schema's id, a slash after it or not), and its one page, which every one
+ * of them is answered with. The site's scripts (site/scripts/check-output.ts,
+ * serve.ts, check-browser.ts) answer them the same way.
+ */
 export const RUN_PAGE_ADDRESS = `^/runs/${RUN_ID}/?$`;
 export const RUN_PAGE = "/runs/index.html";
 
@@ -92,8 +97,8 @@ export const REFUSAL_CACHE_CONTROL = "no-store";
 
 /**
  * acceptsMarkdown(value): whether an Accept header asks for Markdown at full
- * weight, the same answer as ACCEPTS_MARKDOWN (site/deploy/vercel-config.ts)
- * for every header its tests list, by a scan that reads each character at
+ * weight, the same answer as ACCEPTS_MARKDOWN (the reference expression in
+ * tests/site-functions.test.ts) for every header its tests list, by a scan that reads each character at
  * most twice: once to cut the header into media ranges at each comma outside
  * a quoted string (a backslash in a quoted string escapes the next
  * character), and once for the range it is reading. A range asks for

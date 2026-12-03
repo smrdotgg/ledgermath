@@ -84,8 +84,10 @@ import { SITE_REGION } from "../../infra/site/stages";
 /**
  * A file of assets/ named for its content: <name>-<hash>.<js|css|woff2|json>,
  * the bundler's hash (8 or more characters of base64url) or the drawers
- * pack's (12 hex digits). The same expression as site/deploy/vercel-config.ts's
- * HASHED_ASSET, over the address with its leading slash.
+ * pack's (12 hex digits), over the address with its leading slash; the same
+ * expression the Vercel deploy used, so the move to AWS changed no file's
+ * caching (ADR-0040). Its runs are bounded, so it matches any address in a
+ * bounded time.
  */
 export const HASHED_ASSET = "^/assets/[^/]{1,200}-[A-Za-z0-9_-]{8,64}\\.(?:js|css|woff2|json)$";
 const HASHED = new RegExp(HASHED_ASSET);

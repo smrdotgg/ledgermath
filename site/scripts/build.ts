@@ -34,7 +34,7 @@
  *   math/index.html               the scratchpad (src/math/Page.tsx, scripts/math-page.ts)
  *   machines/index.html           the machine directory (src/machines/Index.tsx, scripts/machine-pages.ts)
  *   machines/<type>/index.html    each machine type's profile (src/machines/Page.tsx)
- *   runs/index.html               the Run inspector (src/runs/Page.tsx, scripts/run-pages.ts), which the host also serves at /runs/<id> (deploy/vercel-config.ts)
+ *   runs/index.html               the Run inspector (src/runs/Page.tsx, scripts/run-pages.ts), which the host also serves at /runs/<id> (infra/site/site-functions.ts)
  *   docs/…/index.html, docs/….md  each documentation page, and its Markdown (scripts/docs.ts)
  *   llms.txt                      the index of the documentation for agents
  *   assets/…                      the application's script, the documentation's chunks, the stylesheet and the two fonts, their names hashed

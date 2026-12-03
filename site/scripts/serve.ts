@@ -1,7 +1,7 @@
 /**
  * Serves the built site (dist/client) as a static host would: each file as it
  * is, a directory's index.html for the directory, the Run inspector's page for
- * every Run's address (/runs/<id>, as deploy/vercel-config.ts has the host do),
+ * every Run's address (/runs/<id>, as infra/site/site-functions.ts has the host do),
  * 404 for anything else. For looking at the build locally; nothing else.
  *
  *     bun scripts/serve.ts [PORT]
@@ -9,7 +9,7 @@
 
 import { existsSync, statSync } from "node:fs";
 import { join, normalize } from "node:path";
-import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../deploy/vercel-config";
+import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../../infra/site/site-functions";
 
 const root = join(import.meta.dir, "..", "dist", "client");
 const port = Number(process.argv[2] ?? 4173);

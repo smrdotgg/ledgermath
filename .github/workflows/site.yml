@@ -21,19 +21,29 @@
 # Production is not deployed from that artifact. On a push to main or a run by
 # hand on main, `deploy-production`, inside the production deploys'
 # concurrency group, builds the site again from what the API bucket holds when
-# its turn comes, checks it, deploys it to ledgermath.com as prebuilt files
-# (Vercel builds nothing; site/deploy/deploy.sh) and checks the live pages
-# (site/scripts/check-live.ts); unless main has moved on, in the files this
+# its turn comes, checks it, uploads it to the website's S3 bucket behind
+# CloudFront and invalidates the distribution (site/deploy/upload-aws.ts,
+# ADR-0040) and checks the live pages, and that AWS serves them
+# (site/scripts/check-live.ts --aws); unless main has moved on, in the files this
 # workflow's push trigger lists, since the run's commit (site/deploy/fresh.ts),
 # when it skips the deploy and passes, and the newer commit's own run, waiting
 # in the same queue, deploys after it or already has. The runs workflow's site
 # job, which rebuilds the site after every publish, deploys production in the
 # same queue by the same rule (runs.yml; README, "Where it is deployed";
-# ADR-0035). A pull request from a branch of this repository, or a run by hand
-# on another branch, gets a preview deployment from `deploy-preview`. A pull
-# request from a fork gets no secrets, so its run skips both deploy jobs and
-# still passes; nothing a fork's code controls ever sees VERCEL_TOKEN, and no
-# pull request is given AWS credentials.
+# ADR-0035). A pull request from a branch of this repository gets a public
+# preview, https://pr-<number>.preview.ledgermath.com/, from `deploy-preview`:
+# the build job's artifact uploaded under pr-<number>/ in the previews' bucket.
+# A pull request from a fork is given no OIDC token, so its run skips both
+# deploy jobs and still passes; nothing a fork's code controls ever holds AWS
+# credentials. Each deploy job takes its role through GitHub's OIDC token, and
+# the role's keys reach its upload step alone (tests/runs-workflow.test.ts):
+#   variable SITE_AWS_ROLE_ARN             the production-site stage's deploy role
+#   variable SITE_BUCKET                   its bucket
+#   variable SITE_DISTRIBUTION_ID          its distribution, ledgermath.com's
+#   variable PREVIEW_AWS_ROLE_ARN          the preview-site stage's deploy role,
+#                                          which trusts pull_request runs alone
+#   variable PREVIEW_SITE_BUCKET           its bucket
+#   variable PREVIEW_SITE_DISTRIBUTION_ID  its distribution, *.preview.ledgermath.com's
 name: site
 
 # What the site is built from: site/, and the documentation's sources outside
@@ -126,14 +136,14 @@ jobs:
   # never reaches this job, so the fork rule below does not arise here, and
   # the role it assumes trusts main alone (infra/runs/github-role.ts).
   deploy-production:
-    name: build the site from the API bucket and deploy it to Vercel (production)
+    name: build the site from the API bucket and deploy it to ledgermath.com (production)
     needs: build
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write # the OIDC token AWS exchanges for the role, with which this job only reads the API bucket
+      id-token: write # the OIDC token AWS exchanges for two roles: the runs workflow's, to read the API bucket, and the site's, to upload
     # Production deploys run one at a time, and a running one is never
     # cancelled mid-upload. `queue: max` keeps every job that arrives while
     # another runs (up to 100) waiting in the group, instead of GitHub's
@@ -161,7 +171,7 @@ jobs:
       # checkout fetches no other blob). The checkout above cannot serve: when
       # main has moved since the run began, it points origin/main at the run's
       # commit. Fetched with the job's GITHUB_TOKEN, as the checkout above is;
-      # no Vercel credential is involved.
+      # no AWS credential is involved.
       - name: main as it is now
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -184,7 +194,7 @@ jobs:
             0) echo deploy=true >>"$GITHUB_OUTPUT" ;;
             3)
               echo deploy=false >>"$GITHUB_OUTPUT"
-              { echo "### Site not deployed to Vercel: production"; echo; echo "$verdict"; } >>"$GITHUB_STEP_SUMMARY"
+              { echo "### Site not deployed: production"; echo; echo "$verdict"; } >>"$GITHUB_STEP_SUMMARY"
               ;;
             *) exit "$status" ;;
           esac
@@ -195,7 +205,8 @@ jobs:
       # The runs workflow's role, which it may assume from main alone. It may
       # read and write the API bucket's v1/*; this job only reads. The keys are
       # this step's outputs, not the job's environment, so only the read step
-      # holds them, as in the runs workflow's site job.
+      # holds them, as in the runs workflow's site job; the build, the checks
+      # and the upload never do.
       - name: AWS credentials for the API bucket, through OIDC
         id: credentials
         if: steps.fresh.outputs.deploy == 'true'
@@ -233,57 +244,72 @@ jobs:
         if: steps.fresh.outputs.deploy == 'true'
         working-directory: site
         run: cmp public/third-party-notices.txt dist/client/third-party-notices.txt
-      - name: The Vercel CLI, at the version site/deploy/package.json pins
+      # The site's deploy role (infra/site/site-hosting.ts), which it may
+      # assume from main alone: it may write the website's bucket and
+      # invalidate its distribution. Its keys are this step's outputs, handed
+      # to the upload step alone, as the API bucket's are to the read.
+      - name: AWS credentials for the website's bucket and distribution, through OIDC
+        id: site-credentials
         if: steps.fresh.outputs.deploy == 'true'
-        working-directory: site/deploy
-        run: bun install --frozen-lockfile
-      - name: Deploy as prebuilt files (${{ env.TARGET }})
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.SITE_AWS_ROLE_ARN }}
+          aws-region: us-east-2
+          output-env-credentials: false
+          output-credentials: true
+      # Only what changed is written, the hashed files first and the pages
+      # last, then one invalidation of /*; the upload writes what it did to
+      # the job summary. The only step that holds the site role's keys.
+      - name: Upload to the website's bucket, and invalidate ledgermath.com's distribution
         if: steps.fresh.outputs.deploy == 'true'
         env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
-        run: site/deploy/deploy.sh site/dist/client "$TARGET" >"$RUNNER_TEMP/deployment.json"
-      - name: The deployment's URL, in the job summary
+          SITE_BUCKET: ${{ vars.SITE_BUCKET }}
+          SITE_DISTRIBUTION_ID: ${{ vars.SITE_DISTRIBUTION_ID }}
+          AWS_ACCESS_KEY_ID: ${{ steps.site-credentials.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.site-credentials.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.site-credentials.outputs.aws-session-token }}
+        run: bun site/deploy/upload-aws.ts --dir site/dist/client --bucket "$SITE_BUCKET" --distribution "$SITE_DISTRIBUTION_ID" --region us-east-2
+      - name: What was deployed, in the job summary
         if: steps.fresh.outputs.deploy == 'true'
         run: |
-          url=$(jq -er '.url' "$RUNNER_TEMP/deployment.json")
           newest=$(jq -r '.newest_run_started_at' "$RUNNER_TEMP/tree/v1/index.json")
           {
-            echo "### Site deployed to Vercel: $TARGET"
+            echo "### Site deployed: production"
             echo
-            echo "- Deployment: $url"
             echo "- Production: https://ledgermath.com/"
             echo "- Commit: $GITHUB_SHA"
             echo "- Tree: as the API bucket held it when this job read it; newest Run $newest"
           } >>"$GITHUB_STEP_SUMMARY"
-          echo "$url"
-      - name: https://ledgermath.com/ and /docs/ answer 200 with their fixed words in their HTML, and /docs/ as Markdown, to Accept text/markdown too, and llms.txt
+      - name: https://ledgermath.com/ and /docs/ answer 200 with their fixed words in their HTML, and /docs/ as Markdown, to Accept text/markdown too, and llms.txt; through CloudFront, www redirected, hashed files immutable
         if: steps.fresh.outputs.deploy == 'true'
         working-directory: site
-        run: bun scripts/check-live.ts https://ledgermath.com/
+        run: bun scripts/check-live.ts --aws https://ledgermath.com/
 
-  # A preview: a pull request from a branch of this repository, or a run by
-  # hand on a branch other than main. It deploys the build job's artifact,
-  # built from the public API's tree, with no freshness check and no live check.
+  # A preview: a pull request from a branch of this repository, at
+  # https://pr-<number>.preview.ledgermath.com/, public (noindex). It uploads
+  # the build job's artifact, built from the public API's tree, under
+  # pr-<number>/ in the previews' bucket, with no freshness check, and checks
+  # the preview's live pages. The previews' bucket forgets a file 30 days
+  # after it was last written (infra/site/site-hosting.ts).
   deploy-preview:
-    name: deploy the built site to Vercel (preview)
+    name: deploy the built site to its preview, pr-<number>.preview.ledgermath.com
     needs: build
-    # A fork's pull request is not given the repository's secrets: skip the
-    # job rather than fail it. Same-repository branches are pushed by people
-    # with write access, who could read the secret anyway.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !(github.ref == 'refs/heads/main' && github.event_name != 'pull_request')
+    # A fork's pull request is given no OIDC token: skip the job rather than
+    # fail it. Same-repository branches are pushed by people with write
+    # access. A push or a run by hand has no pull request, so no preview.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
-    # A newer preview of the same pull request or branch cancels the one
-    # before.
+      id-token: write # the OIDC token AWS exchanges for the previews' deploy role, which trusts pull_request runs alone
+    # A newer preview of the same pull request cancels the one before; an
+    # upload stopped part way leaves the preview whole (site/deploy/upload-aws.ts).
     concurrency:
       group: site-deploy-${{ github.ref }}
       cancel-in-progress: true
     env:
-      TARGET: preview
+      PREVIEW: pr-${{ github.event.pull_request.number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -291,28 +317,44 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
-      - name: The Vercel CLI, at the version site/deploy/package.json pins
-        working-directory: site/deploy
+      - name: The repository's packages
+        run: bun install --frozen-lockfile
+      - name: The site's packages
+        working-directory: site
         run: bun install --frozen-lockfile
       - name: The site the build job built and checked
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: site
           path: ${{ runner.temp }}/site
-      - name: Deploy as prebuilt files (${{ env.TARGET }})
+      # The previews' deploy role: it may write pr-*/ in the previews' bucket
+      # and invalidate their distribution. Its keys are this step's outputs,
+      # handed to the upload step alone.
+      - name: AWS credentials for the previews' bucket and distribution, through OIDC
+        id: credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.PREVIEW_AWS_ROLE_ARN }}
+          aws-region: us-east-2
+          output-env-credentials: false
+          output-credentials: true
+      - name: Upload under the pull request's prefix, and invalidate it
         env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
-        run: site/deploy/deploy.sh "$RUNNER_TEMP/site" "$TARGET" >"$RUNNER_TEMP/deployment.json"
-      - name: The deployment's URL, in the job summary
+          PREVIEW_SITE_BUCKET: ${{ vars.PREVIEW_SITE_BUCKET }}
+          PREVIEW_SITE_DISTRIBUTION_ID: ${{ vars.PREVIEW_SITE_DISTRIBUTION_ID }}
+          AWS_ACCESS_KEY_ID: ${{ steps.credentials.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.credentials.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.credentials.outputs.aws-session-token }}
+        run: bun site/deploy/upload-aws.ts --dir "$RUNNER_TEMP/site" --bucket "$PREVIEW_SITE_BUCKET" --distribution "$PREVIEW_SITE_DISTRIBUTION_ID" --prefix "$PREVIEW" --region us-east-2
+      - name: The preview's address, in the job summary
         run: |
-          url=$(jq -er '.url' "$RUNNER_TEMP/deployment.json")
           {
-            echo "### Site deployed to Vercel: $TARGET"
+            echo "### Site deployed: preview"
             echo
-            echo "- Deployment: $url"
-            echo "- A preview: opening it needs a Vercel login (Vercel Authentication)"
+            echo "- Preview: https://$PREVIEW.preview.ledgermath.com/"
             echo "- Commit: $GITHUB_SHA"
           } >>"$GITHUB_STEP_SUMMARY"
-          echo "$url"
+          echo "https://$PREVIEW.preview.ledgermath.com/"
+      - name: The preview's pages answer 200 with their fixed words, and /docs/ as Markdown, and llms.txt
+        working-directory: site
+        run: bun scripts/check-live.ts "https://$PREVIEW.preview.ledgermath.com/"

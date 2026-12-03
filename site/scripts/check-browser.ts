@@ -116,7 +116,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright";
 import { MATH_PATH, PRESETS } from "../src/math/math";
-import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../deploy/vercel-config";
+import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../../infra/site/site-functions";
 import { DIRECTORY_SORTS } from "../src/machines/said";
 import { MEASURES, PCTS, VIEWS } from "../src/regions/said";
 
@@ -176,7 +176,7 @@ const SIZES = [
 	{ name: "phone", viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true },
 ];
 
-/** Serves ROOT as a static host would: a directory's index.html for the directory, the Run inspector's page for a Run's address (deploy/vercel-config.ts), 404 for anything else. */
+/** Serves ROOT as a static host would: a directory's index.html for the directory, the Run inspector's page for a Run's address (infra/site/site-functions.ts), 404 for anything else. */
 function serve(root: string) {
 	const server = Bun.serve({
 		port: 0,

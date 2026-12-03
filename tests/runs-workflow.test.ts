@@ -120,38 +120,53 @@ function telegramSecretProblems(files: Array<{ name: string; text: string }>): s
 	return problems;
 }
 
-/** The jobs whose deploy step may hold the Vercel token and the project's IDs, by workflow, and nothing else may. */
-const VERCEL_JOBS: Record<string, string[]> = { [RUNS_WORKFLOW]: ["site"], [SITE_WORKFLOW]: ["deploy-production", "deploy-preview"] };
-/** That step's environment, as far as Vercel goes: the three, by these names, from these. */
-const VERCEL_ENV: Array<[string, string]> = [
-	["VERCEL_TOKEN", "${{ secrets.VERCEL_TOKEN }}"],
-	["VERCEL_ORG_ID", "${{ vars.VERCEL_ORG_ID }}"],
-	["VERCEL_PROJECT_ID", "${{ vars.VERCEL_PROJECT_ID }}"],
-];
+/**
+ * The site's two deploy roles (ADR-0040), each with its bucket and its distribution, the variables
+ * that name them, and the jobs that may use them, by workflow: production's in runs.yml's site job
+ * and site.yml's deploy-production; the previews' in site.yml's deploy-preview alone.
+ */
+const DEPLOY_ROLES = [
+	{ role: "SITE_AWS_ROLE_ARN", bucket: "SITE_BUCKET", distribution: "SITE_DISTRIBUTION_ID", jobs: { [RUNS_WORKFLOW]: ["site"], [SITE_WORKFLOW]: ["deploy-production"] } as Record<string, string[]>, preview: false },
+	{ role: "PREVIEW_AWS_ROLE_ARN", bucket: "PREVIEW_SITE_BUCKET", distribution: "PREVIEW_SITE_DISTRIBUTION_ID", jobs: { [SITE_WORKFLOW]: ["deploy-preview"] } as Record<string, string[]>, preview: true },
+] as const;
+/** The condition deploy-preview runs on: a pull request from a branch of this repository, never a fork's. */
+const PREVIEW_IF = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository";
+/** The one command that uploads the site; the only step that may hold a deploy role's keys. */
+const UPLOAD = "bun site/deploy/upload-aws.ts ";
+/** A name, as itself: SITE_BUCKET is not PREVIEW_SITE_BUCKET. */
+const named = (name: string) => new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`);
+/** A reference to a variable of that name, however it is spelled (vars.X, vars['X'], in any case). */
+const variableReferences = (text: string, name: string) => text.match(new RegExp(`vars\\s*(?:\\.|\\[\\s*['"])\\s*${name}(?![A-Za-z0-9_])`, "gi"))?.length ?? 0;
 
 /**
- * Every way the files under .github let the Vercel token, or the project's
- * IDs, out of the deploy steps that need them (ADR-0035): in runs.yml, the
- * site job's deploy step alone; in site.yml, the deploy step of each of its
- * two deploy jobs; nowhere else. Judged on the text (any reference to a
- * VERCEL_ secret or variable, toJSON(secrets)) and on the parsed YAML (a job's
- * `secrets` that is not a mapping; which steps' `env` hold them, and nothing
- * else of a step, a job or a workflow naming them; runs.yml's triggers), so a
- * spelling cannot slip past. Empty when there is none.
+ * Every way the files under .github let a site deploy role's keys, or the role, bucket and
+ * distribution that go with them, out of the upload steps that need them (ADR-0040), and every
+ * trace of Vercel: empty when there is none. For each role, in each job that may use it, exactly
+ * one step names the role, configure-aws-credentials taking it through OIDC in us-east-2 with
+ * output-env-credentials false and output-credentials true; exactly one step reads that step's
+ * outputs, the upload, whose environment is exactly the bucket, the distribution and the three
+ * keys, and no other step names the bucket or the distribution. Nothing else of a job or a
+ * workflow names them, no other job and no other workflow does, and deploy-preview runs only on
+ * a pull request from a branch of this repository. Judged on the text (references to the
+ * variables, toJSON, VERCEL in any case, pull_request_target) and on the parsed YAML, so a
+ * spelling cannot slip past.
  */
-function vercelSecretProblems(files: Array<{ name: string; text: string }>): string[] {
+function siteDeployProblems(files: Array<{ name: string; text: string }>): string[] {
 	const problems: string[] = [];
 	for (const { name, text } of files) {
-		const allowed = VERCEL_JOBS[name] ?? [];
-		// secrets.VERCEL_…, secrets['VERCEL_…'], vars.VERCEL_…, in any case: one token and two IDs per deploy step allowed, none elsewhere.
-		const tokens = text.match(/secrets\s*(\.|\[\s*['"])\s*VERCEL/gi)?.length ?? 0;
-		const ids = text.match(/vars\s*(\.|\[\s*['"])\s*VERCEL/gi)?.length ?? 0;
-		if (tokens !== allowed.length) problems.push(`${name}: ${tokens} references to a VERCEL_ secret`);
-		if (ids !== 2 * allowed.length) problems.push(`${name}: ${ids} references to a VERCEL_ variable`);
+		if (/vercel/i.test(text)) problems.push(`${name}: names Vercel`);
 		if (/toJSON\(\s*(secrets|vars)\s*\)/i.test(text)) problems.push(`${name}: hands over every secret or variable with toJSON`);
-		if (allowed.length === 0 && /VERCEL_(TOKEN|ORG_ID|PROJECT_ID)/i.test(text)) problems.push(`${name}: names the Vercel token or the project's IDs`);
+		if (/pull_request_target/.test(text)) problems.push(`${name}: started by pull_request_target, which hands a fork's code the repository's credentials`);
+		for (const spec of DEPLOY_ROLES) {
+			const allowed = spec.jobs[name] ?? [];
+			for (const variable of [spec.role, spec.bucket, spec.distribution]) {
+				const references = variableReferences(text, variable);
+				if (references !== allowed.length) problems.push(`${name}: ${references} references to vars.${variable}; ${allowed.length} allowed`);
+				if (new RegExp(`secrets\\s*(?:\\.|\\[\\s*['"])\\s*${variable}(?![A-Za-z0-9_])`, "i").test(text)) problems.push(`${name}: names ${variable} as a secret`);
+			}
+		}
 		if (!/\.ya?ml$/.test(name)) continue;
-		let parsed: { on?: unknown; env?: unknown; jobs?: Record<string, { secrets?: unknown; env?: unknown; steps?: Step[] }> };
+		let parsed: { on?: unknown; env?: unknown; jobs?: Record<string, Job & { secrets?: unknown; with?: unknown }> };
 		try {
 			parsed = Bun.YAML.parse(text) as typeof parsed;
 		} catch {
@@ -159,31 +174,76 @@ function vercelSecretProblems(files: Array<{ name: string; text: string }>): str
 			continue;
 		}
 		const jobs = Object.entries(parsed?.jobs ?? {});
-		for (const [id, each] of jobs) {
-			const secrets = each?.secrets;
-			if (secrets !== undefined && (typeof secrets !== "object" || secrets === null || Array.isArray(secrets))) problems.push(`${name}: job ${id} hands over its secrets as ${JSON.stringify(secrets)}`);
-			if (secrets !== undefined && /VERCEL/i.test(JSON.stringify(secrets))) problems.push(`${name}: job ${id} hands a Vercel secret to a reusable workflow`);
+		for (const spec of DEPLOY_ROLES) {
+			const names = [spec.role, spec.bucket, spec.distribution];
+			const mentions = (value: unknown) => names.some((each) => named(each).test(JSON.stringify(value ?? {})));
+			const allowed = spec.jobs[name] ?? [];
+			if (mentions(parsed.env)) problems.push(`${name}: the workflow's environment names ${spec.role}, ${spec.bucket} or ${spec.distribution}`);
+			for (const id of allowed) if (!jobs.some(([each]) => each === id)) problems.push(`${name}: no job ${id}`);
+			for (const [id, each] of jobs) {
+				const steps = each?.steps ?? [];
+				const expected = allowed.includes(id) ? 1 : 0;
+				const { steps: _steps, ...besidesSteps } = each ?? ({} as Job);
+				if (mentions(besidesSteps)) problems.push(`${name}: job ${id} names ${spec.role}, ${spec.bucket} or ${spec.distribution} outside its steps`);
+				const roleSteps = steps.filter((step) => named(spec.role).test(JSON.stringify(step)));
+				if (roleSteps.length !== expected) {
+					problems.push(`${name}: job ${id} has ${roleSteps.length} steps naming ${spec.role}; ${expected} allowed`);
+					continue;
+				}
+				if (expected === 0) {
+					if (steps.some((step) => mentions(step))) problems.push(`${name}: job ${id} names ${spec.bucket} or ${spec.distribution}`);
+					continue;
+				}
+				const action = roleSteps[0] as Step;
+				const wanted = { "role-to-assume": `\${{ vars.${spec.role} }}`, "aws-region": "us-east-2", "output-env-credentials": false, "output-credentials": true };
+				if (!action.uses?.startsWith("aws-actions/configure-aws-credentials@") || JSON.stringify(action.with) !== JSON.stringify(wanted) || action.env !== undefined || action.run !== undefined) {
+					problems.push(`${name}: job ${id} takes ${spec.role} otherwise than through OIDC with its keys as outputs alone: ${JSON.stringify(action)}`);
+					continue;
+				}
+				if (action.id === undefined) {
+					problems.push(`${name}: job ${id}'s credentials step for ${spec.role} has no id`);
+					continue;
+				}
+				// The action's outputs reach one step, the upload, in its environment: exactly the bucket, the distribution and the three keys.
+				const outputs = `steps.${action.id}.outputs`;
+				const holding = steps.filter((step) => step !== action && JSON.stringify(step).includes(outputs));
+				const upload = holding[0];
+				const env = {
+					[spec.bucket]: `\${{ vars.${spec.bucket} }}`,
+					[spec.distribution]: `\${{ vars.${spec.distribution} }}`,
+					AWS_ACCESS_KEY_ID: `\${{ ${outputs}.aws-access-key-id }}`,
+					AWS_SECRET_ACCESS_KEY: `\${{ ${outputs}.aws-secret-access-key }}`,
+					AWS_SESSION_TOKEN: `\${{ ${outputs}.aws-session-token }}`,
+				};
+				if (holding.length !== 1 || upload === undefined) {
+					problems.push(`${name}: job ${id}: ${holding.length} steps read the keys of ${spec.role}; one allowed, the upload`);
+					continue;
+				}
+				const { env: _env, ...uploadBesidesEnv } = upload;
+				const command = upload.run ?? "";
+				if (!command.startsWith(UPLOAD) || command.includes("\n")) problems.push(`${name}: job ${id}: the keys of ${spec.role} reach ${JSON.stringify(command)}, not the upload alone`);
+				if (JSON.stringify(upload.env) !== JSON.stringify(env)) problems.push(`${name}: job ${id}'s upload step's environment is ${JSON.stringify(upload.env)}`);
+				if (JSON.stringify(uploadBesidesEnv).includes(outputs) || mentions(uploadBesidesEnv.name) || /\$\{\{/.test(command)) problems.push(`${name}: job ${id}'s upload step names its keys or variables outside its environment`);
+				if (!command.includes(`--bucket "$${spec.bucket}" --distribution "$${spec.distribution}"`) || !/ --region us-east-2$/.test(command)) problems.push(`${name}: job ${id} uploads elsewhere than its bucket and distribution, in us-east-2: ${command}`);
+				if (spec.preview !== / --prefix "\$PREVIEW" /.test(command)) problems.push(`${name}: job ${id}'s upload ${spec.preview ? "lacks" : "has"} a pull request's prefix`);
+				// No other step names the bucket or the distribution, nor holds keys of AWS from anywhere but its own action.
+				for (const step of steps) if (step !== upload && step !== action && mentions(step)) problems.push(`${name}: job ${id}'s step ${step.name ?? step.run ?? step.uses} names ${spec.bucket} or ${spec.distribution}`);
+				if (steps.filter((step) => step.run?.startsWith(UPLOAD)).length !== 1) problems.push(`${name}: job ${id} uploads the site more than once`);
+				if (spec.preview && each.if !== PREVIEW_IF) problems.push(`${name}: job ${id} runs on ${JSON.stringify(each.if)}, not only on a pull request from a branch of this repository`);
+				if (!spec.preview && name === SITE_WORKFLOW && each.if !== "github.ref == 'refs/heads/main' && github.event_name != 'pull_request'") problems.push(`${name}: job ${id} runs on ${JSON.stringify(each.if)}, not only on main`);
+			}
 		}
-		if (allowed.length === 0) continue;
-		if (/VERCEL/i.test(JSON.stringify(parsed.env ?? {}))) problems.push(`${name}: the workflow's environment names VERCEL`);
+		// No job uploads the site but the three allowed.
 		for (const [id, each] of jobs) {
-			const steps = each?.steps ?? [];
-			if (/VERCEL/i.test(JSON.stringify(each?.env ?? {}))) problems.push(`${name}: job ${id}'s environment names VERCEL`);
-			const naming = steps.filter((step) => /VERCEL_(TOKEN|ORG_ID|PROJECT_ID)/i.test(JSON.stringify(step)));
-			const deploys = naming.filter((step) => /^site\/deploy\/deploy\.sh /.test(step.run ?? "") && JSON.stringify(Object.entries(step.env ?? {}).filter(([key, value]) => /VERCEL/i.test(key) || /VERCEL/i.test(String(value)))) === JSON.stringify(VERCEL_ENV));
-			const { env: _env, ...rest } = deploys[0] ?? {};
-			if (deploys.length === 1 && /VERCEL_(TOKEN|ORG_ID|PROJECT_ID)/i.test(JSON.stringify(rest))) problems.push(`${name}: job ${id}'s deploy step names the Vercel token or IDs outside its environment`);
-			const expected = allowed.includes(id) ? 1 : 0;
-			if (naming.length !== expected || deploys.length !== expected) problems.push(`${name}: job ${id} has ${naming.length} steps naming the Vercel token or IDs, ${deploys.length} of them a deploy step with exactly the three in its environment; ${expected} allowed`);
+			const may = DEPLOY_ROLES.some((spec) => (spec.jobs[name] ?? []).includes(id));
+			if (!may && (each?.steps ?? []).some((step) => (step.run ?? "").includes("upload-aws.ts"))) problems.push(`${name}: job ${id} uploads the site`);
 		}
-		for (const id of allowed) if (!jobs.some(([each]) => each === id)) problems.push(`${name}: no job ${id}`);
 		if (name === RUNS_WORKFLOW) {
-			// Started on its schedule and by hand, never by a pull request, whose code could read the step's environment.
+			// Started on its schedule and by hand, never by a pull request, whose code could take the role.
 			const on = parsed.on;
 			const triggers = typeof on === "string" ? [on] : Array.isArray(on) ? on.map(String) : Object.keys((on as object | null) ?? {});
 			if (triggers.join(",") !== "schedule,workflow_dispatch") problems.push(`${name}: started by ${triggers.join(", ")}`);
 		}
-		if (/pull_request_target/.test(text)) problems.push(`${name}: started by pull_request_target, which hands a fork's code the secrets`);
 	}
 	return problems;
 }
@@ -390,9 +450,9 @@ describe("the runs workflow", () => {
 		expect(upload.with).toEqual({ name: "api", path: "api/", "if-no-files-found": "error", "retention-days": 7 as unknown as string });
 		// The same pinned action as the page's artifact.
 		expect(upload.uses).toBe(pageUpload.uses as string);
-		// No copy with the AWS CLI and no deploy of the stack anywhere in the workflow; Vercel only in the site job.
+		// No copy with the AWS CLI and no deploy of the stack anywhere in the workflow; the site's upload only in the site job.
 		expect(text).not.toMatch(/aws s3 (cp|sync)|s3:\/\/|sst deploy/i);
-		expect(JSON.stringify({ runs: job, publish })).not.toMatch(/vercel/i);
+		expect(JSON.stringify({ runs: job, publish })).not.toMatch(/vercel|upload-aws|SITE_AWS_ROLE_ARN|SITE_BUCKET|SITE_DISTRIBUTION_ID/i);
 	});
 
 	test("the first job does not publish: no step of it uploads or checks a bucket of the tree, only the alarm names the API bucket, to read it, and the alarm is its last step, within its own 60 minutes", () => {
@@ -598,7 +658,7 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 	/** An action by its name, a command by its first line. */
 	const key = (step: Step): string => step.uses?.split("@")[0] ?? (step.run ?? "").trim().split("\n")[0]!;
 
-	/** The production deploy's own steps, in order, as the rule names them: checkout, credentials, read, build, check, deploy, live check. */
+	/** The production deploy's own steps, in order, as the rule names them: checkout, credentials, read, build, check, the site's credentials, upload, live check. */
 	const READ = 'bun scripts/read-api-tree.ts --bucket "$API_BUCKET" --region us-east-2 --out "$RUNNER_TEMP/tree"';
 	/** The read step's environment: the bucket, and the role's keys from the credentials step's outputs. */
 	const READ_ENV = {
@@ -610,15 +670,29 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 	const publishCredentials = () => publish.steps.find((step) => step.uses?.startsWith("aws-actions/configure-aws-credentials@"))?.with as Record<string, string>;
 	/** The credentials step of a production job: the publish job's role and Region, giving the keys as outputs, not to the environment. */
 	const CREDENTIALS_WITH = () => ({ ...publishCredentials(), "output-env-credentials": false as unknown as string, "output-credentials": true as unknown as string });
+	/** The upload of a production job: the build it made, to the website's bucket, invalidating ledgermath.com's distribution. */
+	const UPLOAD_PRODUCTION = 'bun site/deploy/upload-aws.ts --dir site/dist/client --bucket "$SITE_BUCKET" --distribution "$SITE_DISTRIBUTION_ID" --region us-east-2';
+	/** The upload step's environment: the bucket, the distribution, and the site role's keys from its credentials step's outputs. */
+	const UPLOAD_ENV = {
+		SITE_BUCKET: "${{ vars.SITE_BUCKET }}",
+		SITE_DISTRIBUTION_ID: "${{ vars.SITE_DISTRIBUTION_ID }}",
+		AWS_ACCESS_KEY_ID: "${{ steps.site-credentials.outputs.aws-access-key-id }}",
+		AWS_SECRET_ACCESS_KEY: "${{ steps.site-credentials.outputs.aws-secret-access-key }}",
+		AWS_SESSION_TOKEN: "${{ steps.site-credentials.outputs.aws-session-token }}",
+	};
+	/** The site role's credentials step: through OIDC, in the same Region, its keys as outputs alone. */
+	const SITE_CREDENTIALS_WITH = { "role-to-assume": "${{ vars.SITE_AWS_ROLE_ARN }}", "aws-region": "us-east-2", "output-env-credentials": false as unknown as string, "output-credentials": true as unknown as string };
+	const LIVE = "bun scripts/check-live.ts --aws https://ledgermath.com/";
 	const ruleOrder = (steps: Step[]) =>
 		[
 			steps.findIndex((step) => step.uses?.startsWith("actions/checkout@")),
-			steps.findIndex((step) => step.uses?.startsWith("aws-actions/configure-aws-credentials@")),
+			steps.findIndex((step) => step.uses?.startsWith("aws-actions/configure-aws-credentials@") && step.with?.["role-to-assume"] === "${{ vars.RUNS_AWS_ROLE_ARN }}"),
 			steps.findIndex((step) => step.run === READ),
 			steps.findIndex((step) => step.run?.startsWith("bun run build --tree")),
 			steps.findIndex((step) => step.run === "bun run check"),
-			steps.findIndex((step) => step.run?.startsWith("site/deploy/deploy.sh site/dist/client ")),
-			steps.findIndex((step) => step.run === "bun scripts/check-live.ts https://ledgermath.com/"),
+			steps.findIndex((step) => step.uses?.startsWith("aws-actions/configure-aws-credentials@") && step.with?.["role-to-assume"] === "${{ vars.SITE_AWS_ROLE_ARN }}"),
+			steps.findIndex((step) => step.run === UPLOAD_PRODUCTION),
+			steps.findIndex((step) => step.run === LIVE),
 		] as const;
 
 	test("runs after the publish job, only when it succeeded and only on main, with its own 15 minutes, reading contents and asking for an OIDC token, nothing more", () => {
@@ -634,7 +708,7 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 		expect(publish.needs).toBe("runs");
 	});
 
-	test("inside the group, checks out main as it is now, takes the publish job's role, reads the tree from the API bucket, builds and checks the site from those bytes, deploys, and checks the live site, in that order, every step after the one before succeeded", () => {
+	test("inside the group, checks out main as it is now, takes the publish job's role, reads the tree from the API bucket, builds and checks the site from those bytes, takes the site's role, uploads, and checks the live site, in that order, every step after the one before succeeded", () => {
 		expect(s.map(key)).toEqual([
 			"actions/checkout",
 			"oven-sh/setup-bun",
@@ -645,10 +719,10 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 			'bun run build --tree "$RUNNER_TEMP/tree"',
 			"bun run check",
 			"cmp public/third-party-notices.txt dist/client/third-party-notices.txt",
-			"bun install --frozen-lockfile",
-			'site/deploy/deploy.sh site/dist/client production >"$RUNNER_TEMP/deployment.json"',
-			"url=$(jq -er '.url' \"$RUNNER_TEMP/deployment.json\")",
-			"bun scripts/check-live.ts https://ledgermath.com/",
+			"aws-actions/configure-aws-credentials",
+			UPLOAD_PRODUCTION,
+			"newest=$(jq -r '.newest_run_started_at' \"$RUNNER_TEMP/tree/v1/index.json\")",
+			LIVE,
 			'failed="the checkout of main, or setting up Bun"',
 		]);
 		const order = ruleOrder(s);
@@ -662,19 +736,27 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 		expect(s[4]?.env).toEqual(READ_ENV);
 		expect(s.filter((step) => JSON.stringify(step).includes("API_BUCKET")).length).toBe(1);
 		expect(s[7]?.env).toEqual({ LEDGERMATH_TREE: "${{ runner.temp }}/tree" });
+		// The site's role, after the build and its checks; its keys, the bucket and the distribution in the upload step alone, run from the checkout's root.
+		expect(s[9]?.with).toEqual(SITE_CREDENTIALS_WITH);
+		expect(s[9]?.id).toBe("site-credentials");
+		expect(s[10]?.env).toEqual(UPLOAD_ENV);
+		expect(s[10]?.id).toBe("deploy");
+		expect(s[10]?.["working-directory"]).toBeUndefined();
 		for (const step of [s[5], s[6], s[7], s[8], s[12]]) expect(step?.["working-directory"]).toBe("site");
-		expect(s[9]?.["working-directory"]).toBe("site/deploy");
 		// Bun's package cache in the job's temporary directory, as everywhere on the runner that persists.
-		for (const step of [s[2], s[5], s[9]]) expect(step?.env).toEqual({ BUN_INSTALL_CACHE_DIR: "${{ runner.temp }}/bun-cache" });
+		for (const step of [s[2], s[5]]) expect(step?.env).toEqual({ BUN_INSTALL_CACHE_DIR: "${{ runner.temp }}/bun-cache" });
 		// Nothing skips and nothing hides a failure: every step runs only after the one before succeeded, but the notice.
 		for (const step of s.slice(0, -1)) expect({ step: step.name ?? key(step), if: step.if }).toEqual({ step: step.name ?? key(step), if: undefined });
 		expect(JSON.stringify(site)).not.toContain("continue-on-error");
 		// Never the edge, never an artifact.
 		expect(JSON.stringify(site)).not.toMatch(/fetch-tree|api\.ledgermath\.com\/v1|artifact/);
-		for (const script of ["scripts/read-api-tree.ts", "site/deploy/deploy.sh", "site/scripts/build.ts", "site/scripts/check-live.ts"]) expect(existsSync(join(ROOT, script))).toBe(true);
+		for (const script of ["scripts/read-api-tree.ts", "site/deploy/upload-aws.ts", "site/scripts/build.ts", "site/scripts/check-live.ts"]) expect(existsSync(join(ROOT, script))).toBe(true);
+		// Vercel's deploy is gone, and nothing installs a deploy CLI.
+		for (const gone of ["site/deploy/deploy.sh", "site/deploy/vercel-config.ts", "site/deploy/package.json", "site/deploy/bun.lock"]) expect({ gone, exists: existsSync(join(ROOT, gone)) }).toEqual({ gone, exists: false });
+		expect(JSON.stringify(site)).not.toContain("site/deploy\"");
 	});
 
-	test("site.yml's production deploy follows the same rule inside the same group, after its freshness check; its build job and its previews take no AWS credentials and build from the public API", () => {
+	test("site.yml's production deploy follows the same rule inside the same group, after its freshness check; its build job takes no AWS credentials, and neither it nor the previews read the API bucket", () => {
 		const build = siteWorkflow.jobs.build as Job;
 		const deploy = siteWorkflow.jobs["deploy-production"] as Job;
 		const preview = siteWorkflow.jobs["deploy-preview"] as Job;
@@ -691,39 +773,45 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 		expect(deploy.steps[order[1]]?.with).toEqual(CREDENTIALS_WITH());
 		expect(deploy.steps[order[1]]?.id).toBe("credentials");
 		expect(deploy.steps[order[2]]?.env).toEqual(READ_ENV);
+		expect(deploy.steps[order[5]]?.with).toEqual(SITE_CREDENTIALS_WITH);
+		expect(deploy.steps[order[5]]?.id).toBe("site-credentials");
+		expect(deploy.steps[order[6]]?.env).toEqual(UPLOAD_ENV);
 		// It deploys what it built in its turn, not the build job's artifact.
 		expect(JSON.stringify(deploy)).not.toMatch(/download-artifact|fetch-tree/);
-		// No other job of site.yml asks for an OIDC token or names the role or the bucket: a pull request, from a fork or not, gets neither.
-		for (const each of [build, preview]) {
-			expect(each.permissions === undefined || each.permissions["id-token"] === undefined).toBe(true);
-			expect(JSON.stringify(each)).not.toMatch(/RUNS_AWS_ROLE_ARN|API_BUCKET|configure-aws-credentials|read-api-tree/);
-		}
+		// The build job asks for no OIDC token and names no role and no bucket. A preview asks for one, for the previews' role alone (siteDeployProblems), and never names the runs workflow's role or the API bucket.
+		expect(build.permissions === undefined || build.permissions["id-token"] === undefined).toBe(true);
+		expect(JSON.stringify(build)).not.toMatch(/AWS_ROLE_ARN|BUCKET|DISTRIBUTION_ID|configure-aws-credentials|read-api-tree|upload-aws/);
+		expect(JSON.stringify(preview)).not.toMatch(/RUNS_AWS_ROLE_ARN|API_BUCKET|read-api-tree/);
 		expect(siteWorkflow.permissions).toEqual({ contents: "read" });
 		expect(build.steps.find((step) => step.run?.includes("fetch-tree.ts"))?.if).toBeUndefined();
 	});
 
-	test("in each production job the role's keys reach one step, the read, and no other: the action does not export them, the build, the checks and the deploy never hold them, and the read gets the Region they were taken for", () => {
+	test("in each production job each role's keys reach one step and no other: the API bucket's the read, the site's the upload; the actions do not export them, the build and the checks never hold them, and each step gets the Region its keys were taken for", () => {
 		const keys = /AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)|aws-(access-key-id|secret-access-key|session-token)/;
 		for (const [name, each] of [
 			["runs.yml site", site],
 			["site.yml deploy-production", siteWorkflow.jobs["deploy-production"] as Job],
 		] as const) {
 			const credentials = each.steps.filter((step) => step.uses?.startsWith("aws-actions/configure-aws-credentials@"));
-			expect({ name, credentials: credentials.length }).toEqual({ name, credentials: 1 });
-			const action = credentials[0] as Step;
-			expect({ name, export: action.with?.["output-env-credentials"], outputs: action.with?.["output-credentials"] }).toEqual({ name, export: false as unknown as string, outputs: true as unknown as string });
-			// The keys appear in exactly one step besides the action: the read, in its environment, from the action's outputs.
-			const holding = each.steps.filter((step) => step !== action && keys.test(JSON.stringify(step)));
-			expect({ name, holding: holding.map((step) => step.run) }).toEqual({ name, holding: [READ] });
-			const read = holding[0] as Step;
-			expect(Object.fromEntries(Object.entries(read.env ?? {}).filter(([key]) => key.startsWith("AWS_")))).toEqual({
-				AWS_ACCESS_KEY_ID: `\${{ steps.${action.id}.outputs.aws-access-key-id }}`,
-				AWS_SECRET_ACCESS_KEY: `\${{ steps.${action.id}.outputs.aws-secret-access-key }}`,
-				AWS_SESSION_TOKEN: `\${{ steps.${action.id}.outputs.aws-session-token }}`,
-			});
+			expect({ name, roles: credentials.map((step) => step.with?.["role-to-assume"]) }).toEqual({ name, roles: ["${{ vars.RUNS_AWS_ROLE_ARN }}", "${{ vars.SITE_AWS_ROLE_ARN }}"] });
+			// The keys appear in exactly two steps besides the actions: the read and the upload, each in its environment, each from its own action's outputs.
+			const holding = each.steps.filter((step) => !credentials.includes(step) && keys.test(JSON.stringify(step)));
+			expect({ name, holding: holding.map((step) => step.run) }).toEqual({ name, holding: [READ, UPLOAD_PRODUCTION] });
+			for (const [action, step] of [
+				[credentials[0], holding[0]],
+				[credentials[1], holding[1]],
+			] as Array<[Step, Step]>) {
+				expect({ name, export: action.with?.["output-env-credentials"], outputs: action.with?.["output-credentials"] }).toEqual({ name, export: false as unknown as string, outputs: true as unknown as string });
+				expect(Object.fromEntries(Object.entries(step.env ?? {}).filter(([key]) => key.startsWith("AWS_")))).toEqual({
+					AWS_ACCESS_KEY_ID: `\${{ steps.${action.id}.outputs.aws-access-key-id }}`,
+					AWS_SECRET_ACCESS_KEY: `\${{ steps.${action.id}.outputs.aws-secret-access-key }}`,
+					AWS_SESSION_TOKEN: `\${{ steps.${action.id}.outputs.aws-session-token }}`,
+				});
+				// The Region the step signs for is the one the credentials were taken for.
+				expect({ name, region: /--region (\S+)/.exec(step.run ?? "")?.[1] }).toEqual({ name, region: action.with?.["aws-region"] });
+			}
+			expect(credentials[0]?.id).not.toBe(credentials[1]?.id);
 			expect(JSON.stringify(each.env ?? {})).not.toMatch(keys);
-			// The Region the reader signs for is the one the credentials were taken for.
-			expect({ name, region: /--region (\S+)/.exec(read.run ?? "")?.[1] }).toEqual({ name, region: action.with?.["aws-region"] });
 		}
 	});
 
@@ -750,15 +838,16 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 		}
 	});
 
-	test("the Vercel token and the project's IDs reach only the site job's deploy step in runs.yml, and the two deploy steps in site.yml", () => {
-		const deploy = s.find((step) => step.id === "deploy") as Step;
-		expect(Object.entries(deploy.env ?? {})).toEqual(VERCEL_ENV);
+	test("the site's deploy roles reach only their upload steps: production's in runs.yml's site job and site.yml's deploy-production, the previews' in deploy-preview; and nothing under .github names Vercel", () => {
+		const upload = s.find((step) => step.id === "deploy") as Step;
+		expect(upload.run).toBe(UPLOAD_PRODUCTION);
+		expect(upload.env).toEqual(UPLOAD_ENV);
 		const files = githubFiles();
 		expect(files.map((file) => file.name)).toEqual(expect.arrayContaining([RUNS_WORKFLOW, SITE_WORKFLOW]));
-		expect(vercelSecretProblems(files)).toEqual([]);
+		expect(siteDeployProblems(files)).toEqual([]);
 	});
 
-	test("the check of the Vercel secrets rejects every way of letting them out: another step, the job's or workflow's environment, another job or workflow, every secret handed over, a pull request", () => {
+	test("the check of the site's deploy roles rejects every way of letting them out: another step, the job's or workflow's environment, another job or workflow, keys exported, a fork's pull request, Vercel", () => {
 		const files = githubFiles();
 		const variant = (file: string, change: (text: string) => string, extra?: string) => [
 			...files.map((each) => (each.name === file ? { ...each, text: change(each.text) } : each)),
@@ -769,32 +858,99 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 			if (!text.includes(from)) throw new Error(`the workflow no longer holds ${JSON.stringify(from)}: the fixture needs updating`);
 			return text.replace(from, to);
 		};
-		const token = "          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}\n";
+		const key = "          AWS_ACCESS_KEY_ID: ${{ steps.site-credentials.outputs.aws-access-key-id }}\n";
+		const build = '        run: bun run build --tree "$RUNNER_TEMP/tree"\n';
+		const live = "        run: bun scripts/check-live.ts --aws https://ledgermath.com/\n\n";
+		const extra = (step: string) => `name: extra\non: workflow_dispatch\njobs:\n  leak:\n    runs-on: ubuntu-24.04\n    steps:\n      - ${step}\n`;
 		const fixtures: Array<[string, Array<{ name: string; text: string }>]> = [
-			["the token in the build step", variant(RUNS_WORKFLOW, replaced('        run: bun run build --tree "$RUNNER_TEMP/tree"\n', `        env:\n${token}        run: bun run build --tree "$RUNNER_TEMP/tree"\n`))],
-			["the token in the site job's environment", variant(RUNS_WORKFLOW, replaced("      group: site-deploy-production\n      queue: max\n", `      group: site-deploy-production\n      queue: max\n    env:\n  ${token}`))],
-			["the token in the first job's environment", variant(RUNS_WORKFLOW, replaced("      RUNS_BUCKET: ${{ vars.RUNS_BUCKET }}\n", "      RUNS_BUCKET: ${{ vars.RUNS_BUCKET }}\n      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}\n"))],
-			["a project ID in the live check", variant(RUNS_WORKFLOW, replaced("        run: bun scripts/check-live.ts https://ledgermath.com/\n\n", "        env:\n          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}\n        run: bun scripts/check-live.ts https://ledgermath.com/\n\n"))],
-			["the token spelled another way, in a step's command", variant(RUNS_WORKFLOW, replaced("        run: bun scripts/check-live.ts https://ledgermath.com/\n\n", "        run: bun scripts/check-live.ts https://ledgermath.com/ ${{ secrets['VERCEL_TOKEN'] }}\n\n"))],
-			["the deploy step given another name for the token", variant(RUNS_WORKFLOW, replaced(token, "          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN_OTHER }}\n"))],
-			["the deploy step without the token", variant(RUNS_WORKFLOW, replaced(token, ""))],
-			["the token in site.yml's build job", variant(SITE_WORKFLOW, replaced("      - name: Type-check\n        run: bun run typecheck\n", `      - name: Type-check\n        env:\n${token}        run: bun run typecheck\n`))],
-			["a reference in another workflow", variant(RUNS_WORKFLOW, same, "name: extra\non: pull_request\njobs:\n  leak:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n        env:\n          T: ${{ secrets.VERCEL_TOKEN }}\n")],
-			["a project ID in another workflow", variant(RUNS_WORKFLOW, same, "name: extra\non: workflow_dispatch\njobs:\n  leak:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ${{ vars.VERCEL_ORG_ID }}\n")],
-			["secrets: inherit", variant(RUNS_WORKFLOW, same, "name: extra\non: workflow_dispatch\njobs:\n  call:\n    uses: ./.github/workflows/reusable.yml\n    secrets: inherit\n")],
-			["the token handed to a reusable workflow", variant(RUNS_WORKFLOW, same, "name: extra\non: workflow_dispatch\njobs:\n  call:\n    uses: ./.github/workflows/reusable.yml\n    secrets:\n      token: ${{ secrets.VERCEL_TOKEN }}\n")],
-			["toJSON(secrets)", variant(RUNS_WORKFLOW, same, "name: extra\non: workflow_dispatch\njobs:\n  dump:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n        env:\n          ALL: ${{ toJSON(secrets) }}\n")],
+			["a Vercel token back in the site job", variant(RUNS_WORKFLOW, replaced(live, `        env:\n          VERCEL_TOKEN: \${{ secrets.VERCEL_TOKEN }}\n${live}`))],
+			["Vercel named in a comment of another workflow", variant(RUNS_WORKFLOW, same, "# Deploys to Vercel.\nname: extra\non: workflow_dispatch\njobs: {}\n")],
+			["the site role's keys in the build step", variant(RUNS_WORKFLOW, replaced(build, `        env:\n  ${key}${build}`))],
+			["the site role's keys in the live check", variant(RUNS_WORKFLOW, replaced(live, `        env:\n  ${key}${live}`))],
+			["the site role's keys exported to the job's environment", variant(RUNS_WORKFLOW, replaced("          output-env-credentials: false\n          output-credentials: true\n\n      # Only what changed", "          output-env-credentials: true\n          output-credentials: true\n\n      # Only what changed"))],
+			["the site role's keys not given as outputs", variant(RUNS_WORKFLOW, replaced("          output-env-credentials: false\n          output-credentials: true\n\n      # Only what changed", "          output-env-credentials: false\n\n      # Only what changed"))],
+			["the bucket in the site job's environment", variant(RUNS_WORKFLOW, replaced("      group: site-deploy-production\n      queue: max\n", "      group: site-deploy-production\n      queue: max\n    env:\n      SITE_BUCKET: ${{ vars.SITE_BUCKET }}\n"))],
+			["the upload given the runs role's keys", variant(RUNS_WORKFLOW, replaced(key, key.replace("site-credentials", "credentials")))],
+			["the upload without its keys", variant(RUNS_WORKFLOW, replaced(key, ""))],
+			["the upload to a bucket named in its command", variant(RUNS_WORKFLOW, replaced('--dir site/dist/client --bucket "$SITE_BUCKET"', "--dir site/dist/client --bucket ledgermath-other"))],
+			["the site role in site.yml's build job", variant(SITE_WORKFLOW, replaced("      - name: Type-check\n        run: bun run typecheck\n", "      - name: Type-check\n        env:\n          ROLE: ${{ vars.SITE_AWS_ROLE_ARN }}\n        run: bun run typecheck\n"))],
+			["the previews' role in the production deploy", variant(SITE_WORKFLOW, replaced("role-to-assume: ${{ vars.SITE_AWS_ROLE_ARN }}", "role-to-assume: ${{ vars.PREVIEW_AWS_ROLE_ARN }}"))],
+			["a preview for a fork's pull request too", variant(SITE_WORKFLOW, replaced(`    if: ${PREVIEW_IF}\n`, "    if: github.event_name == 'pull_request'\n"))],
+			["a preview without its pull request's prefix", variant(SITE_WORKFLOW, replaced(' --prefix "$PREVIEW"', ""))],
+			["the site role in another workflow", variant(RUNS_WORKFLOW, same, extra("run: echo ${{ vars.SITE_AWS_ROLE_ARN }}"))],
+			["the previews' bucket spelled another way, in another workflow", variant(RUNS_WORKFLOW, same, extra("run: echo ${{ vars['preview_site_bucket'] }}"))],
+			["a distribution named as a secret", variant(RUNS_WORKFLOW, same, extra("run: echo ${{ secrets.SITE_DISTRIBUTION_ID }}"))],
+			["an upload in another workflow", variant(RUNS_WORKFLOW, same, extra('run: bun site/deploy/upload-aws.ts --dir x --bucket y'))],
+			["toJSON(vars)", variant(RUNS_WORKFLOW, same, extra("run: echo ${{ toJSON(vars) }}"))],
 			["runs.yml started by a pull request", variant(RUNS_WORKFLOW, replaced("\non:\n", "\non:\n  pull_request:\n"))],
 			["site.yml started by pull_request_target", variant(SITE_WORKFLOW, replaced("on:\n  pull_request:\n", "on:\n  pull_request_target:\n"))],
 		];
-		for (const [label, fixture] of fixtures) expect({ label, rejected: vercelSecretProblems(fixture).length > 0 }).toEqual({ label, rejected: true });
-		expect(vercelSecretProblems(variant(RUNS_WORKFLOW, same))).toEqual([]);
+		for (const [label, fixture] of fixtures) expect({ label, rejected: siteDeployProblems(fixture).length > 0 }).toEqual({ label, rejected: true });
+		expect(siteDeployProblems(variant(RUNS_WORKFLOW, same))).toEqual([]);
+	});
+
+	test("site.yml's preview: a pull request from a branch of this repository alone, the build job's artifact uploaded under pr-<number>/, its address in the job summary, its live pages checked; a fork's pull request skips both deploy jobs", () => {
+		const preview = siteWorkflow.jobs["deploy-preview"] as Job;
+		const production = siteWorkflow.jobs["deploy-production"] as Job;
+		expect(preview.needs).toBe("build");
+		expect(preview.if).toBe(PREVIEW_IF);
+		expect(preview.permissions).toEqual({ contents: "read", "id-token": "write" });
+		expect(preview.env).toEqual({ PREVIEW: "pr-${{ github.event.pull_request.number }}" });
+		const p = preview.steps;
+		expect(p.map(key)).toEqual([
+			"actions/checkout",
+			"oven-sh/setup-bun",
+			"bun install --frozen-lockfile",
+			"bun install --frozen-lockfile",
+			"actions/download-artifact",
+			"aws-actions/configure-aws-credentials",
+			'bun site/deploy/upload-aws.ts --dir "$RUNNER_TEMP/site" --bucket "$PREVIEW_SITE_BUCKET" --distribution "$PREVIEW_SITE_DISTRIBUTION_ID" --prefix "$PREVIEW" --region us-east-2',
+			"{",
+			'bun scripts/check-live.ts "https://$PREVIEW.preview.ledgermath.com/"',
+		]);
+		expect(p[4]?.with).toEqual({ name: "site", path: "${{ runner.temp }}/site" });
+		expect(p[5]?.with).toEqual({ "role-to-assume": "${{ vars.PREVIEW_AWS_ROLE_ARN }}", "aws-region": "us-east-2", "output-env-credentials": false as unknown as string, "output-credentials": true as unknown as string });
+		expect(p[7]?.run).toContain('echo "- Preview: https://$PREVIEW.preview.ledgermath.com/"');
+		expect(p[7]?.run).toContain('>>"$GITHUB_STEP_SUMMARY"');
+		expect(p[8]?.["working-directory"]).toBe("site");
+		// The live check of a preview makes no check of production's alone (--aws: www, a year's caching).
+		expect(p[8]?.run).not.toContain("--aws");
+
+		/** A job's condition, as Actions evaluates it, for an event: a property the event lacks is null. */
+		const runs = (condition: string, event: { name: string; ref: string; head?: string }) => {
+			const values: Record<string, string | null> = {
+				"github.event.pull_request.head.repo.full_name": event.head ?? null,
+				"github.event_name": event.name,
+				"github.repository": "smrdotgg/ledgermath",
+				"github.ref": event.ref,
+			};
+			let code = condition;
+			for (const [name, value] of Object.entries(values)) code = code.split(name).join(JSON.stringify(value));
+			code = code.replace(/'([^']*)'/g, (_, text: string) => JSON.stringify(text)).replace(/==/g, "===").replace(/!=/g, "!==").replace(/!===/g, "!==");
+			expect(code).toMatch(/^[\s"a-zA-Z0-9/_.\-=!&|()]+$/);
+			return new Function(`return (${code});`)() as boolean;
+		};
+		const events = {
+			fork: { name: "pull_request", ref: "refs/pull/7/merge", head: "someone/ledgermath" },
+			branch: { name: "pull_request", ref: "refs/pull/7/merge", head: "smrdotgg/ledgermath" },
+			main: { name: "push", ref: "refs/heads/main" },
+			"by hand on main": { name: "workflow_dispatch", ref: "refs/heads/main" },
+			"by hand on a branch": { name: "workflow_dispatch", ref: "refs/heads/feature" },
+		};
+		const decided = Object.fromEntries(Object.entries(events).map(([label, event]) => [label, { preview: runs(preview.if as string, event), production: runs(production.if as string, event) }]));
+		expect(decided).toEqual({
+			fork: { preview: false, production: false },
+			branch: { preview: true, production: false },
+			main: { preview: false, production: true },
+			"by hand on main": { preview: false, production: true },
+			"by hand on a branch": { preview: false, production: false },
+		});
 	});
 
 	test("when a step fails, the last step says which, and whether ledgermath.com serves the new build or the one it had", () => {
 		const last = s.at(-1) as Step;
 		expect(last.if).toBe("failure()");
-		const ids = ["packages", "credentials", "tree", "site-packages", "build", "check", "notices", "cli", "deploy", "summary", "live"];
+		const ids = ["packages", "credentials", "tree", "site-packages", "build", "check", "notices", "site-credentials", "deploy", "summary", "live"];
 		const variable = (id: string) => id.toUpperCase().replace("-", "_");
 		expect(s.slice(2, -1).map((step) => step.id)).toEqual(ids);
 		expect(last.env).toEqual(Object.fromEntries(ids.map((id) => [variable(id), `\${{ steps.${id}.outcome }}`])));
@@ -811,15 +967,16 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 			expect(run.exitCode).toBe(0);
 			return { stdout: run.stdout.toString().trim(), summary: readFileSync(summary, "utf8") };
 		};
-		const built = { packages: "success", credentials: "success", tree: "success", "site-packages": "success", build: "success", check: "success", notices: "success", cli: "success" };
+		const built = { packages: "success", credentials: "success", tree: "success", "site-packages": "success", build: "success", check: "success", notices: "success", "site-credentials": "success" };
 		expect(notice({ packages: "success", credentials: "success", tree: "success", "site-packages": "success", build: "failure" }).stdout).toBe(
 			"::error title=Site not rebuilt::The step that failed: building the site from the bucket's files. Nothing was deployed: ledgermath.com serves the build it had.",
 		);
-		// deploy.sh calls Vercel with --prod before it reads the receipt: a failure of that step cannot say nothing was deployed.
+		// The upload writes phase by phase and invalidates last: a failure of that step cannot say nothing was deployed.
 		const deployFailed = notice({ ...built, deploy: "failure" });
 		expect(deployFailed.stdout).toBe(
-			"::error title=Site not rebuilt::The step that failed: the deploy to Vercel. What ledgermath.com serves is not confirmed: Vercel may have moved production to the new deployment before its receipt was read. Check the project's deployments in Vercel.",
+			"::error title=Site not rebuilt::The step that failed: the upload to the website's bucket. What ledgermath.com serves is not confirmed: the upload may have written part of the new build before it stopped, and made no invalidation. Its output says which phase it reached; the next upload finishes it.",
 		);
+		expect(notice({ ...built, "site-credentials": "failure" }).stdout).toContain("The step that failed: taking AWS credentials for the website's bucket. Nothing was deployed");
 		expect(deployFailed.stdout).not.toContain("Nothing was deployed");
 		expect(notice({ ...built, notices: "failure" }).stdout).toContain("Nothing was deployed: ledgermath.com serves the build it had.");
 		expect(notice({ packages: "success", credentials: "success", tree: "failure" }).stdout).toContain("The step that failed: reading the data API's files from the API bucket. Nothing was deployed");

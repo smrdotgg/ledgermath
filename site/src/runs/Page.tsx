@@ -3,7 +3,7 @@
 // one click away: its environment dumps and its stdout's events, each fetched only when opened.
 //
 // The host has one page for every Run: runs/index.html, which it serves at /runs and at any
-// /runs/<version 7 UUID> (deploy/vercel-config.ts). So the build renders it with no Run, and the
+// /runs/<version 7 UUID> (infra/site/site-functions.ts). So the build renders it with no Run, and the
 // browser hydrates that same render (the shell, below) before it reads the address: until the
 // application has taken the page over, a Run's address shows "Loading the Run…" in place of the
 // lookup (data-run on <html>, set by the script in Document.tsx, and site.css). Then it asks the
