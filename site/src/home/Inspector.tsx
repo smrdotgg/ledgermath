@@ -3,14 +3,13 @@
 // measured code, the Series' configuration, its Runs and its pricing stay one click away under Code & config
 // (./Provenance.tsx). Every printed figure comes straight from the Series file (in another unit at most).
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { binLower, binWidth } from "../../../methods/requests/v1/numbers";
 import { type CostKey, COST_UNITS, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
 import { opPath } from "../data/ops";
 import { RUN_ID, runPath } from "../runs/address";
 import type { Load, Loader } from "./loader";
 import { Provenance } from "./Provenance";
 import { duration, exactly, logShare, rate, said, usd } from "./format";
-import { clip, cutOf, linearTicks, logTicks, type Mark, type Range, RANGES, rangesOf } from "./histogram";
+import { axisTicks, barsOf, domainOf, type Mark, type Range, RANGES, range, rangesOf, setRange, shareOf, viewOf } from "./histogram";
 
 type Loose = Record<string, any>;
 
@@ -154,12 +153,6 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 
 // ---------------------------------------------------------------- the distribution
 
-/**
- * How far right the drawer's histograms reach (./histogram.ts), chosen once for every drawer of the
- * tab: Max until the reader picks another, so the prerendered page shows the whole distribution.
- */
-const [range, setRange] = createSignal<Range>("max");
-
 function Distribution(props: {
 	row: TimetableRow;
 	cell: () => TimetableCell;
@@ -243,10 +236,12 @@ function Distribution(props: {
 					const min = (): number | null => (ops() ? t().min_ns : t().min) ?? null;
 					const max = (): number | null => (ops() ? t().max_ns : t().max) ?? null;
 					const runsCount = () => t().runs ?? props.cell().counted;
-					const hasBins = () => Array.isArray(t().histogram) && t().histogram.length > 0;
-					/** The range shown: the reader's, or Max where this tally lacks its mark. */
-					const shown = (): Range => (cutOf(marks(), range()) === undefined ? "max" : range());
-					const hidden = () => clip(barsOf(t().histogram), marks(), cutOf(marks(), shown())).hidden;
+					const bars = () => barsOf(t().histogram);
+					const hasBins = () => bars().length > 0;
+					/** The reader's range (held for the tab, ./histogram.ts) as this tally shows it: Max where it lacks the mark; none hidden without a histogram. */
+					const view = () => viewOf(bars(), marks(), range());
+					const shown = (): Range => view().range;
+					const hidden = () => view().hidden;
 					return (
 						<>
 							<div class="ins-title">
@@ -287,7 +282,7 @@ function Distribution(props: {
 								</div>
 							</div>
 							<Show when={hasBins()} fallback={<p class="muted">No histogram for {labelOf(cur().name)}.</p>}>
-								<LatencyHistogram bins={t().histogram as [number, number][]} marks={marks()} log={log()} range={shown()} />
+								<LatencyHistogram bins={t().histogram as [number, number][]} marks={marks()} log={log()} range={range()} />
 							</Show>
 							<p class="ins-facts">
 								<span>
@@ -316,43 +311,20 @@ function Distribution(props: {
 	);
 }
 
-/** A tally's histogram, `[bin, count]` pairs, as bars over the values each bin holds. */
-const barsOf = (bins: [number, number][]) => bins.map(([bin, count]) => ({ lo: binLower(bin), hi: binLower(bin) + binWidth(bin), count }));
-
 const W = 1000;
 const H = 180;
 
 /**
  * A tally's histogram with its percentiles marked, on a log or linear axis. RANGE cuts the axis
- * at P99 or P99.9, leaving off the bins past the one that holds it and the marks past it; the
- * legend still says every mark.
+ * at P99 or P99.9 (Max where the tally lacks that percentile), leaving off the bins past the one
+ * that holds it and the marks past it (P99.9's always, at P99); the legend still says every mark.
  */
 export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[]; log?: boolean; range?: Range }) {
 	const isLog = () => props.log ?? true;
-	const view = () => clip(barsOf(props.bins), props.marks, cutOf(props.marks, props.range ?? "max"));
+	const view = () => viewOf(barsOf(props.bins), props.marks, props.range ?? "max");
 	const bars = () => view().bars;
-	const domain = () => {
-		const b = bars();
-		let lo = b[0]!.lo;
-		let hi = b[b.length - 1]!.hi;
-		for (const m of view().marks) {
-			lo = Math.min(lo, m.ns);
-			hi = Math.max(hi, m.ns);
-		}
-		lo = Math.max(lo, 1);
-		if (isLog()) {
-			const l0 = Math.log10(lo);
-			const l1 = Math.log10(hi);
-			const pad = Math.max((l1 - l0) * 0.04, 0.002);
-			return { lo: 10 ** (l0 - pad), hi: 10 ** (l1 + pad) };
-		}
-		const pad = (hi - lo) * 0.04 || lo * 0.05;
-		return { lo: Math.max(0, lo - pad), hi: hi + pad };
-	};
-	const x = (v: number) => {
-		const d = domain();
-		return isLog() ? logShare(v, Math.log10(d.lo), Math.log10(d.hi)) : (v - d.lo) / (d.hi - d.lo);
-	};
+	const domain = () => domainOf(bars(), view().marks, isLog());
+	const x = (v: number) => shareOf(v, domain(), isLog());
 	const path = () => {
 		const b = bars();
 		const most = Math.max(...b.map((bar) => bar.count));
@@ -365,10 +337,7 @@ export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[
 			})
 			.join("");
 	};
-	const ticks = () => {
-		const d = domain();
-		return (isLog() ? logTicks(d.lo, d.hi) : linearTicks(d.lo, d.hi)).map((v) => ({ v, at: x(v) }));
-	};
+	const ticks = () => axisTicks(domain(), isLog(), (v) => `${formatDuration(v, { significant: 3 }).short} ${formatDuration(v).unit}`);
 	return (
 		<figure class="hist">
 			<div class="hist-plot">
@@ -384,13 +353,7 @@ export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[
 				</For>
 			</div>
 			<div class="hist-axis" aria-hidden="true">
-				<For each={ticks()}>
-					{(t) => (
-						<span style={{ left: `${(t.at * 100).toFixed(3)}%` }}>
-							{formatDuration(t.v, { significant: 3 }).short} {formatDuration(t.v).unit}
-						</span>
-					)}
-				</For>
+				<For each={ticks()}>{(t) => <span style={{ left: `${(t.at * 100).toFixed(3)}%` }}>{t.label}</span>}</For>
 			</div>
 			<figcaption class="hist-legend">
 				<For each={props.marks}>

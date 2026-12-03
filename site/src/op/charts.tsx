@@ -3,11 +3,10 @@
 // histogram and the daily history, a Series' own file once the reader has asked for it. A mark's
 // place is drawing only; every figure it stands for is in its title, with every digit.
 import { createSignal, For, Show } from "solid-js";
-import { binLower, binWidth } from "../../../methods/requests/v1/numbers";
 import { formatCount, formatDuration, formatMoment } from "../data";
 import { type OpData, type OpRow } from "../data/ops";
 import { logShare, rate, said } from "../home/format";
-import { clip, cutOf, decadeTicks, linearTicks, type Mark, type Range, RANGES, rangesOf } from "../home/histogram";
+import { barsOf, clip, cutOf, decadeTicks, linearTicks, type Mark, RANGES, range, rangesOf, setRange } from "../home/histogram";
 import { groupName, historyTitle, leadLabel, noP99Note, omittedNote, PERCENTILES, phaseTitle, SPREAD, spreadSubtitle, historySubtitle, spreadTitle, sweepCurves, sweepTitle, tailTitle } from "./said";
 
 type Scalar = string | number | boolean;
@@ -359,15 +358,16 @@ function LoadFailed(props: { held: () => Held[]; label: (row: OpRow) => string; 
  * The checked rows' pooled histograms, overlaid as outlines on one log time axis, each scaled to
  * its own tallest bin shown (so shapes compare, not counts). Each needs its Series' file. OPOF gives a
  * row's own benchmark where the rows are of several (a showdown, src/compare/Page.tsx). The reader
- * cuts the axis at P99 or P99.9 (../home/histogram.ts): at the highest of the rows', each row's
- * bins past it left off; Max where a row lacks that percentile.
+ * cuts the axis at P99 or P99.9, the choice the tab holds for the drawers too (../home/histogram.ts):
+ * at the highest of the rows', each row's bins past it left off; Max where a row lacks that
+ * percentile, the choice kept. Log only: the rows can span QD1 to QD256 or 4 KiB to 16 MiB, orders
+ * of magnitude apart.
  */
 export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[]; color: (row: OpRow) => string; label: (row: OpRow) => string; onLoad: () => void; onRetry: (url: string) => void; opOf?: (row: OpRow) => OpData }) {
-	const [range, setRange] = createSignal<Range>("max");
 	const all = () =>
 		props.held().flatMap((h) => {
 			const t = h.file ? tallyOf(props.opOf?.(h.row) ?? props.op, h.row, h.file) : null;
-			return t ? [{ row: h.row, marks: tailMarks(t), bins: (t.histogram as [number, number][]).map(([bin, count]) => ({ lo: binLower(bin), hi: binLower(bin) + binWidth(bin), count })) }] : [];
+			return t ? [{ row: h.row, marks: tailMarks(t), bins: barsOf(t.histogram) }] : [];
 		});
 	/** The ranges every row allows. */
 	const ranges = () => RANGES.filter(([r]) => all().length > 0 && all().every((l) => rangesOf(l.marks).some(([q]) => q === r)));

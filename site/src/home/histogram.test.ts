@@ -2,7 +2,8 @@
 // leaves drawn and left off, and ticks that stay readable on a narrow axis. Run with `bun test` in site/.
 
 import { describe, expect, test } from "bun:test";
-import { type Bar, clip, cutOf, decadeTicks, linearTicks, logTicks, type Mark, rangesOf } from "./histogram";
+import { formatDuration } from "../data";
+import { axisTicks, type Bar, barsOf, clip, cutOf, decadeTicks, domainOf, labelShare, linearTicks, logTicks, type Mark, range, rangesOf, setRange, shareOf, type Tick, viewOf } from "./histogram";
 
 const ms = 1e6;
 // The us-east-2 → us-east-2 S3 throughput cell the request came from: P50 168.8 ms … max 340.4 ms.
@@ -134,5 +135,130 @@ describe("ticks", () => {
 			expect(ticks.length).toBeGreaterThanOrEqual(2);
 			for (const t of ticks) expect(t >= lo && t <= hi).toBe(true);
 		}
+	});
+});
+
+describe("the tab's range", () => {
+	test("Max until chosen; a choice holds for every reader of it", () => {
+		expect(range()).toBe("max");
+		setRange("p99");
+		expect(range()).toBe("p99");
+		setRange("max");
+	});
+});
+
+describe("viewOf", () => {
+	test("a tally without a histogram: no bars and none hidden, at any range", () => {
+		for (const bins of [undefined, null, []]) {
+			expect(barsOf(bins)).toEqual([]);
+			for (const r of ["p99", "p99_9", "max"] as const) {
+				const v = viewOf(barsOf(bins), MARKS, r);
+				expect(v.bars).toEqual([]);
+				expect(v.hidden).toBe(0);
+			}
+		}
+	});
+	test("P99.9 chosen on a tally without it shows Max", () => {
+		const v = viewOf(BARS, withoutP999, "p99_9");
+		expect(v.range).toBe("max");
+		expect(v.bars).toEqual(BARS);
+		expect(v.hidden).toBe(0);
+	});
+	test("at P99, P99.9's mark is off the plot even where it equals P99", () => {
+		const same: Mark[] = [
+			{ name: "P50", ns: 100 },
+			{ name: "P99", ns: 180 },
+			{ name: "P99.9", ns: 180 },
+		];
+		const bars: Bar[] = [
+			{ lo: 96, hi: 112, count: 900 },
+			{ lo: 176, hi: 192, count: 100 },
+		];
+		expect(viewOf(bars, same, "p99").marks.map((m) => m.name)).toEqual(["P50", "P99"]);
+		expect(viewOf(bars, same, "p99_9").marks.map((m) => m.name)).toEqual(["P50", "P99", "P99.9"]);
+		expect(viewOf(bars, same, "max").marks.map((m) => m.name)).toEqual(["P50", "P99", "P99.9"]);
+	});
+});
+
+describe("domainOf", () => {
+	const zero: Bar[] = [{ lo: 0, hi: 1, count: 12 }];
+	const zeroMarks: Mark[] = ["P50", "P90", "P95", "P99", "P99.9"].map((name) => ({ name, ns: 0 }));
+	test("linear: a single 0 ns bin keeps its marks and bar on the axis", () => {
+		const d = domainOf(zero, zeroMarks, false);
+		expect(d.lo).toBeLessThanOrEqual(0);
+		for (const v of [...zeroMarks.map((m) => m.ns), 0, 1]) {
+			const at = shareOf(v, d, false);
+			expect(at >= 0 && at <= 1).toBe(true);
+		}
+		expect(shareOf(0, d, false)).toBe(0);
+	});
+	test("linear: every value 0 ns still makes an axis", () => {
+		const d = domainOf([{ lo: 0, hi: 0, count: 3 }], zeroMarks, false);
+		expect(d.hi).toBeGreaterThan(d.lo);
+		expect(shareOf(0, d, false)).toBe(0);
+	});
+	test("log: starts at 1 ns at the least, a 0 ns mark at its left edge", () => {
+		const d = domainOf(zero, zeroMarks, true);
+		expect(d.lo).toBeGreaterThan(0);
+		expect(shareOf(0, d, true)).toBe(0);
+	});
+	test("every drawn mark of the request's cell lies inside the axis, at every range and scale", () => {
+		for (const log of [true, false])
+			for (const r of ["p99", "p99_9", "max"] as const) {
+				const v = viewOf(BARS, MARKS, r);
+				const d = domainOf(v.bars, v.marks, log);
+				for (const m of v.marks) {
+					const at = shareOf(m.ns, d, log);
+					expect(at > 0 && at < 1).toBe(true);
+				}
+			}
+	});
+});
+
+describe("axisTicks", () => {
+	const label = (v: number) => `${formatDuration(v, { significant: 3 }).short} ${formatDuration(v).unit}`;
+	/** Problems with TICKS: a label clipped at an edge, or two that overlap, on the narrowest axis. */
+	const problems = (ticks: Tick[]) => {
+		const out: string[] = [];
+		for (const t of ticks) if (t.at - labelShare(t.label) / 2 < 0 || t.at + labelShare(t.label) / 2 > 1) out.push(`${t.label} clipped at ${t.at}`);
+		for (let i = 1; i < ticks.length; i++) {
+			const [a, b] = [ticks[i - 1]!, ticks[i]!];
+			if (b.at - labelShare(b.label) / 2 < a.at + labelShare(a.label) / 2) out.push(`${a.label} and ${b.label} overlap`);
+		}
+		return out;
+	};
+	test("log across nine decades: a handful of ticks, none clipped or overlapping", () => {
+		const d = domainOf([{ lo: 1, hi: 2, count: 1 }, { lo: 1e9, hi: 1.1e9, count: 1 }], [], true);
+		const ticks = axisTicks(d, true, label);
+		expect(ticks.length).toBeGreaterThanOrEqual(2);
+		expect(ticks.length).toBeLessThanOrEqual(6);
+		expect(problems(ticks)).toEqual([]);
+	});
+	test("a tick at the axis's edge is left off rather than clipped", () => {
+		// 0 to 1 µs, linear: 0 ns sits on the left edge and 1 µs near the right.
+		const d = { lo: 0, hi: 1000 };
+		const ticks = axisTicks(d, false, label);
+		expect(ticks.some((t) => t.v === 0)).toBe(false);
+		expect(ticks.length).toBeGreaterThanOrEqual(2);
+		expect(problems(ticks)).toEqual([]);
+	});
+	test("the request's cell, at every range and scale: at least two ticks, none clipped or overlapping", () => {
+		for (const log of [true, false])
+			for (const r of ["p99", "p99_9", "max"] as const) {
+				const v = viewOf(BARS, MARKS, r);
+				const ticks = axisTicks(domainOf(v.bars, v.marks, log), log, label);
+				expect(ticks.length).toBeGreaterThanOrEqual(2);
+				expect(problems(ticks)).toEqual([]);
+			}
+	});
+	test("every axis from one to nine decades wide, and every narrow one: none clipped or overlapping", () => {
+		for (let l = 0; l < 9; l += 0.0937)
+			for (const width of [1.05, 1.5, 10, 1e3, 1e6, 1e9]) {
+				for (const log of [true, false]) {
+					const ticks = axisTicks(domainOf([{ lo: 10 ** l, hi: 10 ** l * width, count: 1 }], [], log), log, label);
+					expect(problems(ticks)).toEqual([]);
+					expect(ticks.length).toBeGreaterThanOrEqual(2);
+				}
+			}
 	});
 });
