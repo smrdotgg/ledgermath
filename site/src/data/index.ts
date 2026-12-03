@@ -314,7 +314,7 @@ export function siteData(tree: Tree): SiteData {
 		priceDate: tree.index.prices.newest.date,
 		links: {
 			home: "/",
-			numbers: "/#numbers",
+			numbers: "/",
 			regions: "/regions",
 			licences: "/third-party-notices.txt",
 			docs: DOCS_URL,

@@ -1,6 +1,6 @@
 // The header and footer every page has, as design v9 draws them (src/home/Page.tsx). Their
 // links come from the data module's `links`: the site's own pages and the API's addresses. The
-// header names the site's pages (Numbers, Compare, Regions, Machines, Findings, Docs); the API and
+// header names the site's pages (Numbers, Compare, Regions, Machines, Docs); the API and
 // the scratchpad (Math) are the footer's, which every page has too.
 //
 // The router marks every link to the page on screen with aria-current="page" (and data-active),
@@ -10,28 +10,39 @@
 import { useLocation } from "@solidjs/router";
 import type { PageData } from "./data";
 
+export function navSection(pathname: string): "numbers" | "compare" | "regions" | "machines" | "docs" | null {
+	if (pathname === "/" || pathname.startsWith("/op/")) return "numbers";
+	if (pathname === "/compare" || pathname.startsWith("/compare/")) return "compare";
+	if (pathname === "/regions" || pathname.startsWith("/regions/")) return "regions";
+	if (pathname === "/machines" || pathname.startsWith("/machines/")) return "machines";
+	if (pathname === "/docs" || pathname.startsWith("/docs/")) return "docs";
+	return null;
+}
+
 export function Header(props: { links: PageData["links"] }) {
-	// "Numbers" is a place on the home page. While the address on screen is that page's own (the
-	// same path and query, only the fragment to come), it is the browser's jump, which moves the
-	// reader and the keyboard focus to the table as on any page; from anywhere else (/docs/, or
-	// /?napkin, which is another address) it is a page change like any other link. (The router's
-	// useLinkState says the same, but brings its pending-navigation state, 7 KB, for one boolean.)
 	const location = useLocation();
-	const inPage = () => location.pathname + location.search === props.links.numbers.split("#")[0];
+	const on = (name: ReturnType<typeof navSection>) => (navSection(location.pathname) === name ? "on" : undefined);
 	return (
 		<header class="wrap">
 			<a class="mark" href={props.links.home}>
 				LedgerMath
 			</a>
 			<nav aria-label="Site">
-				<a href={props.links.numbers} target={inPage() ? "_self" : undefined}>
+				<a class={on("numbers")} href={props.links.numbers}>
 					Numbers
 				</a>
-				<a href="/compare">Compare</a>
-				<a href={props.links.regions}>Regions</a>
-				<a href="/machines">Machines</a>
-				<a href="/findings">Findings</a>
-				<a href={props.links.docs}>Docs</a>
+				<a class={on("compare")} href="/compare">
+					Compare
+				</a>
+				<a class={on("regions")} href={props.links.regions}>
+					Regions
+				</a>
+				<a class={on("machines")} href="/machines">
+					Machines
+				</a>
+				<a class={on("docs")} href={props.links.docs}>
+					Docs
+				</a>
 			</nav>
 		</header>
 	);
