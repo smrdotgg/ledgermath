@@ -4,7 +4,7 @@ import { AWS_REGIONS, cellOf, type TimetableCell } from "../data/timetable";
 import type { SeriesRow } from "../data/tree";
 import { azNote, azRows, caption, cellShown, cellTitle, matrixKey, MEASURES } from "./said";
 import { cellColours, contrast, COOL, css, gradient, legendOf, legendText, ramp, speedScale, TEXT, toSrgb, WARM } from "./scale";
-import { asymmetry, diagonal, givenReceived, logDomain, logScale, logTicks, nearest, pairAt, pairs, penalty, placeLabels, ratioSaid, tier, times } from "./stats";
+import { asymmetry, diagonal, givenReceived, logDomain, logScale, logTicks, nearest, pairAt, pairs, penalty, placeLabels, placeNames, ratioSaid, tier, times } from "./stats";
 
 const AZ: Record<string, string> = { "us-east-2": "use2-az1", "eu-west-1": "euw1-az1" };
 
@@ -367,17 +367,62 @@ describe("the charts' axes and labels", () => {
 		expect(x(100)).toBeCloseTo(50, 12);
 	});
 
+	const apart = (ls: readonly { box: { x: number; y: number; w: number; h: number } }[]) => {
+		let overlaps = 0;
+		for (let i = 0; i < ls.length; i++)
+			for (let j = i + 1; j < ls.length; j++) {
+				const [p, q] = [ls[i]!.box, ls[j]!.box];
+				if (p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h) overlaps++;
+			}
+		return overlaps;
+	};
+	const within = (b: { x: number; y: number; w: number; h: number }, o: { x: number; y: number; w: number; h: number }) => b.x >= o.x && b.y >= o.y && b.x + b.w <= o.x + o.w && b.y + b.h <= o.y + o.h;
+
 	test("labels never overlap one another, a point or the plot's edge; one with no room is left out", () => {
 		const bounds = { x: 0, y: 0, w: 200, h: 100 };
+		const dot = { x: 95, y: 45, w: 10, h: 10 };
 		const wants = Array.from({ length: 12 }, (_, i) => ({ key: `k${i}`, x: 100, y: 50, w: 60, h: 13, rank: i }));
-		const placed = placeLabels(wants, bounds, [{ x: 95, y: 45, w: 10, h: 10 }]);
-		// Right, then left; above and below would touch those two, so the rest are left out.
-		expect(placed.map((p) => p.anchor)).toEqual(["start", "end"]);
-		expect(placed[0]!.key).toBe("k11");
+		const placed = placeLabels(wants, bounds, [dot]);
+		// The most important first, to the right; the rest round it until there is no room.
+		expect(placed[0]).toMatchObject({ key: "k11", anchor: "start" });
+		expect(placed.length).toBeGreaterThan(2);
+		expect(placed.length).toBeLessThan(12);
+		expect(apart(placed)).toBe(0);
 		for (const p of placed) {
-			expect(p.box.x >= 0 && p.box.y >= 0 && p.box.x + p.box.w <= 200 && p.box.y + p.box.h <= 100).toBe(true);
-			for (const q of placed) if (p !== q) expect(p.box.x < q.box.x + q.box.w && q.box.x < p.box.x + p.box.w && p.box.y < q.box.y + q.box.h && q.box.y < p.box.y + p.box.h).toBe(false);
+			expect(within(p.box, bounds)).toBe(true);
+			expect(apart([p, { box: dot }])).toBe(0);
 		}
 		expect(placeLabels([{ key: "edge", x: 2, y: 2, w: 300, h: 13, rank: 1 }], bounds)).toEqual([]);
 	});
+
+	test("seven Regions clustered tight on a phone's plot are each named, by a short name if need be, and no two names overlap", () => {
+		// The square plot at 390 px wide (358 px of SVG): 70 px in, 272 px a side; Given vs received's label size.
+		const bounds = { x: 70, y: 12, w: 272, h: 272 };
+		const width = (s: string) => s.length * 6.6 + 2;
+		const regions = ["us-east-1", "us-east-2", "us-west-2", "eu-west-1", "eu-central-1", "ap-northeast-1", "ap-southeast-1"];
+		const short = ["use1", "use2", "usw2", "euw1", "euc1", "apne1", "apse1"];
+		const clusters: [number, number][][] = [
+			// All seven within a 40 px square in the middle.
+			[[200, 140], [212, 148], [222, 136], [206, 160], [230, 152], [196, 172], [218, 168]],
+			// Seven along a short stretch of the diagonal, as near-equal figures fall.
+			[[190, 160], [196, 154], [202, 148], [208, 142], [214, 136], [220, 130], [226, 124]],
+			// Crowded into the top right corner.
+			[[330, 22], [322, 30], [334, 34], [316, 18], [326, 42], [338, 26], [312, 36]],
+			// The live tree's S3 Throughput at 16 connections, which once overlapped by 0.3 px.
+			[[308, 42], [327, 46], [203, 126], [277, 112], [202, 145], [142, 213], [84, 262]],
+		];
+		for (const at of clusters) {
+			const points = at.map(([x, y], i) => ({ key: String(i), x, y, full: regions[i]!, short: short[i]! }));
+			const dots = points.map((p) => ({ x: p.x - 5, y: p.y - 5, w: 10, h: 10 }));
+			const placed = placeNames(points, width, 16, bounds, dots);
+			expect(placed.map((l) => l.key).sort()).toEqual(points.map((p) => p.key));
+			expect(apart(placed)).toBe(0);
+			for (const l of placed) {
+				expect(within(l.box, bounds)).toBe(true);
+				expect([regions[+l.key], short[+l.key]]).toContain(l.text);
+				for (const d of dots) expect(apart([l, { box: d }])).toBe(0);
+			}
+		}
+	});
+
 });

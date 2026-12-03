@@ -5,7 +5,7 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { TimetableRow } from "../data";
 import { type Measure, shownOf } from "./said";
-import { diagonal, givenReceived, type Side, type Grid, type LabelWant, logDomain, logScale, logTicks, nearest, type Pair, pairAt, pairs, placeLabels, ratioSaid, tier, times } from "./stats";
+import { diagonal, givenReceived, type Grid, type LabelWant, logDomain, logScale, logTicks, nearest, type Pair, pairAt, pairs, placeLabels, placeNames, ratioSaid, tier, times } from "./stats";
 
 export type ViewProps = {
 	measure: Measure;
@@ -20,6 +20,8 @@ export type ViewProps = {
 /** Monospace: a character of the charts' 11 px text is 0.6 em wide. */
 const CH = 6.6;
 const textW = (s: string) => s.length * CH + 2;
+/** A label's height: Chromium boxes the 11 px text 14 px tall, centred on its point (drawn at y + 4), with 1 px to spare each side. */
+const LH = 16;
 
 /** The width of the element given to REF, as it changes. */
 function boxWidth(initial = 720) {
@@ -60,6 +62,17 @@ function svgAt(e: MouseEvent): [number, number] {
 	const k = b.width ? svg.viewBox.baseVal.width / b.width : 1;
 	return [(e.clientX - b.left) * k, (e.clientY - b.top) * k];
 }
+
+/**
+ * A click on one mark itself without a pointer (a screen reader's, or .click()): opens that mark,
+ * since there is no point to find the nearest from. A pointer's click goes on to the SVG.
+ */
+const direct = (go: () => void) => (e: MouseEvent) => {
+	if (e.detail) return;
+	e.stopPropagation();
+	(e.currentTarget as SVGElement).focus();
+	go();
+};
 
 /** Enter or Space on a focused mark: as a click. */
 const keys = (go: () => void) => (e: KeyboardEvent) => {
@@ -134,7 +147,7 @@ export function Reciprocity(props: ViewProps) {
 		const marked = top().filter((q, i) => i < 4 && q.ratio >= 1.1);
 		const wants: LabelWant[] = marked.map((q) => {
 			const text = `${name(q.a)}↔${name(q.b)} ${ratioSaid(q.ratio)}`;
-			return { key: text, x: p.x(q.ab), y: p.y(q.ba), w: textW(text), h: 13, rank: q.ratio };
+			return { key: text, x: p.x(q.ab), y: p.y(q.ba), w: textW(text), h: LH, rank: q.ratio };
 		});
 		const dots = found().pairs.map((q) => ({ x: p.x(q.ab) - 5, y: p.y(q.ba) - 5, w: 10, h: 10 }));
 		return placeLabels(wants, { x: p.left, y: p.top, w: p.size, h: p.size }, dots, 8);
@@ -193,6 +206,7 @@ export function Reciprocity(props: ViewProps) {
 										data-open=""
 										aria-label={readout(q)}
 										onFocus={() => setHover({ a: q.a, b: q.b })}
+										onClick={direct(() => props.pick(q.a, q.b))}
 										onKeyDown={keys(() => props.pick(q.a, q.b))}
 									>
 										<title>{readout(q)}</title>
@@ -267,22 +281,9 @@ export function GivenReceived(props: ViewProps) {
 	const labels = createMemo(() => {
 		const p = plot();
 		if (!p) return [];
-		const bounds = { x: p.left, y: p.top, w: p.size, h: p.size };
 		const dots = both().map((s) => ({ x: p.x(s.row!) - 5, y: p.y(s.col!) - 5, w: 10, h: 10 }));
-		const want = (s: Side, text: string): LabelWant => ({ key: `${s.region}|${text}`, x: p.x(s.row!), y: p.y(s.col!), w: textW(text), h: 13, rank: 1 });
-		const full = placeLabels(
-			both().map((s) => want(s, props.regions[s.region]!)),
-			bounds,
-			dots,
-		);
-		const done = new Set(full.map((l) => l.key.split("|")[0]));
-		const rest = both().filter((s) => !done.has(String(s.region)));
-		const short = placeLabels(
-			rest.map((s) => want(s, props.short[props.regions[s.region]!] ?? props.regions[s.region]!)),
-			bounds,
-			[...dots, ...full.map((l) => l.box)],
-		);
-		return [...full, ...short].map((l) => ({ ...l, text: l.key.split("|")[1]! }));
+		const named = both().map((s) => ({ key: String(s.region), x: p.x(s.row!), y: p.y(s.col!), full: props.regions[s.region]!, short: props.short[props.regions[s.region]!] ?? props.regions[s.region]! }));
+		return placeNames(named, textW, LH, { x: p.left, y: p.top, w: p.size, h: p.size }, dots);
 	});
 	const title = (r: number) => {
 		const s = sides()[r]!;
@@ -310,7 +311,7 @@ export function GivenReceived(props: ViewProps) {
 							aria-label={`${names().row} against ${names().col}, log–log`}
 							onClick={(e) => {
 								const s = both()[hit(e, both().map((s) => [p().x(s.row!), p().y(s.col!)] as const))];
-								if (s) props.pick(s.region, s.region);
+								if (s && opens(s.region)) props.pick(s.region, s.region);
 							}}
 						>
 							<Axes ticks={p().ticks} x={p().x} left={p().left} right={p().right} top={p().top} bottom={p().bottom} label={(v) => said(props.measure, props.row, v)} />
@@ -331,7 +332,8 @@ export function GivenReceived(props: ViewProps) {
 										role={opens(s.region) ? "button" : undefined}
 										data-open={opens(s.region) ? "" : undefined}
 										aria-label={opens(s.region) ? `${action(s.region)} (${title(s.region)})` : undefined}
-										onKeyDown={keys(() => props.pick(s.region, s.region))}
+										onClick={direct(() => opens(s.region) && props.pick(s.region, s.region))}
+										onKeyDown={keys(() => opens(s.region) && props.pick(s.region, s.region))}
 									>
 										<title>{title(s.region)}</title>
 										<circle cx={p().x(s.row!)} cy={p().y(s.col!)} r={5} />
@@ -340,9 +342,14 @@ export function GivenReceived(props: ViewProps) {
 							</For>
 							<For each={labels()}>
 								{(l) => (
-									<text class="lbl" x={l.x} y={l.y + 4} text-anchor={l.anchor}>
-										{l.text}
-									</text>
+									<>
+										<Show when={l.lead}>
+											{(at) => <line class="lead" aria-hidden="true" x1={at()[0]} y1={at()[1]} x2={Math.min(Math.max(at()[0], l.box.x), l.box.x + l.box.w)} y2={Math.min(Math.max(at()[1], l.box.y), l.box.y + l.box.h)} />}
+										</Show>
+										<text class="lbl" x={l.x} y={l.y + 4} text-anchor={l.anchor}>
+											{l.text}
+										</text>
+									</>
 								)}
 							</For>
 						</svg>
@@ -443,15 +450,18 @@ export function SameCross(props: ViewProps) {
 								{(d) => {
 									const y = () => p().top + d.region * ROW + ROW / 2;
 									const on = () => props.picked?.from === d.region && props.picked?.to === d.region;
+									/** Whether this row opens a drawer: its same-Region cell has a figure. One test for its role, its focus, its cursor, its click and its keys. */
+									const canOpen = () => d.same !== null;
+									const go = () => canOpen() && props.pick(d.region, d.region);
 									return (
 										<g
 											class={on() ? "dumb on" : "dumb"}
-											tabindex={d.same !== null ? "0" : undefined}
-											role={d.same !== null ? "button" : undefined}
-											data-open={d.same !== null ? "" : undefined}
-											aria-label={d.same !== null ? title(d.region) : undefined}
-											onClick={() => props.pick(d.region, d.region)}
-											onKeyDown={keys(() => props.pick(d.region, d.region))}
+											tabindex={canOpen() ? "0" : undefined}
+											role={canOpen() ? "button" : undefined}
+											data-open={canOpen() ? "" : undefined}
+											aria-label={canOpen() ? title(d.region) : undefined}
+											onClick={go}
+											onKeyDown={keys(go)}
 										>
 											<title>{title(d.region)}</title>
 											<rect class="hit" x={0} y={y() - ROW / 2} width={width()} height={ROW} />

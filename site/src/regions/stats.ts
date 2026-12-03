@@ -158,28 +158,62 @@ const hits = (p: Box, q: Box) => p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y
 
 /** A label to place: the point it names, its text's width and height, and how much it matters (the greater first). */
 export type LabelWant = { key: string; x: number; y: number; w: number; h: number; rank: number };
-export type Placed = { key: string; x: number; y: number; anchor: "start" | "end" | "middle"; box: Box };
+/** A placed label: where its text is drawn and its box; LEAD, set when it sits far from its point, is the point a leader line runs to. */
+export type Placed = { key: string; x: number; y: number; anchor: "start" | "end" | "middle"; box: Box; lead?: [number, number] };
 
 /**
  * Places labels beside their points, the most important first, each at the first of right, left,
- * above and below (GAP from its point) where it overlaps no label already placed, no point of
- * OBSTACLES and stays within BOUNDS; a label with no such place is left out.
+ * above, below and the four corners, GAP from its point and then 1.8 × GAP (and, when FAR, rings
+ * further out still, joined to the point by a leader), where it overlaps no label already placed, no
+ * point of OBSTACLES and stays within BOUNDS; a label with no such place is left out. A label's box
+ * is its text's, centred on its point's height.
  */
-export function placeLabels(wants: readonly LabelWant[], bounds: Box, obstacles: readonly Box[] = [], gap = 6): Placed[] {
+export function placeLabels(wants: readonly LabelWant[], bounds: Box, obstacles: readonly Box[] = [], gap = 6, far = false): Placed[] {
 	const placed: Placed[] = [];
 	for (const w of [...wants].sort((p, q) => q.rank - p.rank)) {
-		const tries: [Box, Placed["anchor"], number, number][] = [
-			[{ x: w.x + gap, y: w.y - w.h / 2, w: w.w, h: w.h }, "start", w.x + gap, w.y],
-			[{ x: w.x - gap - w.w, y: w.y - w.h / 2, w: w.w, h: w.h }, "end", w.x - gap, w.y],
-			[{ x: w.x - w.w / 2, y: w.y - gap - w.h, w: w.w, h: w.h }, "middle", w.x, w.y - gap - w.h / 2],
-			[{ x: w.x - w.w / 2, y: w.y + gap, w: w.w, h: w.h }, "middle", w.x, w.y + gap + w.h / 2],
-		];
-		for (const [box, anchor, x, y] of tries) {
+		const tries: [number, number, Placed["anchor"]][] = [];
+		for (const g of (far ? [1, 1.8, 3, 4.5, 6.5, 9, 12, 16, 21, 27] : [1, 1.8]).map((k) => k * gap)) {
+			const d = g * 0.7;
+			tries.push(
+				[w.x + g, w.y - w.h / 2, "start"],
+				[w.x - g - w.w, w.y - w.h / 2, "end"],
+				[w.x - w.w / 2, w.y - g - w.h, "middle"],
+				[w.x - w.w / 2, w.y + g, "middle"],
+				[w.x + d, w.y - d - w.h, "start"],
+				[w.x - d - w.w, w.y - d - w.h, "end"],
+				[w.x + d, w.y + d, "start"],
+				[w.x - d - w.w, w.y + d, "end"],
+			);
+		}
+		for (const [i, [bx, by, anchor]] of tries.entries()) {
+			const box = { x: bx, y: by, w: w.w, h: w.h };
 			const inside = box.x >= bounds.x && box.y >= bounds.y && box.x + box.w <= bounds.x + bounds.w && box.y + box.h <= bounds.y + bounds.h;
 			if (!inside || placed.some((p) => hits(p.box, box)) || obstacles.some((o) => hits(o, box))) continue;
-			placed.push({ key: w.key, x, y, anchor, box });
+			placed.push({ key: w.key, x: anchor === "start" ? bx : anchor === "end" ? bx + w.w : bx + w.w / 2, y: by + w.h / 2, anchor, box, ...(i >= 16 ? { lead: [w.x, w.y] as [number, number] } : {}) });
 			break;
 		}
 	}
 	return placed;
+}
+
+/** A point to name: its key, where it is, and its name in full and short. */
+export type Named = { key: string; x: number; y: number; full: string; short: string };
+
+/**
+ * Names for points by placeLabels: each its full name where that fits beside it and its short name,
+ * beside it or further out on a leader, where only that does; or else every point its short name,
+ * whichever names more of them. Each placed label
+ * carries the TEXT it shows; WIDTH measures a text, H is a label's height.
+ */
+export function placeNames(points: readonly Named[], width: (s: string) => number, h: number, bounds: Box, obstacles: readonly Box[] = [], gap = 6): (Placed & { text: string })[] {
+	const want = (p: Named, text: string): LabelWant => ({ key: p.key, x: p.x, y: p.y, w: width(text), h, rank: 1 });
+	const named = (ls: Placed[], text: (key: string) => string) => ls.map((l) => ({ ...l, text: text(l.key) }));
+	const byKey = new Map(points.map((p) => [p.key, p]));
+	const full = placeLabels(points.map((p) => want(p, p.full)), bounds, obstacles, gap);
+	const done = new Set(full.map((l) => l.key));
+	const rest = placeLabels(points.filter((p) => !done.has(p.key)).map((p) => want(p, p.short)), bounds, [...obstacles, ...full.map((l) => l.box)], gap, true);
+	const mixed = [...named(full, (k) => byKey.get(k)!.full), ...named(rest, (k) => byKey.get(k)!.short)];
+	if (mixed.length === points.length) return mixed;
+	const short = named(placeLabels(points.map((p) => want(p, p.short)), bounds, obstacles, gap, true), (k) => byKey.get(k)!.short);
+	return short.length > mixed.length ? short : mixed;
 }

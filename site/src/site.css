@@ -361,6 +361,7 @@ tbody:first-of-type .section th { padding-top: 0; }
 .rg-plot .frame { fill: none; stroke: var(--rule); }
 .rg-plot .diag { stroke: var(--muted); }
 .rg-plot .band { stroke: var(--rule); stroke-dasharray: 3 3; }
+.rg-plot .lead { stroke: var(--muted); stroke-width: .75; }
 .rg-plot .axis-name { fill: var(--muted); }
 .rg-plot .lbl, .dumb .name, .dumb .pen { fill: var(--fg); }
 .pt, .dumb { outline: none; }
@@ -382,6 +383,7 @@ tbody:first-of-type .section th { padding-top: 0; }
 .rg-of { color: var(--muted); font-size: .6875rem; }
 .rg-table th .link { text-align: left; text-decoration-color: var(--rule); }
 .rg-table tr.on th .link { text-decoration-color: var(--fg); }
+.rg-table th .link:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; text-decoration-color: var(--fg); }
 .rg-pairs td.mid { color: var(--slow); } .rg-pairs td.hi { color: var(--asym); }
 .rg-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem 1rem; }
 .rg-scroll { margin-top: .75rem; }
