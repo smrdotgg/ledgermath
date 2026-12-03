@@ -4,9 +4,10 @@
 // place is drawing only; every figure it stands for is in its title, with every digit.
 import { createSignal, For, Show } from "solid-js";
 import { binLower, binWidth } from "../../../methods/requests/v1/numbers";
-import { formatDuration, formatMoment } from "../data";
+import { formatCount, formatDuration, formatMoment } from "../data";
 import { type OpData, type OpRow } from "../data/ops";
 import { logShare, rate, said } from "../home/format";
+import { clip, cutOf, decadeTicks, linearTicks, type Mark, type Range, RANGES, rangesOf } from "../home/histogram";
 import { groupName, historyTitle, leadLabel, noP99Note, omittedNote, PERCENTILES, phaseTitle, SPREAD, spreadSubtitle, historySubtitle, spreadTitle, sweepCurves, sweepTitle, tailTitle } from "./said";
 
 type Scalar = string | number | boolean;
@@ -16,28 +17,17 @@ type Loose = Record<string, any>;
 /** The colour of the Nth checked row: the timetable's machine palette and a ninth, which only charts use. */
 export const colorOf = (n: number) => `var(--mc-${n % 9})`;
 
-/** 1, 2 and 5 times each power of ten between LO and HI. */
-function logTicks(lo: number, hi: number, steps: readonly number[] = [1, 2, 5]): number[] {
-	const out: number[] = [];
-	for (let e = Math.floor(Math.log10(lo)); e <= Math.ceil(Math.log10(hi)); e++) {
-		for (const m of steps) {
-			const v = m * 10 ** e;
-			if (v >= lo && v <= hi) out.push(Number(v.toPrecision(12)));
-		}
-	}
-	return out;
-}
-
-/** A log axis padded around [LO, HI], and at most about six of its ticks. */
+/** A log axis padded around [LO, HI], and at most about six of its ticks; round linear ones on an axis too narrow for two. */
 function logAxis(lo: number, hi: number) {
 	const l0 = Math.log10(lo);
 	const l1 = Math.log10(Math.max(hi, lo * 1.0001));
 	const pad = Math.max((l1 - l0) * 0.08, 0.05);
 	const a = l0 - pad;
 	const b = l1 + pad;
-	let ticks = logTicks(10 ** a, 10 ** b);
-	if (ticks.length < 3) ticks = logTicks(10 ** a, 10 ** b, [1, 1.5, 2, 3, 4, 5, 6, 7, 8, 9]);
-	if (ticks.length > 7) ticks = logTicks(10 ** a, 10 ** b, [1]);
+	let ticks = decadeTicks(10 ** a, 10 ** b);
+	if (ticks.length < 3) ticks = decadeTicks(10 ** a, 10 ** b, [1, 1.5, 2, 3, 4, 5, 6, 7, 8, 9]);
+	if (ticks.length < 2) ticks = linearTicks(10 ** a, 10 ** b, 4);
+	if (ticks.length > 7) ticks = decadeTicks(10 ** a, 10 ** b, [1]);
 	if (ticks.length > 7) ticks = ticks.filter((_, i) => i % 2 === 0);
 	return { at: (v: number) => logShare(v, a, b), ticks };
 }
@@ -328,18 +318,19 @@ export function PhaseBars(props: { op: OpData; rows: () => OpRow[]; color: (row:
 
 // ---------------------------------------------------------------- what needs a Series' own file
 
-/** The histogram a Series file pools for the row's figure: ops v1's metric, or requests' total. */
-function histogramOf(op: OpData, row: OpRow, file: Loose): [number, number][] | null {
+/** The tally a Series file pools for the row's figure, with a histogram: ops v1's metric, or requests' total. */
+function tallyOf(op: OpData, row: OpRow, file: Loose): Loose | null {
 	const d = file.derivations?.[row.method] as Loose | undefined;
-	if (!d) return null;
-	if (row.method === "ops_v1") {
-		const metrics = (d.pool?.metrics ?? {}) as Record<string, Loose>;
-		const m = metrics[op.metric ?? Object.keys(metrics).sort()[0] ?? ""];
-		return Array.isArray(m?.histogram) ? m.histogram : null;
-	}
-	const total = d.pool?.phases?.total as Loose | undefined;
-	return Array.isArray(total?.histogram) ? total.histogram : null;
+	const t = (row.method === "ops_v1" ? d?.pool?.metrics?.[op.metric ?? Object.keys(d?.pool?.metrics ?? {}).sort()[0] ?? ""] : d?.pool?.phases?.total) as Loose | undefined;
+	return Array.isArray(t?.histogram) && t.histogram.length ? t : null;
 }
+
+/** A tally's P99 and P99.9, those it publishes, as ops v1 (`p99_ns`) or requests (`p99`) name them. */
+const tailMarks = (t: Loose): Mark[] =>
+	[
+		{ name: "P99", ns: t.p99_ns ?? t.p99 },
+		{ name: "P99.9", ns: t.p99_9_ns ?? t["p99.9"] },
+	].filter((m) => typeof m.ns === "number");
 
 export type Held = { row: OpRow; file: Loose | null; state: "idle" | "loading" | "ok" | "error"; message?: string };
 
@@ -366,15 +357,27 @@ function LoadFailed(props: { held: () => Held[]; label: (row: OpRow) => string; 
 
 /**
  * The checked rows' pooled histograms, overlaid as outlines on one log time axis, each scaled to
- * its own tallest bin (so shapes compare, not counts). Each needs its Series' file. OPOF gives a
- * row's own benchmark where the rows are of several (a showdown, src/compare/Page.tsx).
+ * its own tallest bin shown (so shapes compare, not counts). Each needs its Series' file. OPOF gives a
+ * row's own benchmark where the rows are of several (a showdown, src/compare/Page.tsx). The reader
+ * cuts the axis at P99 or P99.9 (../home/histogram.ts): at the highest of the rows', each row's
+ * bins past it left off; Max where a row lacks that percentile.
  */
 export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[]; color: (row: OpRow) => string; label: (row: OpRow) => string; onLoad: () => void; onRetry: (url: string) => void; opOf?: (row: OpRow) => OpData }) {
-	const lines = () =>
+	const [range, setRange] = createSignal<Range>("max");
+	const all = () =>
 		props.held().flatMap((h) => {
-			const bins = h.file ? histogramOf(props.opOf?.(h.row) ?? props.op, h.row, h.file) : null;
-			return bins && bins.length ? [{ row: h.row, bins: bins.map(([bin, count]) => ({ lo: binLower(bin), hi: binLower(bin) + binWidth(bin), count })) }] : [];
+			const t = h.file ? tallyOf(props.opOf?.(h.row) ?? props.op, h.row, h.file) : null;
+			return t ? [{ row: h.row, marks: tailMarks(t), bins: (t.histogram as [number, number][]).map(([bin, count]) => ({ lo: binLower(bin), hi: binLower(bin) + binWidth(bin), count })) }] : [];
 		});
+	/** The ranges every row allows. */
+	const ranges = () => RANGES.filter(([r]) => all().length > 0 && all().every((l) => rangesOf(l.marks).some(([q]) => q === r)));
+	const cut = () => {
+		const cuts = all().map((l) => cutOf(l.marks, range()));
+		return cuts.every((c) => c !== undefined) ? Math.max(...(cuts as number[])) : undefined;
+	};
+	const clipped = () => all().map((l) => ({ row: l.row, ...clip(l.bins, [], cut()) }));
+	const lines = () => clipped().map((l) => ({ row: l.row, bins: l.bars }));
+	const hidden = () => clipped().reduce((n, l) => n + l.hidden, 0);
 	const axis = () => {
 		const all = lines().flatMap((l) => l.bins);
 		return all.length ? logAxis(Math.max(1, Math.min(...all.map((b) => b.lo))), Math.max(...all.map((b) => b.hi))) : null;
@@ -403,7 +406,20 @@ export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[];
 		<section class="op-panel" aria-label="Histograms">
 			<div class="ins-title">
 				<h3>Latency histograms</h3>
-				<span class="muted small">{waiting() > 0 ? "loading…" : "pooled across counted Runs, each to its own peak"}</span>
+				<div class="ins-controls">
+					<span class="muted small">{waiting() > 0 ? "loading…" : "pooled across counted Runs, each to its own peak"}</span>
+					<Show when={ranges().length > 1}>
+						<div class="seg" role="group" aria-label="Range">
+							<For each={ranges()}>
+								{([r, label]) => (
+									<button type="button" aria-pressed={(cut() === undefined ? "max" : range()) === r ? "true" : "false"} onClick={() => setRange(r)}>
+										{label}
+									</button>
+								)}
+							</For>
+						</div>
+					</Show>
+				</div>
 			</div>
 			<Show when={idle() > 0}>
 				<p class="op-ask">
@@ -425,6 +441,11 @@ export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[];
 						<div class="op-xaxis" aria-hidden="true">
 							<XTicks ticks={ax().ticks} at={ax().at} label={tickDuration} />
 						</div>
+						<Show when={hidden() > 0}>
+							<figcaption class="muted small hist-hidden">
+								Cut at the rows' highest {RANGES.find(([r]) => r === range())![1]}: {formatCount(hidden()).full} {hidden() === 1 ? "observation" : "observations"} past it hidden
+							</figcaption>
+						</Show>
 					</figure>
 				)}
 			</Show>
