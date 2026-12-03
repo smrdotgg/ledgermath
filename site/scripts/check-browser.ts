@@ -1129,11 +1129,9 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			let api = 0;
 			page.on("request", (r) => r.url().startsWith(`${API}/`) && api++);
 			try {
-				await page.goto(`${origin}/`);
+				await page.goto(`${origin}/findings`);
 				await hydrated(page);
 				await page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
-				await page.getByRole("navigation", { name: "Site" }).getByRole("link", { name: "Findings", exact: true }).click();
-				await page.waitForURL(/\/findings$/, { timeout: 10000 });
 				await page.locator("main.fd-page h1").waitFor({ timeout: 10000 });
 				const op = page.locator('li.fd-card .fd-links a[href^="/op/"]').first();
 				if ((await op.count()) > 0) {
@@ -1149,7 +1147,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			} catch (error) {
 				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
-			results.push({ name: "/ → /findings → a card's operation page in place", problems: seen.problems });
+			results.push({ name: "/findings → a card's operation page in place", problems: seen.problems });
 			await context.close();
 		}
 

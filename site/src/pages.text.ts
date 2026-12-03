@@ -64,7 +64,7 @@ export const NAPKIN_MATH = "https://github.com/sirupsen/napkin-math";
 export const OUTSIDE_LINKS: readonly string[] = [NAPKIN_MATH];
 
 /** The words of the header and footer every page has. */
-export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Compare", "Regions", "Machines", "Findings", "Docs", "Math", "API", "Prices", "Licences"];
+export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Compare", "Regions", "Machines", "Docs", "Math", "API", "Prices", "Licences"];
 
 export const HOME: SitePage = {
 	path: "/",

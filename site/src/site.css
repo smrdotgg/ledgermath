@@ -58,7 +58,7 @@
   }
 }
 
-html { background: var(--bg); color: var(--fg); -webkit-text-size-adjust: 100%; }
+html { background: var(--bg); color: var(--fg); -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; }
 /* Set by the script in Document.tsx: font-loading from before the body is read until the face --pixel names has loaded or
    failed, or 3 s have passed since the first stylesheet event; font-fallback, when the page is shown without the face, until
    it comes, so that the text is drawn at once in the reader's own monospace font (the next family the body names).
@@ -89,6 +89,7 @@ main { flex: 1; }
 header.wrap { display: flex; justify-content: space-between; align-items: baseline; gap: 1.5rem; padding-top: 1.75rem; padding-bottom: 1.75rem; }
 .mark { font-size: 1.25rem; }
 nav { display: flex; gap: 1.75rem; color: var(--muted); }
+header nav a.on, header nav a[aria-current="page"], footer a[aria-current="page"] { color: var(--fg); text-decoration-color: var(--fg); }
 /* Five pages in the header: on a phone they wrap under one another at the right, not off the page. */
 @media (max-width: 40rem) { header nav { flex-wrap: wrap; justify-content: flex-end; gap: .2rem 1rem; } }
 footer.wrap { display: flex; justify-content: center; flex-wrap: wrap; gap: .5rem 1.75rem; padding-top: 4rem; padding-bottom: 1.75rem; color: var(--muted); }
