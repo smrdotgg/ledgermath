@@ -153,15 +153,14 @@ export function Timetable(props: { data: PageData }) {
 			<div class="tt-top">
 				<h2 id="numbers">Timetable</h2>
 				<p class="note">
-					AWS {props.data.region}. P50 and P99 of single operations where the benchmark times each one, else the median across counted Runs.
+					AWS {props.data.region}
 					{newest && (
 						<>
-							{" "}
-							Newest Run{" "}
+							{" · "}
 							<time datetime={newest.iso} title={newest.full}>
 								{newest.longDate}, {newest.minute} UTC
 							</time>
-							; prices of {props.data.priceDate}.
+							{" · "}prices {props.data.priceDate}
 						</>
 					)}
 				</p>
@@ -228,7 +227,9 @@ export function Timetable(props: { data: PageData }) {
 						<col class="c-p50" />
 						<col class="c-p99" />
 						<col class="c-rate" />
-						<col class="c-cost" />
+						<Show when={money()}>
+							<col class="c-cost" />
+						</Show>
 						<col class="c-host" />
 					</colgroup>
 					<thead>
@@ -237,9 +238,11 @@ export function Timetable(props: { data: PageData }) {
 							<th scope="col">P50</th>
 							<th scope="col">P99 (tail)</th>
 							<th scope="col">Rate</th>
-							<th scope="col" class="cost-head">
-								Unit cost
-							</th>
+							<Show when={money()}>
+								<th scope="col" class="cost-head">
+									Unit cost
+								</th>
+							</Show>
 							<th scope="col">Host</th>
 						</tr>
 					</thead>
@@ -247,7 +250,7 @@ export function Timetable(props: { data: PageData }) {
 						{(s) => (
 							<tbody hidden={filter() !== "all" && filter() !== s.id}>
 								<tr class="section">
-									<th scope="rowgroup" colspan="6">
+									<th scope="rowgroup" colspan={money() ? 6 : 5}>
 										<span>{s.title}</span>
 									</th>
 								</tr>
@@ -278,22 +281,27 @@ export function Timetable(props: { data: PageData }) {
 			const c = cell();
 			return c ? tail(c.p50, c.p99) : null;
 		};
+		const perLabel = () => (row.perCount ? `/ ${row.perCount.of}` : row.per ? `/ ${row.per}` : cell()?.method === "ops_v1" ? "/ op" : "/ request");
 		return (
 			<>
 				<tr id={`row-${row.key}`} class={{ row: true, dim: !p50(), open: isOpen(), can: !!cell() }} onClick={() => cell() && toggle(row)}>
 					<th scope="row">
-						<button type="button" class="op" aria-expanded={isOpen() ? "true" : "false"} aria-controls={`drawer-${row.key}`} disabled={!cell()}>
-							{row.label}
-						</button>
-						<span class="badges">
-							<For each={row.badges}>{(b) => <StateBadge text={b} />}</For>
-						</span>
+						<div class="op-cell">
+							<span class="chev" aria-hidden="true">
+								{cell() ? "▸" : ""}
+							</span>
+							<button type="button" class="op" aria-expanded={isOpen() ? "true" : "false"} aria-controls={`drawer-${row.key}`} disabled={!cell()}>
+								{row.label}
+							</button>
+							<span class="badges">
+								<For each={row.badges}>{(b) => <StateBadge text={b} />}</For>
+							</span>
+						</div>
 					</th>
 					<td class="num">
 						{p50() ? (
-							<span title={`P50 ${exactly(p50()!)}${cell()!.method === "runs_v1" ? `: the median across ${formatCount(cell()!.runs?.count ?? 0).full} counted Runs of each Run's median` : ""}`}>
-								{said(p50()!)}
-								<span class="per">{row.perCount ? `/ ${row.perCount.of}` : row.per ? `/ ${row.per}` : cell()!.method === "ops_v1" ? "/ op" : "/ request"}</span>
+							<span title={`P50 ${exactly(p50()!)} ${perLabel()}${cell()!.method === "runs_v1" ? ` (median across ${formatCount(cell()!.runs?.count ?? 0).full} runs)` : ""}`}>
+								{p50()!.short} <span class="u">{p50()!.unit}</span>
 							</span>
 						) : (
 							<Dash why={cell()?.absent ?? picked().absent} />
@@ -301,8 +309,8 @@ export function Timetable(props: { data: PageData }) {
 					</td>
 					<td class={{ num: true, wide: !!wide() && wide()!.ratio >= 2 }}>
 						{p99() ? (
-							<span title={`P99 ${exactly(p99()!)}${wide() ? `. P99 ÷ P50 = ${wide()!.ratio}` : ""}`}>
-								{said(p99()!)}
+							<span title={`P99 ${exactly(p99()!)}${wide() ? ` · P99/P50 = ${wide()!.ratio.toFixed(2)}` : ""}`}>
+								{p99()!.short} <span class="u">{p99()!.unit}</span>
 								{wide() && <span class="mult">{wide()!.text}</span>}
 							</span>
 						) : (
@@ -311,38 +319,43 @@ export function Timetable(props: { data: PageData }) {
 									!cell()
 										? picked().absent
 										: cell()!.method === "runs_v1"
-											? "this benchmark times a loop, not single operations, so the data have no per-operation tail"
-											: (cell()!.absent ?? "too few operations for a 99th percentile (the Method needs 100)")
+											? "Timed as a loop, so no per-operation tail is recorded"
+											: (cell()!.absent ?? "Too few operations for P99 (needs 100)")
 								}
 							/>
 						)}
 					</td>
 					<td class="num">
 						{cell()?.rate != null ? (
-							<span title={`Median bytes per second across counted Runs (runs v1): ${exactly(rate(cell()!.rate!))}`}>{said(rate(cell()!.rate!))}</span>
-						) : row.rate ? (
-							<Dash why={cell() ? "no counted Run observed bytes per repetition" : picked().absent} />
-						) : (
-							<span class="none" />
-						)}
-					</td>
-					<td class="num cost">
-						{row.cost && cell()?.cost != null ? (
-							<span title={`${costSaid(row.cost, cell()!.cost!).title}. Open the row for the formula and the prices it cites.`}>
-								{costSaid(row.cost, cell()!.cost!).short}
-								<span class="per">{COST_UNITS[row.cost].short}</span>
+							<span title={`Median throughput: ${exactly(rate(cell()!.rate!))}`}>
+								{rate(cell()!.rate!).short} <span class="u">{rate(cell()!.rate!).unit}</span>
 							</span>
+						) : row.rate ? (
+							<Dash why={cell() ? "No throughput observed" : picked().absent} />
 						) : (
-							<Dash why={!row.cost ? "economics v1 gives no unit cost that fits this benchmark" : cell() ? "economics v1 does not cover this Series" : picked().absent} />
+							<span class="dash" aria-hidden="true">
+								—
+							</span>
 						)}
 					</td>
+					<Show when={money()}>
+						<td class="num cost">
+							{row.cost && cell()?.cost != null ? (
+								<span title={costSaid(row.cost, cell()!.cost!).title}>
+									{costSaid(row.cost, cell()!.cost!).short} <span class="u">{COST_UNITS[row.cost].short}</span>
+								</span>
+							) : (
+								<Dash why={!row.cost ? "No unit cost for this benchmark" : cell() ? "Not covered by pricing" : picked().absent} />
+							)}
+						</td>
+					</Show>
 					<td class="host">
 						{host() && cell() ? <span title={hostTitle(host()!, cell()!.az)}>{host()!.instanceType}</span> : host() ? <span class="muted">{host()!.instanceType}</span> : <Dash why={picked().absent} />}
 					</td>
 				</tr>
 				<Show when={isOpen()}>
 					<tr class="drawer" id={`drawer-${row.key}`}>
-						<td colspan="6">
+						<td colspan={money() ? 6 : 5}>
 							<Inspector row={row} cell={() => cell()!} host={() => host()!} loader={loader} docs={benchmarkDocsUrl(row.benchmark)} />
 						</td>
 					</tr>

@@ -1,13 +1,7 @@
 import { Hydration, NoHydration } from "solid-js";
 import { HydrationScript, type JSX } from "@solidjs/web";
-import circle from "./fonts/GeistPixel-Circle.woff2";
-import square from "./fonts/GeistPixel-Square.woff2";
+import geistMono from "./fonts/GeistMono-Variable.woff2";
 import "./site.css";
-
-// The light scheme is set in Geist Pixel Square and the dark one in Geist Pixel Circle (--pixel
-// in site.css). Each preload carries its scheme as its media, so a browser fetches only the one
-// its scheme uses; the script below asks the stylesheet itself which face it uses.
-const LIGHT = "(prefers-color-scheme: light)";
 
 // As on smr.gg: the browser hides text until its font is ready (font-display: block), but the dot
 // art and bars are not text and would show first. So the whole page is hidden (the class
@@ -83,8 +77,7 @@ export default function Document(props: { flags?: readonly string[]; children?: 
 					<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
 					<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
 					<link rel="icon" type="image/png" href={NO_ICON} />
-					<link rel="preload" href={circle} as="font" type="font/woff2" crossorigin="anonymous" media={`not all and ${LIGHT}`} />
-					<link rel="preload" href={square} as="font" type="font/woff2" crossorigin="anonymous" media={LIGHT} />
+					<link rel="preload" href={geistMono} as="font" type="font/woff2" crossorigin="anonymous" />
 					<script innerHTML={setFlags(props.flags ?? []) + HOLD_UNTIL_FONT} />
 					<HydrationScript />
 				</head>

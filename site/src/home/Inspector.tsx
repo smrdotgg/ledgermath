@@ -1,12 +1,7 @@
-// The drawer under a timetable row: the row's Series, fetched whole from the data API when the
-// reader opens it (https://api.ledgermath.com allows any origin), and drawn from what the file
-// holds: the pooled histogram of every counted Run's operations (ops v1) or requests (requests v1
-// and v2), in the bins Method requests v1 defines (binLower and binWidth, imported from the Method
-// itself, so the page's bins are the Method's); the medians of a request's phases; for a benchmark
-// timed as a loop (runs v1 alone), the spread across Runs and the newest Runs; and where every
-// figure came from (Method, Runs, split facts, the file's address, the Run's evidence, and the
-// prices economics v1 cites). Nothing here computes a statistic: positions and bar heights are
-// drawing, and every number printed is one the file holds, in another unit at most.
+// The drawer under a timetable row: the row's Series, fetched whole from the data API when opened.
+// Leads with the visual (pooled histogram or run spread) and concise key numbers; machine-level
+// provenance (Series ID, Method, split facts, pricing formulas and AWS SKUs) stays one click away
+// under Details. Every printed figure comes straight from the Series file (in another unit at most).
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { binLower, binWidth } from "../../../methods/requests/v1/numbers";
 import { type CostKey, COST_UNITS, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
@@ -28,7 +23,7 @@ export function createLoader() {
 			url,
 			fetch(url, { mode: "cors", credentials: "omit" })
 				.then((response) => {
-					if (!response.ok) throw new Error(`the API answered ${response.status} ${response.statusText}`.trim());
+					if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
 					return response.json();
 				})
 				.then(
@@ -45,6 +40,32 @@ export function createLoader() {
 export type Loader = ReturnType<typeof createLoader>;
 
 const METHOD_NAMES: Record<string, string> = { ops_v1: "ops v1", requests_v1: "requests v1", requests_v2: "requests v2", runs_v1: "runs v1" };
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const PHASE_LABELS: Record<string, string> = {
+	total: "Total",
+	dns: "DNS",
+	connect: "Connect",
+	tls: "TLS",
+	send: "Send",
+	first_byte: "First byte",
+	headers: "Headers",
+	body: "Body",
+};
+
+function labelOf(name: string): string {
+	return PHASE_LABELS[name] ?? name.replace(/_/g, " ");
+}
+
+function shortDay(iso: string): string {
+	const m = /^\d{4}-(\d{2})-(\d{2})/.exec(iso);
+	if (!m) return iso;
+	return `${SHORT_MONTHS[Number(m[1]) - 1]} ${Number(m[2])}`;
+}
+
+function shortDateTime(iso: string): string {
+	const at = formatMoment(iso);
+	return `${shortDay(iso)}, ${at.minute}`;
+}
 
 export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell; host: () => PageMachine; loader: Loader; docs: string }) {
 	const row = props.row;
@@ -60,32 +81,22 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 
 	return (
 		<div class="inspector">
-			<p class="ins-head">
-				<span>Series {props.cell().id}</span>
-				<span>
-					{props.host().instanceType}
-					{props.cell().az ? ` · ${props.cell().az}` : ""}
-				</span>
-				{props.cell().newestRunStartedAt && (
-					<span title={formatMoment(props.cell().newestRunStartedAt!).full}>newest Run {formatMoment(props.cell().newestRunStartedAt!).longDate}</span>
-				)}
-			</p>
 			<Show when={load().state !== "ok"}>
 				<div class="ins-wait" role="status">
 					{load().state === "error" ? (
 						<p>
-							Could not fetch the Series' file ({(load() as { message: string }).message}).{" "}
+							Could not load data ({(load() as { message: string }).message}).{" "}
 							<a href={props.cell().url} target="_blank" rel="noopener">
-								Open it
+								Open JSON
 							</a>{" "}
 							or{" "}
 							<button type="button" class="link" onClick={() => props.loader.ensure(props.cell().url)}>
-								try again
+								retry
 							</button>
 							.
 						</p>
 					) : (
-						<p>Fetching {props.cell().url}…</p>
+						<p>Loading…</p>
 					)}
 				</div>
 			</Show>
@@ -98,15 +109,15 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 							</div>
 							<div class="ins-side">
 								<Show when={props.cell().method === "requests_v1" || props.cell().method === "requests_v2"}>
-									<Phases row={row} derivation={() => f().derivations?.[props.cell().method] as Loose} />
+									<Phases derivation={() => f().derivations?.[props.cell().method] as Loose} />
 								</Show>
 								<NewestRuns row={row} file={f} />
 								<Show when={row.cost}>
-									<Economics costKey={row.cost!} economics={() => f().derivations?.economics_v1 as Loose | undefined} />
+									<CostSummary costKey={row.cost!} economics={() => f().derivations?.economics_v1 as Loose | undefined} />
 								</Show>
 							</div>
 						</div>
-						<MethodProvenanceBar row={row} cell={props.cell} file={f} docs={props.docs} />
+						<MethodProvenanceBar row={row} cell={props.cell} host={props.host} file={f} docs={props.docs} />
 					</>
 				)}
 			</Show>
@@ -119,7 +130,6 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 type Mark = { name: string; ns: number };
 
 function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; file: () => Loose }) {
-	// Which tally to draw: the row's ops metric, or the request's total; a file with others offers them too.
 	const tallies = (): { name: string; t: Loose }[] => {
 		const c = props.cell();
 		const d = props.file().derivations?.[c.method] as Loose | undefined;
@@ -137,11 +147,12 @@ function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; fil
 		return [];
 	};
 	const [chosen, setChosen] = createSignal<string | null>(null);
+	const [log, setLog] = createSignal(true);
 	const current = () => tallies().find((x) => x.name === chosen()) ?? tallies()[0] ?? null;
 
 	return (
 		<Show when={props.cell().method !== "runs_v1"} fallback={<RunsSpread row={props.row} cell={props.cell} file={props.file} />}>
-			<Show when={current()} fallback={<p class="muted">The file has no pooled histogram for this Series yet: no counted Run gave one.</p>}>
+			<Show when={current()} fallback={<p class="muted">No histogram recorded yet.</p>}>
 				{(cur) => {
 					const ops = () => props.cell().method === "ops_v1";
 					const t = () => cur().t;
@@ -162,41 +173,52 @@ function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; fil
 									["P99.9", t()["p99.9"]],
 								]
 						).flatMap(([name, ns]) => (typeof ns === "number" ? [{ name: name as string, ns }] : []));
-					const missing = () => ["P50", "P90", "P95", "P99", "P99.9"].filter((n) => !marks().some((m) => m.name === n));
 					const count = (): number => t().count ?? 0;
 					const min = (): number | null => (ops() ? t().min_ns : t().min) ?? null;
 					const max = (): number | null => (ops() ? t().max_ns : t().max) ?? null;
+					const runsCount = () => t().runs ?? props.cell().counted;
 					return (
 						<>
 							<div class="ins-title">
-								<h3>{ops() ? "Every operation, pooled across counted Runs" : "Every request, pooled across counted Runs"}</h3>
-								<Show when={tallies().length > 1}>
-									<div class="seg" role="group" aria-label={ops() ? "Metric" : "Phase"}>
-										<For each={tallies()}>
-											{(x) => (
-												<button type="button" aria-pressed={cur().name === x.name ? "true" : "false"} onClick={() => setChosen(x.name)}>
-													{x.name}
-												</button>
-											)}
-										</For>
-									</div>
-								</Show>
+								<h3>Latency</h3>
+								<div class="ins-controls">
+									<Show when={tallies().length > 1}>
+										<div class="seg" role="group" aria-label={ops() ? "Metric" : "Phase"}>
+											<For each={tallies()}>
+												{(x) => (
+													<button type="button" aria-pressed={cur().name === x.name ? "true" : "false"} onClick={() => setChosen(x.name)}>
+														{labelOf(x.name)}
+													</button>
+												)}
+											</For>
+										</div>
+									</Show>
+									<Show when={Array.isArray(t().histogram) && t().histogram.length > 0}>
+										<div class="seg" role="group" aria-label="Scale">
+											<button type="button" aria-pressed={log() ? "false" : "true"} onClick={() => setLog(false)}>
+												Linear
+											</button>
+											<button type="button" aria-pressed={log() ? "true" : "false"} onClick={() => setLog(true)}>
+												Log
+											</button>
+										</div>
+									</Show>
+								</div>
 							</div>
-							<Show when={Array.isArray(t().histogram) && t().histogram.length > 0} fallback={<p class="muted">The file gives no histogram for {cur().name}.</p>}>
-								<LatencyHistogram bins={t().histogram as [number, number][]} marks={marks()} />
+							<Show when={Array.isArray(t().histogram) && t().histogram.length > 0} fallback={<p class="muted">No histogram for {labelOf(cur().name)}.</p>}>
+								<LatencyHistogram bins={t().histogram as [number, number][]} marks={marks()} log={log()} />
 							</Show>
 							<p class="ins-facts">
-								<span>{formatCount(count()).full} {ops() ? "operations" : "requests"}</span>
-								{min() !== null && <span title={exactly(formatDuration(min()!))}>min {said(formatDuration(min()!))}</span>}
-								{max() !== null && <span title={exactly(formatDuration(max()!))}>max {said(formatDuration(max()!))}</span>}
-								{ops() && typeof t().overflow === "number" && <span>overflow {formatCount(t().overflow).full}</span>}
-								<span>{formatCount(t().runs ?? props.cell().counted).full} Runs</span>
+								<span>
+									{formatCount(count()).full} {ops() ? "ops" : "requests"}
+								</span>
+								<span>{formatCount(runsCount()).full} runs</span>
+								{min() !== null && max() !== null && (
+									<span title={`min ${exactly(formatDuration(min()!))} · max ${exactly(formatDuration(max()!))}`}>
+										{said(formatDuration(min()!))} – {said(formatDuration(max()!))}
+									</span>
+								)}
 							</p>
-							<Show when={missing().length > 0}>
-								<p class="muted small">
-									{missing().join(", ")} not reported: the Method gives the q-th per-mille percentile of n times only when n × (1000 − q) ≥ 1000.
-								</p>
-							</Show>
 						</>
 					);
 				}}
@@ -232,8 +254,8 @@ function logTicks(lo: number, hi: number): number[] {
 const W = 1000;
 const H = 180;
 
-export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[] }) {
-	const [log, setLog] = createSignal(true);
+export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[]; log?: boolean }) {
+	const isLog = () => props.log ?? true;
 	const bars = () => props.bins.map(([bin, count]) => ({ lo: binLower(bin), hi: binLower(bin) + binWidth(bin), count }));
 	const domain = () => {
 		const b = bars();
@@ -244,7 +266,7 @@ export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[
 			hi = Math.max(hi, m.ns);
 		}
 		lo = Math.max(lo, 1);
-		if (log()) {
+		if (isLog()) {
 			const l0 = Math.log10(lo);
 			const l1 = Math.log10(hi);
 			const pad = Math.max((l1 - l0) * 0.04, 0.02);
@@ -255,7 +277,7 @@ export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[
 	};
 	const x = (v: number) => {
 		const d = domain();
-		return log() ? logShare(v, Math.log10(d.lo), Math.log10(d.hi)) : (v - d.lo) / (d.hi - d.lo);
+		return isLog() ? logShare(v, Math.log10(d.lo), Math.log10(d.hi)) : (v - d.lo) / (d.hi - d.lo);
 	};
 	const path = () => {
 		const b = bars();
@@ -271,21 +293,10 @@ export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[
 	};
 	const ticks = () => {
 		const d = domain();
-		return (log() ? logTicks(d.lo, d.hi) : linearTicks(d.lo, d.hi)).map((v) => ({ v, at: x(v) }));
+		return (isLog() ? logTicks(d.lo, d.hi) : linearTicks(d.lo, d.hi)).map((v) => ({ v, at: x(v) }));
 	};
 	return (
 		<figure class="hist">
-			<div class="hist-tools">
-				<span class="muted small">Count per bin · 64 bins per doubling</span>
-				<div class="seg" role="group" aria-label="Scale of the time axis">
-					<button type="button" aria-pressed={log() ? "false" : "true"} onClick={() => setLog(false)}>
-						Linear X
-					</button>
-					<button type="button" aria-pressed={log() ? "true" : "false"} onClick={() => setLog(true)}>
-						Log X
-					</button>
-				</div>
-			</div>
 			<div class="hist-plot">
 				<svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
 					<path class="hist-bars" d={path()} />
@@ -347,19 +358,28 @@ function RunsSpread(props: { row: TimetableRow; cell: () => TimetableCell; file:
 				["P95", r()?.p95],
 			] as const
 		).flatMap(([name, v]) => (typeof v === "number" ? [{ name, v }] : []));
+	const unit = () => (props.row.perCount ? props.row.perCount.of : (props.row.per ?? "repetition"));
 	return (
 		<>
 			<div class="ins-title">
-				<h3>Across counted Runs: each Run's median time per {props.row.perCount ? props.row.perCount.of : (props.row.per ?? "repetition")}</h3>
+				<h3>Across {formatCount(r()?.count ?? 0).full} runs</h3>
+				<span class="muted small">per {unit()}</span>
 			</div>
-			<p class="muted small">This benchmark times a loop, not single operations, so the data have no per-operation histogram: each Run gives one figure (runs v1).</p>
-			<Show when={domain()} fallback={<p class="muted">No counted Run yet.</p>}>
-				<div class="spread" aria-hidden="true">
-					<span class="spread-axis" />
-					<For each={points()}>{(p) => <span class="spread-dot" style={{ left: `${x(p.time_per_repetition_ns).toFixed(3)}%` }} />}</For>
+			<Show when={domain()} fallback={<p class="muted">No runs recorded yet.</p>}>
+				<div class="spread">
+					<span class="spread-axis" aria-hidden="true" />
+					<For each={points()}>
+						{(p) => (
+							<span
+								class="spread-dot"
+								style={{ left: `${x(p.time_per_repetition_ns).toFixed(3)}%` }}
+								title={`${shortDateTime(p.started_at)} · ${said(duration(p.time_per_repetition_ns, props.row))}`}
+							/>
+						)}
+					</For>
 					<For each={quantiles()}>
 						{(q) => (
-							<span class="spread-mark" style={{ left: `${x(q.v).toFixed(3)}%` }}>
+							<span class="spread-mark" style={{ left: `${x(q.v).toFixed(3)}%` }} aria-hidden="true">
 								<span>{q.name}</span>
 							</span>
 						)}
@@ -373,9 +393,6 @@ function RunsSpread(props: { row: TimetableRow; cell: () => TimetableCell; file:
 							</span>
 						)}
 					</For>
-					<span>
-						{formatCount(r()?.count ?? 0).full} counted Runs · dots: the newest {formatCount(points().length).full}
-					</span>
 				</p>
 			</Show>
 		</>
@@ -386,7 +403,7 @@ function RunsSpread(props: { row: TimetableRow; cell: () => TimetableCell; file:
 
 const PHASES = ["dns", "connect", "tls", "send", "first_byte", "headers", "body"];
 
-function Phases(props: { row: TimetableRow; derivation: () => Loose | undefined }) {
+function Phases(props: { derivation: () => Loose | undefined }) {
 	const phases = () => {
 		const all = (props.derivation()?.pool?.phases ?? {}) as Record<string, Loose>;
 		return PHASES.flatMap((name) => (all[name] && typeof all[name]!.p50 === "number" ? [{ name, p50: all[name]!.p50 as number }] : []));
@@ -395,7 +412,7 @@ function Phases(props: { row: TimetableRow; derivation: () => Loose | undefined 
 	return (
 		<Show when={phases().length > 0}>
 			<section class="phases">
-				<h3>Phases of a request · P50 each</h3>
+				<h3 title="Each phase's own P50 median">Phases</h3>
 				<div class="phase-bar" aria-hidden="true">
 					<For each={phases()}>{(p, i) => <span class={`ph ph${i() % 4}`} style={{ "flex-grow": String(p.p50 / sum()) }} />}</For>
 				</div>
@@ -404,19 +421,18 @@ function Phases(props: { row: TimetableRow; derivation: () => Loose | undefined 
 						{(p, i) => (
 							<li title={exactly(formatDuration(p.p50))}>
 								<span class={`sw ph${i() % 4}`} />
-								<span>{p.name}</span>
+								<span>{labelOf(p.name)}</span>
 								<span>{said(formatDuration(p.p50))}</span>
 							</li>
 						)}
 					</For>
 				</ul>
-				<p class="muted small">Each phase's own median: medians do not add up to the total's.</p>
 			</section>
 		</Show>
 	);
 }
 
-// ---------------------------------------------------------------- the newest Runs
+// ---------------------------------------------------------------- recent Runs
 
 function failureText(failure: unknown): string {
 	if (typeof failure === "string") return failure;
@@ -434,17 +450,17 @@ function NewestRuns(props: { row: TimetableRow; file: () => Loose }) {
 	return (
 		<Show when={points().length > 0}>
 			<section class="runs">
-				<h3>Newest Runs · each Run's median (runs v1)</h3>
+				<h3>Recent runs</h3>
 				<ul>
 					<For each={points()}>
 						{(p) => {
 							const at = formatMoment(p.started_at);
+							const groupTip = p.group ? ` · group ${p.group}` : "";
 							return (
 								<li>
-									<a href={p.evidence} title={`${at.full} · Run ${p.run}`}>
-										{at.date} {at.minute}
+									<a href={p.evidence} title={`${at.full}${groupTip} · Run ${p.run}`}>
+										{shortDateTime(p.started_at)}
 									</a>
-									<span class="muted">group {p.group ?? "—"}</span>
 									{p.counted && typeof p.time_per_repetition_ns === "number" ? (
 										<span title={exactly(duration(p.time_per_repetition_ns, props.row))}>{said(duration(p.time_per_repetition_ns, props.row))}</span>
 									) : (
@@ -462,41 +478,29 @@ function NewestRuns(props: { row: TimetableRow; file: () => Loose }) {
 	);
 }
 
-// ---------------------------------------------------------------- what it costs, and the prices cited
+// ---------------------------------------------------------------- compact cost line (formula & SKUs live in Details)
 
-function Economics(props: { costKey: CostKey; economics: () => Loose | undefined }) {
+function CostSummary(props: { costKey: CostKey; economics: () => Loose | undefined }) {
 	const ratio = () => props.economics()?.ratios?.[props.costKey] as Loose | null | undefined;
 	return (
-		<section class="econ">
-			<h3>Unit cost · economics v1</h3>
-			<Show when={ratio()} fallback={<p class="muted small">{props.economics()?.reason ?? `economics v1 gives no ${props.costKey} for this Series`}.</p>}>
-				{(r) => (
-					<Show when={r().covered} fallback={<p class="muted small">Not covered: {r().reason ?? "the Method says why in the file"}.</p>}>
-						<p title={`${usd(r().value).full} ${r().unit}`}>
-							${usd(r().value).short} <span class="muted">{COST_UNITS[props.costKey].short}</span>
-						</p>
-						<p class="muted small">{r().formula}</p>
-						<ul class="cites">
-							<For each={(r().citations ?? []) as Loose[]}>
-								{(c) => (
-									<li class="small" title={`rate code ${c.rate_code} · rule ${c.rule}`}>
-										SKU {c.sku} · ${String(c.price_usd)} per {c.unit} · {c.price_file}
-									</li>
-								)}
-							</For>
-						</ul>
-					</Show>
-				)}
-			</Show>
-		</section>
+		<Show when={ratio()?.covered}>
+			<section class="econ">
+				<h3>Cost</h3>
+				<p title={`${usd(ratio()!.value).full} ${ratio()!.unit}`}>
+					${usd(ratio()!.value).short} <span class="muted">{COST_UNITS[props.costKey].short}</span>
+				</p>
+			</section>
+		</Show>
 	);
 }
 
-// ---------------------------------------------------------------- where it came from
+// ---------------------------------------------------------------- compact footer + collapsible provenance
 
-export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => TimetableCell; file: () => Loose; docs: string }) {
+export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => TimetableCell; host?: () => PageMachine; file: () => Loose; docs: string }) {
 	const derivation = () => props.file().derivations?.[props.cell().method] as Loose | undefined;
 	const runsV1 = () => props.file().derivations?.runs_v1 as Loose | undefined;
+	const economics = () => props.file().derivations?.economics_v1 as Loose | undefined;
+	const ratio = () => (props.row.cost ? (economics()?.ratios?.[props.row.cost] as Loose | null | undefined) : null);
 	const method = () => {
 		const m = derivation()?.method;
 		return m ? `${m.name} v${m.version}` : METHOD_NAMES[props.cell().method];
@@ -507,39 +511,97 @@ export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => Time
 		const pts = ((derivation()?.newest_points ?? runsV1()?.newest_points ?? []) as Loose[]).filter((p) => p.evidence);
 		return pts.length ? pts[pts.length - 1]! : null;
 	};
-	const [copied, setCopied] = createSignal("");
+	const [showDetails, setShowDetails] = createSignal(false);
+	const [copied, setCopied] = createSignal(false);
 	const copy = () => {
 		const url = props.cell().url;
 		const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
-		if (!clip) return setCopied("Select the address to copy it.");
+		if (!clip) return;
 		clip.writeText(url).then(
-			() => setCopied("Copied."),
-			() => setCopied("Could not copy."),
+			() => {
+				setCopied(true);
+				setTimeout(() => setCopied(false), 1800);
+			},
+			() => {},
 		);
 	};
 	return (
-		<div class="prov">
-			<span>
-				<b>Method</b> {method()}
-			</span>
-			<span>
-				<b>Runs</b> {formatCount(derivation()?.counted_runs ?? props.cell().counted).full} counted · {formatCount(derivation()?.failed_runs ?? props.cell().failed).full} failed
-			</span>
-			<span title={split().length ? `Split on: ${split().join(", ")}` : undefined}>
-				<b>Groups</b> {formatCount(groups()).full}
-				{split().length ? ` · split on ${split().length} facts` : ""}
-			</span>
-			<span class="prov-url">
-				<a href={props.cell().url}>{props.cell().url.replace(/^https?:\/\//, "")}</a>
-				<button type="button" class="link" onClick={copy}>
-					Copy
-				</button>
-				<span class="said" role="status">
-					{copied()}
+		<div class="prov-wrap">
+			<div class="prov">
+				<span class="prov-meta">
+					{props.cell().az ? `${props.cell().az}` : props.host?.().instanceType ?? ""}
+					{props.cell().newestRunStartedAt ? (
+						<>
+							{props.cell().az ? " · " : ""}
+							<span title={formatMoment(props.cell().newestRunStartedAt!).full}>Updated {shortDay(props.cell().newestRunStartedAt!)}</span>
+						</>
+					) : null}
 				</span>
-			</span>
-			<a href={props.docs}>How {props.row.benchmark} works</a>
-			<Show when={newest()}>{(p) => <a href={p().evidence}>Newest Run's evidence</a>}</Show>
+				<span class="prov-actions">
+					<a href={props.docs}>How it works</a>
+					<a href={props.cell().url}>JSON</a>
+					<button type="button" class="link" onClick={copy}>
+						{copied() ? "Copied" : "Copy URL"}
+					</button>
+					<button type="button" class="link" aria-expanded={showDetails() ? "true" : "false"} onClick={() => setShowDetails((v) => !v)}>
+						{showDetails() ? "▾ Details" : "▸ Details"}
+					</button>
+				</span>
+			</div>
+			<Show when={showDetails()}>
+				<dl class="ins-details">
+					<div>
+						<dt>Series</dt>
+						<dd>
+							<a href={props.cell().url}>{props.cell().id}</a>
+						</dd>
+					</div>
+					<div>
+						<dt>Method</dt>
+						<dd>{method()}</dd>
+					</div>
+					<div>
+						<dt>Runs</dt>
+						<dd>
+							{formatCount(derivation()?.counted_runs ?? props.cell().counted).full} counted · {formatCount(derivation()?.failed_runs ?? props.cell().failed).full} failed
+						</dd>
+					</div>
+					<div>
+						<dt>Groups</dt>
+						<dd title={split().length ? `Split on: ${split().join(", ")}` : undefined}>
+							{formatCount(groups()).full}
+							{split().length ? ` (split on ${split().length} facts)` : ""}
+						</dd>
+					</div>
+					<Show when={newest()}>
+						{(p) => (
+							<div>
+								<dt>Evidence</dt>
+								<dd>
+									<a href={p().evidence}>Newest run JSON</a>
+								</dd>
+							</div>
+						)}
+					</Show>
+					<Show when={ratio()?.covered ? ratio() : null}>
+						{(r) => (
+							<div class="ins-details-wide">
+								<dt>Pricing</dt>
+								<dd>
+									<div>{r().formula}</div>
+									<For each={(r().citations ?? []) as Loose[]}>
+										{(c) => (
+											<div class="muted" title={`rate code ${c.rate_code} · rule ${c.rule}`}>
+												SKU {c.sku} · ${String(c.price_usd)} per {c.unit} · {c.price_file}
+											</div>
+										)}
+									</For>
+								</dd>
+							</div>
+						)}
+					</Show>
+				</dl>
+			</Show>
 		</div>
 	);
 }
