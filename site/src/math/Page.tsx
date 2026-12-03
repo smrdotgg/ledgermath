@@ -30,7 +30,6 @@ import {
 	MATH_PATH,
 	MAX_N,
 	MAX_ROWS,
-	MAX_TRAFFIC,
 	type MathOp,
 	type Mode,
 	MODES,
@@ -40,6 +39,7 @@ import {
 	tallyOf,
 	type Traffic,
 	type TrafficPer,
+	trafficValue,
 	type VolumeUnit,
 	type Workload,
 	workloadResult,
@@ -184,7 +184,7 @@ export default function MathPage(props: { data: PageData; catalog: readonly Math
 
 				<section class="nm-section" aria-labelledby="nm-workload">
 					<h2 id="nm-workload">Workload</h2>
-					<p class="nm-hint">Each row is one step of a request; steps run one after another, and their times add.</p>
+					<p class="nm-hint">Each row is one step of a request; steps run one after another, and their percentiles are added, a rough heuristic rather than a bound.</p>
 					<ol class="nm-rows">
 						<For each={rows()} keyed={(r: Row) => r.id}>
 							{(row, index) => {
@@ -224,6 +224,10 @@ export default function MathPage(props: { data: PageData; catalog: readonly Math
 														const n = count(e.currentTarget.value, MAX_N[row().mode]);
 														if (n !== null) update(row().id, { n });
 													}}
+													onBlur={(e) => {
+														// What was typed and not taken (blank, 0, out of bounds) gives way to the quantity the estimate uses.
+														e.currentTarget.value = String(row().n);
+													}}
 												/>
 											</label>
 											<Show when={row().mode === "volume"}>
@@ -249,7 +253,7 @@ export default function MathPage(props: { data: PageData; catalog: readonly Math
 												<dd data-est={`r${i()}-p50`}>{est()[`r${i()}-p50`]}</dd>
 											</div>
 											<div>
-												<dt>Tail</dt>
+												<dt>P99</dt>
 												<dd data-est={`r${i()}-p99`}>{est()[`r${i()}-p99`]}</dd>
 											</div>
 											<div>
@@ -287,11 +291,14 @@ export default function MathPage(props: { data: PageData; catalog: readonly Math
 								step="any"
 								value={String(traffic().value)}
 								onInput={(e) => {
-									const v = Number(e.currentTarget.value);
-									if (e.currentTarget.value.trim() === "" || !Number.isFinite(v) || v < 0) return;
-									setTraffic((t) => ({ ...t, value: Math.min(v, MAX_TRAFFIC) }));
+									const v = e.currentTarget.value.trim() === "" ? null : trafficValue(Number(e.currentTarget.value));
+									if (v === null) return;
+									setTraffic((t) => ({ ...t, value: v }));
 									setPreset(null);
 									changed();
+								}}
+								onBlur={(e) => {
+									e.currentTarget.value = String(traffic().value);
 								}}
 							/>
 						</label>
@@ -320,11 +327,11 @@ export default function MathPage(props: { data: PageData; catalog: readonly Math
 					<h2 id="nm-totals">Per request, and per month</h2>
 					<dl class="nm-sum">
 						<div>
-							<dt>Physics floor (P50)</dt>
+							<dt>Sum of P50s</dt>
 							<dd data-est="p50">{est().p50}</dd>
 						</div>
 						<div>
-							<dt>Tail budget (P99)</dt>
+							<dt>Sum of P99s</dt>
 							<dd data-est="p99">{est().p99}</dd>
 						</div>
 						<div>

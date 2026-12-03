@@ -49,6 +49,8 @@ export type MathOp = {
 	costUnit: { short: string; long: string } | null;
 	/** economics v1's total_usd_per_hour: the box (and the volume measured) per hour. */
 	usdPerHour: number | null;
+	/** What its price leaves out, said beside every cost made from it (S3 Express's per-GB retrieval fee); null when nothing. */
+	costExcludes: string | null;
 	tally: TallyAt;
 	/** Why the operation has no figure; null when it has one. */
 	absent: string | null;
@@ -77,6 +79,16 @@ export const MAX_N: Record<Mode, number> = { serial: 1_000_000, parallel: 100_00
 /** The most requests a traffic figure may say, per second or per month. */
 export const MAX_TRAFFIC = 1e12;
 
+/**
+ * A traffic figure as the scratchpad holds it, the same from its input, in its address and read
+ * back: nine significant digits, at most MAX_TRAFFIC; null for one it cannot hold (negative, not
+ * finite). encodeWorkload writes it as String() does, which decodeWorkload reads back to the bit.
+ */
+export function trafficValue(v: number): number | null {
+	if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return null;
+	return Math.min(MAX_TRAFFIC, Number(v.toPrecision(9)));
+}
+
 /** A month, as AWS bills one: 730 hours. */
 export const MONTH_SECONDS = 730 * 3600;
 export const UNIT_BYTES: Record<VolumeUnit, number> = { MiB: 2 ** 20, GiB: 2 ** 30 };
@@ -89,8 +101,8 @@ export const FRAME_TEXT =
 /** What every estimate on the page assumes; the page lists them. */
 export const ASSUMPTIONS: readonly string[] = [
 	"Operations are independent: one's time says nothing of another's.",
-	"Serial times add: N in a row take N × P50 at the median; the tail budget N × P99 assumes every one is slow at once, so it is an upper bound.",
-	"A parallel fan-out waits for the slowest of k: its CDF is F(t)^k, read from the operation's pooled histogram once the page has it.",
+	"Serial times add: N in a row, and the rows of a request, are summed as N × P50 and N × P99. Adding the percentiles of independent operations is a rough heuristic, not a mathematical bound: the sum of P50s is not the median of the sum, nor a floor under it, and the sum of P99s is not an upper bound (two independent operations can together take more than 2 × P99 more than 1% of the time).",
+	"A parallel fan-out waits for the slowest of k: its CDF is F(t)^k, read from the operation's pooled histogram once the page has it, a quantile interpolated linearly in rank between the times of its bins. Where the pooled sample is too small to say the fan-out's P99, the tail is a lower bound: the larger of one operation's P99 and the fan-out's P50.",
 	"A data volume moves at the operation's median rate, from start to end.",
 	"Costs are the operations' economics v1 figures times your counts: request prices as AWS lists them, box time at the measured speed as if the box did nothing else.",
 ];
@@ -98,6 +110,7 @@ export const ASSUMPTIONS: readonly string[] = [
 /** What no estimate here includes. */
 export const EXCLUDED: readonly string[] = [
 	"Storage at rest (S3 GB-months, EBS volumes you keep), NAT gateways, load balancers, internet egress and support plans.",
+	"S3 Express One Zone's per-GB data retrieval and upload fees: its rows are priced by their request fees ($/1M req) alone.",
 	"Your application's own time: parsing, queues, retries, cold starts, connection setup beyond what each benchmark measured.",
 	"Contention: the figures are of one box doing one thing; a shared box, a hot key or a throttled bucket is slower.",
 ];
@@ -219,7 +232,7 @@ export const exceedance = (k: number, p = 0.99): number => (k >= 1 ? 1 - p ** k 
 
 export type RowResult = {
 	op: MathOp | null;
-	/** Nanoseconds the row adds to a request at the median, and to its tail budget; null with no figure. */
+	/** Nanoseconds the row adds to the sum of P50s and to the sum of P99s; null with no figure. */
 	p50: number | null;
 	p99: number | null;
 	/** True when p50 or p99 is a lower bound (a fan-out without a histogram, a tail without a P99). */
@@ -229,7 +242,7 @@ export type RowResult = {
 	basis: "serial" | "histogram" | "analytical" | "volume" | "none";
 	/** The latency's formula, said with the figures in it. */
 	formula: string;
-	/** For a fan-out: 1 − 0.99^k. */
+	/** For a fan-out of an operation with a published P99: 1 − 0.99^k; null otherwise. */
 	exceed: number | null;
 	/** USD per request, and how it was made; or null, and why. */
 	cost: number | null;
@@ -279,8 +292,14 @@ const sayRate = (bps: number) => `${plain(Number((bps / 1e9).toPrecision(3)))} G
 /** A price as a formula says it: four significant digits (the arithmetic uses every digit). */
 const sayPrice = (usd: number) => `$${trim(roundSignificant(plain(usd), 4))}`;
 
-/** USD per request of COUNT operations of OP, or why there is none. */
+/** USD per request of COUNT operations of OP, or why there is none; a request price says what it leaves out (costExcludes). */
 function opsCost(op: MathOp, count: number): Pick<RowResult, "cost" | "costFormula" | "costNote"> {
+	const priced = requestCost(op, count);
+	if (op.costKey !== "usd_per_1m_ops" || !op.costExcludes || priced.costFormula === null) return priced;
+	return { ...priced, costFormula: `${priced.costFormula} (request fees only: excludes ${op.costExcludes})` };
+}
+
+function requestCost(op: MathOp, count: number): Pick<RowResult, "cost" | "costFormula" | "costNote"> {
 	if (op.costKey === null || op.cost === null) return { cost: null, costFormula: null, costNote: "economics v1 gives this operation no price" };
 	const v = op.cost;
 	switch (op.costKey) {
@@ -299,11 +318,23 @@ function opsCost(op: MathOp, count: number): Pick<RowResult, "cost" | "costFormu
 	return { cost: null, costFormula: null, costNote: "economics v1 gives this operation no price" };
 }
 
-/** USD per request of moving BYTES with OP, or why there is none. */
+/** Bytes in a GB as AWS meters data transfer: 2³⁰, so 1 GiB at $0.02/GB is $0.02. */
+export const AWS_TRANSFER_GB = 2 ** 30;
+
+/**
+ * USD per request of moving BYTES with OP, or why there is none. Data transfer is billed per
+ * AWS's binary GB (AWS_TRANSFER_GB); the throughput price ($ per GB/s·h) is LedgerMath's own
+ * ratio of decimal GB (10⁹ bytes), as economics v1 derives it.
+ */
 function volumeCost(op: MathOp, bytes: number, seconds: number): Pick<RowResult, "cost" | "costFormula" | "costNote"> {
-	const gb = bytes / 1e9;
-	if (op.costKey === "usd_per_gb_s" && op.cost !== null) return { cost: (gb * op.cost) / 3600, costFormula: `${sayCount(gb)} GB × ${sayPrice(op.cost)} per GB/s·h / 3,600 s`, costNote: null };
-	if (op.costKey === "transfer_usd_per_gb" && op.cost !== null) return { cost: gb * op.cost, costFormula: `${sayCount(gb)} GB × ${sayPrice(op.cost)}/GB`, costNote: null };
+	if (op.costKey === "usd_per_gb_s" && op.cost !== null) {
+		const gb = bytes / 1e9;
+		return { cost: (gb * op.cost) / 3600, costFormula: `${sayCount(gb)} GB × ${sayPrice(op.cost)} per GB/s·h / 3,600 s`, costNote: null };
+	}
+	if (op.costKey === "transfer_usd_per_gb" && op.cost !== null) {
+		const gib = bytes / AWS_TRANSFER_GB;
+		return { cost: gib * op.cost, costFormula: `${sayCount(gib)} GiB × ${sayPrice(op.cost)}/GB (AWS bills a GB of transfer as 2³⁰ bytes)`, costNote: null };
+	}
 	if (op.usdPerHour !== null) return { cost: (op.usdPerHour * seconds) / 3600, costFormula: `${sayNs(seconds * 1e9)} of box time × ${sayPrice(op.usdPerHour)}/h`, costNote: null };
 	return { cost: null, costFormula: null, costNote: "economics v1 gives this operation no price" };
 }
@@ -330,16 +361,17 @@ export function rowResult(row: WorkRow, ops: readonly MathOp[], tally: Tally | n
 			p99: n * tail,
 			p99AtLeast: op.p99 === null,
 			basis: "serial",
-			formula: op.p99 === null ? `${sayCount(n)} × ${sayNs(op.p50)}${per} (no P99 published: the tail counts P50)` : `${sayCount(n)} × ${sayNs(op.p50)} · tail ${sayCount(n)} × ${sayNs(op.p99)}`,
+			formula: op.p99 === null ? `${sayCount(n)} × ${sayNs(op.p50)}${per} (no P99 published: its P99 counts P50)` : `P50 ${sayCount(n)} × ${sayNs(op.p50)} · P99 ${sayCount(n)} × ${sayNs(op.p99)}`,
 			...opsCost(op, n),
 		};
 	}
-	// A parallel fan-out of k.
-	const exceed = exceedance(n);
+	// A parallel fan-out of k. The chance one op of k passes one op's P99 only where there is a P99.
+	const exceed = op.p99 === null ? null : exceedance(n);
 	const q50 = tally ? fanOutQuantile(tally, 0.5, n) : null;
 	const q99 = tally ? fanOutQuantile(tally, 0.99, n) : null;
 	if (tally && q50 !== null) {
-		const p99 = q99 ?? op.p99 ?? op.p50;
+		// Too few times for the fan-out's P99: a lower bound, never under one op's P99 or the fan-out's own P50.
+		const p99 = q99 ?? Math.max(op.p99 ?? op.p50, q50);
 		return {
 			...none,
 			p50: q50,
@@ -348,7 +380,7 @@ export function rowResult(row: WorkRow, ops: readonly MathOp[], tally: Tally | n
 			basis: "histogram",
 			formula:
 				q99 === null
-					? `F(t)^${n} of ${sayCount(tally.count)} pooled times: P50 at F⁻¹(0.5^(1/${n})); too few times for its P99, so the tail is at least one op's`
+					? `F(t)^${n} of ${sayCount(tally.count)} pooled times: P50 at F⁻¹(0.5^(1/${n})); too few times for its P99, so it is at least the larger of one op's P99 and this P50`
 					: `F(t)^${n} of ${sayCount(tally.count)} pooled times: F⁻¹(0.5^(1/${n})) and F⁻¹(0.99^(1/${n}))`,
 			exceed,
 			...opsCost(op, n),
@@ -361,7 +393,10 @@ export function rowResult(row: WorkRow, ops: readonly MathOp[], tally: Tally | n
 		p50AtLeast: n > 1,
 		p99AtLeast: n > 1 || op.p99 === null,
 		basis: "analytical",
-		formula: `slowest of ${sayCount(n)}: at least one op's P50 and P99; 1 − 0.99^${n} = ${sayPercent(exceed)} of requests wait past one op's P99 (independence assumed)`,
+		formula:
+			exceed === null
+				? `slowest of ${sayCount(n)}: at least one op's P50 (no P99 published)`
+				: `slowest of ${sayCount(n)}: at least one op's P50 and P99; 1 − 0.99^${n} = ${sayPercent(exceed)} of requests wait past one op's P99 (independence assumed)`,
 		exceed,
 		...opsCost(op, n),
 	};
@@ -383,7 +418,7 @@ export type WorkloadResult = {
 /** Requests a month from a traffic figure: per second × 730 hours, or as given. */
 export const requestsPerMonth = (t: Traffic) => (t.per === "s" ? t.value * MONTH_SECONDS : t.value);
 
-/** The workload's totals: the rows' latencies added (the serial composition of its steps), their costs per request, and a month of the traffic. */
+/** The workload's totals: the rows' P50s summed and their P99s summed (the serial composition of its steps, a rough heuristic: see ASSUMPTIONS), their costs per request, and a month of the traffic. */
 export function workloadResult(w: Workload, ops: readonly MathOp[], tallies: (op: MathOp) => Tally | null = () => null): WorkloadResult {
 	const rows = w.rows.map((row) => {
 		const op = ops.find((o) => o.key === row.op);
@@ -472,7 +507,7 @@ const CODE_MODE: Record<string, Mode> = { s: "serial", p: "parallel", v: "volume
 /** The workload as the fragment of a shared address: rows=p.s3-get.16~v.nvme-sequential.64MiB&rate=100&per=s. */
 export function encodeWorkload(w: Workload): string {
 	const rows = w.rows.map((r) => `${MODE_CODE[r.mode]}.${r.op}.${r.n}${r.mode === "volume" ? r.unit : ""}`).join("~");
-	return `rows=${rows}&rate=${plain(w.traffic.value)}&per=${w.traffic.per}`;
+	return `rows=${rows}&rate=${String(trafficValue(w.traffic.value) ?? DEFAULT_WORKLOAD.traffic.value)}&per=${w.traffic.per}`;
 }
 
 /** The longest fragment decodeWorkload reads; anything longer is not one this page wrote. */
@@ -480,15 +515,18 @@ export const MAX_FRAGMENT = 2048;
 
 const KEY = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const COUNT = /^[1-9]\d{0,6}$/;
-const NUMBER = /^(?:0|[1-9]\d{0,12})(?:\.\d{1,6})?$/;
+/** A traffic figure as String() writes one trafficValue holds: a decimal, perhaps with an exponent (1e-7). */
+const NUMBER = /^(?:0|[1-9]\d{0,12})(?:\.\d{1,20})?(?:e[+-]?\d{1,3})?$/;
 
 /**
  * The workload a shared address's fragment says (with or without its "#"), or null when it says
  * none this page can read. Anything not exactly in encodeWorkload's form is refused piece by
  * piece: a row whose operation is not one of OPS (by key), whose mode is unknown or not one the
  * operation allows (a volume needs a rate), or whose count is not a whole number within MAX_N is
- * dropped; past MAX_ROWS rows the rest are. A traffic figure that is not a plain decimal from 0 to
- * MAX_TRAFFIC, or a period that is not s or month, gives the default traffic. Nothing read is run,
+ * dropped; past MAX_ROWS rows the rest are, and a list none of whose rows reads gives null (an
+ * empty list, rows=, is a workload of no rows). A traffic figure that is not a decimal (perhaps
+ * with an exponent) from 0 to MAX_TRAFFIC, or a period that is not s or month, gives the default
+ * traffic; one that is reads as trafficValue holds it. Nothing read is run,
  * written into the page as HTML, or used but as a key, a number or one of these words.
  */
 export function decodeWorkload(fragment: string, ops: readonly Pick<MathOp, "key" | "rate">[]): Workload | null {
@@ -502,10 +540,11 @@ export function decodeWorkload(fragment: string, ops: readonly Pick<MathOp, "key
 		return null;
 	}
 	const rowsText = params.get("rows");
-	if (!rowsText) return null;
+	if (rowsText === null) return null;
 	const byKey = new Map(ops.map((o) => [o.key, o]));
 	const rows: WorkRow[] = [];
-	for (const piece of rowsText.split("~")) {
+	const pieces = rowsText === "" ? [] : rowsText.split("~");
+	for (const piece of pieces) {
 		if (rows.length >= MAX_ROWS) break;
 		const m = /^([spv])\.([^.]+)\.(\d+)(MiB|GiB)?$/.exec(piece);
 		if (!m) continue;
@@ -518,11 +557,12 @@ export function decodeWorkload(fragment: string, ops: readonly Pick<MathOp, "key
 		if (mode === "volume" ? !unit || !modesOf(op).includes("volume") : unit !== undefined) continue;
 		rows.push({ op: op.key, mode, n, unit: (unit as VolumeUnit | undefined) ?? "MiB" });
 	}
-	if (rows.length === 0) return null;
+	if (rows.length === 0 && pieces.length > 0) return null;
 	const rate = params.get("rate");
 	const per = params.get("per");
-	const value = rate !== null && NUMBER.test(rate) ? Number(rate) : NaN;
-	const traffic: Traffic = Number.isFinite(value) && value >= 0 && value <= MAX_TRAFFIC && (per === "s" || per === "month") ? { value, per } : { ...DEFAULT_WORKLOAD.traffic };
+	const read = rate !== null && NUMBER.test(rate) ? Number(rate) : NaN;
+	const value = read <= MAX_TRAFFIC ? trafficValue(read) : null;
+	const traffic: Traffic = value !== null && (per === "s" || per === "month") ? { value, per } : { ...DEFAULT_WORKLOAD.traffic };
 	return { rows, traffic };
 }
 

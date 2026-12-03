@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { tallyOf as methodTally, tallyStats } from "../../../methods/requests/v1/numbers";
 import {
 	catalogCells,
+	AWS_TRANSFER_GB,
 	cdf,
 	DEFAULT_WORKLOAD,
 	decodeWorkload,
@@ -25,6 +26,7 @@ import {
 	sayUsd,
 	type Tally,
 	tallyOf,
+	trafficValue,
 	workloadResult,
 } from "./math";
 
@@ -56,12 +58,13 @@ const op = (over: Partial<MathOp>): MathOp => ({
 	usdPerHour: 0.37,
 	tally: { method: "requests_v1" },
 	absent: null,
+	costExcludes: null,
 	...over,
 });
 
 const CATALOG: MathOp[] = [
 	op({ key: "s3-get", label: "S3 Standard GET 4 KiB", p50: 22_937_600, p99: 33_423_360, cost: 0.39999999999999997 }),
-	op({ key: "s3x-get", label: "S3 Express GET 4 KiB", p50: 4_489_216, p99: 5_538_447.36, cost: 0.03 }),
+	op({ key: "s3x-get", label: "S3 Express GET 4 KiB", p50: 4_489_216, p99: 5_538_447.36, cost: 0.03, costExcludes: "S3 Express's per-GB data retrieval fee" }),
 	op({ key: "nvme-sequential", label: "NVMe sequential read", method: "runs_v1", per: "8 KiB pread", p50: 7135.35, p99: null, rate: 1_148_086_429.69, costKey: "usd_per_gb_s", cost: 0.6548, tally: null, usdPerHour: 0.686 }),
 	op({ key: "net-rtt-cross-az", label: "Cross-AZ RTT", method: "ops_v1", p50: 203_776, p99: 214_036.48, costKey: "transfer_usd_per_gb", cost: 0.02, tally: { method: "ops_v1", metric: "rtt" } }),
 	op({ key: "net-rtt-same-az", label: "Same-AZ RTT", method: "ops_v1", p50: 77_440, p99: 111_104, costKey: "transfer_usd_per_gb", cost: 0, tally: { method: "ops_v1", metric: "rtt" } }),
@@ -225,8 +228,8 @@ describe("a row's arithmetic", () => {
 		expect(scan.p50).toBe(scan.p99);
 		expect(scan.cost).toBeCloseTo((((64 * 2 ** 20) / 1e9) * 0.6548) / 3600, 15);
 		const xfer = rowResult({ op: "net-throughput-cross-az", mode: "volume", n: 1, unit: "GiB" }, CATALOG);
-		expect(xfer.cost).toBeCloseTo((2 ** 30 / 1e9) * 0.02, 12);
-		expect(xfer.costFormula).toBe("1.07 GB × $0.02/GB");
+		expect(xfer.cost).toBeCloseTo(0.02, 15);
+		expect(xfer.costFormula).toBe("1 GiB × $0.02/GB (AWS bills a GB of transfer as 2³⁰ bytes)");
 		const hash = rowResult({ op: "hash-sha256", mode: "volume", n: 1, unit: "GiB" }, CATALOG);
 		expect(hash.cost).toBeCloseTo((0.3727 * (2 ** 30 / 834_456_707.65)) / 3600, 12);
 		expect(rowResult({ op: "s3-get", mode: "volume", n: 1, unit: "GiB" }, CATALOG).p50).toBeNull();
@@ -238,6 +241,50 @@ describe("a row's arithmetic", () => {
 		expect(r.p50AtLeast && r.p99AtLeast).toBe(true);
 		expect(r.formula).toContain("1 − 0.99^16 = 14.9%");
 		expect(r.cost).toBeCloseTo((16 * 0.4) / 1e6, 15);
+	});
+	test("data transfer is billed per binary GB: 1 GiB at $0.02/GB is $0.02, 64 MiB a sixteenth of it", () => {
+		expect(AWS_TRANSFER_GB).toBe(1024 ** 3);
+		expect(rowResult({ op: "net-throughput-cross-az", mode: "volume", n: 1, unit: "GiB" }, CATALOG).cost).toBe(0.02);
+		expect(rowResult({ op: "net-throughput-cross-az", mode: "volume", n: 64, unit: "MiB" }, CATALOG).cost).toBeCloseTo(0.02 / 16, 15);
+	});
+	test("S3 Express: the request fee only, and its formula says the retrieval fee is left out", () => {
+		for (const mode of ["serial", "parallel"] as const) {
+			const r = rowResult({ op: "s3x-get", mode, n: 8, unit: "MiB" }, CATALOG);
+			expect(r.cost).toBeCloseTo((8 * 0.03) / 1e6, 15);
+			expect(r.costFormula).toBe("8 × $0.03 / 10⁶ requests (request fees only: excludes S3 Express's per-GB data retrieval fee)");
+		}
+		expect(rowResult({ op: "s3-get", mode: "serial", n: 1, unit: "MiB" }, CATALOG).costFormula).not.toContain("request fees only");
+	});
+	test("serial sums are said as sums of P50s and P99s", () => {
+		expect(rowResult({ op: "s3-get", mode: "serial", n: 3, unit: "MiB" }, CATALOG).formula).toBe("P50 3 × 22.9 ms · P99 3 × 33.4 ms");
+	});
+	test("a fan-out too wide for the pooled sample's P99: its lower bound is never under the fan-out's own P50", () => {
+		// 2,000 times: enough for F⁻¹(0.5^(1/173)) (count × (1 − p) ≈ 8), far too few for F⁻¹(0.99^(1/173)) (≈ 0.12).
+		const t = tally(sample(2_000, 1_000_000));
+		const ops = [op({ p50: 1_000_000, p99: 1_100_000 })];
+		for (const k of [2, 16, 173]) {
+			const r = rowResult({ op: "x", mode: "parallel", n: k, unit: "MiB" }, ops, t);
+			expect(r.basis).toBe("histogram");
+			expect(r.p99!).toBeGreaterThanOrEqual(r.p50!);
+			expect(r.p99!).toBeGreaterThanOrEqual(1_100_000);
+		}
+		const wide = rowResult({ op: "x", mode: "parallel", n: 173, unit: "MiB" }, ops, t);
+		expect(fanOutQuantile(t, 0.99, 173)).toBeNull();
+		expect(wide.p50!).toBeGreaterThan(1_100_000);
+		expect(wide.p99).toBe(wide.p50);
+		expect(wide.p99AtLeast).toBe(true);
+		expect(wide.formula).toContain("at least the larger of one op's P99 and this P50");
+	});
+	test("a fan-out of an operation with no P99: no 1 − 0.99^k said", () => {
+		const ops = [op({ p99: null })];
+		const plain = rowResult({ op: "x", mode: "parallel", n: 16, unit: "MiB" }, ops);
+		expect(plain.exceed).toBeNull();
+		expect(plain.formula).toBe("slowest of 16: at least one op's P50 (no P99 published)");
+		expect(plain.formula).not.toContain("0.99");
+		const held = rowResult({ op: "x", mode: "parallel", n: 16, unit: "MiB" }, ops, tally(sample(20_000, 1_000_000)));
+		expect(held.basis).toBe("histogram");
+		expect(held.exceed).toBeNull();
+		expect(rowResult({ op: "x", mode: "parallel", n: 16, unit: "MiB" }, [op({})]).exceed).toBeCloseTo(1 - 0.99 ** 16, 12);
 	});
 	test("parallel with a histogram: the slowest of k from F(t)^k", () => {
 		const t = tally(sample(20_000, 22_937_600));
@@ -329,7 +376,7 @@ describe("the address", () => {
 		expect(decodeWorkload(encodeWorkload(w), keys)).toEqual(w);
 	});
 	test("nothing to read: null", () => {
-		for (const bad of ["", "#", "#rows=", "#foo=bar", "#rate=100&per=s", "#rows=x.s3-get.1", `#rows=${"s.s3-get.1~".repeat(200)}`]) expect(decodeWorkload(bad, keys)).toBeNull();
+		for (const bad of ["", "#", "#foo=bar", "#rate=100&per=s", "#rows=x.s3-get.1", `#rows=${"s.s3-get.1~".repeat(200)}`]) expect(decodeWorkload(bad, keys)).toBeNull();
 		expect(decodeWorkload(`#rows=s.s3-get.1&pad=${"a".repeat(MAX_FRAGMENT)}`, keys)).toBeNull();
 		expect(decodeWorkload(undefined as unknown as string, keys)).toBeNull();
 	});
@@ -345,10 +392,34 @@ describe("the address", () => {
 		expect(w?.rows.length).toBe(MAX_ROWS);
 	});
 	test("a traffic figure or period it cannot read gives the default traffic", () => {
-		for (const t of ["rate=-1&per=s", "rate=1e5&per=s", "rate=Infinity&per=s", "rate=NaN&per=s", "rate=100&per=year", "rate=0x10&per=s", "rate=10000000000000&per=s", "per=s", "rate=100"]) {
+		for (const t of ["rate=-1&per=s", "rate=1e999&per=s", "rate=1e13&per=s", "rate=Infinity&per=s", "rate=NaN&per=s", "rate=100&per=year", "rate=0x10&per=s", "rate=10000000000000&per=s", "per=s", "rate=100"]) {
 			expect(decodeWorkload(`rows=s.s3-get.1&${t}`, keys)?.traffic).toEqual(DEFAULT_WORKLOAD.traffic);
 		}
 		expect(decodeWorkload("rows=s.s3-get.1&rate=0&per=month", keys)?.traffic).toEqual({ value: 0, per: "month" });
+	});
+	test("an empty row list is a workload of no rows, and reads back as one", () => {
+		expect(decodeWorkload("#rows=", keys)).toEqual({ rows: [], traffic: DEFAULT_WORKLOAD.traffic });
+		const none = { rows: [], traffic: { value: 7, per: "month" as const } };
+		expect(encodeWorkload(none)).toBe("rows=&rate=7&per=month");
+		expect(decodeWorkload(`#${encodeWorkload(none)}`, keys)).toEqual(none);
+		// A list that names rows, none of which reads, is not an empty one.
+		expect(decodeWorkload("#rows=s.nope.1", keys)).toBeNull();
+	});
+	test("any traffic figure the input takes reads back as the input holds it", () => {
+		const row = [{ op: "s3-get", mode: "serial" as const, n: 1, unit: "MiB" as const }];
+		for (const typed of [0, 0.5, 1, 100, 123.4567891234, 0.000000123456789, 1e-9, 5e-324, 2.5e6, 999_999_999_999.5, 1e12, 3e12, 12_345_678_901.234]) {
+			const value = trafficValue(typed)!;
+			expect(value).toBeLessThanOrEqual(1e12);
+			for (const per of ["s", "month"] as const) {
+				const w = { rows: row, traffic: { value, per } };
+				expect(decodeWorkload(encodeWorkload(w), keys)?.traffic).toEqual({ value, per });
+			}
+		}
+		expect(trafficValue(123.4567891234)).toBe(123.456789);
+		expect(trafficValue(3e12)).toBe(1e12);
+		for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY]) expect(trafficValue(bad)).toBeNull();
+		expect(decodeWorkload("rows=s.s3-get.1&rate=1e5&per=s", keys)?.traffic).toEqual({ value: 100_000, per: "s" });
+		expect(decodeWorkload("rows=s.s3-get.1&rate=0.1234567891&per=s", keys)?.traffic).toEqual({ value: 0.123456789, per: "s" });
 	});
 	test("an operation the catalog does not have is dropped", () => {
 		expect(decodeWorkload("rows=s.hash-sha256-1mib.1", keys)).toBeNull();

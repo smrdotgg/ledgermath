@@ -211,5 +211,5 @@ export const MATH: SitePage = {
 	file: "math/index.html",
 	title: "Math: LedgerMath",
 	description: "A napkin-math scratchpad: compose a request from live LedgerMath operations and see its rough latency and monthly AWS cost.",
-	text: [...HEADER_AND_FOOTER, "Your scratchpad, not a published figure.", "Workload", "Physics floor (P50)", "Monthly AWS cost", "Operations"],
+	text: [...HEADER_AND_FOOTER, "Your scratchpad, not a published figure.", "Workload", "Sum of P50s", "Monthly AWS cost", "Operations"],
 };

@@ -833,7 +833,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 						if ((await rows.count()) !== want) seen.problems.push(`/math, preset ${id}: ${await rows.count()} rows, not ${want}`);
 						if (!(await hash()).startsWith("#rows=")) seen.problems.push(`/math, preset ${id}: the address does not say the workload (${await hash()})`);
 						const p50 = await est("p50");
-						if (!/\d/.test(p50)) seen.problems.push(`/math, preset ${id}: its physics floor says ${JSON.stringify(p50)}`);
+						if (!/\d/.test(p50)) seen.problems.push(`/math, preset ${id}: its sum of P50s says ${JSON.stringify(p50)}`);
 						await sideways(`preset ${id}`);
 					}
 					await page.locator(`button[data-preset="${PRESET_IDS[0]}"]`).click();

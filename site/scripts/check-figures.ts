@@ -1608,8 +1608,8 @@ export function checkMathFigures(html: string, tree: Tree): FiguresResult & { es
 		`${FRAME_LEAD} ${FRAME_TEXT}`,
 		"P50",
 		"P99",
-		"Physics floor (P50)",
-		"Tail budget (P99)",
+		"Sum of P50s",
+		"Sum of P99s",
 	]);
 	for (const node of walk(body)) {
 		if (isElement(node)) {
