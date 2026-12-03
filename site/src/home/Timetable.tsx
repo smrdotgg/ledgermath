@@ -1,15 +1,14 @@
 // The timetable: one operation per row, from a mutex to another continent, grouped by subsystem
-// fastest to slowest, with a log10 ruler of the same medians above it. Every figure is a cell of
-// ../data's timetable (src/data/timetable.ts says which Series each cell is and which Method each
-// column comes from). The reader picks the machines (the Reference stack, or one instance type for
+// fastest to slowest. Every figure is a cell of ../data's timetable (src/data/timetable.ts says
+// which Series each cell is and which Method each column comes from). The reader picks the machines (the Reference stack, or one instance type for
 // every row) and which subsystems; a row opens a drawer with its Series fetched whole from the API
 // (./Inspector.tsx).
 //
 // What the build renders is the default state: the Reference stack, every subsystem, no row open.
 // The application takes that over as it is and changes it only when the reader asks.
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import { benchmarkDocsUrl, COST_UNITS, formatCount, formatMoment, type PageData, type PageMachine, type Subsystem, SUBSYSTEMS, type TimetableCell, type TimetableRow, formatUsd } from "../data";
-import { costSaid, duration, exactly, logShare, rate, said, tail } from "./format";
+import { costSaid, duration, exactly, rate, said, tail } from "./format";
 import { createLoader, Inspector } from "./Inspector";
 import { savesData } from "./loader";
 
@@ -30,93 +29,6 @@ const Dash = (props: { why: string }) => (
 		—
 	</span>
 );
-
-// ---------------------------------------------------------------- the ruler
-
-/** The ruler runs from 10 ns (10^1) to 100 ms (10^8). */
-const LO = 1;
-const HI = 8;
-const DECADES = ["10 ns", "100 ns", "1 µs", "10 µs", "100 µs", "1 ms", "10 ms", "100 ms"];
-/** A label's width as a share of the ruler, per character: the font is monospaced, .8125rem in a ruler about 66rem wide. */
-const CHAR = 0.0078;
-
-type PlacedMark = { row: TimetableRow; ns: number; label: string; value: string; title: string; at: number; lane: number; right: boolean };
-
-function layoutMarks(rows: readonly TimetableRow[], pickCell: (row: TimetableRow) => TimetableCell | null): PlacedMark[] {
-	const out: PlacedMark[] = [];
-	for (const row of rows) {
-		if (!row.ruler) continue;
-		const cell = pickCell(row);
-		if (!cell || cell.p50 === null) continue;
-		const shown = duration(cell.p50, row, 3);
-		out.push({ row, ns: shown.value, label: row.ruler, value: said(shown), title: `${row.label}: P50 ${exactly(shown)}`, at: logShare(shown.value, LO, HI), lane: 0, right: false });
-	}
-	out.sort((a, b) => a.at - b.at);
-	// Each label sits above the leader of every marker it spans, so no leader crosses a label,
-	// and above any label it would run into on the same lane: lanes are raised until both hold.
-	const span = out.map((m): [number, number] => {
-		const width = (Math.max(m.label.length, m.value.length) + 2) * CHAR;
-		m.right = m.at + width > 1;
-		return m.right ? [m.at - width, m.at] : [m.at, m.at + width];
-	});
-	for (let pass = 0, moved = true; moved && pass < 24; pass++) {
-		moved = false;
-		out.forEach((a, i) => {
-			const [lo, hi] = span[i]!;
-			out.forEach((b, j) => {
-				if (i === j) return;
-				const covers = b.at >= lo && b.at <= hi;
-				const clash = b.lane === a.lane && span[j]![0] < hi && span[j]![1] > lo && j < i;
-				if ((covers && a.lane <= b.lane) || clash) {
-					a.lane = b.lane + 1;
-					moved = true;
-				}
-			});
-		});
-	}
-	return out;
-}
-
-function ScaleRuler(props: { rows: readonly TimetableRow[]; machineCount: number; pickFor: (row: TimetableRow, sliceIndex: number) => Picked; slice: () => number; onPick: (row: TimetableRow) => void }) {
-	// Measure the tallest lane stack across every machine slice (Reference stack + every single machine)
-	// so switching Machines never changes the ruler's height or shifts the controls below it.
-	const maxLanes = createMemo(() => {
-		let max = 1;
-		for (let s = -1; s < props.machineCount; s++) {
-			const placed = layoutMarks(props.rows, (row) => props.pickFor(row, s).cell);
-			for (const m of placed) if (m.lane + 1 > max) max = m.lane + 1;
-		}
-		return max;
-	});
-	const marks = createMemo(() => layoutMarks(props.rows, (row) => props.pickFor(row, props.slice()).cell));
-	return (
-		<figure class="ruler" aria-label="Medians on a log scale, 10 ns to 100 ms">
-			<div class="ruler-in">
-			<div class="ruler-marks" style={{ "--lanes": String(maxLanes()) }}>
-				<For each={marks()}>
-					{(m) => (
-						<span class={{ "ruler-mark": true, right: m.right }} style={{ left: `${(m.at * 100).toFixed(3)}%`, "--lane": String(m.lane) }}>
-							<button type="button" class="ruler-label" title={m.title} onClick={() => props.onPick(m.row)}>
-								<span>{m.label}</span>
-								<span class="muted">{m.value}</span>
-							</button>
-						</span>
-					)}
-				</For>
-			</div>
-			<div class="ruler-axis" aria-hidden="true">
-				<For each={DECADES}>
-					{(d, i) => (
-						<span class="ruler-tick" style={{ left: `${((i() / (HI - LO)) * 100).toFixed(3)}%` }}>
-							<span>{d}</span>
-						</span>
-					)}
-				</For>
-			</div>
-			</div>
-		</figure>
-	);
-}
 
 // ---------------------------------------------------------------- a row's destinations
 
@@ -158,13 +70,12 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 	const loader = createLoader(props.drawers);
 	onSettled(() => void (savesData() || loader.warm()));
 
-	const pickFor = (row: TimetableRow, sliceIndex: number): Picked => {
-		const index = sliceIndex === -1 ? row.refIndex : sliceIndex;
+	const pick = (row: TimetableRow): Picked => {
+		const index = slice() === -1 ? row.refIndex : slice();
 		if (index === null) return { index: -1, cell: null, absent: "no machine type is priced for this row" };
 		const c = row.cells[index];
 		return { index, cell: isCell(c) ? c : null, absent: c && "absent" in c && c.absent ? c.absent : "the data give none" };
 	};
-	const pick = (row: TimetableRow): Picked => pickFor(row, slice());
 	const toggle = (row: TimetableRow) =>
 		setOpen((now) => {
 			const next = new Set(now);
@@ -172,20 +83,6 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 			else next.add(row.key);
 			return next;
 		});
-	const goTo = (row: TimetableRow) => {
-		setFilter("all");
-		setOpen((now) => {
-			if (now.has(row.key)) return now;
-			const next = new Set(now);
-			next.add(row.key);
-			return next;
-		});
-		requestAnimationFrame(() => {
-			const el = document.getElementById(`row-${row.key}`);
-			el?.scrollIntoView({ block: "start" });
-			(el?.querySelector("button.op") as HTMLButtonElement | null)?.focus({ preventScroll: true });
-		});
-	};
 
 	const newest = props.data.newestRunStartedAt ? formatMoment(props.data.newestRunStartedAt) : null;
 
@@ -206,8 +103,6 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 					)}
 				</p>
 			</div>
-
-			<ScaleRuler rows={rows} machineCount={machines.length} pickFor={pickFor} slice={slice} onPick={goTo} />
 
 			<div class="controls">
 				<div class="control">

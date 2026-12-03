@@ -52,7 +52,7 @@ export const COST_UNITS: Record<CostKey, { short: string; long: string }> = {
 type Scalar = string | number | boolean;
 
 export type RowDef = {
-	/** A stable name for the row: its DOM id and the ruler's link to it. */
+	/** A stable name for the row: its DOM id. */
 	key: string;
 	subsystem: Subsystem;
 	/** What one operation is, in a few words. */
@@ -86,8 +86,6 @@ export type RowDef = {
 	 * itself is one of them, the one its `service` names.
 	 */
 	destinations?: boolean;
-	/** The row's name on the latency ruler, when it is drawn there. */
-	ruler?: string;
 };
 
 const X86_ARM = ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "i4i.2xlarge", "i4g.2xlarge", "m5.large", "m6id.2xlarge"];
@@ -225,7 +223,6 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: "compute_usd_per_1m_ops",
 		badges: ["1 thread", "+1 idle thread", "one CPU"],
 		ref: X86_ARM,
-		ruler: "mutex",
 	},
 	{
 		key: "syscall-getpid",
@@ -237,7 +234,6 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: "compute_usd_per_1m_ops",
 		badges: ["getpid"],
 		ref: X86_ARM,
-		ruler: "getpid",
 	},
 	{
 		key: "tcp-echo",
@@ -250,7 +246,6 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: null,
 		badges: ["32 KiB", "127.0.0.1"],
 		ref: X86_ARM,
-		ruler: "loopback 32 KiB",
 	},
 	// ---------------------------------------------------------------- local NVMe
 	{
@@ -263,7 +258,6 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: "usd_per_10k_iops",
 		badges: ["O_DIRECT", "QD=1", "8 KiB"],
 		ref: NVME,
-		ruler: "NVMe read",
 	},
 	{
 		key: "nvme-write",
@@ -348,7 +342,6 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: "usd_per_10k_iops",
 		badges: ["root gp3 3k", "O_DIRECT", "QD=1", "8 KiB"],
 		ref: ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "m5.large"],
-		ruler: "EBS gp3 read",
 	},
 	{
 		key: "ebs-write",
@@ -450,7 +443,6 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: "transfer_usd_per_gb",
 		badges: ["same AZ", "64 B"],
 		ref: PEER,
-		ruler: "same-AZ RTT",
 	},
 	{
 		key: "net-rtt-cross-az",
@@ -463,7 +455,6 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: "transfer_usd_per_gb",
 		badges: ["cross AZ", "64 B"],
 		ref: PEER,
-		ruler: "cross-AZ RTT",
 	},
 	{
 		key: "net-throughput-same-az",
@@ -501,7 +492,6 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: null,
 		badges: ["us-east-2 → eu-west-1", "TCP handshake"],
 		ref: ["c8i.2xlarge", "c8g.2xlarge", "m5.large"],
-		ruler: "us-east-2 → eu-west-1",
 	},
 	// ---------------------------------------------------------------- S3
 	{
@@ -514,7 +504,6 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: "usd_per_1m_ops",
 		badges: ["One Zone", "reused", "4 KiB object"],
 		ref: S3,
-		ruler: "S3 Express HEAD",
 	},
 	{
 		key: "s3x-get",
@@ -537,7 +526,6 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: "usd_per_1m_ops",
 		badges: ["Standard", "reused", "4 KiB object"],
 		ref: S3,
-		ruler: "S3 HEAD",
 	},
 	{
 		key: "s3-get",
@@ -550,7 +538,6 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		cost: "usd_per_1m_ops",
 		badges: ["Standard", "reused", "4 KiB", "repeated key"],
 		ref: S3,
-		ruler: "S3 GET",
 	},
 	{
 		key: "s3-get-aged",
