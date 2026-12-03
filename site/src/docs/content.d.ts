@@ -36,12 +36,13 @@ declare module "virtual:ledgermath-pages" {
 }
 
 /**
- * The code excerpts' syntax colours (src/home/excerpts.ts), worked out at build time with Shiki
- * (scripts/excerpts.ts): for each benchmark, each excerpt line's tokens as [text] or
- * [text, light, dark], or null for a gap.
+ * The code excerpts (src/home/excerpts.ts) as the pages show them, worked out at build time with
+ * Shiki (scripts/excerpts.ts): for each excerpt id, its file, range and GitHub link, and each line
+ * as [line number, tokens], a token [text] or [text, light, dark], or null for a gap.
  */
 declare module "virtual:ledgermath-excerpts" {
-	export const HIGHLIGHTED: Readonly<Record<string, readonly (readonly (readonly [string] | readonly [string, string, string])[] | null)[]>>;
+	type Token = readonly [string] | readonly [string, string, string];
+	export const CODE: Readonly<Record<string, { readonly path: string; readonly from: number; readonly to: number; readonly href: string; readonly lines: readonly (readonly [number, readonly Token[]] | null)[] }>>;
 }
 
 /** The browser's build manifest, which Solid's Vite plugin gives the server's build: what the server renderer needs to say which chunks a page's lazy() components are. */

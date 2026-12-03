@@ -1,15 +1,16 @@
-// A drawer's Provenance, always shown across its foot: the proof (the benchmark's documentation,
-// the Series file, its newest Run, the price file AWS's figure comes from), the measured code
-// (./excerpts.ts, verbatim), what the Series fixed (its benchmark, target, Service and params,
-// as the Series file gives them), and one plain line of what the figures rest on. Prototyped on
-// one row (Inspector.tsx's PROVENANCE_ROWS), where MethodProvenanceBar's toggle opens it in place
-// of Details. The code is coloured at build time (scripts/excerpts.ts): no highlighter ships.
+// A drawer's Code & config, opened from the toggle at the left of its foot (Inspector.tsx's
+// MethodProvenanceBar): the proof (the benchmark's documentation, the Series file, its newest Run,
+// the price file AWS's figure comes from), the measured code (./excerpts.ts, verbatim, the excerpt
+// for the Series' params and the machine's architecture), what the Series fixed (its benchmark,
+// build, target, Service and params, as the Series file gives them), and one plain line of what
+// the figures rest on. The code is coloured at build time (scripts/excerpts.ts): no highlighter
+// ships, and no excerpt's text but the colours'.
 import { For, Show } from "solid-js";
 import { COST_UNITS, formatCount, type TimetableCell, type TimetableRow } from "../data";
 import { regionOf } from "../data/tree";
-import { HIGHLIGHTED } from "virtual:ledgermath-excerpts";
-import { type Excerpt, EXCERPTS, githubUrl } from "./excerpts";
-import { rate, said, usd } from "./format";
+import { CODE } from "virtual:ledgermath-excerpts";
+import { excerptId, isArm } from "./excerpts";
+import { usd } from "./format";
 
 type Loose = Record<string, any>;
 
@@ -19,10 +20,16 @@ function priceFileUrl(path: unknown): string | null {
 	return m ? `https://api.ledgermath.com/v1/prices/${m[1]}-${m[2]}-${m[3]}.json` : null;
 }
 
-/** auth to AUTH, object_bytes to OBJECT_BYTES. */
-const upperSnake = (key: string) => key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9]+/g, "_").toUpperCase();
+/** An economics formula with its long decimals cut: 0.3187967123287671 to 0.31880, 3246.4976 to 3,246. */
+const shortFormula = (formula: string) =>
+	formula.replace(/\d+\.\d{5,}/g, (n) => {
+		const v = Number(n);
+		return v >= 100 ? formatCount(Math.round(v)).full : String(Number(v.toPrecision(5)));
+	});
 
 const plural = (n: number, one: string, many: string) => `${formatCount(n).full} ${n === 1 ? one : many}`;
+
+const said = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
 
 export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell; file: () => Loose; docs: string }) {
 	const derivation = () => props.file().derivations?.[props.cell().method] as Loose | undefined;
@@ -30,24 +37,28 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 	const ratio = () => (props.row.cost ? (props.file().derivations?.economics_v1?.ratios?.[props.row.cost] as Loose | null | undefined) : null);
 	const target = () => (props.file().target ?? {}) as Loose;
 	const region = () => (target().region as string | undefined) ?? regionOf({ target: target() } as never);
+	const params = () => (props.file().params ?? {}) as Loose;
 	const newest = () => {
 		const pts = ((derivation()?.newest_points ?? runsV1()?.newest_points ?? []) as Loose[]).filter((p) => p.evidence);
 		return pts.length ? (pts[pts.length - 1]!.evidence as string) : null;
 	};
 	const priceFile = () => priceFileUrl(((ratio()?.citations ?? []) as Loose[])[0]?.price_file);
-	const excerpt = (): Excerpt | undefined => EXCERPTS[props.row.benchmark];
+	const code = () => {
+		const id = excerptId(String(props.file().benchmark ?? props.row.benchmark), params(), isArm(String(target().instance_type ?? "")));
+		return id ? CODE[id] : undefined;
+	};
 
-	const env = () => {
+	/** What the Series fixed, by the Series file's own names: its params under params. */
+	const config = () => {
 		const f = props.file();
 		const t = target();
-		const lines: [string, string][] = [
-			["LM_BENCHMARK", String(f.benchmark ?? props.row.benchmark)],
-			["LM_TARGET_INSTANCE", String(t.instance_type ?? "")],
-		];
-		if (region()) lines.push(["LM_TARGET_REGION", region()!]);
-		if (t.availability_zone_id) lines.push(["LM_TARGET_AZ", String(t.availability_zone_id)]);
-		if (f.service) lines.push(["LM_SERVICE", String(f.service)]);
-		for (const [key, value] of Object.entries((f.params ?? {}) as Loose)) lines.push([`LM_PARAM_${upperSnake(key)}`, typeof value === "string" ? value : JSON.stringify(value)]);
+		const lines: [string, string][] = [["benchmark", String(f.benchmark ?? props.row.benchmark)]];
+		if (f.build) lines.push(["build", String(f.build)]);
+		if (t.instance_type) lines.push(["instance", String(t.instance_type)]);
+		if (region()) lines.push(["region", region()!]);
+		if (t.availability_zone_id) lines.push(["az", String(t.availability_zone_id)]);
+		if (f.service) lines.push(["service", String(f.service)]);
+		for (const [key, value] of Object.entries(params())) lines.push([`params.${key}`, said(value)]);
 		return lines;
 	};
 
@@ -59,17 +70,17 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 		const counted: number = derivation()?.counted_runs ?? props.cell().counted;
 		const failed: number = derivation()?.failed_runs ?? props.cell().failed;
 		parts.push(plural(counted, "clean run", "clean runs") + (failed > 0 ? `, ${formatCount(failed).full} failed` : ""));
-		const groups = Array.isArray(derivation()?.groups) ? (derivation()!.groups as unknown[]).length : props.cell().groups;
+		const g = derivation()?.groups ?? runsV1()?.groups;
+		const groups = Array.isArray(g) ? g.length : typeof g === "number" ? g : props.cell().groups;
 		if (groups === 1) parts.push("same binary & kernel");
 		else if (groups > 1) parts.push(`across ${formatCount(groups).full} builds/kernels`);
 		const r = ratio();
-		const key = props.row.cost;
-		if (r?.covered && key) {
-			const value = `$${usd(r.value).short} ${COST_UNITS[key].short}`;
-			const hourly = props.cell().totalUsdPerHour;
-			parts.push(key === "usd_per_gb_s" && hourly != null && props.cell().rate != null ? `$${usd(hourly).short}/h ÷ ${said(rate(props.cell().rate!))} = ${value}` : value);
-		}
+		if (r?.covered && props.row.cost) parts.push(`$${usd(r.value).short} ${COST_UNITS[props.row.cost].short}`);
 		return parts.join(" · ");
+	};
+	const priceMath = () => {
+		const r = ratio();
+		return r?.covered && typeof r.formula === "string" ? shortFormula(r.formula) : null;
 	};
 
 	return (
@@ -84,9 +95,9 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 				</span>
 			</div>
 			<div class="pv-body">
-				<Show when={excerpt()}>
+				<Show when={code()}>
 					{(e) => (
-						<a class="pv-code" href={githubUrl(e())} target="_blank" rel="noopener" aria-label={`Measured code: ${e().path}, lines ${e().from} to ${e().to}, on GitHub`}>
+						<a class="pv-code" href={e().href} target="_blank" rel="noopener" aria-label={`Measured code: ${e().path}, lines ${e().from} to ${e().to}, on GitHub`}>
 							<span class="pv-code-bar">
 								<span>
 									{e().path} · L{e().from}–L{e().to} (excerpt)
@@ -95,20 +106,18 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 							</span>
 							<pre>
 								<For each={e().lines}>
-									{(l, i) =>
-										"gap" in l ? (
+									{(l) =>
+										l === null ? (
 											<span class="pv-ln gap">
 												<span class="pv-no" />
 												<span>{"// …"}</span>
 											</span>
 										) : (
 											<span class="pv-ln">
-												<span class="pv-no">{l.line}</span>
+												<span class="pv-no">{l[0]}</span>
 												<span>
-													{/* Syntax colours from the build (scripts/excerpts.ts): [text] in the page's colour, [text, light, dark] in GitHub's. */}
-													<For each={HIGHLIGHTED[props.row.benchmark]?.[i()] ?? [[l.text] as const]}>
-														{(t) => (t.length === 1 ? t[0] : <span class="tk" style={{ "--l": t[1], "--d": t[2] }}>{t[0]}</span>)}
-													</For>
+													{/* [text] in the page's colour, [text, light, dark] in GitHub's. */}
+													<For each={l[1]}>{(t) => (t.length === 1 ? t[0] : <span class="tk" style={{ "--l": t[1], "--d": t[2] }}>{t[0]}</span>)}</For>
 												</span>
 											</span>
 										)
@@ -119,13 +128,13 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 					)}
 				</Show>
 				<div class="pv-env">
-					<h4>Environment &amp; parameters</h4>
+					<h4>Configuration</h4>
 					<ul>
-						<For each={env()}>
+						<For each={config()}>
 							{([k, v]) => (
 								<li>
-									<span class="muted">{k}=</span>
-									{v}
+									<span class="muted">{k}</span>
+									<span>{v}</span>
 								</li>
 							)}
 						</For>
@@ -133,6 +142,7 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 				</div>
 			</div>
 			<p class="pv-summary">{summary()}</p>
+			<Show when={priceMath()}>{(m) => <p class="pv-price muted">Price: {m()}</p>}</Show>
 		</section>
 	);
 }

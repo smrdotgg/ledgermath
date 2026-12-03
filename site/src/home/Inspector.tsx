@@ -1,7 +1,7 @@
 // The drawer under a timetable row: the row's Series, fetched whole from the data API when opened.
-// Leads with the visual (pooled histogram, or a loop's Runs across machines and over time) and concise key numbers; machine-level
-// provenance (Series ID, Method, split facts, pricing formulas and AWS SKUs) stays one click away
-// under Details. Every printed figure comes straight from the Series file (in another unit at most).
+// Leads with the visual (pooled histogram, or a loop's Runs across machines and over time) and concise key numbers; the
+// measured code, the Series' configuration, its Runs and its pricing stay one click away under Code & config
+// (./Provenance.tsx). Every printed figure comes straight from the Series file (in another unit at most).
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { binLower, binWidth } from "../../../methods/requests/v1/numbers";
 import { type CostKey, COST_UNITS, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
@@ -93,7 +93,6 @@ export function createLoader() {
 }
 export type Loader = ReturnType<typeof createLoader>;
 
-const METHOD_NAMES: Record<string, string> = { ops_v1: "ops v1", requests_v1: "requests v1", requests_v2: "requests v2", runs_v1: "runs v1" };
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const PHASE_LABELS: Record<string, string> = {
 	total: "Total",
@@ -159,7 +158,7 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 			for (const url of urls) props.loader.ensure(url);
 		},
 	);
-	/** Whether Details (or Provenance) is open: held here, so that it stays open while another machine's or Region's file loads. */
+	/** Whether Code & config is open: held here, so that it stays open while another machine's or Region's file loads. */
 	const [details, setDetails] = createSignal(false);
 	const load = (): Load => props.loader.files()[props.cell().url] ?? { state: "loading" };
 	const file = (): Loose | null => {
@@ -950,7 +949,7 @@ function NewestRuns(props: { row: TimetableRow; cell: () => TimetableCell; file:
 	);
 }
 
-// ---------------------------------------------------------------- compact cost line (formula & SKUs live in Details)
+// ---------------------------------------------------------------- compact cost line (its formula and price file are under Code & config)
 
 function CostSummary(props: { costKey: CostKey; economics: () => Loose | undefined }) {
 	const ratio = () => props.economics()?.ratios?.[props.costKey] as Loose | null | undefined;
@@ -968,39 +967,14 @@ function CostSummary(props: { costKey: CostKey; economics: () => Loose | undefin
 
 // ---------------------------------------------------------------- compact footer + collapsible provenance
 
-/** The rows whose footer opens the full Provenance (./Provenance.tsx) rather than Details: a prototype. */
-const PROVENANCE_ROWS: ReadonlySet<string> = new Set(["s3-throughput-cross"]);
-
 export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => TimetableCell; host?: () => PageMachine; file: () => Loose; docs: string; open: () => boolean; onToggle: () => void }) {
-	const derivation = () => props.file().derivations?.[props.cell().method] as Loose | undefined;
-	const runsV1 = () => props.file().derivations?.runs_v1 as Loose | undefined;
-	const economics = () => props.file().derivations?.economics_v1 as Loose | undefined;
-	const ratio = () => (props.row.cost ? (economics()?.ratios?.[props.row.cost] as Loose | null | undefined) : null);
-	const method = () => {
-		const m = derivation()?.method;
-		return m ? `${m.name} v${m.version}` : METHOD_NAMES[props.cell().method];
-	};
-	const split = () => ((runsV1()?.split_on ?? []) as Loose[]).map((s) => s.fact as string);
-	const groups = () => (Array.isArray(runsV1()?.groups) ? (runsV1()!.groups as unknown[]).length : props.cell().groups);
-	const newest = () => {
-		const pts = ((derivation()?.newest_points ?? runsV1()?.newest_points ?? []) as Loose[]).filter((p) => p.evidence);
-		return pts.length ? pts[pts.length - 1]! : null;
-	};
-	const showDetails = () => props.open();
-	/** This row's toggle opens Code & config (./Provenance.tsx) instead of Details. */
-	const full = PROVENANCE_ROWS.has(props.row.key);
-	const toggleLabel = full ? "Code & config" : "Details";
-	const toggle = () => (
-		<button type="button" class={{ link: true, "prov-toggle": full }} aria-expanded={showDetails() ? "true" : "false"} onClick={props.onToggle}>
-			{showDetails() ? `▾ ${toggleLabel}` : `▸ ${toggleLabel}`}
-		</button>
-	);
 	return (
 		<div class="prov-wrap">
 			<div class="prov">
 				<span class="prov-meta">
-					{/* Code & config leads the strip, on the left; Details stays with the links on the right. */}
-					{full && toggle()}
+					<button type="button" class="link prov-toggle" aria-expanded={props.open() ? "true" : "false"} onClick={props.onToggle}>
+						{props.open() ? "▾ Code & config" : "▸ Code & config"}
+					</button>
 					{props.cell().az ? `${props.cell().az}` : props.host?.().instanceType ?? ""}
 					{props.cell().newestRunStartedAt ? (
 						<>
@@ -1012,65 +986,10 @@ export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => Time
 				<span class="prov-actions">
 					<a href={props.docs}>How it works</a>
 					<a href={props.cell().url}>JSON</a>
-					{!full && toggle()}
 				</span>
 			</div>
-			<Show when={showDetails() && full}>
+			<Show when={props.open()}>
 				<Provenance row={props.row} cell={props.cell} file={props.file} docs={props.docs} />
-			</Show>
-			<Show when={showDetails() && !full}>
-				<dl class="ins-details">
-					<div>
-						<dt>Series</dt>
-						<dd>
-							<a href={props.cell().url}>{props.cell().id}</a>
-						</dd>
-					</div>
-					<div>
-						<dt>Method</dt>
-						<dd>{method()}</dd>
-					</div>
-					<div>
-						<dt>Runs</dt>
-						<dd>
-							{formatCount(derivation()?.counted_runs ?? props.cell().counted).full} counted · {formatCount(derivation()?.failed_runs ?? props.cell().failed).full} failed
-						</dd>
-					</div>
-					<div>
-						<dt>Groups</dt>
-						<dd title={split().length ? `Split on: ${split().join(", ")}` : undefined}>
-							{formatCount(groups()).full}
-							{split().length ? ` (split on ${split().length} facts)` : ""}
-						</dd>
-					</div>
-					<Show when={newest()}>
-						{(p) => (
-							<div>
-								<dt>Evidence</dt>
-								<dd>
-									<a href={p().evidence}>Newest run JSON</a>
-								</dd>
-							</div>
-						)}
-					</Show>
-					<Show when={ratio()?.covered ? ratio() : null}>
-						{(r) => (
-							<div class="ins-details-wide">
-								<dt>Pricing</dt>
-								<dd>
-									<div>{r().formula}</div>
-									<For each={(r().citations ?? []) as Loose[]}>
-										{(c) => (
-											<div class="muted" title={`rate code ${c.rate_code} · rule ${c.rule}`}>
-												SKU {c.sku} · ${String(c.price_usd)} per {c.unit} · {c.price_file}
-											</div>
-										)}
-									</For>
-								</dd>
-							</div>
-						)}
-					</Show>
-				</dl>
 			</Show>
 		</div>
 	);

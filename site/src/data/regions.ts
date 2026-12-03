@@ -56,7 +56,7 @@ const S3_GET = (connection: "reused" | "new"): MatrixDef => ({
 	to: (destination) => ({ service: s3FixturesService(destination) }),
 });
 
-const MATRICES: readonly MatrixDef[] = [
+export const MATRICES: readonly MatrixDef[] = [
 	S3_THROUGHPUT(16),
 	S3_THROUGHPUT(64),
 	S3_GET("reused"),
