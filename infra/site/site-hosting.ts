@@ -77,7 +77,7 @@ import {
 	type WebAclRule,
 	webAclRules,
 } from "../runs/public-blobs";
-import { type GuardedDistribution, guardedComment } from "../runs/public-blobs-guard";
+import { type AwsCli, type Deployed, type GuardedDistribution, guardedComment } from "../runs/public-blobs-guard";
 import {
 	PREVIEW_REQUEST_FUNCTION_CODE,
 	PREVIEW_RESPONSE_FUNCTION_CODE,
@@ -203,6 +203,14 @@ export const SECURITY_HEADERS_POLICY: ManagedPolicy = { name: "SecurityHeadersPo
  */
 export const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 export const PAGE_CACHE_CONTROL = "public, max-age=0, s-maxage=31536000, must-revalidate";
+/**
+ * A preview's files: the bucket deletes each PREVIEW_EXPIRY_DAYS after it was
+ * last written, so no edge may keep one for a year as the website's are kept.
+ * A page (and every file not named for its content) five minutes at the
+ * edge, revalidated by browsers; a hashed file of assets/ a day.
+ */
+export const PREVIEW_PAGE_CACHE_CONTROL = "public, max-age=0, s-maxage=300, must-revalidate";
+export const PREVIEW_ASSET_CACHE_CONTROL = "public, max-age=86400, immutable";
 
 /** The page an address with no file is answered with, as 404, and how long CloudFront keeps that answer. */
 export const NOT_FOUND_KEY = "404.html";
@@ -336,8 +344,134 @@ export function hostingPlan(kind: HostingKindSpec, setting: unknown, stage: stri
 		protect: enabled,
 		aliasRecords: kind.kind === "previews" || setting.dns === "live",
 		errorPage: setting.errorPage,
-		comment: guardedComment(kind.distribution, stage, setting.state, setting.plan),
+		comment: guardedComment(kind.distribution, stage, setting.state, setting.plan, kind.kind === "website" ? (setting as SiteHostingSetting).dns : undefined),
 	};
+}
+
+/**
+ * The records in the website's zone that send readers to a distribution:
+ * an A or AAAA alias, or a CNAME, named ledgermath.com or www.ledgermath.com
+ * whose target is `domain` (its d123.cloudfront.net name). From the pages of
+ * `aws route53 list-resource-record-sets`. Throws on output it cannot read.
+ */
+export function recordsPointingAt(pages: readonly unknown[], domain: string): string[] {
+	const want = `${domain.toLowerCase().replace(/\.$/, "")}.`;
+	const names = new Set([`${SITE_HOST}.`, `${WWW_HOST}.`]);
+	const found: string[] = [];
+	for (const page of pages) {
+		const sets = (page as { ResourceRecordSets?: unknown }).ResourceRecordSets;
+		if (!Array.isArray(sets)) throw new Error("aws route53 list-resource-record-sets: no ResourceRecordSets in its output");
+		for (const entry of sets) {
+			const set = entry as { Name?: unknown; Type?: unknown; AliasTarget?: { DNSName?: unknown }; ResourceRecords?: Array<{ Value?: unknown }> };
+			if (typeof set.Name !== "string" || typeof set.Type !== "string") throw new Error("aws route53 list-resource-record-sets: a record without Name or Type");
+			const name = set.Name.toLowerCase();
+			if (!names.has(name)) continue;
+			const targets = [
+				...(typeof set.AliasTarget?.DNSName === "string" ? [set.AliasTarget.DNSName] : []),
+				...(set.Type === "CNAME" ? (set.ResourceRecords ?? []).map((record) => record.Value).filter((value): value is string => typeof value === "string") : []),
+			];
+			if (targets.some((target) => `${target.toLowerCase().replace(/\.$/, "")}.` === want)) found.push(`${name.slice(0, -1)} ${set.Type}`);
+		}
+	}
+	return found.sort();
+}
+
+/**
+ * Which records of the website's zone send readers to the distribution named
+ * `domain`, read with `aws route53 list-resource-record-sets`, a page at a
+ * time; "unknown" when a call fails or its answer cannot be read.
+ */
+export function readSitePointing(cli: AwsCli, domain: string | undefined): DnsPointing {
+	if (domain === undefined) return { kind: "unknown", reason: "the distribution's cloudfront.net name was not listed" };
+	try {
+		const pages: unknown[] = [];
+		let next: [string, string] | null = null;
+		for (let page = 0; page < 100; page++) {
+			const output = cli(["route53", "list-resource-record-sets", "--hosted-zone-id", SITE_ZONE_ID, "--no-paginate", ...(next === null ? [] : ["--start-record-name", next[0], "--start-record-type", next[1]])]) as {
+				IsTruncated?: unknown;
+				NextRecordName?: unknown;
+				NextRecordType?: unknown;
+			};
+			pages.push(output);
+			if (output.IsTruncated !== true) return { kind: "read", records: recordsPointingAt(pages, domain) };
+			if (typeof output.NextRecordName !== "string" || typeof output.NextRecordType !== "string") throw new Error("aws route53 list-resource-record-sets: truncated, with no NextRecordName and NextRecordType");
+			next = [output.NextRecordName, output.NextRecordType];
+		}
+		return { kind: "unknown", reason: "aws route53 list-resource-record-sets: more than 100 pages" };
+	} catch (error) {
+		return { kind: "unknown", reason: (error instanceof Error ? error.message : String(error)).split("\n")[0] as string };
+	}
+}
+
+/** What the zone was found to say: the records sending readers to the deployed distribution, or why it could not be read. */
+export type DnsPointing = { kind: "read"; records: string[] } | { kind: "unknown"; reason: string };
+
+export interface DnsJudgement {
+	allowed: boolean;
+	reason: string;
+	warnings: string[];
+}
+
+/**
+ * Whether a deploy of the website may make its records (dns "live") or stop
+ * serving, given what is deployed and what the zone says (null: not read,
+ * as nothing is deployed). Its records only ever follow a distribution that
+ * already serves:
+ *
+ *   - dns "live" only once the distribution is deployed "on" (with "hold"),
+ *     enabled and Deployed at every edge, and so checked through its own
+ *     d123.cloudfront.net name: never "dark" to "on" with "live" at once;
+ *   - never a state but "on" from one deployed with "live", in one deploy:
+ *     "on" with "hold" first;
+ *   - never a state but "on" while a record of ledgermath.com or www still
+ *     sends readers to the distribution. The stack keeps those records when
+ *     "hold" takes them out of it (retainOnDelete, so the apex is never left
+ *     without one), so they must be pointed elsewhere by hand first.
+ */
+export function judgeSiteDns(deployed: Deployed, target: Pick<SiteHostingSetting, "state" | "dns">, pointing: DnsPointing | null): DnsJudgement {
+	const warnings: string[] = [];
+	const refuse = (reason: string): DnsJudgement => ({ allowed: false, reason, warnings });
+	const both = `${SITE_HOST} and ${WWW_HOST}`;
+	if (target.dns === "live") {
+		if (deployed.kind !== "present" || deployed.recorded.state !== "on" || !deployed.enabled || deployed.status !== "Deployed") {
+			const now =
+				deployed.kind === "present"
+					? `distribution ${deployed.id} was last deployed "${deployed.recorded.state}" and is ${deployed.enabled ? "enabled" : "disabled"}, ${deployed.status}`
+					: deployed.kind === "absent"
+						? "no distribution is deployed"
+						: `what is deployed cannot be told (${deployed.reason})`;
+			return refuse(
+				`dns "live" would send every reader of ${both} to the distribution, and ${now}. The records follow a distribution that already serves: ` +
+					`deploy "on" with dns "hold", wait until it is Deployed, check the site through its cloudfront.net name, then deploy dns "live".`,
+			);
+		}
+		return { allowed: true, reason: `distribution ${deployed.id} serves ("on", enabled, Deployed): the records of ${both} may point at it`, warnings };
+	}
+	if (deployed.kind !== "present") return { allowed: true, reason: "no distribution is deployed, so no record points at one", warnings };
+	if (target.state !== "on") {
+		if (deployed.recorded.dns === "live") {
+			return refuse(
+				`distribution ${deployed.id} was last deployed with dns "live", so ${both} point at it, and "${target.state}" would stop it serving them. ` +
+					`Deploy "on" with dns "hold" first, point the records elsewhere, then "${target.state}".`,
+			);
+		}
+		if (pointing === null || pointing.kind === "unknown") {
+			return refuse(
+				`whether ${both} still point at distribution ${deployed.id} cannot be told${pointing === null ? "" : ` (${pointing.reason})`}, and "${target.state}" would stop it serving them.`,
+			);
+		}
+		if (pointing.records.length > 0) {
+			return refuse(
+				`${pointing.records.join(", ")} still send${pointing.records.length === 1 ? "s" : ""} readers to distribution ${deployed.id}, and "${target.state}" would stop it serving them. ` +
+					`dns "hold" keeps those records (they are retained, so the apex is never left without one): point them elsewhere by hand, then deploy "${target.state}".`,
+			);
+		}
+		return { allowed: true, reason: `no record of ${both} points at distribution ${deployed.id}`, warnings };
+	}
+	if (deployed.recorded.dns === "live" && target.dns === "hold") {
+		warnings.push(`dns "hold" takes the records of ${both} out of the stack but keeps them: they still point at distribution ${deployed.id} until changed by hand`);
+	}
+	return { allowed: true, reason: `dns "${target.dns}"`, warnings };
 }
 
 /** Whether a stage holds a kind's bucket and deploy role at all: its setting's stage, in every state. */
@@ -469,7 +603,8 @@ export interface SiteDistributionSpec<T> {
 
 /**
  * The distribution: one private origin, the bucket, through Origin Access
- * Control, and one cache behaviour, the default: GET and HEAD, plain HTTP
+ * Control, and one cache behaviour, the default: GET and HEAD (CloudFront
+ * answers any other method 403 itself, before any function), plain HTTP
  * redirected to HTTPS, HTTP/2 and HTTP/3, IPv6, every edge location, the
  * managed CachingOptimized (an object's own Cache-Control max-age or s-maxage
  * decides its time at the edge; no query string, header or cookie in the

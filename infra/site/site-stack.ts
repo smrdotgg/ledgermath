@@ -51,9 +51,10 @@ import {
 	hostingPlan,
 	hostingReminder,
 	holdsBucket,
+	judgeSiteDns,
 	NOT_FOUND_KEY,
-	PAGE_CACHE_CONTROL,
 	PREVIEW_HOSTING,
+	PREVIEW_PAGE_CACHE_CONTROL,
 	PREVIEW_LIFECYCLE_RULES,
 	PREVIEWS,
 	SITE_HOSTING,
@@ -64,7 +65,9 @@ import {
 	siteDistributionArgs,
 	type SiteNames,
 	siteNames,
+	type SiteHostingSetting,
 	siteWebAclRules,
+	readSitePointing,
 	WEBSITE,
 	withSiteGrant,
 	wwwCnameArgs,
@@ -175,6 +178,15 @@ export function prepareHosting(kind: HostingKindSpec, setting: unknown, command:
 	for (const warning of judgement.warnings) console.warn(`${label}: WARNING: ${warning}.`);
 	if (!judgement.allowed) refuse(`${label}: not allowed: ${judgement.reason}`, command);
 	else console.warn(`${label}: ${judgement.reason}.`);
+	if (kind.kind === "website") {
+		// The records of ledgermath.com and www follow a distribution that already serves (judgeSiteDns).
+		const site = setting as SiteHostingSetting;
+		const pointing = deployed.kind === "present" && site.state !== "on" ? readSitePointing(cli, deployed.domainName) : null;
+		const dns = judgeSiteDns(deployed, site, pointing);
+		for (const warning of dns.warnings) console.warn(`${label}: WARNING: ${warning}.`);
+		if (!dns.allowed) refuse(`${label}: not allowed: ${dns.reason}`, command);
+		else console.warn(`${label}: ${dns.reason}.`);
+	}
 	const plan = hostingPlan(kind, setting, $app.stage);
 	if (plan !== null) console.warn(hostingReminder(kind, plan, profile).join("\n"));
 	return hostingDeclarations(kind, plan, siteNames($app.name, $app.stage));
@@ -224,7 +236,7 @@ function createHosting(
 			key: NOT_FOUND_KEY,
 			content: NOT_FOUND_PAGE,
 			contentType: "text/html; charset=utf-8",
-			cacheControl: PAGE_CACHE_CONTROL,
+			cacheControl: PREVIEW_PAGE_CACHE_CONTROL,
 		});
 	}
 
@@ -314,7 +326,9 @@ function createHosting(
 		if (plan.aliasRecords) {
 			// The website's records are kept when taken out of the stack, so that
 			// going back to dns "hold" never leaves ledgermath.com without one.
-			const keep = { retainOnDelete: kind.kind === "website" };
+			// After the distribution and the bucket, whose policy grants the
+			// distribution its reads in "on": readers reach a site that serves.
+			const keep = { retainOnDelete: kind.kind === "website", dependsOn: [made, ...(bucket instanceof $util.Resource ? [bucket] : [])] };
 			resources[`${p}AliasA`] = new aws.route53.Record(`${p}AliasA`, siteAliasRecordArgs(kind, "A", made.domainName, made.hostedZoneId), keep);
 			resources[`${p}AliasAAAA`] = new aws.route53.Record(`${p}AliasAAAA`, siteAliasRecordArgs(kind, "AAAA", made.domainName, made.hostedZoneId), keep);
 			if (kind.kind === "website") resources[`${p}WwwCname`] = new aws.route53.Record(`${p}WwwCname`, wwwCnameArgs(made.domainName), keep);

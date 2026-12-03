@@ -7,7 +7,7 @@
  *
  *   --dir DIR               the built site (site/dist/client, or the workflow's artifact `site`)
  *   --bucket NAME           the -site stage's bucket (its output website.bucket or previews.bucket)
- *   --distribution ID       the distribution to invalidate once something changed; none, no invalidation
+ *   --distribution ID       the distribution to invalidate, once, at the end of every upload; none, no invalidation
  *   --prefix pr-<n>         a pull request's preview: every key under pr-<n>/, and only those listed,
  *                           written and deleted; the invalidation is /pr-<n>/*
  *   --region R              the bucket's Region (default us-east-2, every -site stage's)
@@ -32,9 +32,11 @@
  *     Markdown whatever the Accept header says.
  *
  * Each object carries its Content-Type (contentTypeOf; "; charset=utf-8" on
- * text), its Cache-Control (a hashed file of assets/ immutable for a year,
- * everything else revalidated by browsers and kept at the edge until the
- * invalidation), its SHA-256 in its metadata (x-amz-meta-sha256), which S3
+ * text), its Cache-Control (cacheControlOf: a hashed file of assets/
+ * immutable for a year, everything else revalidated by browsers and kept at
+ * the edge until the invalidation; under --prefix, a hashed file a day and
+ * everything else five minutes at the edge, well inside the bucket's 30
+ * days), its SHA-256 in its metadata (x-amz-meta-sha256), which S3
  * checks as it writes (x-amz-checksum-sha256).
  *
  * In order, each phase whole before the next, so that the site is whole at
@@ -47,17 +49,20 @@
  *      once; a hashed file of assets/ marked when it first leaves the build
  *      (rewritten unchanged, with x-amz-meta-stale-since), and deleted only
  *      once --retain-assets-days have passed since, so that a page a cache or
- *      an open tab still holds finds its scripts; under --prefix, everything
- *      at once, as a preview is replaced whole;
- *   5. one invalidation, /* (or /pr-<n>/*), if anything was written or deleted.
+ *      an open tab still holds finds its scripts (under --prefix too: the
+ *      bucket's 30-day rule takes any it is not run again to delete);
+ *   5. one invalidation, /* (or /pr-<n>/*), on every upload, changed or not,
+ *      so that an upload whose invalidation failed is finished by the next.
  *
  * Only what changed is written: an object whose SHA-256, Content-Type and
  * Cache-Control are already the file's is left alone (one HEAD tells),
  * except, under --prefix, one last written more than PREVIEW_REFRESH_DAYS
  * ago, written again so that the previews' 30-day lifecycle rule never takes
  * a file of a preview still being updated. A failed write stops the upload in
- * its phase, starts no later one, deletes nothing and invalidates nothing,
- * and exits 1; the next upload writes what is still missing.
+ * its phase, once the phase's other writes have been answered: it starts no
+ * later one, deletes nothing and invalidates nothing, and exits 1; the next
+ * upload writes what is still missing. No request is still in flight when
+ * any step fails (inParallel).
  *
  * Credentials come from the environment (AWS_ACCESS_KEY_ID,
  * AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN), as
@@ -73,7 +78,7 @@ import { parseArgs } from "node:util";
 import { credentialsFromEnvironment, type Fetch, hasDotSegment, type S3Credentials } from "../../scripts/lib/s3-create";
 import { amzDate, encodeUriPath, sha256Hex, signV4 } from "../../scripts/lib/sigv4";
 import { NOT_FOUND_PAGE } from "../../infra/site/not-found-page";
-import { IMMUTABLE_CACHE_CONTROL, NOT_FOUND_KEY, PAGE_CACHE_CONTROL } from "../../infra/site/site-hosting";
+import { IMMUTABLE_CACHE_CONTROL, NOT_FOUND_KEY, PAGE_CACHE_CONTROL, PREVIEW_ASSET_CACHE_CONTROL, PREVIEW_PAGE_CACHE_CONTROL } from "../../infra/site/site-hosting";
 import { SITE_REGION } from "../../infra/site/stages";
 
 /**
@@ -123,8 +128,13 @@ export function isHashedAsset(key: string): boolean {
 	return HASHED.test(`/${key}`);
 }
 
-/** The Cache-Control a key is served with: a year and immutable for a hashed file of assets/, revalidated for everything else. */
-export function cacheControlOf(key: string): string {
+/**
+ * The Cache-Control a key is served with: a year and immutable for a hashed
+ * file of assets/, revalidated for everything else; in a preview, whose
+ * files the bucket deletes after 30 days, a day and five minutes at the edge.
+ */
+export function cacheControlOf(key: string, preview = false): string {
+	if (preview) return isHashedAsset(key) ? PREVIEW_ASSET_CACHE_CONTROL : PREVIEW_PAGE_CACHE_CONTROL;
 	return isHashedAsset(key) ? IMMUTABLE_CACHE_CONTROL : PAGE_CACHE_CONTROL;
 }
 
@@ -301,13 +311,28 @@ export class UploadStopped extends Error {
 /** A pull request's prefix: pr-<n>, n with no leading zero, as the previews' request function writes it. */
 export const PREVIEW_PREFIX = /^pr-[1-9][0-9]*$/;
 
-async function inBatches<T>(items: readonly T[], concurrency: number, work: (item: T) => Promise<void>): Promise<void> {
+/**
+ * Runs `work` on every item, at most `limit` at once. After a failure no
+ * item is started; every one already started is waited for, and then the
+ * first failure is thrown. So nothing is still in flight when it throws, and
+ * the command never exits while a request it made is unanswered (as
+ * inParallel in scripts/lib/api-upload.ts, which goes on with the rest).
+ */
+export async function inParallel<T>(items: readonly T[], limit: number, work: (item: T) => Promise<void>): Promise<void> {
 	let next = 0;
-	await Promise.all(
-		Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-			while (next < items.length) await work(items[next++] as T);
-		}),
-	);
+	const failures: unknown[] = [];
+	const worker = async (): Promise<void> => {
+		while (failures.length === 0 && next < items.length) {
+			const item = items[next++] as T;
+			try {
+				await work(item);
+			} catch (error) {
+				failures.push(error);
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+	if (failures.length > 0) throw failures[0];
 }
 
 function message(error: unknown): string {
@@ -326,13 +351,14 @@ export async function uploadSite(store: SiteStore, files: readonly StagedFile[],
 	const now = options.now ?? new Date();
 	const retainMs = (options.retainAssetsDays ?? DEFAULT_RETAIN_ASSETS_DAYS) * DAY_MS;
 	const concurrency = options.concurrency ?? 8;
+	if (prefix !== "") files = files.map((file) => ({ ...file, cacheControl: cacheControlOf(file.key, true) }));
 	const listed = await store.list(under);
 	const present = new Map(listed.map((object) => [object.key, object]));
 	const reasons = new Map<string, string>();
 
 	// Which files change, from one HEAD each of those the bucket holds.
 	const toWrite = new Set<string>();
-	await inBatches(files, 16, async (file) => {
+	await inParallel(files, 16, async (file) => {
 		const key = `${under}${file.key}`;
 		if (!present.has(key)) {
 			toWrite.add(file.key);
@@ -369,7 +395,7 @@ export async function uploadSite(store: SiteStore, files: readonly StagedFile[],
 			continue;
 		}
 		const failed: Array<{ key: string; error: string }> = [];
-		await inBatches(changing, concurrency, async (file) => {
+		await inParallel(changing, concurrency, async (file) => {
 			try {
 				await store.put(`${under}${file.key}`, file.bytes, { contentType: file.contentType, cacheControl: file.cacheControl, sha256: file.sha256 });
 				report.written.push(file.key);
@@ -389,8 +415,9 @@ export async function uploadSite(store: SiteStore, files: readonly StagedFile[],
 	const marked: string[] = [];
 	const retained: string[] = [];
 	const doomed: string[] = [];
-	await inBatches(stale, 16, async (key) => {
-		if (prefix !== "" || !isHashedAsset(key)) {
+	await inParallel(stale, 16, async (key) => {
+		// Judged by its key under the prefix: pr-1/assets/x-<hash>.js is a hashed file.
+		if (!isHashedAsset(key.slice(under.length))) {
 			doomed.push(key);
 			return;
 		}
@@ -402,7 +429,7 @@ export async function uploadSite(store: SiteStore, files: readonly StagedFile[],
 				const bytes = await store.get(key);
 				await store.put(key, bytes, {
 					contentType: head.contentType ?? contentTypeOf(key),
-					cacheControl: head.cacheControl ?? cacheControlOf(key),
+					cacheControl: head.cacheControl ?? cacheControlOf(key.slice(under.length), prefix !== ""),
 					sha256: head.sha256 ?? sha256Hex(bytes),
 					staleSince: now,
 				});
@@ -414,14 +441,15 @@ export async function uploadSite(store: SiteStore, files: readonly StagedFile[],
 			retained.push(key);
 		}
 	});
-	if (!options.dryRun) await inBatches(doomed, concurrency, async (key) => store.delete(key));
+	if (!options.dryRun) await inParallel(doomed, concurrency, async (key) => store.delete(key));
 	deleted.push(...doomed);
 	for (const list of [deleted, marked, retained]) list.sort();
 
-	const changed = phases.some((phase) => phase.written.length > 0) || deleted.length > 0;
 	const invalidationPaths = [prefix === "" ? "/*" : `/${prefix}/*`];
 	let invalidation: string | null = null;
-	if (changed && !options.dryRun && options.invalidator) invalidation = await options.invalidator.invalidate(invalidationPaths);
+	// Every time, changed or not: an upload that wrote everything and then
+	// failed to invalidate is finished by the next, which writes nothing.
+	if (!options.dryRun && options.invalidator) invalidation = await options.invalidator.invalidate(invalidationPaths);
 	return { phases, deleted, marked, retained, invalidation, invalidationPaths, reasons };
 }
 
@@ -660,7 +688,7 @@ async function main(): Promise<void> {
 	const lines = [
 		...report.phases.map((phase, index) => `phase ${index + 1}, ${phase.phase}: ${phase.written.length} ${verb}, ${phase.unchanged} unchanged`),
 		`phase 4, what the build no longer has: ${report.deleted.length} ${dryRun ? "to delete" : "deleted"}, ${report.marked.length} hashed file${report.marked.length === 1 ? "" : "s"} ${dryRun ? "to mark" : "marked"} as out of the build, ${report.retained.length} kept until ${retain} days out of it`,
-		`phase 5, the invalidation: ${report.invalidation !== null ? `${report.invalidation} (${report.invalidationPaths.join(" ")})` : dryRun ? `${report.invalidationPaths.join(" ")} if anything changes` : invalidator === null ? "none (no --distribution)" : "none: nothing changed"}`,
+		`phase 5, the invalidation: ${report.invalidation !== null ? `${report.invalidation} (${report.invalidationPaths.join(" ")})` : dryRun ? `${report.invalidationPaths.join(" ")}, made by every upload with --distribution` : "none (no --distribution)"}`,
 	];
 	const summary = `${files.length} files from ${values.dir} to ${where}${dryRun ? " (dry run: nothing changed)" : ""}, in ${Math.round(performance.now() - started)} ms`;
 	for (const line of lines) console.log(line);

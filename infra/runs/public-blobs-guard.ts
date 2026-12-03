@@ -42,7 +42,13 @@ import { API_DOMAIN, CLOSED_GRACE_MINUTES, DEPLOYED_STATES, type DeployedState, 
 export interface RecordedDeploy {
 	state: DeployedState;
 	plan: PlanAttachment;
+	/** The website's dns setting, which its comment also records (infra/site/site-hosting.ts); absent for every other distribution. */
+	dns?: RecordedDns;
 }
+
+/** What a comment may record of a distribution's dns setting. */
+export const RECORDED_DNS = ["hold", "live"] as const;
+export type RecordedDns = (typeof RECORDED_DNS)[number];
 
 /** The distribution's Pulumi type, and its name in the stage (public-blobs-stack.ts makes it under this name). */
 export const DISTRIBUTION_TYPE = "aws:cloudfront/distribution:Distribution";
@@ -87,26 +93,30 @@ export const PUBLIC_API_DISTRIBUTION: GuardedDistribution = {
  * The comment of a guarded distribution, which records what the stage last
  * deployed (for the public API, the same as distributionComment in
  * public-blobs.ts): "LedgerMath <stage> <label> (<domain>): state=<state>
- * plan=<plan>". At most 128 characters, CloudFront's limit.
+ * plan=<plan>", then " dns=<dns>" for the website. At most 128
+ * characters, CloudFront's limit.
  */
-export function guardedComment(distribution: GuardedDistribution, stage: string, state: DeployedState, plan: PlanAttachment): string {
-	return `LedgerMath ${stage} ${distribution.label} (${distribution.domain}): state=${state} plan=${plan}`;
+export function guardedComment(distribution: GuardedDistribution, stage: string, state: DeployedState, plan: PlanAttachment, dns?: RecordedDns): string {
+	return `LedgerMath ${stage} ${distribution.label} (${distribution.domain}): state=${state} plan=${plan}${dns === undefined ? "" : ` dns=${dns}`}`;
 }
 
 const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** guardedComment's form, with the stage, state and plan as groups. */
+/** guardedComment's form, with the stage, state, plan and any dns as groups. */
 function commentPattern(distribution: GuardedDistribution): RegExp {
-	return new RegExp(`^LedgerMath (\\S+) ${escaped(distribution.label)} \\(${escaped(distribution.domain)}\\): state=([a-z]+) plan=([a-z]+)$`);
+	return new RegExp(`^LedgerMath (\\S+) ${escaped(distribution.label)} \\(${escaped(distribution.domain)}\\): state=([a-z]+) plan=([a-z]+)(?: dns=([a-z]+))?$`);
 }
 
-/** The state and plan attachment a distribution's comment records, for `stage`; null when it records none for it. */
+/** The state and plan attachment (and dns, if any) a distribution's comment records, for `stage`; null when it records none for it. */
 export function parseComment(comment: string, stage: string, distribution: GuardedDistribution = PUBLIC_API_DISTRIBUTION): RecordedDeploy | null {
 	const match = commentPattern(distribution).exec(comment);
 	if (match === null || match[1] !== stage) return null;
 	const state = DEPLOYED_STATES.find((s) => s === match[2]);
 	const plan = PLAN_ATTACHMENTS.find((p) => p === match[3]);
-	return state === undefined || plan === undefined ? null : { state, plan };
+	if (state === undefined || plan === undefined) return null;
+	if (match[4] === undefined) return { state, plan };
+	const dns = RECORDED_DNS.find((d) => d === match[4]);
+	return dns === undefined ? null : { state, plan, dns };
 }
 
 /**
@@ -200,6 +210,8 @@ export interface DistributionSummary {
 	enabled: boolean;
 	/** "Deployed" once every edge has the configuration; "InProgress" until then. */
 	status: string;
+	/** Its d123.cloudfront.net name, when the listing gives it. */
+	domainName?: string;
 }
 
 /** One page of `aws cloudfront list-distributions --no-paginate [--marker M]`, and the marker of the next, or null. */
@@ -217,7 +229,7 @@ export function distributionsPage(output: unknown): { items: DistributionSummary
 		if (typeof d.Id !== "string" || typeof d.ARN !== "string" || typeof d.Comment !== "string" || typeof d.Enabled !== "boolean" || typeof d.Status !== "string") {
 			throw new Error(`aws cloudfront list-distributions: distribution ${index} lacks Id, ARN, Comment, Enabled or Status`);
 		}
-		return { id: d.Id, arn: d.ARN, comment: d.Comment, enabled: d.Enabled, status: d.Status };
+		return { id: d.Id, arn: d.ARN, comment: d.Comment, enabled: d.Enabled, status: d.Status, ...(typeof d.DomainName === "string" ? { domainName: d.DomainName } : {}) };
 	});
 	if (list.IsTruncated && (typeof list.NextMarker !== "string" || list.NextMarker === "")) {
 		throw new Error("aws cloudfront list-distributions: truncated, with no NextMarker");

@@ -38,6 +38,11 @@ import {
 	hostingReminder,
 	IMMUTABLE_CACHE_CONTROL,
 	PAGE_CACHE_CONTROL,
+	PREVIEW_ASSET_CACHE_CONTROL,
+	PREVIEW_PAGE_CACHE_CONTROL,
+	judgeSiteDns,
+	readSitePointing,
+	recordsPointingAt,
 	PREVIEW_HOSTING,
 	PREVIEW_LIFECYCLE_RULES,
 	PREVIEWS,
@@ -141,12 +146,15 @@ describe("what each state declares", () => {
 		for (const state of ["dark", "closed", "on"] as const) {
 			const held = plan(state, "hold");
 			expect(held).toMatchObject({ kind: "website", state, ...expected[state], aliasRecords: false, subscribeInCode: true, errorPage: true });
-			expect(held?.comment).toBe(`LedgerMath production-site website (ledgermath.com): state=${state} plan=code`);
+			// The comment records dns too, which the guard reads back (judgeSiteDns); under CloudFront's 128 characters.
+			expect(held?.comment).toBe(`LedgerMath production-site website (ledgermath.com): state=${state} plan=code dns=hold`);
+			expect(held?.comment.length).toBeLessThanOrEqual(128);
 			expect(declaredHostingResources(WEBSITE, held, "production-site")).not.toContain("SiteAliasA");
 			expect(declaredHostingResources(WEBSITE, held, "production-site")).toContain("SiteCertificateRecord1");
 		}
 		const live = plan("on", "live");
 		expect(live?.aliasRecords).toBe(true);
+		expect(live?.comment).toBe("LedgerMath production-site website (ledgermath.com): state=on plan=code dns=live");
 		expect(declaredHostingResources(WEBSITE, live, "production-site")).toEqual([
 			"SiteDeployRole",
 			"SiteDeployPolicy",
@@ -267,7 +275,7 @@ describe("the distribution", () => {
 		// www keeps a CNAME: Vercel's is replaced in one change, where an A record could not be put beside it.
 		expect(wwwCnameArgs("d1.cloudfront.net")).toEqual({ zoneId: "Z0500689ZI6XOTQED0HL", name: "www.ledgermath.com", type: "CNAME", records: ["d1.cloudfront.net"], ttl: 60, allowOverwrite: true });
 		// The website's records outlive the stack: back to "hold" leaves them, never nothing.
-		expect(STACK).toContain('const keep = { retainOnDelete: kind.kind === "website" };');
+		expect(STACK).toContain('const keep = { retainOnDelete: kind.kind === "website", dependsOn: [made, ...(bucket instanceof $util.Resource ? [bucket] : [])] };');
 	});
 
 	test("the functions given to it are the site's: the request functions route, the response functions add the headers", () => {
@@ -306,6 +314,9 @@ describe("the bucket", () => {
 	test("the cache times the upload gives each object", () => {
 		expect(IMMUTABLE_CACHE_CONTROL).toBe("public, max-age=31536000, immutable");
 		expect(PAGE_CACHE_CONTROL).toBe("public, max-age=0, s-maxage=31536000, must-revalidate");
+		// A preview's: no edge keeps one past a fraction of the bucket's 30 days.
+		expect(PREVIEW_PAGE_CACHE_CONTROL).toBe("public, max-age=0, s-maxage=300, must-revalidate");
+		expect(PREVIEW_ASSET_CACHE_CONTROL).toBe("public, max-age=86400, immutable");
 	});
 });
 
@@ -377,6 +388,101 @@ describe("the deploy roles", () => {
 	});
 });
 
+describe("the website's records follow a distribution that already serves (judgeSiteDns)", () => {
+	const DOMAIN = "d111abcdef8.cloudfront.net";
+	const present = (state: "dark" | "closed" | "on", options: { enabled?: boolean; status?: string; dns?: "hold" | "live" } = {}): Deployed => {
+		const dns = options.dns ?? "hold";
+		const comment = guardedComment(WEBSITE_DISTRIBUTION, "production-site", state, "code", dns);
+		return { kind: "present", recorded: { state, plan: "code", dns }, id: "E1", arn: "arn:aws:cloudfront::1:distribution/E1", comment, enabled: options.enabled ?? state !== "dark", status: options.status ?? "Deployed", domainName: DOMAIN };
+	};
+	const none = { kind: "read" as const, records: [] };
+
+	test("dns live straight from dark, or from nothing, is refused: on with hold first", () => {
+		for (const deployed of [present("dark"), present("closed"), { kind: "absent" } as Deployed]) {
+			const judged = judgeSiteDns(deployed, { state: "on", dns: "live" }, null);
+			expect(judged.allowed).toBe(false);
+			expect(judged.reason).toContain('deploy "on" with dns "hold", wait until it is Deployed, check the site through its cloudfront.net name, then deploy dns "live"');
+		}
+	});
+
+	test("dns live is refused while the distribution is disabled (the watch's doing) or still reaching its edges", () => {
+		expect(judgeSiteDns(present("on", { enabled: false }), { state: "on", dns: "live" }, null).allowed).toBe(false);
+		expect(judgeSiteDns(present("on", { status: "InProgress" }), { state: "on", dns: "live" }, null).allowed).toBe(false);
+		expect(judgeSiteDns({ kind: "unknown", reason: "x" }, { state: "on", dns: "live" }, null).allowed).toBe(false);
+	});
+
+	test("on with hold, enabled and Deployed, may go live; live may stay live", () => {
+		expect(judgeSiteDns(present("on"), { state: "on", dns: "live" }, null)).toMatchObject({ allowed: true });
+		expect(judgeSiteDns(present("on", { dns: "live" }), { state: "on", dns: "live" }, null)).toMatchObject({ allowed: true });
+	});
+
+	test("from on with live, dark (or closed, or off) is refused in one deploy", () => {
+		for (const state of ["dark", "closed", "off"] as const) {
+			const judged = judgeSiteDns(present("on", { dns: "live" }), { state, dns: "hold" }, none);
+			expect(judged.allowed).toBe(false);
+			expect(judged.reason).toContain('was last deployed with dns "live"');
+			expect(judged.reason).toContain('Deploy "on" with dns "hold" first, point the records elsewhere');
+		}
+	});
+
+	test("back to hold keeps the records, so dark is refused while one still sends readers to the distribution", () => {
+		const back = judgeSiteDns(present("on", { dns: "live" }), { state: "on", dns: "hold" }, null);
+		expect(back.allowed).toBe(true);
+		expect(back.warnings).toEqual([expect.stringContaining("they still point at distribution E1 until changed by hand")]);
+		const pointing = { kind: "read" as const, records: ["ledgermath.com A", "www.ledgermath.com CNAME"] };
+		const dark = judgeSiteDns(present("on"), { state: "dark", dns: "hold" }, pointing);
+		expect(dark.allowed).toBe(false);
+		expect(dark.reason).toContain("ledgermath.com A, www.ledgermath.com CNAME still send readers to distribution E1");
+		expect(judgeSiteDns(present("on"), { state: "dark", dns: "hold" }, { kind: "unknown", reason: "AccessDenied" })).toMatchObject({ allowed: false, reason: expect.stringContaining("cannot be told (AccessDenied)") });
+		expect(judgeSiteDns(present("on"), { state: "dark", dns: "hold" }, none).allowed).toBe(true);
+		// With nothing deployed, nothing to point at: the first dark deploy reads no zone.
+		expect(judgeSiteDns({ kind: "absent" }, { state: "dark", dns: "hold" }, null).allowed).toBe(true);
+	});
+
+	test("the records found: an alias or CNAME of the apex or www to the distribution, and nothing else", () => {
+		const page = {
+			ResourceRecordSets: [
+				{ Name: "ledgermath.com.", Type: "A", AliasTarget: { DNSName: `${DOMAIN}.`, HostedZoneId: "Z2FDTNDATAQYW2" } },
+				{ Name: "ledgermath.com.", Type: "AAAA", AliasTarget: { DNSName: "D111ABCDEF8.cloudfront.net" } },
+				{ Name: "ledgermath.com.", Type: "CAA", ResourceRecords: [{ Value: '0 issue "amazon.com"' }] },
+				{ Name: "www.ledgermath.com.", Type: "CNAME", ResourceRecords: [{ Value: DOMAIN }] },
+				{ Name: "\\052.ledgermath.com.", Type: "CNAME", ResourceRecords: [{ Value: DOMAIN }] },
+				{ Name: "api.ledgermath.com.", Type: "A", AliasTarget: { DNSName: `${DOMAIN}.` } },
+			],
+		};
+		expect(recordsPointingAt([page], DOMAIN)).toEqual(["ledgermath.com A", "ledgermath.com AAAA", "www.ledgermath.com CNAME"]);
+		expect(recordsPointingAt([{ ResourceRecordSets: [{ Name: "ledgermath.com.", Type: "A", ResourceRecords: [{ Value: "216.198.79.1" }] }, { Name: "www.ledgermath.com.", Type: "CNAME", ResourceRecords: [{ Value: "cname.vercel-dns-017.com" }] }] }], DOMAIN)).toEqual([]);
+		expect(() => recordsPointingAt([{}], DOMAIN)).toThrow("no ResourceRecordSets");
+	});
+
+	test("the zone read a page at a time, from the website's zone; a failure is unknown, never none", () => {
+		const calls: string[][] = [];
+		const pages = [
+			{ ResourceRecordSets: [{ Name: "a.ledgermath.com.", Type: "A" }], IsTruncated: true, NextRecordName: "ledgermath.com.", NextRecordType: "A" },
+			{ ResourceRecordSets: [{ Name: "ledgermath.com.", Type: "A", AliasTarget: { DNSName: `${DOMAIN}.` } }], IsTruncated: false },
+		];
+		const read = readSitePointing((args) => {
+			calls.push(args);
+			return pages[calls.length - 1];
+		}, DOMAIN);
+		expect(read).toEqual({ kind: "read", records: ["ledgermath.com A"] });
+		expect(calls[0]).toEqual(["route53", "list-resource-record-sets", "--hosted-zone-id", "Z0500689ZI6XOTQED0HL", "--no-paginate"]);
+		expect(calls[1]?.slice(-4)).toEqual(["--start-record-name", "ledgermath.com.", "--start-record-type", "A"]);
+		expect(
+			readSitePointing(() => {
+				throw new Error("An error occurred (AccessDenied)\nmore");
+			}, DOMAIN),
+		).toEqual({ kind: "unknown", reason: "An error occurred (AccessDenied)" });
+		expect(readSitePointing(() => ({ IsTruncated: true }), DOMAIN).kind).toBe("unknown");
+		expect(readSitePointing(() => pages[1], undefined).kind).toBe("unknown");
+	});
+
+	test("the stack judges the website's records with what is deployed and what the zone says, and reads the zone only to stop serving", () => {
+		expect(STACK).toContain('const pointing = deployed.kind === "present" && site.state !== "on" ? readSitePointing(cli, deployed.domainName) : null;');
+		expect(STACK).toContain("const dns = judgeSiteDns(deployed, site, pointing);");
+	});
+});
+
 describe("the data API's guard and watch, judging the website's distributions", () => {
 	const summary = (id: string, comment: string, enabled: boolean, status = "Deployed") => ({ id, arn: `arn:aws:cloudfront::1:distribution/${id}`, comment, enabled, status });
 	const dark = guardedComment(WEBSITE_DISTRIBUTION, "production-site", "dark", "code");
@@ -396,6 +502,13 @@ describe("the data API's guard and watch, judging the website's distributions", 
 		});
 		expect(managedDistribution(checkpoint("SiteDistribution"), WEBSITE_DISTRIBUTION.resourceName)).toEqual({ kind: "one", id: "E1", arn: "a", comment: dark });
 		expect(managedDistribution(checkpoint("SiteDistribution"))).toEqual({ kind: "none" });
+	});
+
+	test("reads dns back from the website's comment; the API's comment, with none, reads as before", () => {
+		expect(parseComment(guardedComment(WEBSITE_DISTRIBUTION, "production-site", "on", "code", "live"), "production-site", WEBSITE_DISTRIBUTION)).toEqual({ state: "on", plan: "code", dns: "live" });
+		expect(parseComment(dark, "production-site", WEBSITE_DISTRIBUTION)).toEqual({ state: "dark", plan: "code" });
+		expect(parseComment("LedgerMath production-site website (ledgermath.com): state=on plan=code dns=maybe", "production-site", WEBSITE_DISTRIBUTION)).toBeNull();
+		expect(parseComment("LedgerMath production-runs public API (api.ledgermath.com): state=on plan=code", "production-runs")).toEqual({ state: "on", plan: "code" });
 	});
 
 	test("the same transitions, the messages naming the website's switch", () => {

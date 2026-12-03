@@ -19,7 +19,10 @@
  *   1. www.ledgermath.com: 308 to https://ledgermath.com, same path and query.
  *   2. Any other host than the distribution's (ledgermath.com, or
  *      pr-<number>.preview.ledgermath.com): 404, text/plain.
- *   3. A method other than GET and HEAD: 405.
+ *   3. A method other than GET and HEAD: 405. A second line: the
+ *      distribution allows GET and HEAD alone (siteDistributionArgs), so
+ *      CloudFront itself refuses any other method with 403 before this
+ *      function runs; the 405 is met only if that is ever widened.
  *   4. /runs/<id>, the id a version 7 UUID, a slash after it or not: the Run
  *      inspector's one page, /runs/index.html.
  *   5. /docs and everything under it: a .md address as it is; any other
@@ -200,19 +203,29 @@ const ACCEPT_SOURCE = [
 	"}",
 ].join("\n");
 
-/** The Accept header as one value: CloudFront gives a header sent more than once as multiValue, which HTTP reads as one list. */
+/**
+ * The Accept header as one value: CloudFront gives a header sent more than
+ * once as multiValue, which HTTP reads as one list. Joined only while it
+ * stays within ACCEPT_LIMIT: past it, null (no request for Markdown) at
+ * once, so a request repeating the header many times costs no more than one
+ * at the limit.
+ */
 const ACCEPT_HEADER_SOURCE = [
 	"function acceptOf(request) {",
 	"  var header = request.headers.accept;",
 	"  if (!header) return '';",
 	"  if (!header.multiValue) return header.value;",
-	"  var values = [];",
-	"  for (var i = 0; i < header.multiValue.length; i++) values.push(header.multiValue[i].value);",
-	"  return values.join(',');",
+	"  var joined = '';",
+	"  for (var i = 0; i < header.multiValue.length; i++) {",
+	"    var value = header.multiValue[i].value;",
+	"    if (joined.length + value.length + (i === 0 ? 0 : 1) > ACCEPT_LIMIT) return null;",
+	"    joined = i === 0 ? value : joined + ',' + value;",
+	"  }",
+	"  return joined;",
 	"}",
 ].join("\n");
 
-/** Rules 4 to 7: the key of the object that answers an address, given the request's Accept header. */
+/** Rules 4 to 7: the key of the object that answers an address; the Accept header is read for a documentation page's address alone. */
 const ROUTE_SOURCE = [
 	`var RUN_PAGE_ADDRESS = new RegExp(${JSON.stringify(RUN_PAGE_ADDRESS)});`,
 	`var STATIC = { ${STATIC_EXTENSIONS.map((extension) => `${JSON.stringify(extension)}: true`).join(", ")} };`,
@@ -220,7 +233,7 @@ const ROUTE_SOURCE = [
 	"  var dot = uri.lastIndexOf('.');",
 	"  return dot > uri.lastIndexOf('/') ? uri.slice(dot + 1) : '';",
 	"}",
-	"function route(uri, accept) {",
+	"function route(uri, request) {",
 	`  if (RUN_PAGE_ADDRESS.test(uri)) return ${JSON.stringify(RUN_PAGE)};`,
 	"  var docs = uri === '/docs' || uri.slice(0, 6) === '/docs/';",
 	"  var ext = extension(uri);",
@@ -228,7 +241,7 @@ const ROUTE_SOURCE = [
 	"  var bare = uri;",
 	"  if (bare.slice(-11) === '/index.html') bare = bare.slice(0, -11);",
 	"  else if (bare.slice(-1) === '/') bare = bare.slice(0, -1);",
-	"  if (docs) return bare + (acceptsMarkdown(accept) ? '/index.md' : '/index.html');",
+	"  if (docs) return bare + (acceptsMarkdown(acceptOf(request)) ? '/index.md' : '/index.html');",
 	"  return bare + '/index.html';",
 	"}",
 ].join("\n");
@@ -301,7 +314,7 @@ export const SITE_REQUEST_FUNCTION_CODE = [
 	"  }",
 	"  if (host !== HOST) return notFound();",
 	"  if (!readable(request.method)) return notAllowed();",
-	"  request.uri = route(request.uri, acceptOf(request));",
+	"  request.uri = route(request.uri, request);",
 	"  return request;",
 	"}",
 	"",
@@ -324,7 +337,7 @@ export const PREVIEW_REQUEST_FUNCTION_CODE = [
 	"  var preview = PREVIEW_HOST.exec(hostOf(request));",
 	"  if (preview === null) return notFound();",
 	"  if (!readable(request.method)) return notAllowed();",
-	"  request.uri = '/pr-' + preview[1] + route(request.uri, acceptOf(request));",
+	"  request.uri = '/pr-' + preview[1] + route(request.uri, request);",
 	"  return request;",
 	"}",
 	"",

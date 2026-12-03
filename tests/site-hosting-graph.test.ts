@@ -26,7 +26,7 @@ import {
 	type HostingKindSpec,
 	hostingPlan,
 	NOT_FOUND_KEY,
-	PAGE_CACHE_CONTROL,
+	PREVIEW_PAGE_CACHE_CONTROL,
 	PREVIEWS,
 	SITE_GRANT_SID,
 	siteNames,
@@ -349,7 +349,7 @@ run("the website's resources, built for each kind, state and DNS mode under Pulu
 		for (const state of ["off", "dark", "on"]) {
 			const b = get(PREVIEWS, state);
 			expect(b.byName("PreviewSiteExpiry").inputs).toMatchObject({ rules: [{ id: "previews-after-30-days", status: "Enabled", filter: { prefix: "pr-" }, expiration: { days: 30 } }] });
-			expect(b.byName("PreviewSiteNotFoundPage").inputs).toMatchObject({ key: NOT_FOUND_KEY, content: NOT_FOUND_PAGE, contentType: "text/html; charset=utf-8", cacheControl: PAGE_CACHE_CONTROL });
+			expect(b.byName("PreviewSiteNotFoundPage").inputs).toMatchObject({ key: NOT_FOUND_KEY, content: NOT_FOUND_PAGE, contentType: "text/html; charset=utf-8", cacheControl: PREVIEW_PAGE_CACHE_CONTROL });
 		}
 		expect(get(WEBSITE, "on").has("SiteExpiry")).toBe(false);
 	});

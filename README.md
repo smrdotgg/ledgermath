@@ -4432,15 +4432,21 @@ any other account's (`infra/runs/deploy-account.ts`).
   (`off`, `dark`, `closed`, `on`; README, "The public data API") with the same guard and
   plan watch, and a second setting, `dns`: in `hold` the certificate is validated and the
   distribution carries both names, but the apex and `www` records still point at Vercel;
-  `live` (only with `on`) writes them to the distribution. Committed at `dark` and `hold`.
+  `live` (only with `on`) writes them to the distribution. The records follow a distribution
+  that already serves (`judgeSiteDns`): `live` only once it is deployed `on` with `hold`,
+  enabled and Deployed (so checked through its cloudfront.net name first), and no state
+  but `on` while a record of the apex or `www` still points at it, read from the zone
+  (going back to `hold` keeps the records, so they are pointed elsewhere by hand first).
+  Committed at `dark` and `hold`.
 - **Previews** (`PREVIEW_HOSTING`): one bucket and one distribution for every pull
   request, at `pr-<n>.preview.ledgermath.com`, each preview under the key prefix `pr-<n>/`,
   removed by the bucket 30 days after it was last written, and served with
   `X-Robots-Tag: noindex, nofollow`. Committed at `dark`.
 
 Each distribution's viewer-request function (`infra/site/site-functions.ts`) answers
-`www` with a 308 to the apex, any other host with 404, and any method but GET and HEAD
-with 405; it serves a Run's address from `runs/index.html`, a documentation page as
+`www` with a 308 to the apex and any other host with 404 (any method but GET and HEAD
+CloudFront refuses itself, with 403, as each distribution allows those two alone; the
+function's 405 is a second line); it serves a Run's address from `runs/index.html`, a documentation page as
 Markdown when the `Accept` header asks for it at full weight (read by a scan, not a regular
 expression; a header over 256 characters is read as asking for HTML, as CloudFront stops a
 function after a fixed number of instructions), and any other address without an extension
@@ -4450,8 +4456,10 @@ viewer-response function adds `Vary: Accept` to the documentation, and HSTS.
 `site/deploy/upload-aws.ts` uploads a built site to a bucket: the hashed files under
 `assets/` first, then everything that is not a page, then the pages, then deletes what the
 build no longer has (a hashed file only 7 days after it left the build, so an open tab
-still finds its scripts), then one invalidation; only what changed is written. With
-`--prefix pr-<n>` it writes and deletes that preview's keys alone. Each workflow's deploy
+still finds its scripts), then one invalidation, on every upload, so one whose
+invalidation failed is finished by the next; only what changed is written. With
+`--prefix pr-<n>` it writes and deletes that preview's keys alone, each kept at the edge
+five minutes (a hashed file a day), well inside the bucket's 30 days. Each workflow's deploy
 role (`SiteDeployRole`, trusted from `main`; `PreviewSiteDeployRole`, trusted from pull
 requests and writing `pr-*/*` alone) is allowed that and nothing more. A dry run:
 

@@ -190,6 +190,47 @@ describe("acceptsMarkdown: the Accept header read by a scan, with no regular exp
 		expect(differing).toEqual([]);
 	});
 
+	test("reads the Accept header for a documentation page's address alone", () => {
+		const watched = (uri: string) => {
+			const e = event(uri);
+			let reads = 0;
+			Object.defineProperty(e.request.headers, "accept", {
+				get: () => {
+					reads++;
+					return { value: AGENT };
+				},
+				enumerable: true,
+			});
+			siteRequest(e);
+			return reads;
+		};
+		for (const uri of ["/", "/machines/c6i.8xlarge", "/assets/app-4JiGCf6e.js", "/docs/glossary.md", `/runs/${RUN}`, "/llms.txt"]) expect([uri, watched(uri)]).toEqual([uri, 0]);
+		for (const uri of ["/docs", "/docs/", "/docs/glossary", "/docs/api/series/"]) expect([uri, watched(uri)]).toEqual([uri, 1]);
+	});
+
+	test("a header sent thousands of times is joined only up to ACCEPT_LIMIT: the HTML, read in a bounded number of steps", () => {
+		const reads = { count: 0 };
+		const fields = Array.from({ length: 100_000 }, () => ({ value: "text/markdown" }));
+		const multiValue = new Proxy(fields, {
+			get(target, property, receiver) {
+				if (typeof property === "string" && /^\d+$/.test(property)) reads.count++;
+				return Reflect.get(target, property, receiver);
+			},
+		});
+		const out = siteRequest(event("/docs/glossary", { headers: { accept: { value: "text/markdown", multiValue } as unknown as Header } })) as Request;
+		expect(out.uri).toBe("/docs/glossary/index.html");
+		// Each field is 13 characters and a comma: at most ACCEPT_LIMIT / 14 + 1 of them are read.
+		expect(reads.count).toBeLessThanOrEqual(Math.floor(ACCEPT_LIMIT / 14) + 1);
+		// Within the limit, every field counts: the last asks for Markdown.
+		const few = { accept: { value: "text/html", multiValue: [...Array.from({ length: 10 }, () => ({ value: "text/html" })), { value: "text/markdown" }] } } as unknown as Headers;
+		expect((siteRequest(event("/docs/glossary", { headers: few })) as Request).uri).toBe("/docs/glossary/index.md");
+		// One field past the limit, the HTML.
+		const over = { accept: { value: "x", multiValue: [{ value: "x".repeat(ACCEPT_LIMIT - 14) }, { value: "text/markdown" }] } } as unknown as Headers;
+		expect((siteRequest(event("/docs/glossary", { headers: over })) as Request).uri).toBe("/docs/glossary/index.md");
+		const past = { accept: { value: "x", multiValue: [{ value: "x".repeat(ACCEPT_LIMIT - 13) }, { value: "text/markdown" }] } } as unknown as Headers;
+		expect((siteRequest(event("/docs/glossary", { headers: past })) as Request).uri).toBe("/docs/glossary/index.html");
+	});
+
 	test("reads a header sent more than once as one list", () => {
 		const both = { accept: { value: "text/html", multiValue: [{ value: "text/html" }, { value: "text/markdown" }] } };
 		const out = siteRequest(event("/docs/", { headers: both })) as Request;

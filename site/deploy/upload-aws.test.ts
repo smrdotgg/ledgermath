@@ -12,13 +12,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { PREVIEW_REQUEST_FUNCTION_CODE, SITE_REQUEST_FUNCTION_CODE } from "../../infra/site/site-functions";
-import { IMMUTABLE_CACHE_CONTROL, PAGE_CACHE_CONTROL } from "../../infra/site/site-hosting";
+import { IMMUTABLE_CACHE_CONTROL, PAGE_CACHE_CONTROL, PREVIEW_ASSET_CACHE_CONTROL, PREVIEW_EXPIRY_DAYS, PREVIEW_PAGE_CACHE_CONTROL } from "../../infra/site/site-hosting";
 import { S3Standin } from "../../tests/s3-standin";
 import {
 	cacheControlOf,
 	CloudFrontInvalidator,
 	contentTypeOf,
 	HASHED_ASSET,
+	inParallel,
 	type Invalidator,
 	MARKDOWN_TYPE,
 	MissingMarkdown,
@@ -219,7 +220,7 @@ describe("the upload", () => {
 		expect(report.invalidation).toBe("I1");
 	});
 
-	test("the same site again writes nothing, deletes nothing and invalidates nothing", async () => {
+	test("the same site again writes nothing and deletes nothing, and still makes its one invalidation", async () => {
 		const files = stageSite(site(BASE));
 		await uploadSite(store(), files, { now: clock });
 		standin.requests.length = 0;
@@ -228,8 +229,27 @@ describe("the upload", () => {
 		expect(standin.requests.filter((request) => request.method !== "GET" && request.method !== "HEAD")).toEqual([]);
 		expect(report.phases.every((phase) => phase.written.length === 0)).toBe(true);
 		expect(report.deleted).toEqual([]);
-		expect(invalidator.calls).toEqual([]);
-		expect(report.invalidation).toBeNull();
+		expect(invalidator.calls).toEqual([["/*"]]);
+		expect(report.invalidation).toBe("I1");
+	});
+
+	test("an upload whose invalidation failed is finished by the next, which writes nothing and invalidates", async () => {
+		const files = stageSite(site(BASE));
+		let attempts = 0;
+		const flaky: Invalidator = {
+			invalidate: async () => {
+				attempts++;
+				if (attempts === 1) throw new Error("CreateInvalidation E1ABCDEF2GHIJK answered 503");
+				return "I2";
+			},
+		};
+		await expect(uploadSite(store(), files, { now: clock, invalidator: flaky })).rejects.toThrow("answered 503");
+		// Every object was written; the edges still hold the old pages until an invalidation.
+		expect(objects().size).toBe(files.length);
+		const retry = await uploadSite(store(), files, { now: clock, invalidator: flaky });
+		expect(retry.phases.every((phase) => phase.written.length === 0)).toBe(true);
+		expect(retry.invalidation).toBe("I2");
+		expect(attempts).toBe(2);
 	});
 
 	test("a changed page or changed headers are written again, and nothing else", async () => {
@@ -258,7 +278,7 @@ describe("the upload", () => {
 		const kept = await uploadSite(store(), files, { now: clock, invalidator: new Recorded() });
 		expect(kept.retained).toEqual(["assets/old-OldHash1.js"]);
 		expect(kept.deleted).toEqual([]);
-		expect(kept.invalidation).toBeNull();
+		expect(kept.invalidation).toBe("I1");
 
 		clock = new Date(START.getTime() + 7 * DAY);
 		const gone = await uploadSite(store(), files, { now: clock, invalidator: new Recorded() });
@@ -348,11 +368,38 @@ describe("a preview, under --prefix pr-<n>", () => {
 		expect(objects().has("pr-12/index.html")).toBe(true);
 		expect(objects().has("pr-1/index.html")).toBe(true);
 		expect(objects().has("pr-1/docs/glossary/index.md")).toBe(true);
-		// Under a prefix, hashed files go at once too: a preview is replaced whole.
-		expect(report.deleted).toEqual(["pr-1/assets/old-OldHash1.js", "pr-1/stale/index.html"]);
-		expect(report.marked).toEqual([]);
+		// A page that left the build goes at once; a hashed file is kept, as on the website.
+		expect(report.deleted).toEqual(["pr-1/stale/index.html"]);
+		expect(report.marked).toEqual(["pr-1/assets/old-OldHash1.js"]);
 		expect(invalidator.calls).toEqual([["/pr-1/*"]]);
 		expect(standin.requests.filter((request) => request.method === "PUT" || request.method === "DELETE").every((request) => request.key.startsWith("pr-1/"))).toBe(true);
+	});
+
+	test("a preview's files are kept at the edge briefly, well inside the bucket's 30 days", async () => {
+		await uploadSite(store(), stageSite(site(BASE)), { prefix: "pr-5", now: clock });
+		expect(objects().get("pr-5/index.html")?.cacheControl).toBe(PREVIEW_PAGE_CACHE_CONTROL);
+		expect(objects().get("pr-5/docs/glossary/index.md")?.cacheControl).toBe(PREVIEW_PAGE_CACHE_CONTROL);
+		expect(objects().get("pr-5/assets/index-AbCdEf12.js")?.cacheControl).toBe(PREVIEW_ASSET_CACHE_CONTROL);
+		expect(objects().get("pr-5/assets/Geist-0123456789ab.woff2")?.cacheControl).toBe(PREVIEW_ASSET_CACHE_CONTROL);
+		for (const value of [PREVIEW_PAGE_CACHE_CONTROL, PREVIEW_ASSET_CACHE_CONTROL]) {
+			const seconds = Math.max(...[...value.matchAll(/max-age=(\d+)/g)].map((match) => Number(match[1])));
+			expect(seconds).toBeLessThan((PREVIEW_EXPIRY_DAYS * DAY) / 1000 / 7);
+		}
+		// The same preview again: nothing to write, the headers being already the preview's.
+		const again = await uploadSite(store(), stageSite(site(BASE)), { prefix: "pr-5", now: clock });
+		expect(again.phases.every((phase) => phase.written.length === 0)).toBe(true);
+	});
+
+	test("a preview's superseded hashed file is kept --retain-assets-days, then deleted", async () => {
+		await uploadSite(store(), stageSite(site({ ...BASE, "assets/old-OldHash1.js": "old()" })), { prefix: "pr-2", now: clock });
+		const files = stageSite(site(BASE));
+		expect((await uploadSite(store(), files, { prefix: "pr-2", now: clock })).marked).toEqual(["pr-2/assets/old-OldHash1.js"]);
+		expect(objects().get("pr-2/assets/old-OldHash1.js")?.cacheControl).toBe(PREVIEW_ASSET_CACHE_CONTROL);
+		clock = new Date(START.getTime() + 6 * DAY);
+		expect((await uploadSite(store(), files, { prefix: "pr-2", now: clock })).retained).toEqual(["pr-2/assets/old-OldHash1.js"]);
+		clock = new Date(START.getTime() + 7 * DAY);
+		expect((await uploadSite(store(), files, { prefix: "pr-2", now: clock })).deleted).toEqual(["pr-2/assets/old-OldHash1.js"]);
+		expect(objects().has("pr-2/assets/old-OldHash1.js")).toBe(false);
 	});
 
 	test("an unchanged file written more than 7 days ago is written again, ahead of the 30-day expiry", async () => {
@@ -369,6 +416,51 @@ describe("a preview, under --prefix pr-<n>", () => {
 		for (const prefix of ["pr-0", "pr-01", "pr-", "../x", "pr-1/x", "main"]) {
 			await expect(uploadSite(store(), stageSite(site(BASE)), { prefix })).rejects.toThrow("is not pr-<number>");
 		}
+	});
+});
+
+describe("inParallel", () => {
+	test("after a failure starts nothing more, and throws only once every request already started has been answered", async () => {
+		const events: string[] = [];
+		const started: number[] = [];
+		const work = async (item: number) => {
+			started.push(item);
+			if (item === 1) {
+				await Bun.sleep(5);
+				events.push("1 failed");
+				throw new Error("PUT 1 answered 403");
+			}
+			await Bun.sleep(item === 0 ? 40 : 1);
+			events.push(`${item} answered`);
+		};
+		const thrown = await inParallel([0, 1, 2, 3, 4, 5, 6, 7], 2, work).catch((error: unknown) => {
+			events.push("thrown");
+			return error;
+		});
+		expect((thrown as Error).message).toBe("PUT 1 answered 403");
+		// 0 was in flight when 1 failed: it is answered before the throw; nothing after 1 was started.
+		expect(started).toEqual([0, 1]);
+		expect(events).toEqual(["1 failed", "0 answered", "thrown"]);
+	});
+
+	test("a delete refused mid-way: the upload throws with no request still in flight", async () => {
+		const old: Record<string, string> = { ...BASE };
+		for (let index = 0; index < 12; index++) old[`old/${index}/index.html`] = "<!doctype html>old";
+		await uploadSite(store(), stageSite(site(old)), { now: clock });
+		standin.latencyMs = 20;
+		let answered = 0;
+		standin.fault = (request) => {
+			if (request.method !== "DELETE") return undefined;
+			answered++;
+			return request.key === "old/3/index.html" ? new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 }) : undefined;
+		};
+		const thrown = await uploadSite(store(), stageSite(site(BASE)), { now: clock, concurrency: 4 }).catch((error: unknown) => error);
+		expect((thrown as Error).message).toContain("DELETE");
+		const seen = standin.requests.filter((request) => request.method === "DELETE").length;
+		await Bun.sleep(60);
+		expect(standin.requests.filter((request) => request.method === "DELETE").length).toBe(seen);
+		expect(answered).toBe(seen);
+		expect(seen).toBeLessThan(12);
 	});
 });
 
