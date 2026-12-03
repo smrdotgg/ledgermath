@@ -52,6 +52,7 @@ import {
 	hostingReminder,
 	holdsBucket,
 	judgeSiteDns,
+	probeOrigin,
 	NOT_FOUND_KEY,
 	PREVIEW_HOSTING,
 	PREVIEW_PAGE_CACHE_CONTROL,
@@ -127,6 +128,11 @@ function awsCli(profile: string | undefined): AwsCli {
 	};
 }
 
+/** curl with these arguments, its output; read-only, as every call the guard makes. */
+function curl(args: string[]): string {
+	return execFileSync("curl", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
+}
+
 function refuse(message: string, command: string): void {
 	if (!LOOKING_ONLY.has(command)) throw new Error(message);
 	console.warn(`${message}\n(sst ${command} goes on; a deploy would stop here.)`);
@@ -182,7 +188,9 @@ export function prepareHosting(kind: HostingKindSpec, setting: unknown, command:
 		// The records of ledgermath.com and www follow a distribution that already serves (judgeSiteDns).
 		const site = setting as SiteHostingSetting;
 		const pointing = deployed.kind === "present" && site.state !== "on" ? readSitePointing(cli, deployed.domainName) : null;
-		const dns = judgeSiteDns(deployed, site, pointing);
+		// From "hold" to "live" only once the site answers through the distribution as readers will reach it.
+		const origin = site.dns === "live" && deployed.kind === "present" && deployed.recorded.dns !== "live" ? probeOrigin(curl, deployed.domainName) : null;
+		const dns = judgeSiteDns(deployed, site, pointing, origin);
 		for (const warning of dns.warnings) console.warn(`${label}: WARNING: ${warning}.`);
 		if (!dns.allowed) refuse(`${label}: not allowed: ${dns.reason}`, command);
 		else console.warn(`${label}: ${dns.reason}.`);

@@ -4434,9 +4434,11 @@ any other account's (`infra/runs/deploy-account.ts`).
   distribution carries both names, but the apex and `www` records still point at Vercel;
   `live` (only with `on`) writes them to the distribution. The records follow a distribution
   that already serves (`judgeSiteDns`): `live` only once it is deployed `on` with `hold`,
-  enabled and Deployed (so checked through its cloudfront.net name first), and no state
-  but `on` while a record of the apex or `www` still points at it, read from the zone
-  (going back to `hold` keeps the records, so they are pointed elsewhere by hand first).
+  enabled and Deployed, and `https://ledgermath.com/` answers 200 HTML through it (a curl
+  connected to its cloudfront.net name, so never onto an empty bucket); and no state but
+  `on` while a record of the apex or `www` still points at it, as the zone says (going back
+  to `hold` keeps the records, so they are pointed elsewhere by hand first; once they are,
+  `dark` is allowed even from `live`, the way back after the watch disables it).
   Committed at `dark` and `hold`.
 - **Previews** (`PREVIEW_HOSTING`): one bucket and one distribution for every pull
   request, at `pr-<n>.preview.ledgermath.com`, each preview under the key prefix `pr-<n>/`,

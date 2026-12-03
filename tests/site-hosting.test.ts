@@ -40,7 +40,10 @@ import {
 	PAGE_CACHE_CONTROL,
 	PREVIEW_ASSET_CACHE_CONTROL,
 	PREVIEW_PAGE_CACHE_CONTROL,
+	judgeOriginProbe,
 	judgeSiteDns,
+	originProbeArgs,
+	probeOrigin,
 	readSitePointing,
 	recordsPointingAt,
 	PREVIEW_HOSTING,
@@ -406,23 +409,67 @@ describe("the website's records follow a distribution that already serves (judge
 	});
 
 	test("dns live is refused while the distribution is disabled (the watch's doing) or still reaching its edges", () => {
-		expect(judgeSiteDns(present("on", { enabled: false }), { state: "on", dns: "live" }, null).allowed).toBe(false);
-		expect(judgeSiteDns(present("on", { status: "InProgress" }), { state: "on", dns: "live" }, null).allowed).toBe(false);
-		expect(judgeSiteDns({ kind: "unknown", reason: "x" }, { state: "on", dns: "live" }, null).allowed).toBe(false);
+		expect(judgeSiteDns(present("on", { enabled: false }), { state: "on", dns: "live" }, null, serving).allowed).toBe(false);
+		expect(judgeSiteDns(present("on", { status: "InProgress" }), { state: "on", dns: "live" }, null, serving).allowed).toBe(false);
+		expect(judgeSiteDns({ kind: "unknown", reason: "x" }, { state: "on", dns: "live" }, null, serving).allowed).toBe(false);
 	});
 
-	test("on with hold, enabled and Deployed, may go live; live may stay live", () => {
-		expect(judgeSiteDns(present("on"), { state: "on", dns: "live" }, null)).toMatchObject({ allowed: true });
-		expect(judgeSiteDns(present("on", { dns: "live" }), { state: "on", dns: "live" }, null)).toMatchObject({ allowed: true });
+	const serving = judgeOriginProbe("200 text/html; charset=utf-8");
+
+	test("on with hold, enabled and Deployed, may go live once the site answers through it; live may stay live", () => {
+		expect(judgeSiteDns(present("on"), { state: "on", dns: "live" }, null, serving)).toMatchObject({ allowed: true });
+		// Already live: no probe is made, and none is needed.
+		expect(judgeSiteDns(present("on", { dns: "live" }), { state: "on", dns: "live" }, null, null)).toMatchObject({ allowed: true });
 	});
 
-	test("from on with live, dark (or closed, or off) is refused in one deploy", () => {
+	test("hold to live is refused onto an empty bucket, or a site that does not answer through the distribution", () => {
+		// The bucket empty: S3's 403, answered with the 404 page.
+		const empty = judgeSiteDns(present("on"), { state: "on", dns: "live" }, null, judgeOriginProbe("404 text/html; charset=utf-8"));
+		expect(empty.allowed).toBe(false);
+		expect(empty.reason).toContain("does not yet serve the site through them (https://ledgermath.com/ through the distribution answered 404, text/html, not 200 text/html)");
+		expect(empty.reason).toContain("Upload the build (site/deploy/upload-aws.ts)");
+		expect(judgeSiteDns(present("on"), { state: "on", dns: "live" }, null, judgeOriginProbe("403 application/xml")).allowed).toBe(false);
+		expect(judgeSiteDns(present("on"), { state: "on", dns: "live" }, null, judgeOriginProbe("200 text/plain")).allowed).toBe(false);
+		expect(judgeSiteDns(present("on"), { state: "on", dns: "live" }, null, null).allowed).toBe(false);
+	});
+
+	test("the probe: https://ledgermath.com/ connected to the distribution, its status and type; a curl that fails is not serving", () => {
+		expect(originProbeArgs("d111abcdef8.cloudfront.net")).toEqual([
+			"-sS", "-o", "/dev/null", "--max-time", "20", "-w", "%{http_code} %{content_type}",
+			"--connect-to", "ledgermath.com:443:d111abcdef8.cloudfront.net:443", "https://ledgermath.com/",
+		]);
+		expect(judgeOriginProbe("200 text/html; charset=utf-8")).toEqual({ kind: "serving", detail: "https://ledgermath.com/ through the distribution answered 200, text/html" });
+		expect(judgeOriginProbe("000 ").kind).toBe("not serving");
+		const ran: string[][] = [];
+		expect(probeOrigin((args) => (ran.push(args), "200 text/html"), DOMAIN).kind).toBe("serving");
+		expect(ran[0]?.at(-1)).toBe("https://ledgermath.com/");
+		expect(
+			probeOrigin(() => {
+				throw new Error("curl: (6) Could not resolve host\nmore");
+			}, DOMAIN),
+		).toEqual({ kind: "not serving", detail: "curl failed: curl: (6) Could not resolve host" });
+		expect(probeOrigin(() => "200 text/html", undefined).kind).toBe("not serving");
+	});
+
+	test("from on with live, dark (or closed, or off) is refused while the zone still points at it", () => {
+		const still = { kind: "read" as const, records: ["ledgermath.com A", "ledgermath.com AAAA", "www.ledgermath.com CNAME"] };
 		for (const state of ["dark", "closed", "off"] as const) {
-			const judged = judgeSiteDns(present("on", { dns: "live" }), { state, dns: "hold" }, none);
+			const judged = judgeSiteDns(present("on", { dns: "live" }), { state, dns: "hold" }, still);
 			expect(judged.allowed).toBe(false);
-			expect(judged.reason).toContain('was last deployed with dns "live"');
-			expect(judged.reason).toContain('Deploy "on" with dns "hold" first, point the records elsewhere');
+			expect(judged.reason).toContain("still send readers to distribution E1");
 		}
+	});
+
+	test("recovery after the watch disables a live distribution: dark is allowed once the records point elsewhere", () => {
+		// The watch disabled it: the comment still says "on" and dns "live".
+		const disabled = present("on", { dns: "live", enabled: false });
+		expect(judgeSiteDns(disabled, { state: "dark", dns: "hold" }, none)).toMatchObject({ allowed: true });
+		// The shared guard asks for "dark" first, and allows it.
+		expect(judgeTransition(disabled, { state: "dark", plan: "code" }, null, WEBSITE_DISTRIBUTION).allowed).toBe(true);
+		// While the records still point at it, the zone says so, and dark is refused.
+		expect(judgeSiteDns(disabled, { state: "dark", dns: "hold" }, { kind: "read", records: ["ledgermath.com A"] }).allowed).toBe(false);
+		// Re-enabled straight to live is refused: on with hold, Deployed, first.
+		expect(judgeSiteDns(disabled, { state: "on", dns: "live" }, null, serving).allowed).toBe(false);
 	});
 
 	test("back to hold keeps the records, so dark is refused while one still sends readers to the distribution", () => {
@@ -479,7 +526,8 @@ describe("the website's records follow a distribution that already serves (judge
 
 	test("the stack judges the website's records with what is deployed and what the zone says, and reads the zone only to stop serving", () => {
 		expect(STACK).toContain('const pointing = deployed.kind === "present" && site.state !== "on" ? readSitePointing(cli, deployed.domainName) : null;');
-		expect(STACK).toContain("const dns = judgeSiteDns(deployed, site, pointing);");
+		expect(STACK).toContain('const origin = site.dns === "live" && deployed.kind === "present" && deployed.recorded.dns !== "live" ? probeOrigin(curl, deployed.domainName) : null;');
+		expect(STACK).toContain("const dns = judgeSiteDns(deployed, site, pointing, origin);");
 	});
 });
 

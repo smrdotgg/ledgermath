@@ -403,6 +403,38 @@ export function readSitePointing(cli: AwsCli, domain: string | undefined): DnsPo
 	}
 }
 
+/**
+ * Whether the site answers through the distribution as a reader will reach
+ * it once the records move: https://ledgermath.com/, its TLS name and Host
+ * ledgermath.com, connected to the distribution's d123.cloudfront.net name.
+ */
+export type OriginCheck = { kind: "serving"; detail: string } | { kind: "not serving"; detail: string };
+
+/** curl's arguments for the probe: no redirect followed, the status and Content-Type printed, nothing else. */
+export function originProbeArgs(domain: string): string[] {
+	return ["-sS", "-o", "/dev/null", "--max-time", "20", "-w", "%{http_code} %{content_type}", "--connect-to", `${SITE_HOST}:443:${domain}:443`, `https://${SITE_HOST}/`];
+}
+
+/** The probe's verdict from curl's output: serving only for 200 and text/html. */
+export function judgeOriginProbe(output: string): OriginCheck {
+	const [status = "", ...type] = output.trim().split(" ");
+	const media = type.join(" ").split(";", 1)[0]?.trim().toLowerCase() ?? "";
+	const said = `https://${SITE_HOST}/ through the distribution answered ${status || "nothing"}${media === "" ? "" : `, ${media}`}`;
+	return status === "200" && media === "text/html" ? { kind: "serving", detail: said } : { kind: "not serving", detail: `${said}, not 200 text/html` };
+}
+
+/** The probe, with `run` running curl with the arguments given and giving its output; a failure to run it is "not serving". */
+export function probeOrigin(run: (args: string[]) => string, domain: string | undefined): OriginCheck {
+	if (domain === undefined) return { kind: "not serving", detail: "the distribution's cloudfront.net name was not listed, so it could not be probed" };
+	try {
+		return judgeOriginProbe(run(originProbeArgs(domain)));
+	} catch (error) {
+		// execFileSync's error carries curl's own message in stderr.
+		const stderr = String((error as { stderr?: unknown }).stderr ?? "").trim();
+		return { kind: "not serving", detail: `curl failed: ${(stderr || (error instanceof Error ? error.message : String(error))).split("\n")[0]}` };
+	}
+}
+
 /** What the zone was found to say: the records sending readers to the deployed distribution, or why it could not be read. */
 export type DnsPointing = { kind: "read"; records: string[] } | { kind: "unknown"; reason: string };
 
@@ -419,16 +451,19 @@ export interface DnsJudgement {
  * already serves:
  *
  *   - dns "live" only once the distribution is deployed "on" (with "hold"),
- *     enabled and Deployed at every edge, and so checked through its own
- *     d123.cloudfront.net name: never "dark" to "on" with "live" at once;
- *   - never a state but "on" from one deployed with "live", in one deploy:
- *     "on" with "hold" first;
+ *     enabled and Deployed at every edge: never "dark" to "on" with "live"
+ *     at once; and, going from "hold" to "live", only once the site answers
+ *     through it as readers will ask for it (`origin`, probeOrigin: its
+ *     bucket holds the build, its grant and functions work);
  *   - never a state but "on" while a record of ledgermath.com or www still
- *     sends readers to the distribution. The stack keeps those records when
+ *     sends readers to the distribution, as the zone says (`pointing`), not
+ *     as its comment last recorded: the stack keeps those records when
  *     "hold" takes them out of it (retainOnDelete, so the apex is never left
- *     without one), so they must be pointed elsewhere by hand first.
+ *     without one), so they are pointed elsewhere by hand first; and once
+ *     they are, "dark" is allowed even from "live", which is the way back
+ *     after the watch disables it.
  */
-export function judgeSiteDns(deployed: Deployed, target: Pick<SiteHostingSetting, "state" | "dns">, pointing: DnsPointing | null): DnsJudgement {
+export function judgeSiteDns(deployed: Deployed, target: Pick<SiteHostingSetting, "state" | "dns">, pointing: DnsPointing | null, origin: OriginCheck | null = null): DnsJudgement {
 	const warnings: string[] = [];
 	const refuse = (reason: string): DnsJudgement => ({ allowed: false, reason, warnings });
 	const both = `${SITE_HOST} and ${WWW_HOST}`;
@@ -445,16 +480,23 @@ export function judgeSiteDns(deployed: Deployed, target: Pick<SiteHostingSetting
 					`deploy "on" with dns "hold", wait until it is Deployed, check the site through its cloudfront.net name, then deploy dns "live".`,
 			);
 		}
-		return { allowed: true, reason: `distribution ${deployed.id} serves ("on", enabled, Deployed): the records of ${both} may point at it`, warnings };
+		if (deployed.recorded.dns !== "live" && (origin === null || origin.kind !== "serving")) {
+			return refuse(
+				`dns "live" would send every reader of ${both} to distribution ${deployed.id}, which does not yet serve the site through them` +
+					`${origin === null ? "" : ` (${origin.detail})`}. Upload the build (site/deploy/upload-aws.ts), check https://${SITE_HOST}/ through the distribution, then deploy dns "live".`,
+			);
+		}
+		return {
+			allowed: true,
+			reason: `distribution ${deployed.id} serves ("on", enabled, Deployed${origin === null ? "" : `; ${origin.detail}`}): the records of ${both} may point at it`,
+			warnings,
+		};
 	}
 	if (deployed.kind !== "present") return { allowed: true, reason: "no distribution is deployed, so no record points at one", warnings };
 	if (target.state !== "on") {
-		if (deployed.recorded.dns === "live") {
-			return refuse(
-				`distribution ${deployed.id} was last deployed with dns "live", so ${both} point at it, and "${target.state}" would stop it serving them. ` +
-					`Deploy "on" with dns "hold" first, point the records elsewhere, then "${target.state}".`,
-			);
-		}
+		// What the zone says decides, not what the comment last recorded: after the
+		// watch disables a distribution deployed "live", its records pointed away by
+		// hand, "dark" (which the guard asks for first) must be allowed.
 		if (pointing === null || pointing.kind === "unknown") {
 			return refuse(
 				`whether ${both} still point at distribution ${deployed.id} cannot be told${pointing === null ? "" : ` (${pointing.reason})`}, and "${target.state}" would stop it serving them.`,
