@@ -33,6 +33,7 @@
  *   findings/index.html           the findings (src/findings/Page.tsx, scripts/findings-page.ts)
  *   machines/index.html           the machine directory (src/machines/Index.tsx, scripts/machine-pages.ts)
  *   machines/<type>/index.html    each machine type's profile (src/machines/Page.tsx)
+ *   runs/index.html               the Run inspector (src/runs/Page.tsx, scripts/run-pages.ts), which the host also serves at /runs/<id> (deploy/vercel-config.ts)
  *   docs/…/index.html, docs/….md  each documentation page, and its Markdown (scripts/docs.ts)
  *   llms.txt                      the index of the documentation for agents
  *   assets/…                      the application's script, the documentation's chunks, the stylesheet and the two fonts, their names hashed
@@ -67,6 +68,7 @@ import { writeCompareModules } from "./compare-pages";
 import { writeFindingsModule } from "./findings-page";
 import { writeMachineModules } from "./machine-pages";
 import { writeOpModules } from "./op-pages";
+import { writeRunsModule } from "./run-pages";
 
 // Real paths: Vite loads modules by their real path.
 export const SITE = realpathSync(resolve(import.meta.dir, ".."));
@@ -191,6 +193,13 @@ function writePageModules(tree: Tree, data: ReturnType<typeof siteData>, dir: st
 	);
 	const compare = [...writeCompareModules(data.series, data.region, data.machines.map((m) => m.instanceType), pagesDir, root), writeFindingsModule(tree, pagesDir, root)];
 	const machines = writeMachineModules(data, pagesDir, root);
+	const runs = writeRunsModule(
+		tree,
+		ops.map((op) => op.benchmark),
+		machines.flatMap((m) => (m.type ? [m.type] : [])),
+		pagesDir,
+		root,
+	);
 	const entry = join(dir, "pages.tsx");
 	writeFileSync(
 		entry,
@@ -206,6 +215,7 @@ function writePageModules(tree: Tree, data: ReturnType<typeof siteData>, dir: st
 			...ops.map((op) => `\t${JSON.stringify(`/op/${op.benchmark}`)}: body(${JSON.stringify(`/op/${op.benchmark}`)}, () => import(${JSON.stringify(`./${rel(dir, op.file)}`)}), ${JSON.stringify(rel(root, op.file))}),`),
 			...compare.map((c) => `\t${JSON.stringify(c.path)}: body(${JSON.stringify(c.path)}, () => import(${JSON.stringify(`./${rel(dir, c.file)}`)}), ${JSON.stringify(rel(root, c.file))}),`),
 			...machines.map((m) => `\t${JSON.stringify(m.path)}: body(${JSON.stringify(m.path)}, () => import(${JSON.stringify(`./${rel(dir, m.file)}`)}), ${JSON.stringify(rel(root, m.file))}),`),
+			`\t${JSON.stringify(runs.path)}: body(${JSON.stringify(runs.path)}, () => import(${JSON.stringify(`./${rel(dir, runs.file)}`)}), ${JSON.stringify(rel(root, runs.file))}),`,
 			"};",
 			`export const OP_BENCHMARKS: readonly string[] = ${JSON.stringify(ops.map((op) => op.benchmark))};`,
 			`export const MACHINE_TYPES: readonly string[] = ${JSON.stringify(machines.flatMap((m) => (m.type ? [m.type] : [])))};`,
@@ -293,7 +303,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		const scripts = filesUnder(client)
 			.filter((file) => /\.m?js$/.test(file))
 			.map((file) => relative(client, file).split(sep).join("/"));
-		const chunks = new Set([...docs.map((page) => chunkName(page.address)), "home", "regions", ...benchmarks.map((b) => `op-${b}`), ...compare, ...machines]);
+		const chunks = new Set([...docs.map((page) => chunkName(page.address)), "home", "regions", "runs", ...benchmarks.map((b) => `op-${b}`), ...compare, ...machines]);
 		const pageChunks = scripts.filter((file) => chunks.has(/^assets\/(.+)-[\w-]{8}\.js$/.exec(file)?.[1] ?? ""));
 		const chunkImported = new Set<string>();
 		const byFile = new Map(Object.values(clientManifest).map((record) => [record.file, record]));
@@ -308,9 +318,9 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		};
 		for (const file of pageChunks) follow(file);
 		const stray = scripts.filter((file) => file !== app && !imported.has(file) && !pageChunks.includes(file) && !chunkImported.has(file));
-		const expected = docs.length + 2 + benchmarks.length + compare.length + machines.length;
+		const expected = docs.length + 3 + benchmarks.length + compare.length + machines.length;
 		if (stray.length > 0 || pageChunks.length !== expected) {
-			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${docs.length} documentation pages, home, regions, the ${benchmarks.length} operation pages, the ${compare.length} showdown and findings pages and the ${machines.length} machine pages (${pageChunks.length} found, ${expected} expected)${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
+			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${docs.length} documentation pages, home, regions, runs, the ${benchmarks.length} operation pages, the ${compare.length} showdown and findings pages and the ${machines.length} machine pages (${pageChunks.length} found, ${expected} expected)${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
 		}
 
 		await build({

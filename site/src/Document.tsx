@@ -61,12 +61,18 @@ const NO_ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
 const setFlags = (flags: readonly string[]) =>
 	flags.length === 0 ? "" : `for(const f of ${JSON.stringify(flags)})if(new URLSearchParams(location.search).has(f))document.documentElement.dataset[f]="";`;
 
+// The Run inspector's page (src/runs/Page.tsx), which the host also serves at every Run's address:
+// there, data-run on <html> before the body is read, so that site.css shows "Loading the Run…" in
+// place of the lookup from the first frame on, until the application has taken the page over.
+// /runs/index.html, the page's own file, is the lookup's address too, not a Run's.
+const RUN_ADDRESS = `if(/^\\/runs\\/(?!index\\.html\\/?$)[^/]+\\/?$/.test(location.pathname))document.documentElement.dataset.run="";`;
+
 // The whole <html> document around a page (design v9's). It is the build's, the same on every page
 // but for the flags: Solid renders it once into the page's HTML and the browser never hydrates it
 // (<NoHydration>). The body's content is the application (src/app.tsx), which the browser
 // hydrates (<Hydration>, src/entry-client.tsx); it puts the page's <title> and description in
 // <head> (useHead). The build adds the stylesheet and the application's script to <head>.
-export default function Document(props: { flags?: readonly string[]; children?: JSX.Element }) {
+export default function Document(props: { flags?: readonly string[]; runAddress?: boolean; children?: JSX.Element }) {
 	return (
 		<NoHydration>
 			<html lang="en">
@@ -78,7 +84,7 @@ export default function Document(props: { flags?: readonly string[]; children?: 
 					<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
 					<link rel="icon" type="image/png" href={NO_ICON} />
 					<link rel="preload" href={geistMono} as="font" type="font/woff2" crossorigin="anonymous" />
-					<script innerHTML={setFlags(props.flags ?? []) + HOLD_UNTIL_FONT} />
+					<script innerHTML={setFlags(props.flags ?? []) + (props.runAddress ? RUN_ADDRESS : "") + HOLD_UNTIL_FONT} />
 					<HydrationScript />
 				</head>
 				<body>

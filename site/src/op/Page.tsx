@@ -18,6 +18,7 @@ import { CodeExcerpt } from "../home/Provenance";
 import { excerptId, isArm } from "../home/excerpts";
 import { CODE } from "virtual:ledgermath-excerpts";
 import { REPOSITORY_FILES } from "../pages.text";
+import { RUN_ID, runPath } from "../runs/address";
 import { colorOf, DailyHistoryChart, type Held, LatencyHistogramOverlay, PhaseBars, SaturationSweepChart, TailPercentileCurve } from "./charts";
 import { badgeDims, configLines, differing, groupLabel, groupName, hostTitle, isFig, leadLabel, rowBadges, rowCells, seriesLabel, valueLabel } from "./said";
 
@@ -368,12 +369,18 @@ function MethodologyAndBeatItPanel(props: { op: OpData; row: () => OpRow; loader
 		const l = props.loader.files()[props.row().url];
 		return l?.state === "ok" ? l.file : null;
 	};
-	const newest = (): string | null => {
+	const newestPoint = (): Loose | null => {
 		const f = file();
 		if (!f) return null;
 		const d = (f.derivations?.[props.row().method] ?? f.derivations?.runs_v1) as Loose | undefined;
 		const points = ((d?.newest_points ?? []) as Loose[]).filter((p) => p.counted && p.evidence);
-		return points.length ? (points[points.length - 1]!.evidence as string) : null;
+		return points.length ? points[points.length - 1]! : null;
+	};
+	const newest = (): string | null => (newestPoint()?.evidence as string | undefined) ?? null;
+	/** The newest counted Run in the inspector (/runs/<id>), a page change in place. */
+	const newestRun = (): string | null => {
+		const run = newestPoint()?.run;
+		return typeof run === "string" && RUN_ID.test(run) ? runPath(run) : null;
 	};
 	createEffect(
 		() => (wanted() ? props.row().url : null),
@@ -424,6 +431,7 @@ function MethodologyAndBeatItPanel(props: { op: OpData; row: () => OpRow; loader
 				<span class="pv-links">
 					<a href={benchmarkDocsUrl(op.benchmark)}>Benchmark docs</a>
 					<a href={props.row().url}>Series JSON</a>
+					<Show when={newestRun()}>{(u) => <a href={u()}>Latest run</a>}</Show>
 					<Show when={newest()}>{(u) => <a href={u()}>Latest run JSON</a>}</Show>
 				</span>
 			</div>
