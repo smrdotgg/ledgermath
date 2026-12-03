@@ -276,7 +276,15 @@ run("the website's resources, built for each kind, state and DNS mode under Pulu
 				allowOverwrite: true,
 			});
 		}
-		expect(live.byName("SiteWwwCname").inputs).toMatchObject({ zoneId: "Z0500689ZI6XOTQED0HL", name: "www.ledgermath.com", type: "CNAME", records: [DISTRIBUTION_DOMAIN], allowOverwrite: true });
+		for (const type of ["A", "AAAA"]) {
+			expect(live.byName(`SiteWwwAlias${type}`).inputs).toMatchObject({
+				zoneId: "Z0500689ZI6XOTQED0HL",
+				name: "www.ledgermath.com",
+				type,
+				aliases: [{ name: DISTRIBUTION_DOMAIN, zoneId: CLOUDFRONT_ZONE, evaluateTargetHealth: false }],
+				allowOverwrite: true,
+			});
+		}
 		for (const state of ["dark", "closed", "on"]) {
 			expect(get(PREVIEWS, state).byName("PreviewSiteAliasAAAA").inputs).toMatchObject({ zoneId: "Z0805817163FXJ14Y3OYG", name: "*.preview.ledgermath.com", type: "AAAA" });
 		}
