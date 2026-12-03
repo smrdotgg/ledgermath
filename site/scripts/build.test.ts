@@ -123,27 +123,32 @@ describe("buildSite", () => {
 		expect(leftovers(work)).toEqual([]);
 	}, 60_000);
 
-	test("writes the application, the runtime it shares with the documentation's chunks, and a chunk per documentation page; every page loads the application as a module from its <head>", () => {
+	test("writes the application, the runtime it shares with the route chunks, and a chunk per page; every page loads the application as a module from its <head>", () => {
 		const dir = join(work, "fresh");
 		const scripts = readdirSync(join(dir, "assets")).filter((name) => /\.m?js$/.test(name));
 		const app = scripts.filter((name) => /^app-[\w-]+\.js$/.test(name));
-		const chunks = scripts.filter((name) => name.startsWith("docs"));
+		const docChunks = scripts.filter((name) => name.startsWith("docs"));
+		const homeChunk = scripts.filter((name) => /^home-[\w-]+\.js$/.test(name));
+		const regionsChunk = scripts.filter((name) => /^regions-[\w-]+\.js$/.test(name));
 		const pages = readFileSync(join(dir, "llms.txt"), "utf8").match(/^- \[/gm) ?? [];
 		expect(app).toHaveLength(1);
-		expect(chunks).toHaveLength(pages.length);
-		expect(scripts.length - app.length - chunks.length).toBeLessThanOrEqual(1);
-		for (const page of ["index.html", join("docs", "index.html"), join("docs", "glossary", "index.html")]) {
+		expect(docChunks).toHaveLength(pages.length);
+		expect(homeChunk).toHaveLength(1);
+		expect(regionsChunk).toHaveLength(1);
+		for (const page of ["index.html", join("regions", "index.html"), join("docs", "index.html"), join("docs", "glossary", "index.html")]) {
 			const html = readFileSync(join(dir, page), "utf8");
 			const head = html.slice(0, html.indexOf("</head>"));
 			expect(head).toContain(`<script type="module" src="/assets/${app[0]}"></script>`);
 			// No other script file is loaded: the inline ones (the flags and the font, Solid's hydration bootstrap) have no src.
 			expect(html.match(/<script[^>]*\ssrc=/g)).toHaveLength(1);
 		}
-		// A documentation page asks for its own chunk ahead (hydration imports it), and no other.
+		// Each lazy page asks for its own chunk ahead (hydration imports it), and no other page's.
 		const glossary = readFileSync(join(dir, "docs", "glossary", "index.html"), "utf8");
 		const preloaded = [...glossary.matchAll(/<link rel="modulepreload" href="\/assets\/(docs[^"]*)"/g)].map((match) => match[1]);
 		expect(preloaded).toHaveLength(1);
 		expect(preloaded[0]).toStartWith("docs-glossary-");
+		expect(glossary).not.toContain(homeChunk[0]!);
+		expect(glossary).not.toContain(regionsChunk[0]!);
 	});
 
 	test("writes each documentation page's Markdown beside it, llms.txt, and the comment for agents at the top of every page", () => {
@@ -169,24 +174,17 @@ describe("buildSite", () => {
 		}
 	});
 
-	test("points each benchmark's name on the home page at its page", () => {
-		const home = readFileSync(join(work, "fresh", "index.html"), "utf8");
-		expect(home).toContain('href="/docs/benchmarks/memory_read"');
-		expect(home).toContain('href="/docs/benchmarks/http_get"');
-	});
-
-	test("the application holds the figures the pages were rendered from, and nothing of the tree beyond them", () => {
+	test("links the home page to /regions and /docs/, and keeps timetable Series out of the shared app chunk", () => {
 		const dir = join(work, "fresh");
-		const script = readdirSync(join(dir, "assets")).find((name) => name.startsWith("app-"))!;
-		const code = readFileSync(join(dir, "assets", script), "utf8");
 		const home = readFileSync(join(dir, "index.html"), "utf8");
-		// A Series file the home page links to is in the application too (pageData's seriesUrl) …
-		const linked = /href="(https:\/\/api\.ledgermath\.com\/v1\/series\/[^"]+\.json)"/.exec(home)![1]!;
-		expect(code).toContain(linked);
-		// … and a Series the tree holds that no page shows is not (siteData's Series list stays at build time).
-		const tree = JSON.parse(readFileSync(join(FIXTURE, "v1", "series.json"), "utf8")) as { series: { url: string }[] };
-		const unshown = tree.series.map((row) => row.url).find((url) => !home.includes(url));
-		if (unshown) expect(code).not.toContain(unshown);
+		expect(home).toContain('href="/regions"');
+		expect(home).toContain('href="/docs/"');
+		const app = readdirSync(join(dir, "assets")).find((name) => name.startsWith("app-"))!;
+		const homeChunk = readdirSync(join(dir, "assets")).find((name) => name.startsWith("home-"))!;
+		const appCode = readFileSync(join(dir, "assets", app), "utf8");
+		const homeCode = readFileSync(join(dir, "assets", homeChunk), "utf8");
+		expect(appCode).not.toContain("https://api.ledgermath.com/v1/series/");
+		expect(homeCode).toContain("https://api.ledgermath.com/v1/series/");
 	});
 
 	test("the mark names nothing private: no path, no repository", () => {

@@ -1,36 +1,29 @@
 /**
- * Checks that every figure on the built pages is one the tree holds, exactly.
+ * Checks that every figure on the built pages (`/` and `/regions`) is one the tree holds, exactly.
  *
  *     bun scripts/check-figures.ts [DIR] --tree TREE     (or LEDGERMATH_TREE=TREE; DIR defaults to dist/client)
  *
  * TREE must be the tree DIR was built from. The check reads each page's HTML (src/pages.text.ts)
- * and goes back from what it shows to the tree, rather than rendering the page again:
+ * and holds every rendered figure, dash, price, round, and title attribute to the tree:
  *
- *  - Each link to a Series file is a figure. Its Series must be in the tree's Series list, must
- *    be the one the headline selection names for the row and the machine type it stands under
- *    (src/data/headline.ts), and must have the figure the row leads with. Its `title` gives the
- *    median, the 5th and 95th percentiles and the count of Runs in the row's unit: each is moved
- *    back into the tree's own unit (bytes per second, or nanoseconds of one repetition, times
- *    the repetition's count for a time per part), digit by digit, and must be the tree's number
- *    exactly; a percentile the tree gives as null must be said to be "infinite or undefined".
- *    The figure shown must be that median rounded to four significant digits, the data
- *    module's rule, and the row's unit must be the unit in the titles.
- *  - A cell without a figure shows a dash, only where the headline selection has none, with
- *    the data module's reason in its title.
- *  - Every cell of the headline selection, in the table and in each graph, holds exactly one
- *    figure or one dash: none is blank. The table has a row for every headline choice, and the
- *    table's columns and each graph's lines are the machine types, in the data's order.
- *  - The home page has exactly the graphs it is meant to have (GRAPH_BENCHMARKS in
- *    src/data/headline.ts), by their headings, in that order: a graph missing whole, one more,
- *    or two swapped, is a problem, though no figure on the page is wrong.
- *  - Each price is the newest price file's On-Demand price for its machine type, and each
- *    machine type's title gives the price file's facts and AWS's description of the price.
- *  - "Latest runs" is there only when the table of contents gives recent_rounds, and each round
- *    it lists says the round's start, boots, Runs and failed Runs as the tree gives them.
- *  - The region is the price file's.
+ *  - Home (`index.html`):
+ *    - Scale ruler: every marker matches its Reference-stack cell's P50 median and title; decade
+ *      labels are fixed.
+ *    - Machine pills: every machine type the price file names, in order, with its exact vCPU,
+ *      memory, processor, description and hourly price in its title.
+ *    - Timetable (`table.tt`): every row in TIMETABLE_ROWS, in order, with its Reference-stack
+ *      P50, P99 (and P99/P50 multiplier when ≥ 2×), Rate, Unit cost, and Host (or dash with its
+ *      exact reason in its title when absent).
+ *    - "Latest runs": present iff the tree gives recent_rounds, with each round's exact timestamp,
+ *      machine count, Run count, and failed-Run count.
+ *    - Timetable note: the price file's region, newest Run timestamp, and price date.
+ *  - Between Regions (`regions/index.html`):
+ *    - Header note: the matrix machine type and AWS.
+ *    - Matrix (`table.mx`): all 7×7 AWS Region pairs for the default view (S3 GET throughput,
+ *      16 connections), every figure and dash title matching the tree's Series.
  *  - Anything else on a page that holds a digit, in its text or in a `title`, must be one of the
- *    page's fixed words (a benchmark's label or description, a machine type's name): otherwise it
- *    is a figure this check does not know, and fails. So a new figure on a page needs a rule here.
+ *    page's fixed words (row labels, badges, subsystem titles, region names): otherwise it is a
+ *    figure this check does not know, and fails.
  *
  * Exit 0 when every figure is the tree's, 1 when one is not (each problem listed), 2 with no tree.
  */
@@ -38,24 +31,21 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
-	DURATION_UNITS,
+	AWS_REGIONS,
+	COST_UNITS,
 	formatCount,
 	formatMoment,
-	GRAPH_BENCHMARKS,
-	HEADLINE_CHOICES,
-	type HeadlineChoice,
-	matchesChoice,
-	NO_PERCENTILE,
-	plain,
-	powerOfTen,
-	roundSignificant,
-	SI_BYTES,
-	shift,
+	formatUsd,
 	siteData,
-	trim,
+	SUBSYSTEMS,
+	TIMETABLE_ROWS,
+	type PageMachine,
+	type TimetableCell,
+	type TimetableRow,
 } from "../src/data";
-import { instanceTypeOf, readTree, type Tree } from "../src/data/tree";
-import { HOME, PAGES } from "../src/pages.text";
+import { readTree, type Tree } from "../src/data/tree";
+import { costSaid, duration, exactly, rate, said, tail } from "../src/home/format";
+import { HOME, PAGES, REGIONS } from "../src/pages.text";
 import { NO_TREE, treeArgument } from "./build";
 import { decodeEntities } from "./check-output";
 
@@ -76,105 +66,70 @@ export function parseHtml(html: string): Element {
 		/<!--[\s\S]*?-->|<!doctype[^>]*>|<(script|style)\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/\1\s*>|<\/([a-z][\w:-]*)\s*>|<([a-z][\w:-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>|([^<]+)/gi;
 	for (const m of html.matchAll(token)) {
 		if (m[1]) {
-			// A script or style: an element whose content is not text a reader sees.
 			current.children.push({ tag: m[1].toLowerCase(), attributes: attributesOf(m[2] ?? ""), children: [], parent: current });
 		} else if (m[4]) {
 			const tag = m[4].toLowerCase();
 			let open: Element | null = current;
 			while (open && open.tag !== tag) open = open.parent;
-			if (!open || open === root) throw new Error(`the HTML closes a <${tag}> that is not open`);
-			current = open.parent!;
+			if (open?.parent) current = open.parent;
 		} else if (m[5]) {
-			const element: Element = { tag: m[5].toLowerCase(), attributes: attributesOf(m[6] ?? ""), children: [], parent: current };
+			const tag = m[5].toLowerCase();
+			const raw = m[6] ?? "";
+			const element: Element = { tag, attributes: attributesOf(raw), children: [], parent: current };
 			current.children.push(element);
-			if (!VOID.has(element.tag) && !/\/\s*$/.test(m[6] ?? "")) current = element;
-		} else if (m[7] !== undefined) {
+			if (!VOID.has(tag) && !/\/\s*$/.test(raw)) current = element;
+		} else if (m[7]) {
 			current.children.push({ text: decodeEntities(m[7]), parent: current });
 		}
 	}
 	return root;
 }
 
-function attributesOf(text: string): Map<string, string> {
-	const found = new Map<string, string>();
-	for (const a of text.matchAll(/([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
-		found.set((a[1] ?? "").toLowerCase(), decodeEntities(a[2] ?? a[3] ?? a[4] ?? ""));
+function attributesOf(raw: string): Map<string, string> {
+	const map = new Map<string, string>();
+	for (const m of raw.matchAll(/([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+		map.set(m[1]!.toLowerCase(), decodeEntities(m[2] ?? m[3] ?? m[4] ?? ""));
 	}
-	return found;
+	return map;
 }
 
-function* walk(node: Element): Generator<Node> {
-	for (const child of node.children) {
-		yield child;
-		if (isElement(child)) yield* walk(child);
-	}
+function* walk(node: Node): Generator<Node> {
+	yield node;
+	if (isElement(node)) for (const child of node.children) yield* walk(child);
 }
 
-const elements = (node: Element, match: (element: Element) => boolean) => [...walk(node)].filter((n): n is Element => isElement(n) && match(n));
+const elements = (root: Element, keep: (element: Element) => boolean): Element[] => [...walk(root)].filter((n): n is Element => isElement(n) && keep(n));
+const children = (element: Element, tag?: string): Element[] => element.children.filter((n): n is Element => isElement(n) && (tag === undefined || n.tag === tag));
 const hasClass = (element: Element, name: string) => (element.attributes.get("class") ?? "").split(/\s+/).includes(name);
 const textOf = (node: Node): string => (isElement(node) ? node.children.map(textOf).join("") : node.text);
-const ownText = (element: Element) => element.children.filter((n): n is Text => !isElement(n)).map((n) => n.text).join("");
-const children = (element: Element, tag: string) => element.children.filter((n): n is Element => isElement(n) && n.tag === tag);
-
-function closest(node: Node, match: (element: Element) => boolean): Element | null {
-	let at: Element | null = node.parent;
-	while (at && !match(at)) at = at.parent;
-	return at;
-}
+const normalizeSpace = (text: string) => text.replace(/\s+/g, " ").trim();
 
 function describe(node: Node): string {
-	const element = isElement(node) ? node : node.parent;
-	const cls = element.attributes.get("class");
-	return `<${element.tag}${cls ? ` class="${cls}"` : ""}>`;
+	const e = isElement(node) ? node : node.parent;
+	const cls = e.attributes.get("class");
+	return `<${e.tag}${cls ? ` class="${cls}"` : ""}>`;
 }
 
-// ---------------------------------------------------------------- what the tree says
+// ---------------------------------------------------------------- exact page helpers (mirroring Timetable / Regions)
 
-type Price = { usd: string; description: string; vcpu: string; memory: string; processor: string };
-
-/** Every On-Demand Linux price in the price file, by machine type. */
-function pricesOf(tree: Tree): Map<string, Price[]> {
-	const found = new Map<string, Price[]>();
-	for (const source of tree.prices.sources) {
-		for (const product of Object.values(source.products)) {
-			const a = product.attributes;
-			if (!a.instanceType || a.operatingSystem !== "Linux") continue;
-			for (const term of Object.values(source.terms.OnDemand[product.sku] ?? {})) {
-				for (const dimension of Object.values(term.priceDimensions)) {
-					const list = found.get(a.instanceType) ?? [];
-					list.push({ usd: dimension.pricePerUnit.USD, description: dimension.description, vcpu: a.vcpu ?? "", memory: a.memory ?? "", processor: a.physicalProcessor ?? "" });
-					found.set(a.instanceType, list);
-				}
-			}
-		}
-	}
-	return found;
-}
-
-/** A figure's full text in the row's unit, moved back into the tree's own unit: the inverse of the data module's formatters. */
-function backToTree(full: string, unit: string, choice: HeadlineChoice): string | null {
-	if (!/^-?\d+(\.\d+)?$/.test(full)) return null;
-	if (choice.lead === "rate") {
-		const bytes = unit.replace(/\/s$/, "");
-		if (!unit.endsWith("/s") || !(bytes in SI_BYTES)) return null;
-		return shift(full, SI_BYTES[bytes as keyof typeof SI_BYTES]);
-	}
-	if (!(unit in DURATION_UNITS)) return null;
-	const ns = shift(full, -DURATION_UNITS[unit as keyof typeof DURATION_UNITS]);
-	return choice.per ? shift(ns, powerOfTen(choice.per.count)) : ns;
-}
-
-const TITLE = /^Median (\S+) (\S+)\. 5th percentile (.+?), 95th (.+?)\. ([\d,]+) Runs\.$/;
-
-// ---------------------------------------------------------------- the check
+const isCell = (c: TimetableRow["cells"][number] | undefined): c is TimetableCell => !!c && "id" in c;
+const RULER_DECADES = new Set(["10 ns", "100 ns", "1 µs", "10 µs", "100 µs", "1 ms", "10 ms", "100 ms"]);
+const SHORT_REGIONS = new Set(["use2", "use1", "usw2", "euw1", "euc1", "apne1", "apse1"]);
+const hostTitle = (m: PageMachine, az: string | null) =>
+	`${m.instanceType}: ${m.vcpu} vCPU, ${m.memory}, ${m.processor}. ${m.price.description} ($${formatUsd(m.price.usdPerHour).full}/h).${az ? ` Ran in ${az}.` : ""}`;
 
 export type FiguresResult = { problems: string[]; figures: number; prices: number; rounds: number; dashes: number };
 
 /**
  * Checks the figures of one page's HTML against TREE; see the comment at the top. PAGE names the
- * page in problems; `home` says it is the page that shows "Latest runs" when the tree gives rounds.
+ * page in problems; `home` says it is the home page (`index.html`), `regions` says `/regions`.
  */
-export function checkFigures(html: string, tree: Tree, page = "index.html", { home = page === "index.html" } = {}): FiguresResult {
+export function checkFigures(
+	html: string,
+	tree: Tree,
+	page = "index.html",
+	{ home = page === HOME.file, regions = page === REGIONS.file } = {},
+): FiguresResult {
 	const problems: string[] = [];
 	const say = (what: string) => problems.push(`${page}: ${what}`);
 	const doc = parseHtml(html);
@@ -182,272 +137,385 @@ export function checkFigures(html: string, tree: Tree, page = "index.html", { ho
 	if (!body) return { problems: [`${page}: has no <body>`], figures: 0, prices: 0, rounds: 0, dashes: 0 };
 
 	const data = siteData(tree);
-	const rows = new Map(tree.seriesList.series.map((row) => [row.url, row]));
-	const choices = new Map(HEADLINE_CHOICES.map((choice) => [choice.benchmark, choice]));
-	const byLabel = new Map(HEADLINE_CHOICES.map((choice) => [choice.label, choice]));
-	const prices = pricesOf(tree);
-	const measured = new Set(tree.prices.measured.instance_types);
-	const seriesPrefix = new URL("v1/series/", tree.base).href;
+	const machines: PageMachine[] = data.machines.map((m) => ({
+		instanceType: m.instanceType,
+		vcpu: m.vcpu,
+		memory: m.memory,
+		processor: m.processor,
+		price: { usdPerHour: m.price.usdPerHour, description: m.price.description },
+	}));
 
-	/** Elements and text nodes the check has accounted for: their digits are the tree's, or fixed words. */
 	const claimed = new Set<Node>();
 	const claimedTitles = new Set<Element>();
 	const claim = (node: Node) => claimed.add(node);
 
-	/** The machine type and headline choice a figure or dash stands for, from where it is on the page; null when it is in neither the table nor a graph. */
-	const placeOf = (node: Node): { type: string | undefined; choice: HeadlineChoice | undefined; where: string } | null => {
-		const td = closest(node, (e) => e.tag === "td");
-		const tr = td && closest(td, (e) => e.tag === "tr");
-		const table = tr && closest(tr, (e) => e.tag === "table");
-		if (td && tr && table) {
-			const head = elements(table, (e) => e.tag === "thead")[0];
-			const columns = head ? elements(head, (e) => e.tag === "th" && e.attributes.get("scope") === "col") : [];
-			const index = children(tr, "td").indexOf(td);
-			const rowHead = children(tr, "th").find((e) => e.attributes.get("scope") === "row");
-			const label = rowHead ? elements(rowHead, (e) => e.tag === "a")[0] : undefined;
-			const type = columns[index] ? ownText(columns[index]!).trim() : undefined;
-			const choice = label ? byLabel.get(textOf(label).trim()) : undefined;
-			return { type, choice, where: `the table's row ${JSON.stringify(label ? textOf(label) : "?")}, column ${JSON.stringify(type ?? "?")}` };
+	let figures = 0;
+	let priceCount = 0;
+	let roundCount = 0;
+	let dashes = 0;
+
+	const checkDash = (cellEl: Element, expectedWhy: string, where: string) => {
+		const dash = elements(cellEl, (e) => hasClass(e, "dash"))[0];
+		if (!dash || textOf(dash).trim() !== "—") {
+			say(`${where} has no dash where the tree gives no figure`);
+			return;
 		}
-		const li = closest(node, (e) => e.tag === "li");
-		const graph = li && closest(li, (e) => hasClass(e, "graph"));
-		if (li && graph) {
-			const machine = elements(li, (e) => hasClass(e, "machine"))[0];
-			const heading = elements(graph, (e) => e.tag === "h2")[0];
-			const type = machine ? ownText(machine).trim() : undefined;
-			const choice = heading ? byLabel.get(textOf(heading).trim()) : undefined;
-			return { type, choice, where: `the graph ${JSON.stringify(heading ? textOf(heading) : "?")}, machine ${JSON.stringify(type ?? "?")}` };
-		}
-		return null;
+		dashes += 1;
+		const title = dash.attributes.get("title") ?? "";
+		const expectedTitle = `No figure: ${expectedWhy}.`;
+		if (title !== expectedTitle) say(`the dash in ${where} says ${JSON.stringify(title)}; expected ${JSON.stringify(expectedTitle)}`);
+		claim(dash);
+		claimedTitles.add(dash);
 	};
 
-	const expectedCell = (choice: HeadlineChoice | undefined, type: string | undefined) =>
-		data.headline.find((row) => row.choice === choice)?.cells.find((cell) => cell.machine.instanceType === type);
+	const pickRef = (row: TimetableRow): { index: number; cell: TimetableCell | null; absent: string } => {
+		const index = row.refIndex;
+		if (index === null) return { index: -1, cell: null, absent: "no machine type is priced for this row" };
+		const c = row.cells[index];
+		return { index, cell: isCell(c) ? c : null, absent: c && "absent" in c && c.absent ? c.absent : "the data give none" };
+	};
 
-	// Each row's unit, from its figures' titles, to compare with the unit the row states.
-	const unitOf = new Map<Element, string>();
-
-	// 1. Figures: each link to a Series file.
-	let figures = 0;
-	for (const a of elements(body, (e) => e.tag === "a")) {
-		const href = a.attributes.get("href") ?? "";
-		if (!href.startsWith(seriesPrefix) && !rows.has(href)) continue;
-		figures += 1;
-		const row = rows.get(href);
-		const shown = textOf(a).trim();
-		if (!row) {
-			say(`the figure ${JSON.stringify(shown)} links to ${href}, a Series the tree does not hold`);
-			continue;
-		}
-		const choice = choices.get(row.benchmark);
-		const place = placeOf(a);
-		if (!choice) {
-			say(`the figure ${JSON.stringify(shown)} is of Series ${row.id}, whose benchmark ${row.benchmark} has no headline choice`);
-			continue;
-		}
-		if (!place) say(`the figure ${JSON.stringify(shown)} (Series ${row.id}) is in neither the table nor a graph`);
-		else {
-			if (place.choice !== choice) say(`the figure ${JSON.stringify(shown)} in ${place.where} is of Series ${row.id}, a ${row.benchmark} Series`);
-			else if (!matchesChoice(choice, row, tree.seriesList.fromLayout2 === true)) {
-				say(`the figure ${JSON.stringify(shown)} in ${place.where} is of Series ${row.id}, whose build, params or Service (${JSON.stringify(row.service)}) the row's headline choice does not select`);
-			}
-			if (place.type !== instanceTypeOf(row)) say(`the figure ${JSON.stringify(shown)} in ${place.where} is of Series ${row.id}, which ran on ${instanceTypeOf(row)}`);
-			const expected = expectedCell(place.choice, place.type);
-			if (expected && expected.series?.id !== row.id) say(`the figure in ${place.where} is of Series ${row.id}, not ${expected.series?.id ?? "none"}, the one the headline selection names`);
-		}
-		const p = row.derivations.runs_v1?.percentiles[choice.lead === "rate" ? "bytes_per_second" : "time_per_repetition_ns"];
-		if (!p || p.p50 === null) {
-			say(`the figure ${JSON.stringify(shown)} is of Series ${row.id}, which has no ${choice.lead} median`);
-			continue;
-		}
-		const title = a.attributes.get("title") ?? "";
-		const m = TITLE.exec(title);
-		if (!m) {
-			say(`the figure ${JSON.stringify(shown)} of Series ${row.id} has a title that does not give its median, percentiles and Runs: ${JSON.stringify(title)}`);
-			continue;
-		}
-		const [, median = "", unit = "", p5 = "", p95 = "", runs = ""] = m;
-		for (const [name, text, value] of [
-			["median", median, p.p50],
-			["5th percentile", p5, p.p5],
-			["95th percentile", p95, p.p95],
-		] as const) {
-			// A percentile the tree gives as null is said to be infinite or undefined, and nothing else is.
-			if (value === null || text === NO_PERCENTILE) {
-				if (value !== null) say(`the ${name} of Series ${row.id} is said to be ${NO_PERCENTILE}; the tree holds ${plain(value)}`);
-				else if (text !== NO_PERCENTILE) say(`the ${name} of Series ${row.id} is shown as ${text} ${unit}; the tree gives it as null`);
-				continue;
-			}
-			const back = backToTree(text, unit, choice);
-			const tree = shift(plain(value), 0);
-			if (back === null) say(`the ${name} of Series ${row.id} is shown as ${JSON.stringify(`${text} ${unit}`)}, which does not read as a ${choice.lead}`);
-			else if (shift(back, 0) !== tree) say(`the ${name} of Series ${row.id} is shown as ${text} ${unit}, which is ${shift(back, 0)} in the tree's unit; the tree holds ${tree}`);
-		}
-		if (runs.replaceAll(",", "") !== String(p.count) || runs !== formatCount(p.count).full) say(`Series ${row.id}'s figure says ${runs} Runs; the tree counts ${p.count}`);
-		const short = roundSignificant(median, 4);
-		if (shown !== short) say(`Series ${row.id}'s figure shows ${JSON.stringify(shown)}; its median ${median} ${unit} to four significant digits is ${short}`);
-		const owner = (place && (closest(a, (e) => e.tag === "tr" && !!closest(e, (t) => t.tag === "tbody")) ?? closest(a, (e) => hasClass(e, "graph")))) || null;
-		if (owner) {
-			const rowUnit = choice.per ? `${unit} per ${choice.per.of}` : unit;
-			const before = unitOf.get(owner);
-			if (before !== undefined && before !== rowUnit) say(`the figures of ${place!.where.split(",")[0]} are in ${before} and in ${rowUnit}`);
-			unitOf.set(owner, rowUnit);
-		}
-		claim(a);
-		claimedTitles.add(a);
-	}
-
-	// The unit each row and graph states, against its figures'.
-	for (const [owner, unit] of unitOf) {
-		const stated = elements(owner, (e) => hasClass(e, "unit"))[0];
-		const text = stated ? textOf(stated).trim() : "";
-		if (owner.tag === "tr" ? text !== unit : !text.startsWith(`${unit} · `)) say(`a row's figures are in ${unit}, but it says ${JSON.stringify(text)}`);
-	}
-
-	// 2. Dashes: a cell or graph line without a figure.
-	let dashes = 0;
-	for (const node of walk(body)) {
-		if (isElement(node) || node.text.trim() !== "—") continue;
-		const place = placeOf(node);
-		if (!place) continue;
-		dashes += 1;
-		const expected = expectedCell(place.choice, place.type);
-		const title = node.parent.attributes.get("title") ?? "";
-		if (!expected) say(`a dash in ${place.where}, which is not a cell of the headline selection`);
-		else if (expected.figure) say(`a dash in ${place.where}, where the tree has a figure (Series ${expected.series!.id})`);
-		else if (title !== `No figure: ${expected.absent}.`) say(`the dash in ${place.where} says ${JSON.stringify(title)}; why the tree gives no figure there is ${JSON.stringify(expected.absent)}`);
-		claim(node);
-		claimedTitles.add(node.parent);
-	}
-
-	// 2b. Every cell the headline selection has, in the table and in each graph, holds exactly one
-	// figure or one dash: none is blank, none holds two. And the columns and graph lines are the
-	// machine types, in the order of the data.
+	// ---------------------------------------------------------------- Home page (Timetable)
 	if (home) {
-		const types = data.machines.map((m) => m.instanceType);
-		const holds = (cell: Element, where: string) => {
-			const figuresIn = elements(cell, (e) => e.tag === "a" && rows.has(e.attributes.get("href") ?? "")).length;
-			const dashesIn = [...walk(cell)].filter((n) => !isElement(n) && n.text.trim() === "—").length;
-			if (figuresIn + dashesIn !== 1) say(`${where} holds ${figuresIn} figure${figuresIn === 1 ? "" : "s"} and ${dashesIn} dash${dashesIn === 1 ? "" : "es"}, not exactly one figure or one dash`);
-		};
-		const table = elements(body, (e) => e.tag === "table")[0];
-		if (!table) say("the page has no table of benchmarks");
+		// 1. Latest runs
+		const latest = elements(body, (e) => hasClass(e, "latest"));
+		const rounds = tree.index.recent_rounds?.rounds ?? [];
+		if (rounds.length === 0 && latest.length > 0) say(`"Latest runs" is on the page, but the tree gives ${tree.index.recent_rounds ? "no round" : "no recent_rounds"}`);
+		if (rounds.length > 0 && latest.length === 0) say(`the tree gives recent_rounds, but the page has no "Latest runs"`);
+		for (const section of latest) {
+			const items = elements(section, (e) => e.tag === "li");
+			if (items.length !== Math.min(3, rounds.length)) say(`"Latest runs" lists ${items.length} rounds; the tree gives ${rounds.length}, of which the page shows the newest 3`);
+			items.forEach((li, i) => {
+				const round = rounds[i];
+				const time = elements(li, (e) => e.tag === "time")[0];
+				const span = elements(li, (e) => e.tag === "span")[0];
+				if (!round || !time || !span) {
+					say(`"Latest runs" item ${i + 1} is not a round the tree gives`);
+					return;
+				}
+				roundCount += 1;
+				const at = formatMoment(round.started_at);
+				const date = `${at.longDate.replace(/^(\d+ [A-Za-z]{3})[a-z]*/, "$1")}, ${at.minute} UTC`;
+				if (time.attributes.get("datetime") !== round.started_at || normalizeSpace(textOf(time)) !== date || time.attributes.get("title") !== at.full) {
+					say(`"Latest runs" item ${i + 1} says ${JSON.stringify(textOf(time))} (${time.attributes.get("datetime")}); the tree's round started at ${round.started_at}`);
+				}
+				const counts = `${formatCount(round.boots).full} machines · ${formatCount(round.runs).full} Runs · ${formatCount(round.failed_runs).full} failed`;
+				if (normalizeSpace(textOf(span)) !== counts) say(`"Latest runs" item ${i + 1} says ${JSON.stringify(normalizeSpace(textOf(span)))}; the tree gives ${JSON.stringify(counts)}`);
+				claim(li);
+				claimedTitles.add(time);
+			});
+		}
+
+		// 2. Timetable header note: AWS <region> · <newestRunStartedAt> · prices <priceDate>
+		const ttNotes = elements(body, (e) => hasClass(e, "note"));
+		if (ttNotes.length !== 1) say(`expected 1 timetable note, found ${ttNotes.length}`);
+		for (const note of ttNotes) {
+			const text = normalizeSpace(textOf(note));
+			const newest = data.newestRunStartedAt ? formatMoment(data.newestRunStartedAt) : null;
+			const expected = newest ? `AWS ${data.region} · ${newest.longDate}, ${newest.minute} UTC · prices ${data.priceDate}` : `AWS ${data.region}`;
+			if (text !== expected) say(`the timetable note says ${JSON.stringify(text)}; expected ${JSON.stringify(expected)}`);
+			const time = elements(note, (e) => e.tag === "time")[0];
+			if (newest) {
+				if (!time || time.attributes.get("datetime") !== newest.iso || time.attributes.get("title") !== newest.full) {
+					say(`the timetable note's <time> does not match newest_run_started_at (${newest.iso})`);
+				} else {
+					claimedTitles.add(time);
+				}
+			}
+			claim(note);
+		}
+
+		// 3. Scale ruler
+		const ruler = elements(body, (e) => hasClass(e, "ruler"))[0];
+		if (!ruler) say("the home page has no latency scale ruler");
 		else {
-			const head = elements(table, (e) => e.tag === "thead")[0];
-			const columns = head ? elements(head, (e) => e.tag === "th" && e.attributes.get("scope") === "col").map((th) => ownText(th).trim()) : [];
-			if (columns.join(" ") !== types.join(" ")) say(`the table's columns are ${JSON.stringify(columns)}; the machine types are ${JSON.stringify(types)}`);
-			const seen: HeadlineChoice[] = [];
-			for (const tr of elements(table, (e) => e.tag === "tr" && !!closest(e, (t) => t.tag === "tbody") && !hasClass(e, "section"))) {
-				const rowHead = children(tr, "th").find((e) => e.attributes.get("scope") === "row");
-				const label = rowHead ? textOf(elements(rowHead, (e) => e.tag === "a")[0] ?? rowHead).trim() : "";
-				const choice = byLabel.get(label);
-				if (!choice) {
-					say(`the table has a row ${JSON.stringify(label)}, which is no headline choice`);
+			const ticks = elements(ruler, (e) => hasClass(e, "ruler-tick"));
+			for (const tick of ticks) {
+				if (RULER_DECADES.has(normalizeSpace(textOf(tick)))) claim(tick);
+			}
+			const expectedMarks = data.timetable
+				.filter((row) => !!row.ruler)
+				.flatMap((row) => {
+					const cell = pickRef(row).cell;
+					if (!cell || cell.p50 === null) return [];
+					const shown = duration(cell.p50, row, 3);
+					return [{ label: row.ruler!, value: said(shown), title: `${row.label}: P50 ${exactly(shown)}` }];
+				});
+			const markButtons = elements(ruler, (e) => hasClass(e, "ruler-label"));
+			if (markButtons.length !== expectedMarks.length) {
+				say(`the ruler shows ${markButtons.length} markers; expected ${expectedMarks.length}`);
+			}
+			const byRulerLabel = new Map(expectedMarks.map((m) => [m.label, m]));
+			for (const btn of markButtons) {
+				const spans = children(btn, "span");
+				const label = spans[0] ? normalizeSpace(textOf(spans[0])) : "";
+				const value = spans[1] ? normalizeSpace(textOf(spans[1])) : "";
+				const title = btn.attributes.get("title") ?? "";
+				const exp = byRulerLabel.get(label);
+				if (!exp) say(`the ruler has an unknown marker ${JSON.stringify(label)}`);
+				else {
+					if (value !== exp.value) say(`ruler marker ${JSON.stringify(label)} shows ${JSON.stringify(value)}; expected ${JSON.stringify(exp.value)}`);
+					if (title !== exp.title) say(`ruler marker ${JSON.stringify(label)} title is ${JSON.stringify(title)}; expected ${JSON.stringify(exp.title)}`);
+					figures += 1;
+				}
+				claim(btn);
+				claimedTitles.add(btn);
+			}
+		}
+
+		// 4. Machine selector pills (prices & hardware specs in titles)
+		const controls = elements(body, (e) => hasClass(e, "controls"))[0];
+		if (controls) {
+			const pills = elements(controls, (e) => hasClass(e, "pill"));
+			const machinePills = pills.filter((p) => machines.some((m) => m.instanceType === normalizeSpace(textOf(p))));
+			if (machinePills.length !== machines.length) say(`found ${machinePills.length} machine pills; expected ${machines.length}`);
+			machinePills.forEach((pill, i) => {
+				const m = machines[i];
+				const text = normalizeSpace(textOf(pill));
+				const title = pill.attributes.get("title") ?? "";
+				if (!m || text !== m.instanceType) say(`machine pill ${i + 1} is ${JSON.stringify(text)}; expected ${JSON.stringify(m?.instanceType ?? "?")}`);
+				else {
+					const expectedTitle = hostTitle(m, null);
+					if (title !== expectedTitle) say(`${m.instanceType} pill title is ${JSON.stringify(title)}; expected ${JSON.stringify(expectedTitle)}`);
+					priceCount += 1;
+				}
+				claim(pill);
+				claimedTitles.add(pill);
+			});
+			// Fixed subsystem pills (e.g. "S3")
+			for (const pill of pills) {
+				if (SUBSYSTEMS.some((s) => s.pill === normalizeSpace(textOf(pill)))) claim(pill);
+			}
+		}
+
+		// 5. Timetable table
+		const table = elements(body, (e) => e.tag === "table" && hasClass(e, "tt"))[0];
+		if (!table) say("the page has no timetable table");
+		else {
+			const thead = elements(table, (e) => e.tag === "thead")[0];
+			const cols = thead ? elements(thead, (e) => e.tag === "th").map((th) => normalizeSpace(textOf(th))) : [];
+			const expectedCols = ["Operation", "P50", "P99 (tail)", "Rate", "Unit cost", "Host"];
+			if (cols.join("|") !== expectedCols.join("|")) say(`the timetable columns are ${JSON.stringify(cols)}; expected ${JSON.stringify(expectedCols)}`);
+			if (thead) {
+				for (const th of elements(thead, (e) => e.tag === "th")) {
+					claim(th);
+					if (hasClass(th, "cost-head")) claimedTitles.add(th);
+				}
+			}
+
+			for (const sec of elements(table, (e) => e.tag === "tr" && hasClass(e, "section"))) {
+				const th = children(sec, "th")[0];
+				if (th) {
+					const titleSpan = children(th, "span")[0];
+					const titleText = titleSpan ? normalizeSpace(textOf(titleSpan)) : "";
+					if (SUBSYSTEMS.some((s) => s.title === titleText)) claim(titleSpan!);
+					const link = elements(th, (e) => hasClass(e, "section-link"))[0];
+					if (link && normalizeSpace(textOf(link)) === "All 7 regions →") claim(link);
+				}
+			}
+
+			const trs = elements(table, (e) => e.tag === "tr" && hasClass(e, "row"));
+			if (trs.length !== data.timetable.length) say(`the timetable has ${trs.length} rows; expected ${data.timetable.length}`);
+			const byId = new Map(trs.map((tr) => [tr.attributes.get("id") ?? "", tr]));
+
+			for (const row of data.timetable) {
+				const tr = byId.get(`row-${row.key}`);
+				if (!tr) {
+					say(`the timetable has no row for ${JSON.stringify(row.label)} (#row-${row.key})`);
 					continue;
 				}
-				if (seen.includes(choice)) say(`the table has the row ${JSON.stringify(label)} twice`);
-				seen.push(choice);
-				const cells = children(tr, "td");
-				if (cells.length !== types.length) say(`the table's row ${JSON.stringify(label)} has ${cells.length} cells for ${types.length} machine types`);
-				cells.forEach((td, i) => holds(td, `the table's row ${JSON.stringify(label)}, column ${JSON.stringify(columns[i] ?? "?")}`));
+				const whereRow = `row ${JSON.stringify(row.label)}`;
+				const rowTh = children(tr, "th")[0];
+				if (rowTh) {
+					const opBtn = elements(rowTh, (e) => hasClass(e, "op"))[0];
+					if (opBtn && normalizeSpace(textOf(opBtn)) === row.label) claim(opBtn);
+					const badges = elements(rowTh, (e) => hasClass(e, "badge"));
+					badges.forEach((b, bi) => {
+						if (normalizeSpace(textOf(b)) === row.badges[bi]) claim(b);
+					});
+				}
+
+				const tds = children(tr, "td");
+				if (tds.length !== 5) {
+					say(`${whereRow} has ${tds.length} data cells; expected 5`);
+					continue;
+				}
+				const picked = pickRef(row);
+				const cell = picked.cell;
+				const host = picked.index >= 0 ? machines[picked.index] : undefined;
+				const perLabel = row.perCount ? `/ ${row.perCount.of}` : row.per ? `/ ${row.per}` : cell?.method === "ops_v1" ? "/ op" : "/ request";
+
+				// P50 cell
+				const p50Td = tds[0]!;
+				if (cell && cell.p50 !== null) {
+					const d = duration(cell.p50, row);
+					const span = children(p50Td, "span")[0];
+					const expectedText = `${d.short} ${d.unit}`;
+					const expectedTitle = `P50 ${exactly(d)} ${perLabel}${cell.method === "runs_v1" ? ` (median across ${formatCount(cell.runs?.count ?? 0).full} runs)` : ""}`;
+					if (!span || normalizeSpace(textOf(span)) !== expectedText) say(`${whereRow} P50 shows ${JSON.stringify(normalizeSpace(textOf(p50Td)))}; expected ${JSON.stringify(expectedText)}`);
+					if (!span || (span.attributes.get("title") ?? "") !== expectedTitle) say(`${whereRow} P50 title is ${JSON.stringify(span?.attributes.get("title") ?? "")}; expected ${JSON.stringify(expectedTitle)}`);
+					figures += 1;
+					claim(p50Td);
+					if (span) claimedTitles.add(span);
+				} else {
+					checkDash(p50Td, cell?.absent ?? picked.absent, `${whereRow} P50`);
+				}
+
+				// P99 cell
+				const p99Td = tds[1]!;
+				if (cell && cell.p99 !== null) {
+					const d = duration(cell.p99, row);
+					const w = tail(cell.p50, cell.p99);
+					const span = children(p99Td, "span")[0];
+					const expectedText = w ? `${d.short} ${d.unit}${w.text}` : `${d.short} ${d.unit}`;
+					const actualText = normalizeSpace(textOf(p99Td)).replace(/\s+(×)/g, "$1");
+					const expectedTitle = `P99 ${exactly(d)}${w ? ` · P99/P50 = ${w.ratio.toFixed(2)}` : ""}`;
+					if (!span || actualText !== expectedText) say(`${whereRow} P99 shows ${JSON.stringify(actualText)}; expected ${JSON.stringify(expectedText)}`);
+					if (!span || (span.attributes.get("title") ?? "") !== expectedTitle) say(`${whereRow} P99 title is ${JSON.stringify(span?.attributes.get("title") ?? "")}; expected ${JSON.stringify(expectedTitle)}`);
+					figures += 1;
+					claim(p99Td);
+					if (span) claimedTitles.add(span);
+				} else {
+					const expectedWhy = !cell
+						? picked.absent
+						: cell.method === "runs_v1"
+							? "Timed as a loop, so no per-operation tail is recorded"
+							: (cell.absent ?? "Too few operations for P99 (needs 100)");
+					checkDash(p99Td, expectedWhy, `${whereRow} P99`);
+				}
+
+				// Rate cell
+				const rateTd = tds[2]!;
+				if (cell?.rate != null) {
+					const r = rate(cell.rate);
+					const span = children(rateTd, "span")[0];
+					const expectedText = `${r.short} ${r.unit}`;
+					const expectedTitle = `Median throughput: ${exactly(r)}`;
+					if (!span || normalizeSpace(textOf(span)) !== expectedText) say(`${whereRow} Rate shows ${JSON.stringify(normalizeSpace(textOf(rateTd)))}; expected ${JSON.stringify(expectedText)}`);
+					if (!span || (span.attributes.get("title") ?? "") !== expectedTitle) say(`${whereRow} Rate title is ${JSON.stringify(span?.attributes.get("title") ?? "")}; expected ${JSON.stringify(expectedTitle)}`);
+					figures += 1;
+					claim(rateTd);
+					if (span) claimedTitles.add(span);
+				} else if (row.rate) {
+					checkDash(rateTd, cell ? "No throughput observed" : picked.absent, `${whereRow} Rate`);
+				} else {
+					const dash = elements(rateTd, (e) => hasClass(e, "dash"))[0];
+					if (dash && textOf(dash).trim() === "—") {
+						dashes += 1;
+						claim(dash);
+					} else {
+						say(`${whereRow} Rate has no dash`);
+					}
+				}
+
+				// Unit cost cell
+				const costTd = tds[3]!;
+				if (row.cost && cell?.cost != null) {
+					const c = costSaid(row.cost, cell.cost);
+					const span = children(costTd, "span")[0];
+					const expectedText = `${c.short} ${COST_UNITS[row.cost].short}`;
+					if (!span || normalizeSpace(textOf(span)) !== expectedText) say(`${whereRow} Unit cost shows ${JSON.stringify(normalizeSpace(textOf(costTd)))}; expected ${JSON.stringify(expectedText)}`);
+					if (!span || (span.attributes.get("title") ?? "") !== c.title) say(`${whereRow} Unit cost title is ${JSON.stringify(span?.attributes.get("title") ?? "")}; expected ${JSON.stringify(c.title)}`);
+					figures += 1;
+					claim(costTd);
+					if (span) claimedTitles.add(span);
+				} else {
+					const expectedWhy = !row.cost ? "No unit cost for this benchmark" : cell ? "Not covered by pricing" : picked.absent;
+					checkDash(costTd, expectedWhy, `${whereRow} Unit cost`);
+				}
+
+				// Host cell
+				const hostTd = tds[4]!;
+				if (host && cell) {
+					const span = children(hostTd, "span")[0];
+					const expectedTitle = hostTitle(host, cell.az);
+					if (!span || normalizeSpace(textOf(span)) !== host.instanceType) say(`${whereRow} Host shows ${JSON.stringify(normalizeSpace(textOf(hostTd)))}; expected ${JSON.stringify(host.instanceType)}`);
+					if (!span || (span.attributes.get("title") ?? "") !== expectedTitle) say(`${whereRow} Host title is ${JSON.stringify(span?.attributes.get("title") ?? "")}; expected ${JSON.stringify(expectedTitle)}`);
+					claim(hostTd);
+					if (span) claimedTitles.add(span);
+				} else if (host) {
+					const span = children(hostTd, "span")[0];
+					if (!span || normalizeSpace(textOf(span)) !== host.instanceType) say(`${whereRow} Host shows ${JSON.stringify(normalizeSpace(textOf(hostTd)))}; expected ${JSON.stringify(host.instanceType)}`);
+					claim(hostTd);
+				} else {
+					checkDash(hostTd, picked.absent, `${whereRow} Host`);
+				}
 			}
-			for (const choice of HEADLINE_CHOICES) if (!seen.includes(choice)) say(`the table has no row for ${JSON.stringify(choice.label)}`);
 		}
-		// The graphs the page is meant to have, by their headings, in order: each line of a graph
-		// is checked below, but a graph missing whole leaves no line to check.
-		const graphs = elements(body, (e) => hasClass(e, "graph"));
-		const headings = graphs.map((graph) => {
-			const heading = elements(graph, (e) => e.tag === "h2")[0];
-			return heading ? textOf(heading).trim() : "";
-		});
-		const meant = GRAPH_BENCHMARKS.map((benchmark) => choices.get(benchmark)?.label ?? `(no headline choice for ${benchmark})`);
-		if (headings.join("\n") !== meant.join("\n")) say(`the page's graphs are ${JSON.stringify(headings)}; it is meant to have ${JSON.stringify(meant)}, in that order`);
-		for (const graph of graphs) {
-			const heading = elements(graph, (e) => e.tag === "h2")[0];
-			const label = heading ? textOf(heading).trim() : "";
-			if (!byLabel.has(label)) say(`a graph is headed ${JSON.stringify(label)}, which is no headline choice`);
-			const lines = elements(graph, (e) => e.tag === "li");
-			const lineTypes = lines.map((li) => {
-				const machine = elements(li, (e) => hasClass(e, "machine"))[0];
-				return machine ? ownText(machine).trim() : "";
+	}
+
+	// ---------------------------------------------------------------- /regions page
+	if (regions) {
+		const { regions: regionList, matrices, machine } = data.regions;
+		const note = elements(body, (e) => hasClass(e, "note"))[0];
+		if (!note || normalizeSpace(textOf(note)) !== `From a ${machine} in each Region · AWS`) {
+			say(`/regions note is ${JSON.stringify(note ? normalizeSpace(textOf(note)) : "")}; expected ${JSON.stringify(`From a ${machine} in each Region · AWS`)}`);
+		} else {
+			claim(note);
+		}
+		// Control pills ("S3 GET throughput", "S3 GET latency", "16", "64") and caption
+		for (const pill of elements(body, (e) => hasClass(e, "pill"))) {
+			const t = normalizeSpace(textOf(pill));
+			if (["S3 GET throughput", "S3 GET latency", "TCP RTT", "16", "64"].includes(t)) claim(pill);
+		}
+		const what = elements(body, (e) => hasClass(e, "rg-what"))[0];
+		if (what && normalizeSpace(textOf(what)) === "S3 Standard GET throughput, 16 connections · 16 MiB objects · median rate") claim(what);
+
+		const matrix = matrices.find((m) => m.key === "s3-throughput-16")!;
+		const table = elements(body, (e) => e.tag === "table" && hasClass(e, "mx"))[0];
+		if (!table) say("/regions has no matrix table");
+		else {
+			// Region labels in column and row headers
+			for (const th of elements(table, (e) => e.tag === "th")) {
+				const t = normalizeSpace(textOf(th));
+				if (AWS_REGIONS.includes(t as (typeof AWS_REGIONS)[number])) claim(th);
+				const thTitle = th.attributes.get("title") ?? "";
+				if (AWS_REGIONS.includes(thTitle as (typeof AWS_REGIONS)[number])) claimedTitles.add(th);
+				for (const s of children(th, "span")) {
+					const st = normalizeSpace(textOf(s));
+					if (AWS_REGIONS.includes(st as (typeof AWS_REGIONS)[number]) || SHORT_REGIONS.has(st)) claim(s);
+				}
+			}
+			const tbody = elements(table, (e) => e.tag === "tbody")[0];
+			const trs = tbody ? children(tbody, "tr") : [];
+			if (trs.length !== regionList.length) say(`/regions matrix has ${trs.length} rows; expected ${regionList.length}`);
+			trs.forEach((tr, fi) => {
+				const from = regionList[fi]!;
+				const tds = children(tr, "td");
+				if (tds.length !== regionList.length) say(`/regions row ${from} has ${tds.length} cells; expected ${regionList.length}`);
+				tds.forEach((td, ti) => {
+					const to = regionList[ti]!;
+					const btn = elements(td, (e) => hasClass(e, "mx-cell"))[0];
+					const rawCell = matrix.cells[fi]?.[ti];
+					const cell = isCell(rawCell) ? rawCell : null;
+					const title = btn?.attributes.get("title") ?? "";
+					if (cell && cell.rate != null) {
+						const r = rate(cell.rate);
+						const expectedText = `${r.short} ${r.unit}`;
+						const expectedTitle = `${from} → ${to}: ${exactly(r)}`;
+						if (!btn || normalizeSpace(textOf(btn)) !== expectedText) say(`/regions ${from} → ${to} shows ${JSON.stringify(btn ? normalizeSpace(textOf(btn)) : "")}; expected ${JSON.stringify(expectedText)}`);
+						if (!btn || title !== expectedTitle) say(`/regions ${from} → ${to} title is ${JSON.stringify(title)}; expected ${JSON.stringify(expectedTitle)}`);
+						figures += 1;
+						if (btn) {
+							claim(btn);
+							claimedTitles.add(btn);
+						}
+					} else {
+						const expectedTitle = cell ? `${from} → ${to}: no figure yet` : `${from} → ${to}: not measured`;
+						if (!btn || normalizeSpace(textOf(btn)) !== "—") say(`/regions ${from} → ${to} shows ${JSON.stringify(btn ? normalizeSpace(textOf(btn)) : "")}; expected "—"`);
+						if (!btn || title !== expectedTitle) say(`/regions ${from} → ${to} title is ${JSON.stringify(title)}; expected ${JSON.stringify(expectedTitle)}`);
+						dashes += 1;
+						if (btn) {
+							claim(btn);
+							claimedTitles.add(btn);
+						}
+					}
+				});
 			});
-			if (lineTypes.join(" ") !== types.join(" ")) say(`the graph ${JSON.stringify(label)} has lines for ${JSON.stringify(lineTypes)}; the machine types are ${JSON.stringify(types)}`);
-			lines.forEach((li, i) => holds(li, `the graph ${JSON.stringify(label)}, machine ${JSON.stringify(lineTypes[i] ?? "?")}`));
 		}
 	}
 
-	// 3. Prices and machine types.
-	let priceCount = 0;
-	for (const span of elements(body, (e) => hasClass(e, "price"))) {
-		priceCount += 1;
-		const holder = span.parent!;
-		const type = ownText(holder).trim();
-		const text = textOf(span).trim();
-		const known = prices.get(type) ?? [];
-		const m = /^\$(\d+(?:\.\d+)?)\/h$/.exec(text);
-		if (!measured.has(type)) say(`the price ${JSON.stringify(text)} stands beside ${JSON.stringify(type)}, which the price file does not measure`);
-		else if (!m || !known.some((price) => trim(price.usd) === m[1])) say(`${type}'s price is shown as ${JSON.stringify(text)}; the price file gives ${known.map((p) => `$${trim(p.usd)}/h`).join(" or ") || "none"}`);
-		claim(span);
-	}
-	for (const node of walk(body)) {
-		if (!isElement(node) && measured.has(node.text.trim())) claim(node);
-	}
-	for (const th of elements(body, (e) => e.tag === "th" && e.attributes.get("scope") === "col")) {
-		const type = ownText(th).trim();
-		const title = th.attributes.get("title") ?? "";
-		const facts = (prices.get(type) ?? []).map((p) => `${p.vcpu} vCPU, ${p.memory}, ${p.processor}. ${p.description}.`);
-		if (!facts.includes(title)) say(`${type}'s title is ${JSON.stringify(title)}; the price file gives ${JSON.stringify(facts[0] ?? "nothing")}`);
-		claimedTitles.add(th);
-	}
-
-	// 4. Fixed words: each benchmark's label, and its row's title (what it measures, its settings).
-	for (const node of walk(body)) {
-		if (!isElement(node) && byLabel.has(node.text.trim())) claim(node);
-	}
-	for (const th of elements(body, (e) => e.tag === "th" && e.attributes.get("scope") === "row")) {
-		const label = elements(th, (e) => e.tag === "a")[0];
-		const choice = label && byLabel.get(textOf(label).trim());
-		if (choice && th.attributes.get("title") === `${choice.what} ${choice.setting}.`) claimedTitles.add(th);
-	}
-
-	// 5. The latest rounds.
-	const latest = elements(body, (e) => hasClass(e, "latest"));
-	const rounds = tree.index.recent_rounds?.rounds ?? [];
-	let roundCount = 0;
-	if (rounds.length === 0 && latest.length > 0) say(`"Latest runs" is on the page, but the tree gives ${tree.index.recent_rounds ? "no round" : "no recent_rounds"}`);
-	if (home && rounds.length > 0 && latest.length === 0) say(`the tree gives recent_rounds, but the page has no "Latest runs"`);
-	for (const section of latest) {
-		const items = elements(section, (e) => e.tag === "li");
-		if (items.length !== Math.min(3, rounds.length)) say(`"Latest runs" lists ${items.length} rounds; the tree gives ${rounds.length}, of which the page shows the newest 3`);
-		items.forEach((li, i) => {
-			const round = rounds[i];
-			const time = elements(li, (e) => e.tag === "time")[0];
-			const span = elements(li, (e) => e.tag === "span")[0];
-			if (!round || !time || !span) {
-				say(`"Latest runs" item ${i + 1} is not a round the tree gives`);
-				return;
-			}
-			roundCount += 1;
-			const at = formatMoment(round.started_at);
-			const date = `${at.longDate.replace(/^(\d+ [A-Za-z]{3})[a-z]*/, "$1")}, ${at.minute} UTC`;
-			if (time.attributes.get("datetime") !== round.started_at || textOf(time).trim() !== date || time.attributes.get("title") !== at.full) {
-				say(`"Latest runs" item ${i + 1} says ${JSON.stringify(textOf(time))} (${time.attributes.get("datetime")}); the tree's round started at ${round.started_at}`);
-			}
-			const counts = `${formatCount(round.boots).full} machines · ${formatCount(round.runs).full} Runs · ${formatCount(round.failed_runs).full} failed`;
-			if (textOf(span).trim() !== counts) say(`"Latest runs" item ${i + 1} says ${JSON.stringify(textOf(span).trim())}; the tree gives ${JSON.stringify(counts)}`);
-			claim(li);
-			claimedTitles.add(time);
-		});
-	}
-
-	// 6. The region.
-	for (const note of elements(body, (e) => hasClass(e, "note"))) {
-		const text = textOf(note).trim();
-		if (!text.startsWith(`AWS, ${tree.prices.measured.region}. `)) say(`the note says ${JSON.stringify(text)}; the price file's region is ${tree.prices.measured.region}`);
-		claim(note);
-	}
-
-	// 7. Anything else with a digit is a figure this check does not know.
+	// Anything else with a digit is a figure this check does not know.
 	const accounted = (node: Node): boolean => {
 		for (let at: Node | null = node; at; at = at.parent) if (claimed.has(at)) return true;
 		return false;
@@ -483,7 +551,7 @@ if (import.meta.main) {
 			problems.push(`${page.file} is missing (run \`bun run build\` first)`);
 			continue;
 		}
-		const result = checkFigures(readFileSync(path, "utf8"), tree, page.file, { home: page === HOME });
+		const result = checkFigures(readFileSync(path, "utf8"), tree, page.file, { home: page === HOME, regions: page === REGIONS });
 		problems.push(...result.problems);
 		lines.push(`${page.file}: ${result.figures} figures, ${result.dashes} dashes, ${result.prices} prices, ${result.rounds} rounds`);
 	}

@@ -23,6 +23,18 @@ declare module "virtual:ledgermath-docs" {
 	export const LOADED: Set<string>;
 }
 
+/**
+ * The data-bearing non-documentation pages (`/` and `/regions`), each a lazy() component whose
+ * module holds its own figure table (timetable or region matrices) so documentation pages never
+ * load those figures. Written by scripts/build.ts at build time.
+ */
+declare module "virtual:ledgermath-pages" {
+	import type { Component } from "solid-js";
+	import type { PageData } from "../data";
+	export const PAGE_BODIES: Readonly<Record<string, Component<{ data: PageData }> & { preload(): Promise<unknown> }>>;
+	export const PAGE_LOADED: Set<string>;
+}
+
 /** The browser's build manifest, which Solid's Vite plugin gives the server's build: what the server renderer needs to say which chunks a page's lazy() components are. */
 declare module "virtual:solid-manifest" {
 	const manifest: import("@solidjs/web").AssetManifest;

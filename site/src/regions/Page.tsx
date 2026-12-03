@@ -5,7 +5,7 @@
 // least and greatest, on a log scale. A cell opens the same drawer as the timetable's rows.
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
-import { benchmarkDocsUrl, type MatrixKey, type PageData, type TimetableCell } from "../data";
+import { benchmarkDocsUrl, type MatrixKey, type PageData, type RegionsData, type TimetableCell } from "../data";
 import { duration, exactly, rate, said } from "../home/format";
 import { createLoader, Inspector } from "../home/Inspector";
 
@@ -25,9 +25,9 @@ const SHORT: Record<string, string> = {
 	"ap-southeast-1": "apse1",
 };
 
-export default function RegionsPage(props: { data: PageData }) {
+export default function RegionsPage(props: { data: PageData; regions: RegionsData }) {
 	const data = props.data;
-	const { regions, matrices, machine } = data.regions;
+	const { regions, matrices, machine } = props.regions;
 	const host = data.machines.find((m) => m.instanceType === machine) ?? data.machines[0]!;
 	const loader = createLoader();
 

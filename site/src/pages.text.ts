@@ -15,7 +15,7 @@
 //
 // Plain TypeScript with no JSX, so the scripts can import it without the build.
 
-import { HEADLINE_CHOICES } from "./data/headline";
+import { SUBSYSTEMS, TIMETABLE_ROWS } from "./data/timetable";
 
 export type SitePage = {
 	/** The address the page is served at. */
@@ -73,10 +73,17 @@ export const HOME: SitePage = {
 		"Math",
 		"Open-source benchmarks, run on real cloud machines every day.",
 		"Inspired by Simon Eskildsen's Napkin Math",
-		"All benchmarks",
-		"Each number is a median and links to the Runs behind it.",
-		...new Set(HEADLINE_CHOICES.map((choice) => choice.section)),
-		...HEADLINE_CHOICES.map((choice) => choice.label),
+		"Timetable",
+		"Machines",
+		"Subsystem",
+		"Operation",
+		"P50",
+		"P99 (tail)",
+		"Rate",
+		"Unit cost",
+		"Host",
+		...SUBSYSTEMS.map((s) => s.title),
+		...TIMETABLE_ROWS.map((row) => row.label),
 		"LedgerMath began as a port of Simon Eskildsen's Napkin Math",
 	],
 	// napkin: the closing note under the table, with a napkin drawn beside it (home/napkin.tsx).
@@ -88,7 +95,7 @@ export const REGIONS: SitePage = {
 	file: "regions/index.html",
 	title: "Between Regions: LedgerMath",
 	description: "S3 throughput, S3 latency and TCP round trips from each of seven AWS Regions to each of the seven.",
-	text: [...HEADER_AND_FOOTER, "Between Regions", "From", "To"],
+	text: [...HEADER_AND_FOOTER, "Between Regions", "Measure", "From", "To"],
 };
 
 /** The pages that are not documentation, which the build renders besides the documentation's, and whose figures `bun run check` holds to the tree (scripts/check-figures.ts). */
