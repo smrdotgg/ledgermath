@@ -32,7 +32,8 @@ const TICK = 30_000;
 
 // Each round says when it began as a person would ("4 hours ago"). The page is built once and
 // read for a day, so the built page says no age: its <time> is empty, the exact moment in its
-// datetime and title, and the stylesheet keeps the line's height (.latest time); the age is said
+// datetime, title and accessible name (aria-label, for a reader that cannot hover, and for one
+// without JavaScript), and the stylesheet keeps the line's height (.latest time); the age is said
 // once the application has the page, and again every TICK.
 function Latest(props: { data: PageData }) {
 	const [now, setNow] = createSignal<number | null>(null);
@@ -50,7 +51,7 @@ function Latest(props: { data: PageData }) {
 					const counts = roundCounts(round);
 					return (
 						<li>
-							<time datetime={at.iso} title={at.full}>
+							<time datetime={at.iso} title={at.full} aria-label={at.full}>
 								{now() === null ? "" : ago(at.value.getTime(), now()!)}
 							</time>
 							<span title={counts.title}>{counts.text}</span>

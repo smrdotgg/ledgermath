@@ -176,8 +176,8 @@ describe("the build", () => {
 		expect(checkFigures(failing.html, failing.tree).problems).toEqual([]);
 	});
 
-	test("a round's age is not in the built page: its <time> is empty, with the exact start in datetime and title", () => {
-		expect(fixture.html).toMatch(/<time datetime="2026-11-19T16:11:43.513987246Z" title="2026-11-19 16:11:43.513987246 UTC"><\/time>/);
+	test("a round's age is not in the built page: its <time> is empty, with the exact start in datetime, title and aria-label", () => {
+		expect(fixture.html).toMatch(/<time datetime="2026-11-19T16:11:43.513987246Z" title="2026-11-19 16:11:43.513987246 UTC" aria-label="2026-11-19 16:11:43.513987246 UTC"><\/time>/);
 		expect(fixture.html).not.toContain(" ago<");
 	});
 });
@@ -243,7 +243,7 @@ describe("checkFigures refuses", () => {
 		]);
 	});
 
-	test("a round's counts, pass rate or start changed, an age baked into the built page, or \"Latest runs\" missing while the tree gives rounds", () => {
+	test("a round's counts, pass rate or start changed, its exact moment unnamed, an age baked into the built page, or \"Latest runs\" missing while the tree gives rounds", () => {
 		expect(problems(fixture.html.replace("187 Runs · 100% pass", "187 Runs · 99.9% pass"))).toEqual([
 			'index.html: "Latest runs" item 1 says "5 machines · 187 Runs · 99.9% pass"; the tree gives "5 machines · 187 Runs · 100% pass"',
 		]);
@@ -251,6 +251,7 @@ describe("checkFigures refuses", () => {
 			'index.html: "Latest runs" item 1\'s title is "186 of 187 Runs passed; 1 failed"; the tree gives "187 of 187 Runs passed; 0 failed"',
 		]);
 		expect(problems(fixture.html.replace('datetime="2026-11-19T16:11:43.513987246Z"', 'datetime="2026-11-19T16:12:43.513987246Z"'))[0]).toContain('"Latest runs" item 1\'s <time> is 2026-11-19T16:12:43.513987246Z');
+		expect(problems(fixture.html.replace(' aria-label="2026-11-19 16:11:43.513987246 UTC"', ""))[0]).toContain("aria-label undefined); the tree's round started at 2026-11-19T16:11:43.513987246Z");
 		expect(problems(fixture.html.replace('UTC"></time>', 'UTC">3 hours ago</time>'))).toEqual([
 			'index.html: "Latest runs" item 1\'s <time> says "3 hours ago" in the built page; its age is the browser\'s to say',
 		]);

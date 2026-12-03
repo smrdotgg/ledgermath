@@ -14,7 +14,7 @@
  *      P50, P99 (and P99/P50 multiplier when ≥ 2×), Rate, Unit cost, and Host (or dash with its
  *      exact reason in its title when absent).
  *    - "Latest runs": present iff the tree gives recent_rounds, each round with its exact start in
- *      its <time>'s datetime and title and no words (the page says its age once it is running),
+ *      its <time>'s datetime, title and aria-label and no words (the page says its age once it is running),
  *      its machine and Run counts and pass rate, and its passed and failed Runs in the title.
  *    - Timetable note: the price file's region, newest Run timestamp, and price date.
  *  - Between Regions (`regions/index.html`):
@@ -243,8 +243,8 @@ export function checkFigures(
 				}
 				roundCount += 1;
 				const at = formatMoment(round.started_at);
-				if (time.attributes.get("datetime") !== round.started_at || time.attributes.get("title") !== at.full) {
-					say(`"Latest runs" item ${i + 1}'s <time> is ${time.attributes.get("datetime")} (${time.attributes.get("title")}); the tree's round started at ${round.started_at}`);
+				if (time.attributes.get("datetime") !== round.started_at || time.attributes.get("title") !== at.full || time.attributes.get("aria-label") !== at.full) {
+					say(`"Latest runs" item ${i + 1}'s <time> is ${time.attributes.get("datetime")} (title ${time.attributes.get("title")}, aria-label ${time.attributes.get("aria-label")}); the tree's round started at ${round.started_at}, ${at.full}`);
 				}
 				// Its age is said in the browser, from the moment the page is read: the built page says none.
 				if (normalizeSpace(textOf(time)) !== "") say(`"Latest runs" item ${i + 1}'s <time> says ${JSON.stringify(normalizeSpace(textOf(time)))} in the built page; its age is the browser's to say`);

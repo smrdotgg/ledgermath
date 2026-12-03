@@ -54,9 +54,11 @@ const units = (n: number, unit: string, one: string) => (n === 1 ? `${one} ${uni
 /**
  * How long ago THEN was at NOW (both in milliseconds since the epoch), as a person says it:
  * "just now", minutes up to an hour, hours up to a day, then days, months and years. A moment
- * after NOW (a clock behind the server's) is "just now".
+ * after NOW (a clock behind the server's) is "just now". Either not a moment (NaN, from a date
+ * that is not one) says nothing: "".
  */
 export function ago(then: number, now: number): string {
+	if (!Number.isFinite(then) || !Number.isFinite(now)) return "";
 	const minutes = Math.floor(Math.max(0, now - then) / 60_000);
 	if (minutes < 1) return "just now";
 	if (minutes < 60) return `${units(minutes, "minute", "a")} ago`;
@@ -68,12 +70,15 @@ export function ago(then: number, now: number): string {
 	return `${units(Math.max(1, Math.floor(days / 365.25)), "year", "a")} ago`;
 }
 
+/** "1 machine" or "1,234 machines": N of a thing, its noun agreeing with N. */
+const counted = (n: number, noun: string) => `${formatCount(n).full} ${n === 1 ? noun : `${noun}s`}`;
+
 /** A round's counts: its machines, its Runs, and the share of them that passed, which the title says exactly. */
 export function roundCounts(round: { boots: number; runs: number; failedRuns: number }): { text: string; title: string } {
 	const pass = passRate(round.runs, round.failedRuns);
-	const runs = `${formatCount(round.boots).full} machines · ${formatCount(round.runs).full} Runs`;
+	const runs = `${counted(round.boots, "machine")} · ${counted(round.runs, "Run")}`;
 	return {
 		text: pass ? `${runs} · ${pass} pass` : runs,
-		title: `${formatCount(round.runs - round.failedRuns).full} of ${formatCount(round.runs).full} Runs passed; ${formatCount(round.failedRuns).full} failed`,
+		title: `${formatCount(round.runs - round.failedRuns).full} of ${counted(round.runs, "Run")} passed; ${formatCount(round.failedRuns).full} failed`,
 	};
 }
