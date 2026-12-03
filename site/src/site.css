@@ -635,6 +635,8 @@ nav.crumbs { display: block; color: inherit; }
 .copy:hover:not([aria-disabled="true"]), .copy:focus-visible { color: var(--fg); text-decoration-color: var(--fg); outline: none; }
 .copy[aria-disabled="true"] { cursor: default; }
 .said:empty { display: none; }
+/* Who wrote the page: a quiet tag above its title, in the chrome's type and colour. */
+.doc-authorship { display: table; margin-top: 1rem; padding: .1rem .5rem; border: 1px solid var(--rule); color: var(--muted); font-size: .8125rem; line-height: 1.45; }
 /* "Copy page" needs the application: it is offered only once the application has taken the page
    over (data-hydrated on <html>, src/app.tsx), and until then it is neither seen, nor reached by the
    keyboard, nor read out; its place is kept, so that nothing moves when it comes. If the page is

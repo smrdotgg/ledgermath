@@ -57,11 +57,21 @@ export const REPOSITORY_FILES: readonly string[] = [`${REPOSITORY_URL}/blob/main
 /** Napkin Math, by Simon Eskildsen: the project LedgerMath began from, which the home page credits. */
 export const NAPKIN_MATH = "https://github.com/sirupsen/napkin-math";
 
+/** Simon Eskildsen asking for a project that takes Napkin Math to the next level: "What is LedgerMath" (/docs/what-is-ledgermath) links it. */
+export const NEXT_LEVEL_TALK = "https://youtu.be/ucmZRn_Q6ks?t=425";
+
+/** The repository the Runs are kept in, on GitHub (scripts/lib/runs-repository.ts): "What is LedgerMath" links it. */
+export const RUNS_REPOSITORY_URL = "https://github.com/smrdotgg/ledgermath-runs";
+
+/** The maintainer on X: "What is LedgerMath" links it. */
+export const MAINTAINER_ON_X = "https://x.com/smrdotgg";
+
 /**
  * Every other address outside the site that a page may link to, each whole: a link anywhere else
- * than these, the data API and the repository's files, fails `bun run check`.
+ * than these, the data API and the repository's files, fails `bun run check`, and, in the
+ * documentation, the build (scripts/docs.ts, linkOutAllowed).
  */
-export const OUTSIDE_LINKS: readonly string[] = [NAPKIN_MATH];
+export const OUTSIDE_LINKS: readonly string[] = [NAPKIN_MATH, NEXT_LEVEL_TALK, RUNS_REPOSITORY_URL, MAINTAINER_ON_X];
 
 /** The words of the header and footer every page has. */
 export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Compare", "Regions", "Machines", "Docs", "Math", "API", "Prices", "Licences"];

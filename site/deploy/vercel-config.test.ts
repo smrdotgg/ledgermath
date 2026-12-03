@@ -31,8 +31,19 @@ describe("documentationPages", () => {
 				{ address: "/docs/glossary", markdown: "/docs/glossary.md" },
 				{ address: "/docs/", markdown: "/docs/index.md" },
 			],
+			markdownOnly: [],
 			missing: [],
 		});
+	});
+
+	test("finds each page for agents alone: Markdown under docs/ with no page beside it", () => {
+		const found = documentationPages(site(["docs/index.html", "docs/index.md", "docs/from-a-question.md", "docs/agents/index.md", "docs/glossary/index.html", "docs/glossary.md", "notes.md"]));
+		expect(found.markdownOnly).toEqual([
+			{ address: "/docs/agents/", markdown: "/docs/agents/index.md" },
+			{ address: "/docs/from-a-question", markdown: "/docs/from-a-question.md" },
+		]);
+		expect(found.pages.map((page) => page.address)).toEqual(["/docs/glossary", "/docs/"]);
+		expect(found.missing).toEqual([]);
 	});
 
 	test("names a page without its Markdown, which would answer an agent with 404", () => {
@@ -65,6 +76,18 @@ describe("vercelConfig", () => {
 		expect(["/docs", "/docs/", "/docs/index.html"].every((path) => re(routes[0]!).test(path))).toBe(true);
 		expect(["/docs/glossary", "/docs/glossary/", "/docs/glossary/index.html"].every((path) => re(routes[1]!).test(path))).toBe(true);
 		expect(re(routes[0]!).test("/docs/glossary")).toBe(false);
+	});
+
+	test("answers a page for agents alone with its Markdown at each of its addresses, whatever the Accept, with its type and no Vary", () => {
+		const routes = vercelConfig([{ address: "/docs/", markdown: "/docs/index.md" }], false, [{ address: "/docs/from-a-question", markdown: "/docs/from-a-question.md" }]).routes;
+		const only = routes.find((route) => route.dest === "/docs/from-a-question.md")!;
+		expect(only).toEqual({ src: only.src, dest: "/docs/from-a-question.md", headers: { "Content-Type": "text/markdown; charset=utf-8" } });
+		for (const path of ["/docs/from-a-question", "/docs/from-a-question/", "/docs/from-a-question/index.html"]) expect([path, re(only).test(path)]).toEqual([path, true]);
+		for (const path of ["/docs/from-a-question.md", "/docs/from-a-questionx", "/docs/"]) expect([path, re(only).test(path)]).toEqual([path, false]);
+		// Its Markdown file is served as text/markdown by the rule for every page's.
+		expect(re(routes[0]!).test("/docs/from-a-question.md")).toBe(true);
+		// A site whose only documentation is for agents still serves it.
+		expect(vercelConfig([], false, [{ address: "/docs/from-a-question", markdown: "/docs/from-a-question.md" }]).routes.some((route) => route.dest === "/docs/from-a-question.md")).toBe(true);
 	});
 
 	const immutable = { src: HASHED_ASSET, headers: { "Cache-Control": "public, max-age=31536000, immutable" }, continue: true };

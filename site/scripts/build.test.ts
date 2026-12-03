@@ -131,9 +131,12 @@ describe("buildSite", () => {
 		const docChunks = scripts.filter((name) => name.startsWith("docs"));
 		const homeChunk = scripts.filter((name) => /^home-[\w-]+\.js$/.test(name));
 		const regionsChunk = scripts.filter((name) => /^regions-[\w-]+\.js$/.test(name));
-		const pages = readFileSync(join(dir, "llms.txt"), "utf8").match(/^- \[/gm) ?? [];
+		// One chunk for each page llms.txt lists but those for agents alone, which have no page.
+		const pages = readFileSync(join(dir, "llms.txt"), "utf8").match(/^- \[.*$/gm) ?? [];
+		const forAgents = pages.filter((line) => line.includes("): (Markdown only) "));
+		expect(forAgents.length).toBeGreaterThan(0);
 		expect(app).toHaveLength(1);
-		expect(docChunks).toHaveLength(pages.length);
+		expect(docChunks).toHaveLength(pages.length - forAgents.length);
 		expect(homeChunk).toHaveLength(1);
 		expect(regionsChunk).toHaveLength(1);
 		for (const page of ["index.html", join("regions", "index.html"), join("docs", "index.html"), join("docs", "glossary", "index.html")]) {
@@ -154,7 +157,16 @@ describe("buildSite", () => {
 
 	test("writes each documentation page's Markdown beside it, llms.txt, and the comment for agents at the top of every page", () => {
 		const dir = join(work, "fresh");
-		expect(readFileSync(join(dir, "docs", "glossary.md"), "utf8")).toBe(readFileSync(join(SITE, "content", "docs", "glossary.md"), "utf8"));
+		// As written, then who wrote it.
+		expect(readFileSync(join(dir, "docs", "glossary.md"), "utf8")).toBe(`${readFileSync(join(SITE, "content", "docs", "glossary.md"), "utf8")}\n---\n\nAuthorship: Written entirely by AI.\n`);
+		expect(readFileSync(join(dir, "docs", "what-is-ledgermath.md"), "utf8")).toEndWith("\n---\n\nAuthorship: Written by a person, without AI.\n");
+		// A page for agents alone: its Markdown, listed in llms.txt, and no page.
+		expect(readFileSync(join(dir, "docs", "from-a-question-to-a-number.md"), "utf8")).toStartWith("# From a question to a number you can cite\n");
+		expect(existsSync(join(dir, "docs", "from-a-question-to-a-number"))).toBe(false);
+		expect(readFileSync(join(dir, "llms.txt"), "utf8")).toContain("(https://ledgermath.com/docs/from-a-question-to-a-number.md): (Markdown only) ");
+		// /docs/index.md lists it too, by its Markdown; /docs/ as the site shows it does not.
+		expect(readFileSync(join(dir, "docs", "index.md"), "utf8")).toContain("](/docs/from-a-question-to-a-number.md): (Markdown only) ");
+		expect(readFileSync(join(dir, "docs", "index.html"), "utf8")).not.toContain("from-a-question-to-a-number");
 		expect(readFileSync(join(dir, "docs", "index.md"), "utf8")).toStartWith("# ");
 		expect(readFileSync(join(dir, "docs", "api", "index.md"), "utf8")).toStartWith("# The data API\n");
 		expect(existsSync(join(dir, "docs", "benchmarks", "memory_read.md"))).toBe(true);

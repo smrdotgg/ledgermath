@@ -16,6 +16,7 @@ declare module "virtual:ledgermath-docs" {
 		documentTitle: string;
 		description: string;
 		markdown: string;
+		authorship: "human" | "ai-edited" | "ai-assisted" | "ai-written";
 	}[];
 	/** Each page's body by its address: a lazy() component, its HTML a chunk of its own. */
 	export const DOC_BODIES: Readonly<Record<string, Component & { preload(): Promise<unknown> }>>;

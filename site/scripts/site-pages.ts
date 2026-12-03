@@ -17,17 +17,22 @@ export const LLMS_TXT = "llms.txt";
 /** A page's address from its Markdown file's: docs/glossary.md is /docs/glossary, docs/api/index.md /docs/api/. */
 export const addressOfMarkdown = (file: string): string => (file.endsWith("/index.md") ? `/${file.slice(0, -"index.md".length)}` : `/${file.slice(0, -".md".length)}`);
 
+/** A documentation page for agents alone, as llms.txt lists it (marked MARKDOWN_ONLY): its address, which has no HTML, and its Markdown's. */
+export type MarkdownOnlyPage = { path: string; markdown: string };
+
 /**
- * Each documentation page of the site in DIR, in llms.txt's order, as SitePage: its address, file,
- * <title>, description, its fixed words (the header's and footer's, its title and its
- * description) and its Markdown's address; and what is wrong with the listing.
+ * Each documentation page of the site in DIR that the site shows, in llms.txt's order, as
+ * SitePage: its address, file, <title>, description, its fixed words (the header's and footer's,
+ * its title and its description) and its Markdown's address; each page for agents alone that
+ * llms.txt lists (marked MARKDOWN_ONLY), apart, with no HTML; and what is wrong with the listing.
  */
-export function docsPages(dir: string): { pages: SitePage[]; problems: string[] } {
+export function docsPages(dir: string): { pages: SitePage[]; markdownOnly: MarkdownOnlyPage[]; problems: string[] } {
 	const problems: string[] = [];
 	const llms = join(dir, LLMS_TXT);
-	if (!existsSync(llms)) return { pages: [], problems: [`${LLMS_TXT} is missing: the build writes it, with the documentation`] };
+	if (!existsSync(llms)) return { pages: [], markdownOnly: [], problems: [`${LLMS_TXT} is missing: the build writes it, with the documentation`] };
 	const pages: SitePage[] = [];
-	for (const { title: listed, url } of readLlmsTxt(readFileSync(llms, "utf8"))) {
+	const markdownOnly: MarkdownOnlyPage[] = [];
+	for (const { title: listed, url, markdownOnly: forAgents } of readLlmsTxt(readFileSync(llms, "utf8"))) {
 		if (!url.startsWith(`${SITE_ORIGIN}/`)) continue; // checkDocs says so
 		const markdown = url.slice(SITE_ORIGIN.length);
 		const file = markdown.slice(1);
@@ -39,6 +44,10 @@ export function docsPages(dir: string): { pages: SitePage[]; problems: string[] 
 		problems.push(...described.problems);
 		if (described.title !== listed) problems.push(`${LLMS_TXT} calls ${file} ${JSON.stringify(listed)}, and its title is ${JSON.stringify(described.title)}`);
 		const address = addressOfMarkdown(file);
+		if (forAgents) {
+			markdownOnly.push({ path: address, markdown });
+			continue;
+		}
 		pages.push({
 			path: address,
 			file: pageFile(address),
@@ -48,7 +57,7 @@ export function docsPages(dir: string): { pages: SitePage[]; problems: string[] 
 			markdown,
 		});
 	}
-	return { pages, problems };
+	return { pages, markdownOnly, problems };
 }
 
 /**

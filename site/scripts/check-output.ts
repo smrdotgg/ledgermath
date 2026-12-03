@@ -67,7 +67,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../deploy/vercel-config";
 import { API_ORIGIN, COMPARE_PAGES, FINDINGS, MATH, OUTSIDE_LINKS, PAGES, REPOSITORY_FILES, RUNS } from "../src/pages.text";
-import { readLlmsTxt, SITE_ORIGIN } from "./docs";
+import { authorshipOf, pageFile, readLlmsTxt, SITE_ORIGIN } from "./docs";
 import { docsPages, LLMS_TXT, machinePages, opPages } from "./site-pages";
 
 export { API_ORIGIN };
@@ -522,7 +522,11 @@ export function checkOutput(
  * of DIR) and nothing else, each by its Markdown, at the site's address; the site has that Markdown,
  * which starts with the page's title; and the page names it in <head> (a link rel="alternate" of
  * type text/markdown), as a host that answers Accept: text/markdown needs: a page without its
- * Markdown would answer such a request with 404 (site/deploy/vercel-config.ts). One line per problem.
+ * Markdown would answer such a request with 404 (site/deploy/vercel-config.ts). A page for agents
+ * alone, which llms.txt marks "(Markdown only)", has its Markdown and no HTML; no page of the site
+ * links to its address (checkOutput: a link to a file the site does not have), nor names it in the
+ * list of pages; /docs/index.md lists it, by its Markdown. Every Markdown file under docs/ is listed
+ * in llms.txt and ends with who wrote it, a paragraph of its own after a rule. One line per problem.
  */
 export function checkDocs(root: string): string[] {
 	const dir = resolve(root);
@@ -531,11 +535,31 @@ export function checkDocs(root: string): string[] {
 	if (!existsSync(llms)) return [`${LLMS_TXT} is missing`];
 	const listed = readLlmsTxt(readFileSync(llms, "utf8"));
 	if (listed.length === 0) problems.push(`${LLMS_TXT} lists no page`);
-	const { pages } = docsPages(dir);
+	const { pages, markdownOnly } = docsPages(dir);
 	const htmlFiles = files(dir).map((file) => relative(dir, file).split(sep).join("/")).filter((file) => /^docs\/(.+\/)?index\.html$/.test(file));
 	const known = new Set(pages.map((page) => page.file));
 	for (const file of htmlFiles) if (!known.has(file)) problems.push(`${file} is a documentation page ${LLMS_TXT} does not list`);
 	for (const { url } of listed) if (!url.startsWith(`${SITE_ORIGIN}/docs/`) || !url.endsWith(".md")) problems.push(`${LLMS_TXT} links to ${url}, not a documentation page's Markdown on ${SITE_ORIGIN}`);
+	for (const page of markdownOnly) {
+		const file = pageFile(page.path);
+		if (existsSync(join(dir, file))) problems.push(`${file} is a page of the site, and ${LLMS_TXT} lists ${page.markdown} as for agents alone, with no HTML`);
+	}
+	// Every Markdown file of the documentation, listed or not: llms.txt lists it, and it ends with who wrote it.
+	const listedFiles = new Set(listed.filter(({ url }) => url.startsWith(`${SITE_ORIGIN}/`)).map(({ url }) => url.slice(SITE_ORIGIN.length + 1)));
+	const markdownFiles = files(dir)
+		.map((file) => relative(dir, file).split(sep).join("/"))
+		.filter((file) => /^docs\/.+\.md$/.test(file))
+		.sort();
+	for (const file of markdownFiles) {
+		if (!listedFiles.has(file)) problems.push(`${file} is documentation Markdown ${LLMS_TXT} does not list`);
+		if (authorshipOf(readFileSync(join(dir, file), "utf8")) === null) problems.push(`${file} does not end with who wrote it (a rule, then "Authorship: …" as a paragraph of its own, src/docs/sections.ts)`);
+	}
+	// /docs/index.md, the Markdown agents read of /docs/, lists each page for agents alone by its Markdown.
+	const home = join(dir, "docs", "index.md");
+	if (existsSync(home) && markdownOnly.length > 0) {
+		const linked = new Set(readLlmsTxt(readFileSync(home, "utf8")).map(({ url }) => url));
+		for (const page of markdownOnly) if (!linked.has(page.markdown)) problems.push(`docs/index.md does not list ${page.markdown}, a page for agents alone that ${LLMS_TXT} lists`);
+	}
 	for (const page of pages) {
 		const markdown = page.markdown!;
 		const html = join(dir, page.file);

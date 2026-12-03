@@ -62,7 +62,7 @@ import { build, type InlineConfig, type Plugin } from "vite";
 import { pageData, siteData } from "../src/data";
 import { readTree, type Tree } from "../src/data/tree";
 import type { RenderedSite } from "../src/entry-server";
-import { buildDocs, chunkName, generateApiReference, llmsTxt, SITE_ORIGIN, writeDocsModules } from "./docs";
+import { buildDocs, chunkName, generateApiReference, llmsTxt, shownPages, SITE_ORIGIN, writeDocsModules } from "./docs";
 import { type DrawersPack, drawersPack } from "./drawers-pack";
 import { writeExcerptsModule } from "./excerpts";
 import { writeCompareModules } from "./compare-pages";
@@ -305,7 +305,9 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		const scripts = filesUnder(client)
 			.filter((file) => /\.m?js$/.test(file))
 			.map((file) => relative(client, file).split(sep).join("/"));
-		const chunks = new Set([...docs.map((page) => chunkName(page.address)), "home", "regions", "runs", ...benchmarks.map((b) => `op-${b}`), ...compare, ...machines]);
+		// A documentation page for agents alone has no route, so no chunk (scripts/docs.ts, shownPages).
+		const shown = shownPages(docs);
+		const chunks = new Set([...shown.map((page) => chunkName(page.address)), "home", "regions", "runs", ...benchmarks.map((b) => `op-${b}`), ...compare, ...machines]);
 		const pageChunks = scripts.filter((file) => chunks.has(/^assets\/(.+)-[\w-]{8}\.js$/.exec(file)?.[1] ?? ""));
 		const chunkImported = new Set<string>();
 		const byFile = new Map(Object.values(clientManifest).map((record) => [record.file, record]));
@@ -320,9 +322,9 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		};
 		for (const file of pageChunks) follow(file);
 		const stray = scripts.filter((file) => file !== app && !imported.has(file) && !pageChunks.includes(file) && !chunkImported.has(file));
-		const expected = docs.length + 3 + benchmarks.length + compare.length + machines.length;
+		const expected = shown.length + 3 + benchmarks.length + compare.length + machines.length;
 		if (stray.length > 0 || pageChunks.length !== expected) {
-			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${docs.length} documentation pages, home, regions, runs, the ${benchmarks.length} operation pages, the ${compare.length} showdown, findings and scratchpad pages and the ${machines.length} machine pages (${pageChunks.length} found, ${expected} expected)${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
+			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${shown.length} documentation pages the site shows, home, regions, runs, the ${benchmarks.length} operation pages, the ${compare.length} showdown, findings and scratchpad pages and the ${machines.length} machine pages (${pageChunks.length} found, ${expected} expected)${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
 		}
 
 		await build({
@@ -372,7 +374,8 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 			mkdirSync(dirname(file), { recursive: true });
 			writeFileSync(file, text);
 		}
-		// Each documentation page's Markdown, beside its HTML, and the index of them for agents.
+		// Each documentation page's Markdown, beside its HTML (a page for agents alone has only its
+		// Markdown), and the index of them for agents.
 		for (const page of docs) {
 			const file = join(built, page.markdownFile);
 			mkdirSync(dirname(file), { recursive: true });

@@ -50,9 +50,10 @@ One reasonable way, for one Run, is:
 > https://creativecommons.org/licenses/by/4.0/
 
 with a word saying whether what you show was computed from the Runs or changed. For a figure
-computed from many Runs, LedgerMath's documentation, <https://ledgermath.com/docs/>, says in
-its section "What a citation names" how to name the Series, the Method and the moment; for a
-price, the file, SKU and rate code.
+computed from many Runs, LedgerMath's documentation,
+<https://ledgermath.com/docs/from-a-question-to-a-number.md>, says in its section "What a
+citation names" how to name the Series, the Method and the moment; for a price, the file, SKU
+and rate code.
 
 ## What the licence does not cover
 
