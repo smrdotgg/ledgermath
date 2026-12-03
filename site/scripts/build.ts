@@ -26,6 +26,8 @@
  *
  * What OUT (default dist/client) holds:
  *   index.html                    the home page (src/pages.text.ts)
+ *   regions/index.html            Between Regions
+ *   op/<benchmark>/index.html     each benchmark's operation page (src/op/Page.tsx, scripts/op-pages.ts)
  *   docs/…/index.html, docs/….md  each documentation page, and its Markdown (scripts/docs.ts)
  *   llms.txt                      the index of the documentation for agents
  *   assets/…                      the application's script, the documentation's chunks, the stylesheet and the two fonts, their names hashed
@@ -54,6 +56,7 @@ import { readTree } from "../src/data/tree";
 import type { RenderedSite } from "../src/entry-server";
 import { buildDocs, chunkName, generateApiReference, llmsTxt, SITE_ORIGIN, writeDocsModules } from "./docs";
 import { writeExcerptsModule } from "./excerpts";
+import { writeOpModules } from "./op-pages";
 
 // Real paths: Vite loads modules by their real path.
 export const SITE = realpathSync(resolve(import.meta.dir, ".."));
@@ -144,8 +147,12 @@ const PAGES_MODULE = "virtual:ledgermath-pages";
 /** The name the application imports the code excerpts' build-time syntax colours by (scripts/excerpts.ts). */
 const EXCERPTS_MODULE = "virtual:ledgermath-excerpts";
 
-/** Writes the lazy route modules for `/` (holding `timetable`) and `/regions` (holding `regions`). */
-function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: string): string {
+/**
+ * Writes the lazy route modules for `/` (holding `timetable`), `/regions` (holding `regions`) and
+ * each operation page, /op/<benchmark> (holding that benchmark's Series: scripts/op-pages.ts), and
+ * the module that lists them (virtual:ledgermath-pages); returns its path and the benchmarks.
+ */
+function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: string): { entry: string; benchmarks: string[] } {
 	const pagesDir = join(dir, "route-pages");
 	mkdirSync(pagesDir, { recursive: true });
 	const rel = (from: string, to: string) => relative(from, to).split(sep).join("/");
@@ -162,6 +169,14 @@ function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: 
 		regionsFile,
 		`import type { PageData, RegionsData } from ${JSON.stringify(dataTarget)};\nimport RegionsPage from ${JSON.stringify(regionsTarget)};\nconst regions: RegionsData = ${JSON.stringify(data.regions)};\nexport default function Regions(props: { data: PageData }) {\n\treturn <RegionsPage data={props.data} regions={regions} />;\n}\n`,
 	);
+	const ops = writeOpModules(
+		data.series,
+		data.region,
+		data.machines.map((m) => m.instanceType),
+		pagesDir,
+		root,
+		REPOSITORY,
+	);
 	const entry = join(dir, "pages.tsx");
 	writeFileSync(
 		entry,
@@ -174,11 +189,13 @@ function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: 
 			"export const PAGE_BODIES = {",
 			`\t"/": body("/", () => import(${JSON.stringify(`./${rel(dir, homeFile)}`)}), ${JSON.stringify(rel(root, homeFile))}),`,
 			`\t"/regions": body("/regions", () => import(${JSON.stringify(`./${rel(dir, regionsFile)}`)}), ${JSON.stringify(rel(root, regionsFile))}),`,
+			...ops.map((op) => `\t${JSON.stringify(`/op/${op.benchmark}`)}: body(${JSON.stringify(`/op/${op.benchmark}`)}, () => import(${JSON.stringify(`./${rel(dir, op.file)}`)}), ${JSON.stringify(rel(root, op.file))}),`),
 			"};",
+			`export const OP_BENCHMARKS: readonly string[] = ${JSON.stringify(ops.map((op) => op.benchmark))};`,
 			"",
 		].join("\n"),
 	);
-	return entry;
+	return { entry, benchmarks: ops.map((op) => op.benchmark) };
 }
 
 /**
@@ -213,7 +230,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		// module of it (virtual:ledgermath-docs), which the plugin below resolves for both bundles.
 		const docs = buildDocs(REPOSITORY, generateApiReference(REPOSITORY, docsWork));
 		const docsModule = writeDocsModules(docs, join(docsWork, "modules"), SITE);
-		const pagesModule = writePageModules(data, join(docsWork, "modules"), SITE);
+		const { entry: pagesModule, benchmarks } = writePageModules(data, join(docsWork, "modules"), SITE);
 		const excerptsModule = await writeExcerptsModule(join(docsWork, "modules"));
 		const docsPlugin: Plugin = {
 			name: "ledgermath-docs",
@@ -250,26 +267,31 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		const app = entry?.file;
 		if (!entry || !app) throw new Error("the browser's build wrote no application script");
 		// The application's script and what it imports (Solid's runtime), one chunk for each
-		// documentation page's body, one for `/` and `/regions`, and any shared chunk those route
-		// chunks import (such as Inspector): nothing else.
+		// documentation page's body, one for `/`, `/regions` and each operation page, and any shared
+		// chunk those route chunks import, directly or through another (such as Inspector, or the
+		// operation pages' component): nothing else.
 		const imported = new Set((entry.imports ?? []).map((key) => clientManifest[key]?.file));
 		const scripts = filesUnder(client)
 			.filter((file) => /\.m?js$/.test(file))
 			.map((file) => relative(client, file).split(sep).join("/"));
-		const chunks = new Set([...docs.map((page) => chunkName(page.address)), "home", "regions"]);
+		const chunks = new Set([...docs.map((page) => chunkName(page.address)), "home", "regions", ...benchmarks.map((b) => `op-${b}`)]);
 		const pageChunks = scripts.filter((file) => chunks.has(/^assets\/(.+)-[\w-]{8}\.js$/.exec(file)?.[1] ?? ""));
 		const chunkImported = new Set<string>();
-		for (const record of Object.values(clientManifest)) {
-			if (pageChunks.includes(record.file)) {
-				for (const imp of record.imports ?? []) {
-					const f = clientManifest[imp]?.file;
-					if (f) chunkImported.add(f);
+		const byFile = new Map(Object.values(clientManifest).map((record) => [record.file, record]));
+		const follow = (file: string) => {
+			for (const imp of byFile.get(file)?.imports ?? []) {
+				const f = clientManifest[imp]?.file;
+				if (f && !chunkImported.has(f)) {
+					chunkImported.add(f);
+					follow(f);
 				}
 			}
-		}
+		};
+		for (const file of pageChunks) follow(file);
 		const stray = scripts.filter((file) => file !== app && !imported.has(file) && !pageChunks.includes(file) && !chunkImported.has(file));
-		if (stray.length > 0 || pageChunks.length !== docs.length + 2) {
-			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${docs.length} documentation pages plus home and regions${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
+		const expected = docs.length + 2 + benchmarks.length;
+		if (stray.length > 0 || pageChunks.length !== expected) {
+			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${docs.length} documentation pages, home, regions and the ${benchmarks.length} operation pages (${pageChunks.length} found, ${expected} expected)${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
 		}
 
 		await build({

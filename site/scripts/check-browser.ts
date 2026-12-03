@@ -3,8 +3,9 @@
  *
  *     bun run check:browser [DIR]     (DIR defaults to dist/client)
  *
- * It serves DIR as a static host would, on 127.0.0.1 at a free port, and loads /, /regions and
- * /docs/ in Playwright's Chromium (PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, when set, names the
+ * It serves DIR as a static host would, on 127.0.0.1 at a free port, and loads /, /regions,
+ * /docs/ and up to three operation pages (/op/<benchmark>, those OP_PATHS names that DIR has, else
+ * the first it has) in Playwright's Chromium (PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, when set, names the
  * browser) at desktop size (1440×900) and phone size (390×844):
  *
  *  1. No console error, no uncaught error, no request that fails or answers 400 or more, and no
@@ -14,14 +15,32 @@
  *  3. At 390 px wide, no horizontal scroll of the page (a wide table may scroll in its own box).
  *  4. At desktop size, the header's links change the page in place: / → /regions → /docs/ → /,
  *     with no new document.
+ *  5. At desktop size, a row's drawer on / leads to the row's operation page in place: open the
+ *     first row with a figure, follow "Explore all variants →", and land on /op/<benchmark> with
+ *     no new document. Opening a row fetches its Series file from the data API; here that request
+ *     is refused without counting, and so is the console's word that it failed.
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright";
 
 const PATHS = ["/", "/regions", "/docs/"];
+/** The operation pages loaded when DIR has them: one of each kind (sweep, Service, machine). */
+const OP_PATHS = ["/op/disk_read_io_uring", "/op/http_get", "/op/hash"];
+const API = "https://api.ledgermath.com";
+
+/** The operation pages of ROOT to load: those OP_PATHS names that it has, else the first it has. */
+function opPaths(root: string): string[] {
+	const dir = join(root, "op");
+	if (!existsSync(dir)) return [];
+	const has = (path: string) => existsSync(join(root, path.slice(1), "index.html"));
+	const named = OP_PATHS.filter(has);
+	if (named.length) return named;
+	const first = readdirSync(dir).sort().map((name) => `/op/${name}`).find(has);
+	return first ? [first] : [];
+}
 const SIZES = [
 	{ name: "desktop", viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, isMobile: false },
 	{ name: "phone", viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true },
@@ -50,15 +69,16 @@ function serve(root: string) {
 }
 
 /** Records on PAGE console errors, uncaught errors, failed requests, and requests to another origin (refused), and counts documents. */
-async function watch(page: Page, origin: string) {
+async function watch(page: Page, origin: string, quiet?: string) {
 	const seen = { problems: [] as string[], documents: 0 };
+	const isQuiet = (url: string) => !!quiet && url.startsWith(`${quiet}/`);
 	await page.route("**/*", (route) => {
 		const url = route.request().url();
 		if (/^(data|blob|about):/i.test(url) || new URL(url).origin === origin) return route.continue();
-		seen.problems.push(`request to another origin: ${url}`);
+		if (!isQuiet(url)) seen.problems.push(`request to another origin: ${url}`);
 		return route.abort("blockedbyclient");
 	});
-	page.on("console", (m) => m.type() === "error" && seen.problems.push(`console error: ${m.text()}`));
+	page.on("console", (m) => m.type() === "error" && !isQuiet(m.location().url) && seen.problems.push(`console error: ${m.text()}`));
 	page.on("pageerror", (e) => seen.problems.push(`uncaught error: ${e.message}`));
 	page.on("requestfailed", (r) => new URL(r.url()).origin === origin && seen.problems.push(`request failed: ${r.url()} (${r.failure()?.errorText})`));
 	page.on("response", (r) => r.status() >= 400 && seen.problems.push(`${r.status()} for ${r.url()}`));
@@ -75,8 +95,9 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 	const browser = await chromium.launch(executablePath ? { executablePath } : undefined);
 	const results: { name: string; problems: string[] }[] = [];
 	try {
+		const paths = [...PATHS, ...opPaths(root)];
 		for (const size of SIZES) {
-			for (const path of PATHS) {
+			for (const path of paths) {
 				const name = `${path} at ${size.name} size`;
 				const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
 				const page = await context.newPage();
@@ -123,6 +144,32 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			results.push({ name: "/ → /regions → /docs/ → / in place", problems: seen.problems });
+			await context.close();
+		}
+
+		// In-app navigation, from a row's drawer to its operation page.
+		if (existsSync(join(root, "op"))) {
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, API);
+			try {
+				await page.goto(`${origin}/`);
+				await hydrated(page);
+				await page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
+				await page.locator("button.op:not([disabled])").first().click();
+				const explore = page.getByRole("link", { name: "Explore all variants →" }).first();
+				const href = await explore.getAttribute("href", { timeout: 10000 });
+				if (!href || !/^\/op\/[a-z0-9_]+$/.test(href)) throw new Error(`"Explore all variants →" leads to ${href}, not an operation page`);
+				await explore.click();
+				await page.waitForURL((url) => url.pathname === href, { timeout: 10000 });
+				await page.locator("main.op-page h1").waitFor({ timeout: 10000 });
+				const kept = await page.evaluate(() => (window as unknown as { __smoke?: number }).__smoke === 1);
+				if (!kept) seen.problems.push(`${page.url()} was loaded as a new document, not changed in place`);
+				if (seen.documents !== 1) seen.problems.push(`${seen.documents} documents were loaded; only the first should be`);
+			} catch (error) {
+				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: "/ → a row's drawer → its operation page in place", problems: seen.problems });
 			await context.close();
 		}
 	} finally {

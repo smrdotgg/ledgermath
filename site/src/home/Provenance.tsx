@@ -95,38 +95,7 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 				</span>
 			</div>
 			<div class="pv-body">
-				<Show when={code()}>
-					{(e) => (
-						<a class="pv-code" href={e().href} target="_blank" rel="noopener" aria-label={`Measured code: ${e().path}, lines ${e().from} to ${e().to}, on GitHub`}>
-							<span class="pv-code-bar">
-								<span>
-									{e().path} · L{e().from}–L{e().to} (excerpt)
-								</span>
-								<span>Open on GitHub ↗</span>
-							</span>
-							<pre>
-								<For each={e().lines}>
-									{(l) =>
-										l === null ? (
-											<span class="pv-ln gap">
-												<span class="pv-no" />
-												<span>{"// …"}</span>
-											</span>
-										) : (
-											<span class="pv-ln">
-												<span class="pv-no">{l[0]}</span>
-												<span>
-													{/* [text] in the page's colour, [text, light, dark] in GitHub's. */}
-													<For each={l[1]}>{(t) => (t.length === 1 ? t[0] : <span class="tk" style={{ "--l": t[1], "--d": t[2] }}>{t[0]}</span>)}</For>
-												</span>
-											</span>
-										)
-									}
-								</For>
-							</pre>
-						</a>
-					)}
-				</Show>
+				<Show when={code()}>{(e) => <CodeExcerpt e={e()} />}</Show>
 				<div class="pv-env">
 					<h4>Configuration</h4>
 					<ul>
@@ -144,5 +113,42 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 			<p class="pv-summary">{summary()}</p>
 			<Show when={priceMath()}>{(m) => <p class="pv-price muted">Price: {m()}</p>}</Show>
 		</section>
+	);
+}
+
+type Excerpt = (typeof CODE)[string];
+
+/** The measured code, as the build coloured it: its lines, and a link to the range on GitHub. */
+export function CodeExcerpt(props: { e: Excerpt }) {
+	return (
+		<a class="pv-code" href={props.e.href} target="_blank" rel="noopener" aria-label={`Measured code: ${props.e.path}, lines ${props.e.from} to ${props.e.to}, on GitHub`}>
+			<span class="pv-code-bar">
+				<span>
+					{props.e.path} · L{props.e.from}–L{props.e.to} (excerpt)
+				</span>
+				<span>Open on GitHub ↗</span>
+			</span>
+			{/* Focusable, so a keyboard can scroll a long line into view. */}
+			<pre tabindex="0">
+				<For each={props.e.lines}>
+					{(l) =>
+						l === null ? (
+							<span class="pv-ln gap">
+								<span class="pv-no" />
+								<span>{"// …"}</span>
+							</span>
+						) : (
+							<span class="pv-ln">
+								<span class="pv-no">{l[0]}</span>
+								<span>
+									{/* [text] in the page's colour, [text, light, dark] in GitHub's. */}
+									<For each={l[1]}>{(t) => (t.length === 1 ? t[0] : <span class="tk" style={{ "--l": t[1], "--d": t[2] }}>{t[0]}</span>)}</For>
+								</span>
+							</span>
+						)
+					}
+				</For>
+			</pre>
+		</a>
 	);
 }

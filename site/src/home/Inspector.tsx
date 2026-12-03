@@ -5,6 +5,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { binLower, binWidth } from "../../../methods/requests/v1/numbers";
 import { type CostKey, COST_UNITS, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
+import { opPath } from "../data/ops";
 import { Provenance } from "./Provenance";
 import { duration, exactly, logShare, rate, said, usd } from "./format";
 
@@ -188,6 +189,12 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 					) : (
 						<p>Loading…</p>
 					)}
+					{/* The way to every Series of the benchmark does not wait on this one's file. */}
+					<p>
+						<a class="explore" href={opPath(row.benchmark)}>
+							Explore all variants →
+						</a>
+					</p>
 				</div>
 			</Show>
 			<Show when={file()}>
@@ -984,6 +991,10 @@ export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => Time
 					) : null}
 				</span>
 				<span class="prov-actions">
+					{/* Every Series of the benchmark, side by side: its operation page (src/op/Page.tsx), a page change in place. */}
+					<a class="explore" href={opPath(props.row.benchmark)}>
+						Explore all variants →
+					</a>
 					<a href={props.docs}>How it works</a>
 					<a href={props.cell().url}>JSON</a>
 				</span>

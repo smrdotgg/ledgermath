@@ -5,10 +5,10 @@
  * since the pages are made from Markdown at build time and are not listed in src/pages.text.ts.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { documentTitle } from "../src/docs/sections";
-import { HEADER_AND_FOOTER, type SitePage } from "../src/pages.text";
+import { HEADER_AND_FOOTER, opPage, type SitePage } from "../src/pages.text";
 import { describeMarkdown, pageFile, readLlmsTxt, SITE_ORIGIN } from "./docs";
 
 /** The index of the documentation for agents, at the site's root. */
@@ -49,4 +49,18 @@ export function docsPages(dir: string): { pages: SitePage[]; problems: string[] 
 		});
 	}
 	return { pages, problems };
+}
+
+/**
+ * The operation pages of the site in DIR (op/<benchmark>/index.html), by their benchmark's name:
+ * the build makes one for each benchmark of the tree it read, so the checks know them from the
+ * site itself, as they know the documentation's. scripts/check-figures.ts holds the set to the tree.
+ */
+export function opPages(dir: string): SitePage[] {
+	const root = join(dir, "op");
+	if (!existsSync(root)) return [];
+	return readdirSync(root, { withFileTypes: true })
+		.filter((entry) => entry.isDirectory() && existsSync(join(root, entry.name, "index.html")))
+		.map((entry) => opPage(entry.name))
+		.sort((a, b) => a.path.localeCompare(b.path));
 }
