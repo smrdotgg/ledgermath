@@ -10,7 +10,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { benchmarkDocsUrl, COST_UNITS, formatCount, formatMoment, type PageData, type PageMachine, type Subsystem, SUBSYSTEMS, type TimetableCell, type TimetableRow, formatUsd } from "../data";
 import { costSaid, duration, exactly, logShare, rate, said, tail } from "./format";
-import { createLoader, createNearby, Inspector } from "./Inspector";
+import { createLoader, Inspector } from "./Inspector";
 
 /** A figure's cell, or why it has none, for the machines the reader picked. */
 type Picked = { index: number; cell: TimetableCell | null; absent: string };
@@ -153,10 +153,6 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 	const [filter, setFilter] = createSignal<Subsystem | "all">("all");
 	const [open, setOpen] = createSignal<Set<string>>(new Set());
 	const loader = createLoader();
-	// Every Series file a row's drawer could show (each machine's, each destination's), fetched
-	// ahead: in the background once the row is near the viewport, first in line when pointed at or
-	// focused, so that opening the drawer or switching inside it finds them held.
-	const nearby = createNearby();
 
 	const pickFor = (row: TimetableRow, sliceIndex: number): Picked => {
 		const index = sliceIndex === -1 ? row.refIndex : sliceIndex;
@@ -327,25 +323,26 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 			const c = cell();
 			return c ? tail(c.p50, c.p99) : null;
 		};
-		// The Reference stack's cell first (what the drawer opens on), then each destination's on the
-		// same machine (the bars a cross-region drawer shows), then every other machine's.
-		const ref = row.refIndex ?? 0;
-		const urls = [
-			...new Set(
-				[row.cells[ref], ...(row.destinations?.cells.map((cells) => cells[ref]) ?? []), ...row.cells, ...(row.destinations?.cells.flat() ?? [])].flatMap((c) =>
-					isCell(c) ? [c.url] : [],
-				),
-			),
-		];
+		// What the drawer could show, fetched when the row is pointed at or focused (never on load or
+		// scroll: the API's limits are per reader), the cell it opens on first: every machine's cell,
+		// for Across machines; or, for a cross-region row, each destination's on the machine shown.
+		const soon = () => {
+			const at = picked().index;
+			const d = row.destinations;
+			const cells = d ? [d.self, ...d.regions.keys()].map((i) => d.cells[i]?.[at]) : [row.cells[at], ...row.cells];
+			loader.prefetch(
+				cells.flatMap((c) => (isCell(c) ? [c.url] : [])),
+				"high",
+			);
+		};
 		const perLabel = () => (row.perCount ? `/ ${row.perCount.of}` : row.per ? `/ ${row.per}` : cell()?.method === "ops_v1" ? "/ op" : "/ request");
 		return (
 			<>
 				<tr
 					id={`row-${row.key}`}
 					class={{ row: true, dim: !p50(), open: isOpen(), can: !!cell() }}
-					ref={(el: HTMLTableRowElement) => nearby(el, () => loader.prefetch(urls, "low"))}
-					onPointerEnter={() => loader.prefetch(urls, "high")}
-					onFocusIn={() => loader.prefetch(urls, "high")}
+					onPointerEnter={soon}
+					onFocusIn={soon}
 					onClick={() => cell() && toggle(row)}
 				>
 					<th scope="row">
