@@ -3,11 +3,11 @@
 // type. Every figure is a cell of ../data's regions (src/data/regions.ts says which Series), said
 // in another unit at most. A cell's shade is drawing only: its value's place between the matrix's
 // least and greatest, on a log scale. A cell opens the same drawer as the timetable's rows.
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, type MatrixKey, type PageData, type RegionsData, type TimetableCell } from "../data";
 import { duration, exactly, rate, said } from "../home/format";
-import { createLoader, Inspector } from "../home/Inspector";
+import { createLoader, createNearby, Inspector } from "../home/Inspector";
 
 type Metric = "throughput" | "latency" | "rtt";
 type Pct = "p50" | "p99";
@@ -64,6 +64,19 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 	const pick = (from: number, to: number) => {
 		const now = picked();
 		setPicked(now && now.from === from && now.to === to ? null : { from, to });
+	};
+	// The shown matrix's Series files, fetched ahead once the matrix is near the viewport (and the
+	// next matrix's when the measure changes), a hovered or focused cell's first, so that a cell
+	// opens at once.
+	const nearby = createNearby();
+	const [near, setNear] = createSignal(false);
+	createEffect(
+		() => (near() ? matrix().cells.flatMap((row) => row.flatMap((c) => (isCell(c) ? [c.url] : []))) : []),
+		(urls) => loader.prefetch(urls, "low"),
+	);
+	const soon = (from: number, to: number) => {
+		const c = cellAt(from, to);
+		if (c) loader.prefetch([c.url], "high");
 	};
 	const detail = createMemo(() => {
 		const p = picked();
@@ -138,7 +151,7 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 				</p>
 
 				<div class="scroll rg-scroll" tabindex="0" role="region" aria-label="From each Region to each">
-					<table class="mx">
+					<table class="mx" ref={(el: HTMLTableElement) => nearby(el, () => setNear(true))}>
 						<thead>
 							<tr>
 								<th scope="col" class="mx-corner">
@@ -174,6 +187,8 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 															style={{ background: shade(value(c())) }}
 															title={s() ? `${from} → ${to}: ${exactly(s()!)}` : `${from} → ${to}: ${c() ? "no figure yet" : "not measured"}`}
 															onClick={() => pick(i(), j())}
+															onPointerEnter={() => soon(i(), j())}
+															onFocus={() => soon(i(), j())}
 														>
 															{s() ? (
 																<>
