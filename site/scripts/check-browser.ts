@@ -5,7 +5,7 @@
  *
  * It serves DIR as a static host would, on 127.0.0.1 at a free port, and loads /, /regions,
  * /docs/, up to three operation pages (/op/<benchmark>, those OP_PATHS names that DIR has, else
- * the first it has), the showdowns' index with its showdowns (COMPARE_PATHS, those DIR has) and
+ * the first it has), the showdowns (COMPARE_PATHS) and the machine pages (MACHINE_PATHS), those DIR has, and
  * /findings (when DIR has it) in
  * Playwright's Chromium (PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, when set, names the
  * browser) at desktop size (1440×900) and phone size (390×844):
@@ -39,9 +39,14 @@
  *     the first card's showdown → its first entry's operation page, with no new document, and no
  *     request to the data API before the operation page (where the pointer, resting on a row after
  *     the click, may prefetch its Series file: refused without counting, as in 5).
- *  9. At both sizes, on /findings: the kind filters All and each of the four kinds, and the
+ *  9. At desktop size, the machine pages change the page in place: / → the header's "Machines" →
+ *     a click on c8i.2xlarge's row (not its link: the row itself leads there) → its profile's first
+ *     operation's page, with no new document and no request to the data API before the operation
+ *     page. The machine pages (MACHINE_PATHS, those DIR has) are among the pages of 1 to 3.
+ * 10. At both sizes, on /findings: the kind filters All and each of the four kinds, and the
  *     severity filters, each showing as many cards as its count says, every card of its kind and
- *     severity (or the empty state, when it says 0), with no request to the data API or any other
+ *     severity (or the empty state, when it says 0), and a benchmark of its filter narrowing the
+ *     cards to that benchmark's, with no request to the data API or any other
  *     origin, and at 390 px nothing scrolling sideways; then at desktop size, / → the header's
  *     "Findings" → the first card's operation page in place, with no new document.
  *
@@ -57,6 +62,8 @@ const PATHS = ["/", "/regions", "/docs/"];
 const OP_PATHS = ["/op/disk_read_io_uring", "/op/http_get", "/op/hash"];
 /** The showdowns loaded when DIR has them: the index, and every showdown (sweeps, a ladder, the most tables). */
 const COMPARE_PATHS = ["/compare", "/compare/nvme-vs-ebs", "/compare/s3", "/compare/network", "/compare/x86-vs-arm"];
+/** The machine pages loaded when DIR has them: the directory, a profile with every group measured, and one with no Series yet. */
+const MACHINE_PATHS = ["/machines", "/machines/c8i.2xlarge", "/machines/m6id.2xlarge"];
 /** The findings page, loaded when DIR has it. */
 const FINDINGS_PATH = "/findings";
 /** Its kind filters, as their data-kind gives them: every kind, then each of the four. */
@@ -166,7 +173,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 	const pack = hasPack(root);
 	try {
 		const hasFindings = existsSync(join(root, FINDINGS_PATH.slice(1), "index.html"));
-		const paths = [...PATHS, ...opPaths(root), ...COMPARE_PATHS.filter((path) => existsSync(join(root, path.slice(1), "index.html"))), ...(hasFindings ? [FINDINGS_PATH] : [])];
+		const paths = [...PATHS, ...opPaths(root), ...[...COMPARE_PATHS, ...MACHINE_PATHS].filter((path) => existsSync(join(root, path.slice(1), "index.html"))), ...(hasFindings ? [FINDINGS_PATH] : [])];
 		for (const size of SIZES) {
 			for (const path of paths) {
 				const name = `${path} at ${size.name} size`;
@@ -389,6 +396,40 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			await context.close();
 		}
 
+		// In-app navigation, through the machine pages.
+		if (existsSync(join(root, "machines", "c8i.2xlarge", "index.html"))) {
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, API);
+			let api = 0;
+			page.on("request", (r) => r.url().startsWith(`${API}/`) && api++);
+			try {
+				await page.goto(`${origin}/`);
+				await hydrated(page);
+				await page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
+				await page.getByRole("navigation", { name: "Site" }).getByRole("link", { name: "Machines", exact: true }).click();
+				await page.waitForURL(/\/machines$/, { timeout: 10000 });
+				// The row itself, away from its link: its Arch cell.
+				await page.locator('tr[data-machine="c8i.2xlarge"] td').first().click();
+				await page.waitForURL((url) => url.pathname === "/machines/c8i.2xlarge", { timeout: 10000 });
+				await page.locator("main.mc-page h1").waitFor({ timeout: 10000 });
+				const entry = page.locator("table.mcprof th.lead a").first();
+				const to = await entry.getAttribute("href", { timeout: 10000 });
+				if (!to || !/^\/op\/[a-z0-9_]+$/.test(to)) throw new Error(`the profile's first operation leads to ${to}, not an operation page`);
+				if (api > 0) seen.problems.push(`${api} requests to the data API before any was asked for`);
+				await entry.click();
+				await page.waitForURL((url) => url.pathname === to, { timeout: 10000 });
+				await page.locator("main.op-page h1").waitFor({ timeout: 10000 });
+				const kept = await page.evaluate(() => (window as unknown as { __smoke?: number }).__smoke === 1);
+				if (!kept) seen.problems.push(`${page.url()} was loaded as a new document, not changed in place`);
+				if (seen.documents !== 1) seen.problems.push(`${seen.documents} documents were loaded; only the first should be`);
+			} catch (error) {
+				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: "/ → /machines → c8i.2xlarge's row → its profile → an operation page in place", problems: seen.problems });
+			await context.close();
+		}
+
 		// /findings: every kind and severity filter, at both sizes, nothing fetched.
 		if (hasFindings) {
 			for (const size of SIZES) {
@@ -420,6 +461,21 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 					await look("data-kind", "all");
 					for (const severity of SEVERITIES) await look("data-severity", severity);
 					await look("data-severity", "all");
+					// The benchmark filter, when there is one: its last benchmark narrows the cards to that benchmark's, then All shows every card again.
+					const select = page.locator("select#fd-benchmark");
+					if ((await select.count()) > 0) {
+						const cards = page.locator("li.fd-card");
+						const every = await cards.count();
+						const values = await select.locator("option").evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
+						const benchmark = values[values.length - 1]!;
+						await select.selectOption(benchmark);
+						const shown = await cards.count();
+						const theirs = await page.locator("li.fd-card .fd-bench").evaluateAll((els, b) => els.filter((el) => el.textContent?.trim() === b).length, benchmark);
+						if (!(shown > 0 && shown < every)) seen.problems.push(`/findings, benchmark ${benchmark}: ${shown} cards of ${every}; the filter does not narrow them`);
+						if (theirs !== shown) seen.problems.push(`/findings, benchmark ${benchmark}: ${shown} cards, ${theirs} of them of ${benchmark}`);
+						await select.selectOption("all");
+						if ((await cards.count()) !== every) seen.problems.push(`/findings, benchmark all: ${await cards.count()} cards, not the ${every} before`);
+					}
 				} catch (error) {
 					seen.problems.push(`/findings filters failed: ${error instanceof Error ? error.message : String(error)}`);
 				}

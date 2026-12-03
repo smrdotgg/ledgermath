@@ -268,7 +268,7 @@ export function findingsData(tree: Pick<Tree, "index" | "seriesList"> & { findin
 	}
 	const total = file ? file.count + file.left_out : (linked?.count ?? 0);
 	const notes: string[] = [];
-	if (file && file.left_out > 0) notes.push(`${formatCount(file.left_out).full} of the ${formatCount(total).full} findings are left out of v1/findings.json, each over its size limit: each is in its Series' file, under derivations.findings_v1.`);
+	if (file && file.left_out > 0) notes.push(`${formatCount(file.left_out).full} of the ${formatCount(total).full} findings are left out of v1/findings.json, each too long for its limit on one finding, or past its limit on the whole file: each is in its Series' file, under derivations.findings_v1.`);
 	if (source === "index" && cards.length < total) notes.push(`These are the first ${formatCount(cards.length).full} of the ${formatCount(total).full} findings, as the table of contents lists them: v1/findings.json lists every one.`);
 	return { source, url: linked?.url ?? null, total, cards, byKind, bySeverity, notes };
 }

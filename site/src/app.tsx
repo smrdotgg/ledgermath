@@ -8,8 +8,8 @@
 // which are compiled in at build time (__PAGE_DATA__, src/data's pageData, the JSON every page was
 // rendered from). The documentation's pages are routes of the same application, each page's body
 // (its HTML, rendered from its Markdown at build time) a lazy() component in a chunk of its own
-// (virtual:ledgermath-docs, ADR-0037). So are `/`, `/regions`, each operation page (/op/<benchmark>)
-// the showdowns (/compare, /compare/<slug>) and the findings (/findings), each its figures in its own chunk
+// (virtual:ledgermath-docs, ADR-0037). So are `/`, `/regions`, each operation page (/op/<benchmark>),
+// the showdowns (/compare, /compare/<slug>), the machine pages (/machines, /machines/<type>) and the findings (/findings), each its figures in its own chunk
 // (virtual:ledgermath-pages). The router loads those chunks ahead: every link's on the
 // page once it has loaded and the browser is idle (eagerPreload, which a reader who asks to save
 // data, or is on a 2g connection, is spared), and a link's at once when the pointer rests on it,
@@ -29,11 +29,11 @@ import { createRouter, eagerPreload, intentPreload, useBeforeLeave, useLocation,
 import { createEffect, onSettled, untrack } from "solid-js";
 import { isServer, type JSX, useHead } from "@solidjs/web";
 import { DOC_BODIES, DOC_PAGES, LOADED } from "virtual:ledgermath-docs";
-import { OP_BENCHMARKS, PAGE_BODIES, PAGE_LOADED } from "virtual:ledgermath-pages";
+import { MACHINE_TYPES, OP_BENCHMARKS, PAGE_BODIES, PAGE_LOADED } from "virtual:ledgermath-pages";
 import type { PageData } from "./data";
 import DocsShell from "./docs/Page";
 import type { DocMeta } from "./docs/sections";
-import { COMPARE_PAGES, FINDINGS, HOME, opPage, PAGES, REGIONS, type SitePage } from "./pages.text";
+import { COMPARE_PAGES, FINDINGS, HOME, machinePage, MACHINES, opPage, PAGES, REGIONS, type SitePage } from "./pages.text";
 
 /** What the pages render: scripts/build.ts compiles it in (Vite's `define`) from the tree the site is built from. */
 declare const __PAGE_DATA__: PageData;
@@ -44,6 +44,9 @@ const RegionsRoute = PAGE_BODIES[REGIONS.path]!;
 
 /** Each benchmark's operation page (/op/<benchmark>), its body the lazy() component of its own chunk. */
 export const OP_PAGES: readonly SitePage[] = OP_BENCHMARKS.map(opPage);
+
+/** The machine directory and each machine type's profile (/machines/<instance type>), each its body the lazy() component of its own chunk. */
+export const MACHINE_PAGES: readonly SitePage[] = [MACHINES, ...MACHINE_TYPES.map(machinePage)];
 
 /** A page's route: its address, and its file, which the host serves at its own address too (/docs/index.html). */
 const route = (page: SitePage, component: () => JSX.Element) => ({ path: [page.path, `/${page.file}`], component, info: { page } });
@@ -69,7 +72,7 @@ export const Router = createRouter({
 	routes: [
 		route(HOME, () => <HomeRoute data={data} />),
 		route(REGIONS, () => <RegionsRoute data={data} />),
-		...[...OP_PAGES, ...COMPARE_PAGES, FINDINGS].map((page) => {
+		...[...OP_PAGES, ...COMPARE_PAGES, ...MACHINE_PAGES, FINDINGS].map((page) => {
 			const Body = PAGE_BODIES[page.path]!;
 			return route(page, () => <Body data={data} />);
 		}),

@@ -75,7 +75,7 @@ describe("the cards come from", () => {
 				index.findings.count = 12;
 			}),
 		);
-		expect(findingsData(tree, []).notes).toEqual(["7 of the 12 findings are left out of v1/findings.json, each over its size limit: each is in its Series' file, under derivations.findings_v1."]);
+		expect(findingsData(tree, []).notes).toEqual(["7 of the 12 findings are left out of v1/findings.json, each too long for its limit on one finding, or past its limit on the whole file: each is in its Series' file, under derivations.findings_v1."]);
 	});
 });
 
@@ -169,6 +169,21 @@ describe("a list of findings is refused", () => {
 		expect(refused((j) => delete j.findings[1].summary)).toThrow("findings[1].summary is not a string");
 	});
 
+	test("when a finding lacks a field its kind requires, or has one of another type", () => {
+		// findings[2] is the best_value; [0] the cloud_drift; [1] the multimodal_levels; [3] a code_or_kernel_shift.
+		expect(refused((j) => delete j.findings[2].runner_up)).toThrow("v1/findings.json: findings[2].runner_up is not an object");
+		expect(refused((j) => (j.findings[2].advantage = "2.5"))).toThrow("v1/findings.json: findings[2].advantage is not a finite number");
+		expect(refused((j) => delete j.findings[2].leader.value)).toThrow("findings[2].leader.value is not a finite number");
+		expect(refused((j) => (j.findings[2].metric = "usd_per_vibe"))).toThrow('findings[2].metric is "usd_per_vibe", not one of');
+		expect(refused((j) => delete j.findings[1].levels)).toThrow("findings[1].levels is not an array");
+		expect(refused((j) => delete j.findings[1].levels[0].median_ns)).toThrow("findings[1].levels[0].median_ns is not a finite number");
+		expect(refused((j) => (j.findings[1].interleaved = "yes"))).toThrow("findings[1].interleaved is not true or false");
+		expect(refused((j) => delete j.findings[0].baseline.first_run)).toThrow("findings[0].baseline.first_run is not a string");
+		expect(refused((j) => (j.findings[0].window = "week"))).toThrow('findings[0].window is "week", not one of');
+		expect(refused((j) => delete j.findings[3].before)).toThrow("findings[3].before is not an object");
+		expect(refused((j) => (j.findings[3].changed_facts = "binary"))).toThrow("findings[3].changed_facts is not an array");
+	});
+
 	test("when the table of contents' entry for it is malformed", () => {
 		const index = JSON.parse(readFileSync(join(FIXTURE_TREE, "v1", "index.json"), "utf8"));
 		expect(() => parseIndex({ ...index, findings: { url: 1, count: 0 } })).toThrow("findings.url is not a string");
@@ -177,6 +192,7 @@ describe("a list of findings is refused", () => {
 
 	test("when it is of another publication than the table of contents: the tree is not built from", () => {
 		const index = readTree(treeWith()).index;
+		expect(findingsMismatches(index, good() as never)).toEqual([]);
 		expect(findingsMismatches(index, { ...good(), count: 4 } as never)).toEqual(['the count of findings, in the table of contents and in the list of findings (listed and left out): 5 and 4']);
 		expect(() =>
 			readTree(
@@ -185,5 +201,46 @@ describe("a list of findings is refused", () => {
 				}),
 			),
 		).toThrow(TwoPublications);
+	});
+
+	test("when its findings are not those the table of contents lists, word for word and in rank order, though it counts as many", () => {
+		const index = readTree(treeWith()).index;
+		const mismatches = (change: (json: Record<string, any>) => void) => {
+			const json = good();
+			change(json);
+			return findingsMismatches(index, json as never);
+		};
+		// A summary changed by one word: an older publication's.
+		expect(mismatches((j) => (j.findings[0].summary = j.findings[0].summary.replace("21.37%", "19.02%")))).toEqual([
+			expect.stringMatching(/^finding aaaaaaaaaaa1's summary, as the table of contents lists it \(findings\.list\[0\]\) and as the list of findings gives it \(findings\[0\]\): /),
+		]);
+		expect(mismatches((j) => (j.findings[1].severity = "high")).some((m) => m.startsWith("finding aaaaaaaaaaa2's severity"))).toBe(true);
+		expect(mismatches((j) => (j.findings[2].url = "https://api.ledgermath.com/v1/series/ffffffffffff.json")).some((m) => m.startsWith("finding aaaaaaaaaaa3's url"))).toBe(true);
+		// The ranking shifted: the first two swapped.
+		expect(mismatches((j) => ([j.findings[0], j.findings[1]] = [j.findings[1], j.findings[0]]))).toEqual([
+			"the rank order of the findings the table of contents lists: aaaaaaaaaaa1, aaaaaaaaaaa2, aaaaaaaaaaa3 and, in the list of findings, aaaaaaaaaaa2, aaaaaaaaaaa1, aaaaaaaaaaa3",
+		]);
+		// A finding ranked among those listed, short enough to be listed, but not: the ranking shifted down.
+		expect(mismatches((j) => j.findings.unshift(j.findings.splice(3, 1)[0]))).toEqual([
+			"finding aaaaaaaaaaa4, ranked 1 in the list of findings, is not in the table of contents' list, though no longer than what it lists",
+		]);
+		// One listed finding gone, the count kept: the list of findings leaves none out.
+		expect(mismatches((j) => (j.findings[1] = { ...j.findings[4], id: "bbbbbbbbbbb1" }))).toContain("the table of contents lists 1 findings the list of findings does not, which leaves out 0");
+		// One it leaves out, and says so: as the API does for a finding too long for v1/findings.json.
+		expect(
+			mismatches((j) => {
+				j.findings.splice(1, 1);
+				j.count = 4;
+				j.left_out = 1;
+			}),
+		).toEqual([]);
+		// One the table of contents passes over for its length: the list of findings ranks it among those listed.
+		const long = treeWith((idx, file) => {
+			file.findings[1].summary = "x".repeat(4000);
+			idx.findings.list = [file.findings[0], file.findings[2], file.findings[3]].map((f: Record<string, any>) => ({ id: f.id, kind: f.kind, severity: f.severity, series_id: f.series_id, url: f.url, summary: f.summary }));
+		});
+		expect(readTree(long).findings!.findings).toHaveLength(5);
+		// And readTree refuses the tree whose list of findings has a summary of another publication.
+		expect(() => readTree(treeWith((_, file) => (file.findings[2].summary = "an older summary")))).toThrow(TwoPublications);
 	});
 });

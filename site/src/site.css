@@ -89,6 +89,8 @@ main { flex: 1; }
 header.wrap { display: flex; justify-content: space-between; align-items: baseline; gap: 1.5rem; padding-top: 1.75rem; padding-bottom: 1.75rem; }
 .mark { font-size: 1.25rem; }
 nav { display: flex; gap: 1.75rem; color: var(--muted); }
+/* Five pages in the header: on a phone they wrap under one another at the right, not off the page. */
+@media (max-width: 40rem) { header nav { flex-wrap: wrap; justify-content: flex-end; gap: .2rem 1rem; } }
 footer.wrap { display: flex; justify-content: center; flex-wrap: wrap; gap: .5rem 1.75rem; padding-top: 4rem; padding-bottom: 1.75rem; color: var(--muted); }
 
 /* ---------------------------------------------------------------- headline and latest runs */
@@ -683,3 +685,37 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
   .prose { font-size: 1rem; line-height: 1.6; }
 }
 @media (prefers-reduced-motion: reduce) { a, .copy, .pill, .seg button { transition: none; } }
+
+/* ---------------------------------------------------------------- the machine pages (machines/Index.tsx, machines/Page.tsx)
+   The directory: one row per machine type, the whole row a link to its profile. A profile: its
+   facts in a grid, then a table per subsystem group, as the showdowns' sections. */
+.mctbl { min-width: 62rem; }
+.mctbl th:first-child, .mctbl td:first-child, .mcprof th:first-child, .mcprof td:first-child { padding-left: 0; }
+.mctbl thead th:first-child { text-align: left; }
+.mctbl .row.can { cursor: pointer; }
+.mctbl .row.can:hover > * { background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.mctbl .lead a { color: var(--fg); }
+.mctbl .variant { width: auto; }
+.mc-caption { margin-top: .9rem; font-size: .75rem; overflow-wrap: anywhere; }
+.mc-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: .9rem 2rem; margin: 1.75rem 0 0; font-size: .875rem; }
+.mc-facts > div { min-width: 0; border-top: 1px solid var(--off); padding-top: .45rem; }
+.mc-facts dt { color: var(--muted); font-size: .75rem; letter-spacing: .04em; text-transform: uppercase; }
+.mc-facts dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .6rem; margin: .2rem 0 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.mc-facts .u { color: var(--muted); font-size: .8125rem; }
+.mc-facts div[data-fact="spot"] { grid-column: span 2; }
+.mc-probe { display: block; width: 100%; font-size: .75rem; color: var(--muted); }
+.mc-probe > span:not(.dash) { color: var(--muted); }
+.mc-zone { display: inline-flex; flex-wrap: wrap; gap: .1rem .5rem; margin-right: .6rem; }
+.mc-pending { margin-top: 1.5rem; padding: .6rem .85rem; border: 1px solid var(--rule); font-size: .8125rem; }
+.mcprof { min-width: 52rem; }
+.mcprof .lead { width: 17rem; }
+.mcprof .lead a { color: var(--fg); }
+.mcprof .row.dim .lead a { color: var(--muted); }
+.mcprof .row.dim .lead a:hover, .mcprof .row.dim .lead a:focus-visible { color: var(--fg); }
+.mcprof .badge.tier { color: var(--fg); border-color: var(--rule); }
+.mc-elsewhere { margin-top: .6rem; font-size: .75rem; line-height: 1.55; overflow-wrap: anywhere; }
+.mc-benchmarks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr)); gap: .3rem 2rem; margin-top: .9rem; font-size: .8125rem; }
+.mc-benchmarks li { display: flex; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--off); padding: .2rem 0; overflow-wrap: anywhere; }
+@media (max-width: 44rem) { .mc-facts div[data-fact="spot"] { grid-column: auto; } }
+/* On a narrow screen the directory scrolls in its box, its machine names staying at the left. */
+@media (max-width: 60rem) { .mctbl th:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); padding-right: .6rem; } }

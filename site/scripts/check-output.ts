@@ -4,7 +4,8 @@
  *  - each page exists and holds each of its fixed words in its body, outside any script or style
  *    (so it reads with JavaScript off, which proves the prerender): the pages of src/pages.text.ts,
  *    the operation pages (op/<benchmark>/index.html, src/pages.text.ts's opPage), the showdowns
- *    (compare/index.html and compare/<slug>/index.html, src/pages.text.ts's COMPARE_PAGES), the findings
+ *    (compare/index.html and compare/<slug>/index.html, src/pages.text.ts's COMPARE_PAGES), the machine pages
+ *    (machines/index.html and machines/<type>/index.html, src/pages.text.ts's MACHINES and machinePage), the findings
  *    (findings/index.html, FINDINGS), and the documentation's, read back from the site's llms.txt (scripts/site-pages.ts), whose
  *    fixed words are the header's and footer's, their title and their description;
  *  - the documentation hangs together (checkDocs): llms.txt lists every documentation page and
@@ -65,7 +66,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { API_ORIGIN, COMPARE_PAGES, FINDINGS, OUTSIDE_LINKS, PAGES, REPOSITORY_FILES } from "../src/pages.text";
 import { readLlmsTxt, SITE_ORIGIN } from "./docs";
-import { docsPages, LLMS_TXT, opPages } from "./site-pages";
+import { docsPages, LLMS_TXT, machinePages, opPages } from "./site-pages";
 
 export { API_ORIGIN };
 
@@ -107,10 +108,12 @@ export const CHUNK_BUDGET_BYTES = 40_000;
  * 470,000. 448,500 bytes the same day once merged with the drawers pack's pages, the working sets'
  * badges and the charts' notes: raised to 490,000, for the room a day's new Series takes.
  * 470,100 bytes on 3 December 2026 with /findings (454,100 without it): its chunk of 94 findings'
- * cards, 15,200 bytes, which grows with the findings, not with time. Raised to 510,000, to keep
- * the room a day's new Series takes.
+ * cards, 15,200 bytes, which grows with the findings, not with time. 485,300 bytes the same day
+ * with the machine pages instead (/machines and a profile for each of 8 machine types: 1,700 to
+ * 4,800 bytes each, and their component). 507,700 bytes with both, merged the same day: raised to
+ * 550,000, for the room a day's new Series takes.
  */
-export const AHEAD_BUDGET_BYTES = 510_000;
+export const AHEAD_BUDGET_BYTES = 550_000;
 /**
  * The most the drawers pack may weigh, compressed: what `/` and `/regions` fetch once they have
  * loaded, for every drawer at once. 237,700 bytes (1,446,000 raw) for 382 Series on 3 December
@@ -378,7 +381,7 @@ export function checkOutput(
 	if (pages === undefined) {
 		const docs = docsPages(dir);
 		problems.push(...docs.problems);
-		pages = [...PAGES, ...opPages(dir), ...COMPARE_PAGES, FINDINGS, ...docs.pages];
+		pages = [...PAGES, ...opPages(dir), ...COMPARE_PAGES, ...machinePages(dir), FINDINGS, ...docs.pages];
 	}
 
 	let application = 0;
@@ -547,7 +550,7 @@ if (import.meta.main) {
 		}
 		process.exit(1);
 	}
-	const words = [...PAGES, ...opPages(resolve(root)), ...COMPARE_PAGES, FINDINGS, ...pages].length;
+	const words = [...PAGES, ...opPages(resolve(root)), ...COMPARE_PAGES, ...machinePages(resolve(root)), FINDINGS, ...pages].length;
 	const heaviest = [...weights].sort((a, b) => b.bytes - a.bytes).slice(0, 3);
 	const largest = [...chunks].sort((a, b) => b.bytes - a.bytes)[0];
 	console.log(

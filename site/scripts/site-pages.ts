@@ -8,7 +8,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { documentTitle } from "../src/docs/sections";
-import { HEADER_AND_FOOTER, opPage, type SitePage } from "../src/pages.text";
+import { HEADER_AND_FOOTER, machinePage, MACHINES, opPage, type SitePage } from "../src/pages.text";
 import { describeMarkdown, pageFile, readLlmsTxt, SITE_ORIGIN } from "./docs";
 
 /** The index of the documentation for agents, at the site's root. */
@@ -63,4 +63,20 @@ export function opPages(dir: string): SitePage[] {
 		.filter((entry) => entry.isDirectory() && existsSync(join(root, entry.name, "index.html")))
 		.map((entry) => opPage(entry.name))
 		.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/**
+ * The machine pages of the site in DIR: the directory (machines/index.html) and each machine type's
+ * profile (machines/<type>/index.html), read back from the site as the operation pages are: the build
+ * makes one for each type the newest price file names, and scripts/check-figures.ts holds the set to
+ * the tree. None when the site has no directory.
+ */
+export function machinePages(dir: string): SitePage[] {
+	const root = join(dir, "machines");
+	if (!existsSync(join(root, "index.html"))) return [];
+	const types = readdirSync(root, { withFileTypes: true })
+		.filter((entry) => entry.isDirectory() && existsSync(join(root, entry.name, "index.html")))
+		.map((entry) => entry.name)
+		.sort();
+	return [MACHINES, ...types.map(machinePage)];
 }

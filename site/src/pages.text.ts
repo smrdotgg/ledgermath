@@ -17,6 +17,7 @@
 
 import { COMPARE_PATH, comparePath, SHOWDOWN_META } from "./data/showdowns";
 import { FINDINGS_PATH, KIND_TABS } from "./data/findings";
+import { MACHINES_PATH, machinePath, PROFILE_GROUPS } from "./data/machines";
 import { opMeta, opPath } from "./data/ops";
 import { SUBSYSTEMS, TIMETABLE_ROWS } from "./data/timetable";
 
@@ -63,7 +64,7 @@ export const NAPKIN_MATH = "https://github.com/sirupsen/napkin-math";
 export const OUTSIDE_LINKS: readonly string[] = [NAPKIN_MATH];
 
 /** The words of the header and footer every page has. */
-export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Regions", "Compare", "Findings", "Docs", "API", "Prices", "Licences"];
+export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Compare", "Regions", "Machines", "Findings", "Docs", "API", "Prices", "Licences"];
 
 export const HOME: SitePage = {
 	path: "/",
@@ -146,6 +147,33 @@ export const SHOWDOWN_PAGES: readonly SitePage[] = SHOWDOWN_META.map((show) => (
 
 /** The index and every showdown: rendered by the build, their words and figures checked by `bun run check`. */
 export const COMPARE_PAGES: readonly SitePage[] = [COMPARE, ...SHOWDOWN_PAGES];
+
+/** The machine directory (src/machines/Index.tsx): one row per machine type the newest price file names (src/data/machines.ts). */
+export const MACHINES: SitePage = {
+	path: MACHINES_PATH,
+	file: "machines/index.html",
+	title: "Machines: LedgerMath",
+	description: "Every machine type LedgerMath runs on: AWS's facts and On-Demand price, and its memory, local NVMe and S3 figures, every one from the data.",
+	text: [...HEADER_AND_FOOTER, "Machines", "Arch", "Local NVMe", "Sort", "Machine", "vCPU", "RAM", "Local disk", "$/hr", "Spot", "Memory", "NVMe", "S3"],
+};
+
+/** The words every machine profile has, whatever its type. */
+export const MACHINE_TEXT: readonly string[] = ["← All machines", "Architecture", "vCPU", "Memory", "Local disk", "On-Demand", "Spot", "Zones", "Series", ...PROFILE_GROUPS.map((g) => g.title)];
+
+/**
+ * A machine type's profile (src/machines/Page.tsx): every operation of the home timetable on it. The
+ * build makes one for each type the newest price file names (scripts/machine-pages.ts), so they are
+ * not listed in PAGES; `bun run check` reads them back from the built site (scripts/site-pages.ts).
+ */
+export function machinePage(type: string): SitePage {
+	return {
+		path: machinePath(type),
+		file: `machines/${type}/index.html`,
+		title: `${type}: LedgerMath`,
+		description: `${type} on AWS: its facts and price, and every operation of the timetable measured on it, by subsystem, every figure from the data.`,
+		text: [...HEADER_AND_FOOTER, ...MACHINE_TEXT, type],
+	};
+}
 
 /**
  * The findings page (src/findings/Page.tsx): every finding Method findings v1 reads from the data,

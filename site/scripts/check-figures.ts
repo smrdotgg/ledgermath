@@ -36,6 +36,15 @@
  *    section, in order, its label, its machine (with its facts and price) and each column's figure
  *    or dash as the tree gives it; the charts' marks' titles; the code and configuration of its
  *    first entry.
+ *  - The machine directory (`machines/index.html`, checkMachineFigures): every type the newest price
+ *    file names, cheapest first, its facts as AWS writes them, its price, its Spot price's dash
+ *    (with why), and its memory, NVMe and S3 figures or dashes as the timetable's cells give them.
+ *  - Each machine profile (`machines/<type>/index.html`, one for each type the price file names and
+ *    no other): its facts, price, Spot probes and zones; every row of each group, its link, badges
+ *    and five cells; the rows not measured on it; and how many Series of each benchmark ran on it.
+ *    Every figure is also held to the tree's own row of its Series, read without src/data
+ *    (rawCellProblems). And should a Series of ec2_launch_probe ever carry a figure naming the Spot
+ *    price, the check fails: the pages would then have one to show.
  *  - The findings (`findings/index.html`, checkFindingsFigures): the kind and severity filters'
  *    counts, each the API's own (by_kind, by_severity, count in v1/findings.json, or the table of
  *    contents' list when the tree has no v1/findings.json); one card per finding, in the API's rank
@@ -63,22 +72,25 @@ import {
 	type TimetableCell,
 	type TimetableRow,
 } from "../src/data";
-import { dimValue, opBenchmarks, opData, type AboutSegment, type OpRow, paramsOf } from "../src/data/ops";
+import { dimValue, isGraviton, opBenchmarks, opData, type AboutSegment, type OpRow, paramsOf } from "../src/data/ops";
 import { statusOf } from "../src/data/compare";
 import { readTree, type Tree } from "../src/data/tree";
+import { matchesRow } from "../src/data/timetable";
 import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
 import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
 import { costSaid, duration, exactly, rate, said, tail } from "../src/home/format";
-import { COMPARE, FINDINGS, HOME, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
+import { COMPARE, FINDINGS, HOME, MACHINES, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
 import { cardBenchmarks, contextLine, emptyNote, FINDINGS_DOCS, filterCards, KIND_TABS, runLabel, SEVERITY_ORDER } from "../src/data/findings";
 import { treeFindings } from "./findings-page";
+import { DIRECTORY_FIGURES, isMachineCell, machinePath, machinesData, PROFILE_GROUPS, type ProfileRow, type SpotProbe, tierOf } from "../src/data/machines";
+import { archLabel, type Cell as MachineSaidCell, dashTitle, DIRECTORY_CAPTION, directoryCell, isFig as isMachineFig, knownDirectoryWords, knownProfileWords, priceFig, probeFig, probeLine, profileCells, seriesCount, spotWhy } from "../src/machines/said";
 import { compareCards, compareData, entryRow } from "../src/data/compare";
 import { COLUMN_HEAD, entryCells, knownIndexWords, knownWords, ladderTitle, ladderValues, primaryOf, sectionRows, statusWords, sweepChecked, sweepFilter } from "../src/compare/said";
 import { azNote, azRows, caption, cellTitle, CONTROL_WORDS } from "../src/regions/said";
 import { NO_TREE, REPOSITORY, treeArgument } from "./build";
 import { decodeEntities } from "./check-output";
 import { aboutOf, readmeOf } from "./op-pages";
-import { opPages } from "./site-pages";
+import { machinePages, opPages } from "./site-pages";
 
 // ---------------------------------------------------------------- reading the HTML the build wrote
 
@@ -1033,6 +1045,284 @@ export function checkCompareFigures(html: string, tree: Tree, slug: string | nul
 	return { problems, figures, prices, rounds: 0, dashes };
 }
 
+// ---------------------------------------------------------------- the machine pages (/machines, /machines/<type>)
+
+/**
+ * What is wrong with CELL, a cell the timetable's row DEF picked on TYPE, against the tree's own row
+ * of its Series, read here without src/data: that the Series is in the tree, ran on TYPE from REGION
+ * and is one DEF selects, and that its P50, P99, rate and unit cost are the very numbers its
+ * Methods hold. Empty when every one is.
+ */
+export function rawCellProblems(cell: TimetableCell, def: (typeof TIMETABLE_ROWS)[number], tree: Tree, type: string, region: string): string[] {
+	const row = tree.seriesList.series.find((r) => r.id === cell.id);
+	if (!row) return [`Series ${cell.id} is not in the tree's Series list`];
+	const out: string[] = [];
+	if (row.url !== cell.url) out.push(`Series ${cell.id}'s address is ${row.url}, not ${cell.url}`);
+	if (row.target.instance_type !== type) out.push(`Series ${cell.id} ran on ${String(row.target.instance_type)}, not ${type}`);
+	const az = row.target.availability_zone_id;
+	if (typeof az !== "string" || !az.startsWith(region === "us-east-2" ? "use2-" : "")) out.push(`Series ${cell.id} ran in ${String(az)}, not in ${region}`);
+	if (!matchesRow(def, row)) out.push(`Series ${cell.id} is not one the timetable's row ${def.key} selects`);
+	const d = row.derivations as Record<string, any>;
+	const requests = d.requests_v2 ? d.requests_v2 : d.requests_v1;
+	const p50 = def.metric ? d.ops_v1?.pool?.metrics?.[def.metric]?.p50_ns : requests && !def.metric ? requests.pool?.phases?.total?.p50 : d.runs_v1?.percentiles?.time_per_repetition_ns?.p50;
+	const p99 = def.metric ? d.ops_v1?.pool?.metrics?.[def.metric]?.p99_ns : requests ? requests.pool?.phases?.total?.p99 : null;
+	if ((p50 ?? null) !== cell.p50 && !(def.benchmark.startsWith("http_") && !requests && cell.p50 === null)) out.push(`Series ${cell.id}'s P50 is ${p50} in the tree, the page's ${cell.p50}`);
+	if ((p99 ?? null) !== cell.p99) out.push(`Series ${cell.id}'s P99 is ${p99} in the tree, the page's ${cell.p99}`);
+	// The rate: ops v1's own pooled rate where the cell's percentiles are ops v1's and it publishes one; runs v1's otherwise.
+	const opsRate = def.metric ? d.ops_v1?.pool?.bytes_per_second : undefined;
+	const rate = !def.rate ? null : opsRate != null ? (opsRate.p50 ?? null) : (d.runs_v1?.percentiles?.bytes_per_second?.p50 ?? null);
+	const rateMethod = rate === null ? null : opsRate != null ? "ops_v1" : "runs_v1";
+	if (rate !== cell.rate) out.push(`Series ${cell.id}'s rate is ${rate} in the tree, the page's ${cell.rate}`);
+	else if (rateMethod !== cell.rateMethod) out.push(`Series ${cell.id}'s rate is ${rateMethod}'s in the tree, the page says ${cell.rateMethod}'s`);
+	const cost = def.cost && d.economics_v1?.covered ? (d.economics_v1.figures?.[def.cost] ?? null) : null;
+	if (cost !== cell.cost) out.push(`Series ${cell.id}'s ${def.cost} is ${cost} in the tree, the page's ${cell.cost}`);
+	return out;
+}
+
+/** Checks a machine page (the directory when TYPE is null, else TYPE's profile) against TREE. */
+export function checkMachineFigures(html: string, tree: Tree, type: string | null): FiguresResult {
+	const page = type ? `machines/${type}/index.html` : MACHINES.file;
+	const problems: string[] = [];
+	const say = (what: string) => problems.push(`${page}: ${what}`);
+	const doc = parseHtml(html);
+	const body = elements(doc, (e) => e.tag === "body")[0];
+	if (!body) return { problems: [`${page}: has no <body>`], figures: 0, prices: 0, rounds: 0, dashes: 0 };
+	const data = siteData(tree);
+	const { entries, profiles } = machinesData(data);
+	const claimed = new Set<Node>();
+	const claimedTitles = new Set<Element>();
+	const claim = (node: Node) => claimed.add(node);
+	// The pages' fixed words that hold a digit: column heads, a group's title, the probe's benchmark.
+	let texts = new Set<string>([data.region, data.priceDate, "P50", "P99 (tail)", "ec2_launch_probe", "S3", "x86_64", "arm64", ...PROFILE_GROUPS.map((g) => g.title)]);
+	let figures = 0;
+	let dashes = 0;
+	let prices = 0;
+	const defOf = (key: string) => TIMETABLE_ROWS.find((r) => r.key === key)!;
+
+	// No Series list figure says what a Spot price is: were one ever to, the pages would have to show it.
+	for (const row of tree.seriesList.series) {
+		if (row.benchmark === "ec2_launch_probe" && /spot/i.test(JSON.stringify(row.derivations))) say(`Series ${row.id} (ec2_launch_probe) now has a figure that names the Spot price: the machine pages show it as a dash, and must show it instead`);
+	}
+
+	/** A cell as ./said gives it: its figure (text and title), or a dash with why in its title (none when why is empty). */
+	const checkCell = (el: Element | undefined, cell: MachineSaidCell, where: string) => {
+		const span = el ? elements(el, (e) => e.tag === "span" && (e.attributes.has("title") || hasClass(e, "dash")))[0] : undefined;
+		const title = span?.attributes.get("title") ?? "";
+		if (isMachineFig(cell)) {
+			const text = normalizeSpace(`${cell.short} ${cell.unit}${cell.mult ?? ""}`);
+			if (!span || !el || squash(textOf(span)) !== squash(text) || squash(textOf(el)) !== squash(text) || title !== cell.title) say(`${where} shows ${JSON.stringify(el ? normalizeSpace(textOf(el)) : "")} (${JSON.stringify(title)}); expected ${JSON.stringify(text)} (${JSON.stringify(cell.title)})`);
+			else figures += 1;
+			if (el && cell.wide !== undefined && hasClass(el, "wide") !== cell.wide) say(`${where}'s tail is ${cell.wide ? "not " : ""}marked wide; its P99/P50 is ${cell.wide ? "" : "not "}2 or more`);
+		} else {
+			const want = cell.why ? dashTitle(cell.why) : "";
+			if (!span || !el || !hasClass(span, "dash") || normalizeSpace(textOf(span)) !== "—" || normalizeSpace(textOf(el)) !== "—" || title !== want) say(`${where} has ${JSON.stringify(el ? normalizeSpace(textOf(el)) : "")} (${JSON.stringify(title)}); expected the dash ${JSON.stringify(want)}`);
+			else dashes += 1;
+		}
+		if (span) claimedTitles.add(span);
+		if (el) claim(el);
+	};
+	const checkRaw = (row: ProfileRow, typeOf: string, where: string) => {
+		if (!isMachineCell(row.cell)) return;
+		for (const p of rawCellProblems(row.cell, defOf(row.key), tree, typeOf, data.region)) say(`${where}: ${p}`);
+	};
+	const checkProbe = (probe: SpotProbe) => {
+		const row = tree.seriesList.series.find((r) => r.id === probe.id);
+		const m = (row?.derivations as Record<string, any> | undefined)?.ops_v1?.pool?.metrics?.ec2_probe_latency;
+		if (!row || (m?.p50_ns ?? null) !== probe.p50 || (m?.count ?? null) !== probe.calls) say(`the Spot probe ${probe.id}'s calls are not the tree's (P50 ${m?.p50_ns}, ${m?.count} calls)`);
+	};
+
+	if (!type) {
+		texts = new Set([...texts, ...knownDirectoryWords(entries)]);
+		const sub = elements(body, (e) => hasClass(e, "op-sub"))[0];
+		const subWant = `Every machine type LedgerMath runs on: AWS's facts and On-Demand price from the newest price file, and three figures of the timetable on each · AWS ${data.region} · prices ${data.priceDate}`;
+		if (!sub || normalizeSpace(textOf(sub)) !== subWant) say(`the directory's line says ${JSON.stringify(sub ? normalizeSpace(textOf(sub)) : "")}; expected ${JSON.stringify(subWant)}`);
+		else claim(sub);
+		const heads = elements(body, (e) => e.tag === "table" && hasClass(e, "mctbl")).flatMap((t) => elements(t, (e) => e.tag === "th" && e.attributes.get("scope") === "col").map((th) => normalizeSpace(textOf(th))));
+		const headsWant = ["Machine", "Arch", "vCPU", "RAM", "Local disk", "$/hr", "Spot", ...DIRECTORY_FIGURES.map((f) => f.head)];
+		if (heads.join(" | ") !== headsWant.join(" | ")) say(`the directory's columns are ${JSON.stringify(heads)}; expected ${JSON.stringify(headsWant)}`);
+		const trs = elements(body, (e) => e.tag === "tr" && e.attributes.has("data-machine"));
+		const have = trs.map((tr) => tr.attributes.get("data-machine"));
+		const want = data.machines.map((m) => m.instanceType);
+		if (have.join() !== want.join()) say(`the directory lists ${have.join(", ")}; expected every type the newest price file names, cheapest first: ${want.join(", ")}`);
+		for (const entry of entries) {
+			const f = entry.facts;
+			const tr = trs.find((t) => t.attributes.get("data-machine") === f.instanceType);
+			if (!tr) continue;
+			const where = f.instanceType;
+			const link = elements(tr, (e) => e.tag === "a")[0];
+			if (!link || normalizeSpace(textOf(link)) !== f.instanceType || link.attributes.get("href") !== machinePath(f.instanceType)) say(`${where} is not a link to ${machinePath(f.instanceType)}`);
+			if ((f.arch === "arm64") !== isGraviton(f.instanceType)) say(`${where} is said to be ${f.arch}, which its name contradicts`);
+			const tds = children(tr, "td");
+			if (tds.length !== 6 + DIRECTORY_FIGURES.length) {
+				say(`${where} has ${tds.length} cells; expected ${6 + DIRECTORY_FIGURES.length}`);
+				continue;
+			}
+			const facts: [string, string][] = [
+				["Arch", archLabel(f)],
+				["vCPU", f.vcpu],
+				["RAM", f.memory],
+				["Local disk", f.storage],
+			];
+			facts.forEach(([name, value], i) => {
+				if (normalizeSpace(textOf(tds[i]!)) !== value) say(`${where} ${name} says ${JSON.stringify(normalizeSpace(textOf(tds[i]!)))}; the price file says ${JSON.stringify(value)}`);
+			});
+			checkCell(tds[4], priceFig(f), `${where} $/hr`);
+			prices += 1;
+			checkCell(tds[5], { why: spotWhy(f.instanceType, entry.spot) }, `${where} Spot`);
+			entry.spot.probes.forEach(checkProbe);
+			DIRECTORY_FIGURES.forEach((fig, j) => {
+				checkCell(tds[6 + j], directoryCell(entry, fig.key), `${where} ${fig.head}`);
+				checkRaw(entry.figures[fig.key], f.instanceType, `${where} ${fig.head}`);
+			});
+			claim(tr);
+		}
+		const caption = elements(body, (e) => hasClass(e, "mc-caption"))[0];
+		if (!caption || normalizeSpace(textOf(caption)) !== DIRECTORY_CAPTION) say(`the directory's caption is ${JSON.stringify(caption ? textOf(caption) : "")}; expected ${JSON.stringify(DIRECTORY_CAPTION)}`);
+	} else {
+		const profile = profiles.find((p) => p.facts.instanceType === type);
+		if (!profile) return { problems: [`${page}: the newest price file names no ${type}`], figures: 0, prices: 0, rounds: 0, dashes: 0 };
+		const f = profile.facts;
+		texts = new Set([...texts, ...knownProfileWords(profile).texts]);
+		const top = elements(body, (e) => hasClass(e, "op-top"))[0];
+		const topSpan = top ? children(top, "span")[0] : undefined;
+		const topWant = `AWS ${data.region} · prices ${data.priceDate}`;
+		if (!topSpan || normalizeSpace(textOf(topSpan)) !== topWant) say(`its line at the top says ${JSON.stringify(topSpan ? normalizeSpace(textOf(topSpan)) : "")}; expected ${JSON.stringify(topWant)}`);
+		else claim(topSpan);
+		const h1 = elements(body, (e) => e.tag === "h1")[0];
+		if (!h1 || normalizeSpace(textOf(h1)) !== type) say(`the heading is ${JSON.stringify(h1 ? textOf(h1) : "")}; expected ${type}`);
+		const fact = (key: string) => elements(body, (e) => e.attributes.get("data-fact") === key)[0];
+		const dd = (key: string) => {
+			const el = fact(key);
+			return el ? elements(el, (e) => e.tag === "dd")[0] : undefined;
+		};
+		for (const [key, value] of [
+			["arch", archLabel(f)],
+			["vcpu", f.vcpu],
+			["memory", f.memory],
+			["storage", f.storage],
+			["clock", f.clockSpeed],
+			["network", f.network],
+			["series", seriesCount(f.series)],
+		] as const) {
+			const el = dd(key);
+			if (!el || normalizeSpace(textOf(el)) !== value) say(`its ${key} says ${JSON.stringify(el ? normalizeSpace(textOf(el)) : "")}; expected ${JSON.stringify(value)}`);
+			else claim(el);
+		}
+		const seriesHere = tree.seriesList.series.filter((r) => r.target.instance_type === type).length;
+		if (seriesHere !== f.series) say(`it counts ${f.series} Series; the tree has ${seriesHere} on ${type}`);
+		const priceDd = dd("price");
+		checkCell(priceDd, priceFig(f), "its On-Demand price");
+		prices += 1;
+		const spotDd = dd("spot");
+		const spotDash = spotDd ? children(spotDd, "span")[0] : undefined;
+		const spotWant = dashTitle(spotWhy(type, profile.spot));
+		if (!spotDash || !hasClass(spotDash, "dash") || normalizeSpace(textOf(spotDash)) !== "—" || spotDash.attributes.get("title") !== spotWant) say(`its Spot price is not the dash ${JSON.stringify(spotWant)}`);
+		else {
+			dashes += 1;
+			claimedTitles.add(spotDash);
+		}
+		const probes = spotDd ? elements(spotDd, (e) => e.attributes.has("data-probe")) : [];
+		if (probes.map((p) => p.attributes.get("data-probe")).join() !== profile.spot.probes.map((p) => p.id).join()) say(`it names the Spot probes ${probes.map((p) => p.attributes.get("data-probe")).join(", ")}; expected ${profile.spot.probes.map((p) => p.id).join(", ")}`);
+		profile.spot.probes.forEach((probe, i) => {
+			checkProbe(probe);
+			const el = probes[i];
+			if (!el) return;
+			const line = children(el, "span")[0];
+			if (!line || normalizeSpace(textOf(line)) !== probeLine(probe)) say(`its Spot probe ${probe.id} says ${JSON.stringify(line ? textOf(line) : "")}`);
+			const fig = children(el, "span")[1];
+			checkCell(fig, probeFig(probe), `its Spot probe ${probe.id}`);
+		});
+		const zonesDd = dd("zones");
+		const zonesWant = f.zones.length ? f.zones.map((z) => `${z.region} ${z.azs.join(" ")}`).join(" ") : "none yet";
+		if (!zonesDd || squash(textOf(zonesDd)) !== squash(zonesWant)) say(`its zones say ${JSON.stringify(zonesDd ? normalizeSpace(textOf(zonesDd)) : "")}; expected ${JSON.stringify(zonesWant)}`);
+		const azsHere = new Set(tree.seriesList.series.filter((r) => r.target.instance_type === type).map((r) => String(r.target.availability_zone_id)));
+		const azsShown = new Set(f.zones.flatMap((z) => z.azs));
+		if ([...azsHere].sort().join() !== [...azsShown].sort().join()) say(`it names the zones ${[...azsShown].join(", ")}; the tree's Series of ${type} ran in ${[...azsHere].join(", ")}`);
+		const pending = elements(body, (e) => hasClass(e, "mc-pending"))[0];
+		if ((f.series === 0) !== !!pending) say(f.series === 0 ? "it has no Series and does not say so" : "it says it has no Series, and it has");
+		// The profile says every dash gives its reason in its title: hold it to that.
+		const untitled = elements(body, (e) => hasClass(e, "dash") && !e.attributes.get("title")).length;
+		if (untitled) say(`${untitled} of its dashes have no title saying why`);
+		const sections = elements(body, (e) => e.tag === "section" && hasClass(e, "cmp-section"));
+		for (const group of profile.groups) {
+			const section = sections.find((s) => s.attributes.get("id") === group.key);
+			if (!section) {
+				say(`it has no section ${group.key} (${group.title})`);
+				continue;
+			}
+			const trs = elements(section, (e) => e.tag === "tr" && e.attributes.has("data-row"));
+			const have = trs.map((tr) => tr.attributes.get("data-row"));
+			if (have.join() !== group.rows.map((r) => r.key).join()) say(`section ${group.key} shows rows ${have.join(", ")}; expected ${group.rows.map((r) => r.key).join(", ")}`);
+			for (const row of group.rows) {
+				const tr = trs.find((t) => t.attributes.get("data-row") === row.key);
+				if (!tr) continue;
+				const where = `${group.key} ${JSON.stringify(row.label)}`;
+				const lead = elements(tr, (e) => hasClass(e, "lead"))[0];
+				const link = lead ? elements(lead, (e) => e.tag === "a")[0] : undefined;
+				const linked = opBenchmarks(tree.seriesList.series).includes(row.benchmark);
+				if (linked ? !link || normalizeSpace(textOf(link)) !== row.label || link.attributes.get("href") !== `/op/${row.benchmark}` : !lead || !!link || normalizeSpace(textOf(lead)) !== row.label) say(`${where} is not named ${JSON.stringify(row.label)}${linked ? ` with a link to /op/${row.benchmark}` : ", unlinked (the site has no page for its benchmark)"}`);
+				const badges = elements(tr, (e) => hasClass(e, "badge")).map((b) => normalizeSpace(textOf(b)));
+				const tier = tierOf(row.subsystem);
+				const badgesWant = [...(tier ? [tier] : []), ...row.badges];
+				if (badges.join(" | ") !== badgesWant.join(" | ")) say(`${where} has badges ${JSON.stringify(badges)}; expected ${JSON.stringify(badgesWant)}`);
+				const tds = children(tr, "td").filter((td) => hasClass(td, "num"));
+				if (tds.length !== 5) {
+					say(`${where} has ${tds.length} figure cells; expected 5`);
+					continue;
+				}
+				const cells = profileCells(row);
+				checkCell(tds[0], cells.p50, `${where} P50`);
+				checkCell(tds[1], cells.p99, `${where} P99`);
+				checkCell(tds[2], cells.rate, `${where} Rate`);
+				checkCell(tds[3], cells.cost, `${where} Unit cost`);
+				checkCell(tds[4], cells.runs, `${where} Runs`);
+				checkRaw(row, type, where);
+				if (isMachineCell(row.cell)) {
+					const def = defOf(row.key);
+					const r = tree.seriesList.series.find((s) => s.id === (row.cell as TimetableCell).id);
+					const counted = def.metric ? (r?.derivations as any)?.ops_v1?.counted_runs : undefined;
+					if (counted !== undefined && counted !== row.cell.counted) say(`${where}'s counted Runs are ${row.cell.counted}; the tree's ops v1 counts ${counted}`);
+				}
+				claim(tr);
+			}
+			const elsewhere = elements(section, (e) => hasClass(e, "mc-elsewhere"))[0];
+			const words = group.elsewhere.join(" · ");
+			if (group.elsewhere.length ? !elsewhere || squash(textOf(elsewhere)) !== squash(`Not measured on this machine: ${words}`) : !!elsewhere) say(`section ${group.key} does not name the rows not measured here (${JSON.stringify(words)})`);
+		}
+		const lis = elements(body, (e) => e.tag === "li" && e.attributes.has("data-benchmark"));
+		const counts = new Map<string, number>();
+		for (const r of tree.seriesList.series) if (r.target.instance_type === type) counts.set(r.benchmark, (counts.get(r.benchmark) ?? 0) + 1);
+		if (lis.length !== counts.size) say(`it lists ${lis.length} benchmarks; the tree has Series of ${counts.size} on ${type}`);
+		for (const li of lis) {
+			const b = li.attributes.get("data-benchmark")!;
+			const want = seriesCount(counts.get(b) ?? 0);
+			const n = children(li, "span").find((s) => hasClass(s, "muted"));
+			if (!n || normalizeSpace(textOf(n)) !== want) say(`it says ${b} has ${JSON.stringify(n ? textOf(n) : "")} on ${type}; the tree has ${want}`);
+			else {
+				figures += 1;
+				claim(li);
+			}
+		}
+	}
+
+	const accounted = (node: Node): boolean => {
+		for (let at: Node | null = node; at; at = at.parent) if (claimed.has(at)) return true;
+		return false;
+	};
+	for (const node of walk(body)) {
+		if (isElement(node)) {
+			if (node.tag === "script" || node.tag === "style") continue;
+			const title = node.attributes.get("title");
+			if (title && /\d/.test(title) && !claimedTitles.has(node)) say(`a title this check does not know holds a digit, on ${describe(node)}: ${JSON.stringify(title)}`);
+			continue;
+		}
+		const t = normalizeSpace(node.text);
+		if (!/\d/.test(t) || accounted(node) || texts.has(t)) continue;
+		say(`a figure this check does not know, in ${describe(node)}: ${JSON.stringify(t)}`);
+	}
+	return { problems, figures, prices, rounds: 0, dashes };
+}
+
 // ---------------------------------------------------------------- the findings (/findings)
 
 /**
@@ -1094,7 +1384,11 @@ export function checkFindingsFigures(html: string, tree: Tree, dir?: string): Fi
 	const options = elements(body, (e) => e.tag === "option");
 	const benchmarks = cardBenchmarks(data.cards);
 	const wantOptions = benchmarks.length > 1 ? ["All", ...benchmarks] : [];
+	// Each option's value, what the filter matches a card's benchmark against, as well as its label.
+	const wantValues = benchmarks.length > 1 ? ["all", ...benchmarks] : [];
+	const values = options.map((o) => o.attributes.get("value") ?? null);
 	if (options.map((o) => normalizeSpace(textOf(o))).join(" | ") !== wantOptions.join(" | ")) say(`the benchmark filter offers ${JSON.stringify(options.map((o) => normalizeSpace(textOf(o))))}; expected ${JSON.stringify(wantOptions)}`);
+	else if (values.join(" | ") !== wantValues.join(" | ")) say(`the benchmark filter's options have the values ${JSON.stringify(values)}; expected ${JSON.stringify(wantValues)}`);
 	else options.forEach(claim);
 
 	// The cards: one per finding, in rank order, each the finding's own.
@@ -1232,6 +1526,26 @@ if (import.meta.main) {
 		compareDashes += result.dashes;
 	}
 	lines.push(`${SHOWDOWN_PAGES.length + 1} showdown pages: ${compareFigures} figures, ${compareDashes} dashes`);
+	// The machine pages: the directory, and a profile for each type the newest price file names, and no other.
+	const machineData = siteData(tree);
+	const builtTypes = machinePages(dir).slice(1).map((p) => p.path.slice("/machines/".length));
+	const priced = machineData.machines.map((m) => m.instanceType);
+	if (!existsSync(join(dir, MACHINES.file))) problems.push(`${MACHINES.file} is missing (run \`bun run build\` first)`);
+	for (const t of priced.filter((t) => !builtTypes.includes(t))) problems.push(`machines/${t}/index.html is missing: the newest price file names ${t}`);
+	for (const t of builtTypes.filter((t) => !priced.includes(t))) problems.push(`machines/${t}/index.html is a page for ${t}, which the newest price file does not name`);
+	let machineFigures = 0;
+	let machineDashes = 0;
+	let machinePrices = 0;
+	for (const t of [null, ...priced.filter((t) => builtTypes.includes(t))]) {
+		const file = t ? `machines/${t}/index.html` : MACHINES.file;
+		if (!existsSync(join(dir, file))) continue;
+		const result = checkMachineFigures(readFileSync(join(dir, file), "utf8"), tree, t);
+		problems.push(...result.problems);
+		machineFigures += result.figures;
+		machineDashes += result.dashes;
+		machinePrices += result.prices;
+	}
+	lines.push(`${builtTypes.length + 1} machine pages: ${machineFigures} figures, ${machineDashes} dashes, ${machinePrices} prices`);
 	// The findings.
 	{
 		const path = join(dir, FINDINGS.file);
