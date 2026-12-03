@@ -79,7 +79,8 @@
       "timeout_seconds": 180,
       "params": [
         { "size_bytes": 1073741824, "threads": 1, "order": "sequential" },
-        { "size_bytes": 1073741824, "threads": 1, "order": "random" }
+        { "size_bytes": 1073741824, "threads": 1, "order": "random" },
+        { "size_bytes": 1073741824, "threads": "all", "order": "sequential" }
       ]
     },
     {
@@ -102,7 +103,12 @@
       "params": [
         { "algorithm": "crc32", "size_bytes": 64 },
         { "algorithm": "siphash", "size_bytes": 64 },
-        { "algorithm": "sha256", "size_bytes": 64 }
+        { "algorithm": "sha256", "size_bytes": 64 },
+        { "algorithm": "crc32", "size_bytes": 1048576 },
+        { "algorithm": "siphash", "size_bytes": 1048576 },
+        { "algorithm": "sha256", "size_bytes": 1048576 },
+        { "algorithm": "crc32", "size_bytes": 104857600 },
+        { "algorithm": "sha256", "size_bytes": 104857600 }
       ]
     },
     {
@@ -111,7 +117,8 @@
       "samples": 10,
       "timeout_seconds": 120,
       "params": [
-        { "size_bytes": 1048576 }
+        { "size_bytes": 1048576 },
+        { "size_bytes": 67108864 }
       ]
     },
     {
@@ -180,7 +187,8 @@
       "timeout_seconds": 180,
       "params": [
         { "disk": "root_volume", "dir": "/var/tmp/ledgermath/disk", "access": "sequential", "request_bytes": 32768, "queue_depth": 64, "span_bytes": 1073741824 },
-        { "disk": "root_volume", "dir": "/var/tmp/ledgermath/disk", "access": "random", "request_bytes": 4096, "queue_depth": 64, "span_bytes": 1073741824 }
+        { "disk": "root_volume", "dir": "/var/tmp/ledgermath/disk", "access": "random", "request_bytes": 4096, "queue_depth": 64, "span_bytes": 1073741824 },
+        { "disk": "root_volume", "dir": "/var/tmp/ledgermath/disk", "access": "sequential", "request_bytes": 262144, "queue_depth": 64, "span_bytes": 1073741824 }
       ]
     },
     {
@@ -191,7 +199,8 @@
       "instance_types": ["i4i.2xlarge", "i4g.2xlarge", "m6id.2xlarge"],
       "params": [
         { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "sequential", "request_bytes": 32768, "queue_depth": 64, "span_bytes": 34359738368 },
-        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 64, "span_bytes": 34359738368 }
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 64, "span_bytes": 34359738368 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "sequential", "request_bytes": 262144, "queue_depth": 64, "span_bytes": 34359738368 }
       ]
     },
     {
@@ -333,7 +342,10 @@
         { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 16, "span_bytes": 1073741824 },
         { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 64, "span_bytes": 1073741824 },
         { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 128, "span_bytes": 1073741824 },
-        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 256, "span_bytes": 1073741824 }
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 256, "span_bytes": 1073741824 },
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "sequential", "request_bytes": 262144, "queue_depth": 64, "span_bytes": 1073741824 },
+        { "disk": "io2_16k", "dir": "/mnt/lm/io2_16k", "access": "sequential", "request_bytes": 262144, "queue_depth": 64, "span_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "sequential", "request_bytes": 262144, "queue_depth": 64, "span_bytes": 1073741824 }
       ]
     },
     {
@@ -434,6 +446,28 @@
       "params": [
         { "object_bytes": 4096, "key_prefix": "scratch/http_put/v1", "condition": "none", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
         { "object_bytes": 4096, "key_prefix": "scratch/http_put/v1", "condition": "if_none_match", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
+      ]
+    },
+    {
+      "name": "http_put",
+      "builds": ["static"],
+      "samples": 20,
+      "timeout_seconds": 180,
+      "service": "s3_scratch",
+      "instance_types": ["c8i.2xlarge", "c8g.2xlarge"],
+      "params": [
+        { "object_bytes": 16777216, "key_prefix": "scratch/http_put/v1", "condition": "none", "connection": "reused", "budget_seconds": 90, "gap_mean_ms": 100, "timeout_ms": 30000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "http_put",
+      "builds": ["static"],
+      "samples": 20,
+      "timeout_seconds": 180,
+      "service": "s3_express",
+      "instance_types": ["c8i.2xlarge", "c8g.2xlarge"],
+      "params": [
+        { "object_bytes": 16777216, "key_prefix": "scratch/http_put/v1", "condition": "none", "connection": "reused", "budget_seconds": 90, "gap_mean_ms": 100, "timeout_ms": 30000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
       ]
     },
     {

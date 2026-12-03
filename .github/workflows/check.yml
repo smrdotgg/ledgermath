@@ -71,9 +71,16 @@ jobs:
         run: bunx sst install
       - name: The -runs stage's wiring type-checks against SST's platform types
         run: bun scripts/check-stack-types.ts
+      # The arm64 code paths, run rather than only parsed: tests/hash.test.ts runs
+      # hash's aarch64 build under qemu-user (whose "max" CPU has the CRC32 and SHA2
+      # instructions Graviton takes), and tests/arm64-portability.test.ts
+      # cross-compiles every ported benchmark.
+      - name: An aarch64 cross-compiler and qemu-user, for the arm64 builds' tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static
       - run: bun test
         env:
           AWS_LC_ARCHIVE: ${{ runner.temp }}/aws-lc.tar.gz
           AWS_LC_JOBS: "4"
+          LM_AARCH64_REQUIRED: "1"
           LM_HTTP_GET_REQUIRED: "1"
           LM_STACK_REQUIRED: "1"

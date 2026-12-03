@@ -5,8 +5,9 @@ sorted by an LSD radix sort.
 
 ## What a figure means
 
-How fast one core sorts 64-bit integer keys. One repetition copies 1 MiB of unsorted
-keys (131,072 of them) into a scratch buffer and sorts the copy with an LSD radix sort,
+How fast one core sorts 64-bit integer keys. One repetition copies `size_bytes` of unsorted
+keys (1 MiB is 131,072 of them, 64 MiB 8,388,608) into a scratch buffer and sorts the copy
+with an LSD radix sort,
 eight passes of one byte each, with no comparison function. The copy is part of the
 measured work, so that every repetition sorts unsorted keys.
 
@@ -35,15 +36,17 @@ instance type.
   from a fixed seed. The input, its copy and the sort's second buffer take three times
   `size_bytes`; whether they fit in a cache depends on the machine, whose cache sizes the
   Run's dump sections `lscpu` and `sys_cpu` record.
-- Only 1 MiB of keys is scheduled. A larger input divided by the rate (`bytes_per_second`)
-  models many separate sorts of 1 MiB each, which leave the keys sorted in pieces of
-  1 MiB, not one sort of the whole input. One sort of a larger input makes its passes over
-  more memory than this one, which may not fit where this one's did, and is not measured.
+- 1 MiB and 64 MiB of keys are scheduled. A larger input divided by a Series' rate
+  (`bytes_per_second`) models many separate sorts of that size, which leave the keys sorted
+  in pieces of that size, not one sort of the whole input. One sort of an input larger than
+  64 MiB makes its passes over more memory still, and is not measured; 64 MiB is already
+  past every scheduled type's caches, so its rate is closer to a larger sort's than
+  1 MiB's is.
 
 ## Parameters
 
-The parameter set runs on every instance type in the schedule. Each instance type is a
-Series of its own.
+Each parameter set runs on every instance type in the schedule. Each parameter set and
+instance type is a Series of its own.
 
 The benchmark's Series and their figures are listed at
 [https://api.ledgermath.com/v1/benchmarks/sort.json](https://api.ledgermath.com/v1/benchmarks/sort.json),
@@ -51,11 +54,15 @@ which says in `left_out` how many it leaves out.
 
 | Variable | Scheduled | Meaning |
 |---|---|---|
-| `LM_PARAM_SIZE_BYTES` | `1048576` | Bytes of keys copied and sorted per repetition; a positive multiple of 8 |
+| `LM_PARAM_SIZE_BYTES` | `1048576`, `67108864` | Bytes of keys copied and sorted per repetition; a positive multiple of 8 |
 
 `--quick` uses 1 MiB when `LM_PARAM_SIZE_BYTES` is unset. The keys are the first
 *n* outputs of xorshift64* from a fixed seed, so every size is a prefix of the same
 sequence.
+
+1 MiB of keys, with its copy and its radix buffer (3 MiB in all), fits the last-level cache
+of most scheduled types. 64 MiB (8,388,608 keys; 192 MiB with the copy and the buffer) fits
+none of them, so each of its eight passes reads and writes memory.
 
 ## Observed values
 

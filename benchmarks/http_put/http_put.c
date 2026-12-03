@@ -14,6 +14,15 @@
  * SHA-256 (x-amz-content-sha256, x-amz-checksum-sha256) is finished from the
  * Fixture's state before those bytes, before the sample starts.
  *
+ * Each exchange (the request's write, in pieces for a large object, and the
+ * response's read) has an absolute deadline, timeout_ms after the request
+ * starts, and never more than timeout_ms after the budget ends: the socket's
+ * own timeouts bound each read and write, but a peer that reads or sends a
+ * little at a time restarts them, so a timer (lm_s3_deadline_arm) shuts the
+ * socket down at the deadline and the exchange fails as "timeout". A 16 MiB
+ * PUT to a stalled receiver so ends within timeout_ms, its failure recorded,
+ * long before the runner's kill.
+ *
  * Emits http_op_ended / http_op_failed (never response_ended / request_failed)
  * through lm_lines secret guards.
  */
@@ -421,7 +430,38 @@ static int write_put_request(lm_s3_conn *c, const put_request *rq) {
     return LM_TLS_OK;
 }
 
+/* Arms the exchange's absolute deadline: timeout_ms from now, and never later
+ * than timeout_ms after the budget ends (a request starts only before then).
+ * Called before the request's start mark where the sample starts with the
+ * request (a reused connection), and after the handshake where it starts
+ * with DNS (a new one); do_put_exchange disarms it. */
+static void arm_exchange_deadline(lm_s3_conn *c) {
+    uint64_t timeout_ns = P.timeout_ms * 1000000ULL;
+    uint64_t deadline = lm_s3_monotonic_ns() + timeout_ns;
+    uint64_t latest = g_run_start + g_budget_ns + timeout_ns;
+    lm_s3_deadline_arm(c->fd, deadline < latest ? deadline : latest);
+}
+
+static outcome put_exchange_io(lm_s3_conn *c, const put_request *rq, put_exchange *x);
+
+/* One PUT and its response, within the deadline arm_exchange_deadline set. */
 static outcome do_put_exchange(lm_s3_conn *c, const put_request *rq, put_exchange *x) {
+    outcome o = put_exchange_io(c, rq, x);
+    if (lm_s3_deadline_disarm()) {
+        /* The socket is shut down: a whole response is kept, but not the connection. */
+        if (o == DONE_RESPONSE) {
+            x->resp.keep_alive = false;
+        } else {
+            x->f.failure = LM_S3_F_TIMEOUT;
+            x->f.alert = -1;
+            x->f.alert_name = "";
+            snprintf(x->f.detail, sizeof(x->f.detail), "the exchange was not done within timeout_ms (%" PRIu64 ") of its start", P.timeout_ms);
+        }
+    }
+    return o;
+}
+
+static outcome put_exchange_io(lm_s3_conn *c, const put_request *rq, put_exchange *x) {
     lm_s3_failure_none(&x->f);
     int e = write_put_request(c, rq);
     if (e != LM_TLS_OK) {
@@ -629,6 +669,7 @@ static sample_result new_connection_sample(lm_s3_conn *conn, const put_request *
     }
     outcome o = DONE_FAILED;
     if (ok) {
+        arm_exchange_deadline(conn);
         o = do_put_exchange(conn, rq, x);
         conn->requests++;
     }
@@ -689,6 +730,7 @@ static bool open_reused(lm_s3_conn *conn) {
 }
 
 static void reused_sample(lm_s3_conn *conn, const put_request *rq, put_exchange *x, unsigned sample, bool warmup) {
+    arm_exchange_deadline(conn);
     lm_s3_mark start = lm_s3_now_mark();
     outcome o = do_put_exchange(conn, rq, x);
     conn->requests++;
@@ -714,6 +756,7 @@ static bool run_cas_seed(lm_s3_conn *conn) {
     bool seed_ok = false;
     unsigned status = 0;
     if (ok) {
+        arm_exchange_deadline(conn);
         outcome o = do_put_exchange(conn, &rq, &x);
         conn->requests++;
         if (o == DONE_RESPONSE) {
