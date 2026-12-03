@@ -17,9 +17,18 @@ export const isFig = (c: Cell | null): c is Fig => !!c && "short" in c;
 export const PERCENTILES = ["P50", "P90", "P95", "P99", "P99.9"] as const;
 export const SPREAD = ["P5", "P50", "P95"] as const;
 
+/** What a time of runs v1 is per, after "per": one of a repetition's parts where `time` divides by them (mutex: a critical section), else what the repetition is. */
+export const repetitionLabel = (op: Pick<OpData, "per" | "perCount">) => (op.perCount ? op.perCount.of : (op.per ?? "repetition"));
+
+/** The run-to-run spread chart's subtitle. */
+export const spreadSubtitle = (op: Pick<OpData, "per" | "perCount">) => `time per ${repetitionLabel(op)} across counted Runs`;
+
+/** The daily history chart's subtitle, for rows of METHOD. */
+export const historySubtitle = (op: Pick<OpData, "per" | "perCount">, method: OpRow["method"] | undefined) => `newest counted Runs, ${method === "runs_v1" ? `time per ${repetitionLabel(op)}` : "each Run's P50"}`;
+
 /** What one repetition or operation is, after "per". */
 export const perLabel = (op: Pick<OpData, "per" | "perCount">, row: OpRow) =>
-	op.perCount ? op.perCount.of : row.method === "runs_v1" ? (op.per ?? "repetition") : row.method === "ops_v1" ? "op" : "request";
+	op.perCount || row.method === "runs_v1" ? repetitionLabel(op) : row.method === "ops_v1" ? "op" : "request";
 
 /** A duration the way the row's benchmark says it: per operation, or per one of a repetition's parts (mutex). */
 export const time = (op: Pick<OpData, "perCount">, ns: number, significant = 4): Shown => duration(ns, { perCount: op.perCount ?? undefined }, significant);
@@ -193,7 +202,48 @@ export function groupName(op: OpData, row: OpRow, filter: Record<string, Scalar 
 export const tailTitle = (op: OpData, label: string, name: string, ns: number) => `${label}: ${name} ${exactly(time(op, ns))}`;
 
 /** A run-to-run spread point's title, for a benchmark that times a loop. */
-export const spreadTitle = (op: OpData, label: string, name: string, ns: number) => `${label}: ${name} ${exactly(time(op, ns))} per repetition`;
+export const spreadTitle = (op: OpData, label: string, name: string, ns: number) => `${label}: ${name} ${exactly(time(op, ns))} per ${repetitionLabel(op)}`;
+
+/** A daily history point's title: the row's figure of one Run, per what the row times. */
+export const historyTitle = (op: OpData, row: OpRow, label: string, moment: string, ns: number) => `${label} · ${moment} · ${exactly(time(op, ns))} per ${perLabel(op, row)}`;
+
+/** The most curves the saturation chart draws: as many as the palette has colours. */
+export const MAX_CURVES = 8;
+
+/**
+ * A sweep page's curves among ROWS: each group of Series that differ only in the sweep and have both
+ * a rate and a P99, one point per sweep value (the row with the most counted Runs, as the timetable
+ * chooses), walked in order. At most MAX_CURVES, those holding a CHECKED row first; `total` is how
+ * many groups there were.
+ */
+export function sweepCurves(op: OpData, rows: readonly OpRow[], checked: readonly string[]): { curves: { key: string; points: OpRow[] }[]; total: number } {
+	const sweep = op.sweep!;
+	const groups = new Map<string, OpRow[]>();
+	for (const row of rows) {
+		if (row.rate === null || row.q?.[3] == null) continue;
+		const key = groupLabel(op, row);
+		groups.set(key, [...(groups.get(key) ?? []), row]);
+	}
+	const all = [...groups.entries()];
+	const holds = (members: OpRow[]) => members.some((row) => checked.includes(row.id));
+	const picked = [...all.filter(([, m]) => holds(m)), ...all.filter(([, m]) => !holds(m))].slice(0, MAX_CURVES);
+	// Kept in the page's order, so a curve's colour does not move when a row is checked.
+	const order = new Map(all.map(([key], i) => [key, i]));
+	picked.sort((a, b) => order.get(a[0])! - order.get(b[0])!);
+	const curves = picked.map(([key, members]) => {
+		const at = new Map<string, OpRow>();
+		for (const row of members) {
+			const v = JSON.stringify(row.p[sweep] ?? op.fixed[sweep]);
+			const had = at.get(v);
+			if (!had || row.counted > had.counted) at.set(v, row);
+		}
+		return { key, points: [...at.values()].sort((a, b) => Number(a.p[sweep] ?? 0) - Number(b.p[sweep] ?? 0)) };
+	});
+	return { curves, total: all.length };
+}
+
+/** What the saturation chart says when it leaves groups out. */
+export const omittedNote = (shown: number, total: number) => `Showing ${shown} of ${total} groups — filter above to narrow`;
 
 /** A sweep point's title. */
 export function sweepTitle(op: OpData, row: OpRow, filter: Record<string, Scalar | null>): string {

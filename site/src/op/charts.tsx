@@ -6,8 +6,8 @@ import { createSignal, For, Show } from "solid-js";
 import { binLower, binWidth } from "../../../methods/requests/v1/numbers";
 import { formatDuration, formatMoment } from "../data";
 import { type OpData, type OpRow } from "../data/ops";
-import { exactly, logShare, rate, said } from "../home/format";
-import { groupLabel, groupName, leadLabel, PERCENTILES, phaseTitle, SPREAD, spreadTitle, sweepTitle, tailTitle, time } from "./said";
+import { logShare, rate, said } from "../home/format";
+import { groupName, historyTitle, leadLabel, omittedNote, PERCENTILES, phaseTitle, SPREAD, spreadSubtitle, historySubtitle, spreadTitle, sweepCurves, sweepTitle, tailTitle } from "./said";
 
 type Scalar = string | number | boolean;
 
@@ -43,6 +43,8 @@ function logAxis(lo: number, hi: number) {
 }
 
 const pct = (share: number) => `${(share * 100).toFixed(3)}%`;
+/** An x-axis label's anchor: centred on its tick, but kept inside the axis near either end (a narrow screen clips it otherwise). */
+const xTick = (share: number) => ({ tick: true, start: share < 0.12, end: share > 0.88 });
 const tickDuration = (ns: number) => {
 	const d = formatDuration(ns, { significant: 3 });
 	return `${d.short} ${d.unit}`;
@@ -73,7 +75,7 @@ export function TailPercentileCurve(props: { op: OpData; rows: () => OpRow[]; co
 		<section class="op-panel" aria-label="Tail">
 			<div class="ins-title">
 				<h3>{spread() ? "Run-to-run spread" : "Tail: P50 → P99.9"}</h3>
-				<span class="muted small">{spread() ? "time per repetition across counted Runs" : "per operation, log scale"}</span>
+				<span class="muted small">{spread() ? spreadSubtitle(props.op) : "per operation, log scale"}</span>
 			</div>
 			<Show when={axis()} fallback={<p class="muted op-empty">Check a row with a figure to draw it here.</p>}>
 				{(ax) => (
@@ -116,7 +118,7 @@ export function TailPercentileCurve(props: { op: OpData; rows: () => OpRow[]; co
 							</div>
 						</div>
 						<div class="op-xcats" aria-hidden="true">
-							<For each={[...names()]}>{(n, i) => <span style={{ left: pct(x(i())) }}>{n}</span>}</For>
+							<For each={[...names()]}>{(n, i) => <span class={xTick(x(i()))} style={{ left: pct(x(i())) }}>{n}</span>}</For>
 						</div>
 					</figure>
 				)}
@@ -137,27 +139,14 @@ type Curve = { key: string; label: string; color: string; points: { row: OpRow; 
  */
 export function SaturationSweepChart(props: { op: OpData; rows: () => OpRow[]; filter: () => Record<string, Scalar | null>; checked: () => readonly string[]; onToggle: (row: OpRow) => void }) {
 	const sweep = props.op.sweep!;
-	const curves = (): Curve[] => {
-		const groups = new Map<string, OpRow[]>();
-		for (const row of props.rows()) {
-			if (row.rate === null || row.q?.[3] == null) continue;
-			const key = groupLabel(props.op, row);
-			groups.set(key, [...(groups.get(key) ?? []), row]);
-		}
-		return [...groups.entries()].slice(0, 8).map(([key, rows], i) => {
-			// One point per sweep value: the row with the most counted Runs (as the timetable chooses).
-			const at = new Map<string, OpRow>();
-			for (const row of rows) {
-				const v = JSON.stringify(row.p[sweep] ?? props.op.fixed[sweep]);
-				const had = at.get(v);
-				if (!had || row.counted > had.counted) at.set(v, row);
-			}
-			const points = [...at.values()]
-				.sort((a, b) => Number(a.p[sweep] ?? 0) - Number(b.p[sweep] ?? 0))
-				.map((row) => ({ row, x: row.rate!, y: row.q![3]! }));
-			return { key, label: groupName(props.op, rows[0]!, props.filter()), color: `var(--mc-${i % 8})`, points };
-		});
-	};
+	const picked = () => sweepCurves(props.op, props.rows(), props.checked());
+	const curves = (): Curve[] =>
+		picked().curves.map(({ key, points }, i) => ({
+			key,
+			label: groupName(props.op, points[0]!, props.filter()),
+			color: colorOf(i),
+			points: points.map((row) => ({ row, x: row.rate!, y: row.q![3]! })),
+		}));
 	const axes = () => {
 		const pts = curves().flatMap((c) => c.points);
 		if (pts.length === 0) return null;
@@ -171,6 +160,9 @@ export function SaturationSweepChart(props: { op: OpData; rows: () => OpRow[]; f
 				<h3>Saturation: throughput against P99</h3>
 				<span class="muted small">one line per {sweep === "queue_depth" ? "disk and machine" : "bucket and machine"}, a point per {sweep === "queue_depth" ? "queue depth" : "connection count"}; log scales</span>
 			</div>
+			<Show when={picked().total > picked().curves.length}>
+				<p class="muted small op-omitted">{omittedNote(picked().curves.length, picked().total)}</p>
+			</Show>
 			<Show when={axes()} fallback={<p class="muted op-empty">No Series in this filter has both a rate and a P99.</p>}>
 				{(ax) => (
 					<figure class="op-fig">
@@ -223,7 +215,7 @@ export function SaturationSweepChart(props: { op: OpData; rows: () => OpRow[]; f
 						<div class="op-xaxis" aria-hidden="true">
 							<For each={ax().x.ticks}>
 								{(t) => (
-									<span class="tick" style={{ left: pct(ax().x.at(t)) }}>
+									<span class={xTick(ax().x.at(t))} style={{ left: pct(ax().x.at(t)) }}>
 										{tickRate(t)}
 									</span>
 								)}
@@ -314,13 +306,34 @@ function histogramOf(op: OpData, row: OpRow, file: Loose): [number, number][] | 
 	return Array.isArray(total?.histogram) ? total.histogram : null;
 }
 
-export type Held = { row: OpRow; file: Loose | null; state: "idle" | "loading" | "ok" | "error" };
+export type Held = { row: OpRow; file: Loose | null; state: "idle" | "loading" | "ok" | "error"; message?: string };
+
+/** The checked Series whose files could not be fetched, said, with a button that asks again. */
+function LoadFailed(props: { held: () => Held[]; label: (row: OpRow) => string; onRetry: (url: string) => void }) {
+	const failed = () => props.held().filter((h) => h.state === "error");
+	return (
+		<Show when={failed().length > 0}>
+			<div class="op-error" role="alert">
+				<For each={failed()}>
+					{(h) => (
+						<p>
+							Could not load {props.label(h.row)}'s Series file{h.message ? ` (${h.message})` : ""}.{" "}
+							<button type="button" class="link" onClick={() => props.onRetry(h.row.url)}>
+								Retry
+							</button>
+						</p>
+					)}
+				</For>
+			</div>
+		</Show>
+	);
+}
 
 /**
  * The checked rows' pooled histograms, overlaid as outlines on one log time axis, each scaled to
  * its own tallest bin (so shapes compare, not counts). Each needs its Series' file.
  */
-export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[]; color: (row: OpRow) => string; onLoad: () => void }) {
+export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[]; color: (row: OpRow) => string; label: (row: OpRow) => string; onLoad: () => void; onRetry: (url: string) => void }) {
 	const lines = () =>
 		props.held().flatMap((h) => {
 			const bins = h.file ? histogramOf(props.op, h.row, h.file) : null;
@@ -349,6 +362,7 @@ export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[];
 	};
 	const waiting = () => props.held().filter((h) => h.state === "loading").length;
 	const idle = () => props.held().filter((h) => h.state === "idle").length;
+	const failed = () => props.held().filter((h) => h.state === "error").length;
 	return (
 		<section class="op-panel" aria-label="Histograms">
 			<div class="ins-title">
@@ -363,7 +377,8 @@ export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[];
 					<span class="muted">(one request each to the data API)</span>
 				</p>
 			</Show>
-			<Show when={axis()} fallback={<Show when={idle() === 0 && waiting() === 0}><p class="muted op-empty">No histogram for the checked rows.</p></Show>}>
+			<LoadFailed held={props.held} label={props.label} onRetry={props.onRetry} />
+			<Show when={axis()} fallback={<Show when={idle() === 0 && waiting() === 0 && failed() === 0}><p class="muted op-empty">No histogram for the checked rows.</p></Show>}>
 				{(ax) => (
 					<figure class="op-fig">
 						<div class="op-plot">
@@ -374,7 +389,7 @@ export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[];
 						<div class="op-xaxis" aria-hidden="true">
 							<For each={ax().ticks}>
 								{(t) => (
-									<span class="tick" style={{ left: pct(ax().at(t)) }}>
+									<span class={xTick(ax().at(t))} style={{ left: pct(ax().at(t)) }}>
 										{tickDuration(t)}
 									</span>
 								)}
@@ -421,7 +436,7 @@ const shortDay = (iso: string) => {
  * scale: runs v1's time per repetition, or each Run's own P50 of the row's figure. Each needs its
  * Series' file.
  */
-export function DailyHistoryChart(props: { op: OpData; held: () => Held[]; color: (row: OpRow) => string; label: (row: OpRow) => string; onLoad: () => void }) {
+export function DailyHistoryChart(props: { op: OpData; held: () => Held[]; color: (row: OpRow) => string; label: (row: OpRow) => string; onLoad: () => void; onRetry: (url: string) => void }) {
 	const lines = () => props.held().flatMap((h) => (h.file ? [{ row: h.row, points: historyOf(props.op, h.row, h.file) }] : [])).filter((l) => l.points.length > 0);
 	const bounds = () => {
 		const pts = lines().flatMap((l) => l.points);
@@ -438,12 +453,12 @@ export function DailyHistoryChart(props: { op: OpData; held: () => Held[]; color
 	};
 	const idle = () => props.held().filter((h) => h.state === "idle").length;
 	const waiting = () => props.held().filter((h) => h.state === "loading").length;
-	const what = () => (props.held()[0]?.row.method === "runs_v1" ? "time per repetition" : "each Run's P50");
+	const failed = () => props.held().filter((h) => h.state === "error").length;
 	return (
 		<section class="op-panel" aria-label="Over time">
 			<div class="ins-title">
 				<h3>Over time</h3>
-				<span class="muted small">{waiting() > 0 ? "loading…" : `newest counted Runs, ${what()}`}</span>
+				<span class="muted small">{waiting() > 0 ? "loading…" : historySubtitle(props.op, props.held()[0]?.row.method)}</span>
 			</div>
 			<Show when={idle() > 0}>
 				<p class="op-ask">
@@ -453,7 +468,8 @@ export function DailyHistoryChart(props: { op: OpData; held: () => Held[]; color
 					<span class="muted">(one request each to the data API)</span>
 				</p>
 			</Show>
-			<Show when={bounds()} fallback={<Show when={idle() === 0 && waiting() === 0}><p class="muted op-empty">No counted Runs for the checked rows.</p></Show>}>
+			<LoadFailed held={props.held} label={props.label} onRetry={props.onRetry} />
+			<Show when={bounds()} fallback={<Show when={idle() === 0 && waiting() === 0 && failed() === 0}><p class="muted op-empty">No counted Runs for the checked rows.</p></Show>}>
 				{(b) => (
 					<figure class="op-fig">
 						<div class="op-plot">
@@ -477,7 +493,7 @@ export function DailyHistoryChart(props: { op: OpData; held: () => Held[]; color
 											<span
 												class="op-dot small"
 												style={{ left: pct(x(p.at)), bottom: pct(b().y.at(p.v)), background: props.color(l.row) }}
-												title={`${props.label(l.row)} · ${formatMoment(p.started).full} · ${exactly(time(props.op, p.v))}`}
+												title={historyTitle(props.op, l.row, props.label(l.row), formatMoment(p.started).full, p.v)}
 											/>
 										)}
 									</For>

@@ -6,7 +6,8 @@
  *
  * What a row carries: its P50 → P99.9 per operation (ops v1's metric, or requests' total), or for
  * a benchmark that times a loop, runs v1's time per repetition (P5, P50, P95 across counted Runs);
- * runs v1's median bytes per second; the economics v1 figure the benchmark's page shows (OP_META's
+ * the median bytes per second, from the Method its P99 is from (ops v1's own rate where ops v1
+ * publishes one, else runs v1's); the economics v1 figure the benchmark's page shows (OP_META's
  * `cost`); for a request, each phase's own P50; and the params that tell it from the benchmark's
  * other Series. The params every Series of the benchmark shares are said once, for the page
  * (`fixed`), so that a page with 250 Series stays small.
@@ -130,7 +131,7 @@ export type OpRow = {
 	n: number | null;
 	/** Runs v1's time per repetition across counted Runs: P5, P50, P95 (nanoseconds), and how many Runs. */
 	runs: [number | null, number | null, number | null, number] | null;
-	/** Runs v1's median bytes per second. */
+	/** The median bytes per second: ops v1's pooled rate where the row's Method is ops v1 and it publishes one, else runs v1's. */
 	rate: number | null;
 	/** The page's economics v1 figure. */
 	cost: number | null;
@@ -255,6 +256,10 @@ function rowOf(meta: OpMeta, row: SeriesRow): OpRow {
 		for (const [name, t] of Object.entries(all)) if (name !== "total" && num(t?.p50) !== null) own[name] = t.p50;
 		if (Object.keys(own).length > 0) phases = own;
 	}
+	// The rate comes from the Method the row's P99 does: ops v1's own pooled rate where it publishes
+	// one, so a sweep point's throughput and tail are of the same Runs; runs v1's otherwise.
+	const opsRate = method === "ops_v1" ? (ops?.pool?.bytes_per_second as Loose | null | undefined) : undefined;
+	const rateFigure = opsRate != null ? num(opsRate.p50) : bps ? num(bps.p50) : null;
 	const e = d.economics_v1 as Loose | undefined;
 	const figures = e?.covered ? (e.figures as Loose) : null;
 	return {
@@ -272,7 +277,7 @@ function rowOf(meta: OpMeta, row: SeriesRow): OpRow {
 		q,
 		n,
 		runs: time ? [num(time.p5), num(time.p50), num(time.p95), time.count ?? 0] : null,
-		rate: bps ? num(bps.p50) : null,
+		rate: rateFigure,
 		cost: meta.cost && figures ? num(figures[meta.cost]) : null,
 		phases,
 		newest: (row.newest_run_started_at as string | undefined) ?? null,

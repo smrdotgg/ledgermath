@@ -423,7 +423,12 @@ tbody:first-of-type .section th { padding-top: 0; }
 .op-xaxis { position: relative; height: 1.3rem; margin-left: 4.25rem; overflow: hidden; }
 .op-xaxis .tick { position: absolute; top: .3rem; transform: translateX(-50%); font-size: .625rem; color: var(--muted); white-space: nowrap; }
 .op-xcats { position: relative; height: 1.3rem; margin: 0 .5rem 0 4.25rem; }
-.op-xcats span { position: absolute; top: .3rem; transform: translateX(-50%); font-size: .6875rem; color: var(--muted); }
+.op-xcats span { position: absolute; top: .3rem; transform: translateX(-50%); font-size: .6875rem; color: var(--muted); white-space: nowrap; }
+.op-xaxis .tick.start, .op-xcats .start { transform: none; }
+.op-xaxis .tick.end, .op-xcats .end { transform: translateX(-100%); }
+.op-omitted { margin: .35rem 0 0; }
+.op-error { margin: .5rem 0 .25rem; font-size: .8125rem; color: var(--fg); }
+.op-error p { margin: 0 0 .25rem; }
 .op-xends { display: flex; justify-content: space-between; margin-left: 4.25rem; padding-top: .3rem; font-size: .6875rem; color: var(--muted); }
 .op-legend { display: flex; flex-wrap: wrap; gap: .3rem 1.1rem; margin-top: .6rem; font-size: .75rem; color: var(--muted); }
 .op-legend .lg { cursor: default; }

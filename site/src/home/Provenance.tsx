@@ -128,7 +128,8 @@ export function CodeExcerpt(props: { e: Excerpt }) {
 				</span>
 				<span>Open on GitHub ↗</span>
 			</span>
-			<pre>
+			{/* Focusable, so a keyboard can scroll a long line into view. */}
+			<pre tabindex="0">
 				<For each={props.e.lines}>
 					{(l) =>
 						l === null ? (

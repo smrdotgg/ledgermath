@@ -51,7 +51,7 @@ import {
 import { dimValue, opBenchmarks, opData, type AboutSegment, type OpRow, paramsOf } from "../src/data/ops";
 import { readTree, type Tree } from "../src/data/tree";
 import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
-import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
+import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
 import { costSaid, duration, exactly, rate, said, tail } from "../src/home/format";
 import { HOME, PAGES, REGIONS } from "../src/pages.text";
 import { NO_TREE, REPOSITORY, treeArgument } from "./build";
@@ -604,6 +604,12 @@ export function checkOpFigures(html: string, tree: Tree, benchmark: string, repo
 		for (const [i, ns] of (row.q ?? []).entries()) if (ns !== null) titles.add(tailTitle(op, label(row), PERCENTILES[i]!, ns));
 		for (const [i, ns] of (row.runs?.slice(0, 3) ?? []).entries()) if (typeof ns === "number") titles.add(spreadTitle(op, label(row), SPREAD[i]!, ns));
 		for (const [phase, ns] of Object.entries(row.phases ?? {})) titles.add(phaseTitle(label(row), phase, ns));
+	}
+	texts.add(spreadSubtitle(op));
+	for (const row of checkedRows) texts.add(historySubtitle(op, row.method));
+	if (op.kind === "sweep") {
+		const { curves, total } = sweepCurves(op, shown, op.checked);
+		if (total > curves.length) texts.add(omittedNote(curves.length, total));
 	}
 	for (const row of shown) {
 		titles.add(sweepTitle(op, row, filter));

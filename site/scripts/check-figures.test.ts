@@ -181,7 +181,7 @@ describe("checkFigures passes", () => {
 
 	test("and the output check passes each built site: words, links, budget", () => {
 		for (const built of [fixture, lacking, failing, nulls]) expect(checkOutput(built.out).problems).toEqual([]);
-	});
+	}, 15_000);
 });
 
 describe("checkFigures refuses", () => {

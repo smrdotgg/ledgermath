@@ -87,7 +87,7 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 		checkedRows().map((row) => {
 			const l: Load | undefined = loader.files()[row.url];
 			if (l?.state === "ok") return { row, file: l.file, state: "ok" };
-			if (l?.state === "error") return { row, file: null, state: "error" };
+			if (l?.state === "error") return { row, file: null, state: "error", message: l.message };
 			return { row, file: null, state: l?.state === "loading" || asked() ? "loading" : "idle" };
 		});
 	/** The row Code & config shows: the one checked last, else the first the filter shows. */
@@ -306,9 +306,9 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 							<PhaseBars op={op} rows={checkedRows} color={color} label={label} />
 						</Show>
 						<Show when={hasHistogram}>
-							<LatencyHistogramOverlay op={op} held={held} color={color} onLoad={() => setAsked(true)} />
+							<LatencyHistogramOverlay op={op} held={held} color={color} label={label} onLoad={() => setAsked(true)} onRetry={loader.ensure} />
 						</Show>
-						<DailyHistoryChart op={op} held={held} color={color} label={label} onLoad={() => setAsked(true)} />
+						<DailyHistoryChart op={op} held={held} color={color} label={label} onLoad={() => setAsked(true)} onRetry={loader.ensure} />
 					</div>
 				</section>
 
@@ -380,22 +380,26 @@ function MethodologyAndBeatItPanel(props: { op: OpData; row: () => OpRow; loader
 			if (url) props.loader.ensure(url);
 		},
 	);
+	const fetchRun = (url: string) => {
+		setRuns((now) => ({ ...now, [url]: { state: "loading" } }));
+		fetch(url, { mode: "cors", credentials: "omit" })
+			.then((response) => {
+				if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
+				return response.json();
+			})
+			.then(
+				(run: Loose) => setRuns((now) => ({ ...now, [url]: { state: "ok", run } })),
+				(error: unknown) => setRuns((now) => ({ ...now, [url]: { state: "error", message: error instanceof Error ? error.message : String(error) } })),
+			);
+	};
 	createEffect(
 		() => (wanted() ? newest() : null),
 		(url) => {
-			if (!url || runs()[url]) return;
-			setRuns((now) => ({ ...now, [url]: { state: "loading" } }));
-			fetch(url, { mode: "cors", credentials: "omit" })
-				.then((response) => {
-					if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
-					return response.json();
-				})
-				.then(
-					(run: Loose) => setRuns((now) => ({ ...now, [url]: { state: "ok", run } })),
-					(error: unknown) => setRuns((now) => ({ ...now, [url]: { state: "error", message: error instanceof Error ? error.message : String(error) } })),
-				);
+			if (url && !runs()[url]) fetchRun(url);
 		},
 	);
+	/** Where the Series file stands once asked for: why it failed, or that it has no counted Run to show. */
+	const seriesLoad = () => props.loader.files()[props.row().url];
 	const run = (): RunLoad | null => {
 		const url = newest();
 		return url ? (runs()[url] ?? null) : null;
@@ -452,13 +456,47 @@ function MethodologyAndBeatItPanel(props: { op: OpData; row: () => OpRow; loader
 				<Show
 					when={run()}
 					fallback={
-						<button type="button" class="link" onClick={() => setWanted(true)}>
-							{wanted() ? "Loading the newest Run…" : `Show the ${props.row().build} build behind the newest Run: compiler, flags, SHA-256`}
-						</button>
+						<Show
+							when={wanted()}
+							fallback={
+								<button type="button" class="link" onClick={() => setWanted(true)}>
+									{`Show the ${props.row().build} build behind the newest Run: compiler, flags, SHA-256`}
+								</button>
+							}
+						>
+							{(() => {
+								const l = seriesLoad();
+								if (l?.state === "error")
+									return (
+										<p class="op-error" role="alert">
+											Could not load the Series file ({l.message}).{" "}
+											<button type="button" class="link" onClick={() => props.loader.ensure(props.row().url)}>
+												Retry
+											</button>
+										</p>
+									);
+								if (l?.state === "ok") return <p class="muted">No counted Run of this Series records its build yet.</p>;
+								return <p class="muted">Loading the newest Run…</p>;
+							})()}
+						</Show>
 					}
 				>
 					{(r) => (
-						<Show when={r().state === "ok"} fallback={<p class="muted">{r().state === "loading" ? "Loading the newest Run…" : `Could not load the Run (${(r() as { message: string }).message}).`}</p>}>
+						<Show
+							when={r().state === "ok"}
+							fallback={
+								r().state === "loading" ? (
+									<p class="muted">Loading the newest Run…</p>
+								) : (
+									<p class="op-error" role="alert">
+										Could not load the Run ({(r() as { message: string }).message}).{" "}
+										<button type="button" class="link" onClick={() => newest() && fetchRun(newest()!)}>
+											Retry
+										</button>
+									</p>
+								)
+							}
+						>
 							<ul class="op-facts">
 								<For each={facts((r() as { run: Loose }).run)}>
 									{([k, v]) => (
