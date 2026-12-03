@@ -20,8 +20,11 @@
  *    - Timetable note: the price file's region, newest Run timestamp, and price date.
  *  - Between Regions (`regions/index.html`):
  *    - Header note: the matrix machine type and AWS.
- *    - Matrix (`table.mx`): all 7×7 AWS Region pairs for the default view (S3 GET throughput,
+ *    - Matrix (`table.mx`): all 7×7 AWS Region pairs for the default view (S3 throughput,
  *      16 connections), every figure and dash title matching the tree's Series.
+ *    - Same AZ vs cross AZ (`table.az-table`): every row (RTT P50 and P99, throughput by
+ *      streams, the transfer price) linking to its operation page, each scope's figure and title
+ *      (or dash and its reason) the tree's, and the note's Region and machine types.
  *  - Each operation page (`op/<benchmark>/index.html`, checkOpFigures): one for each benchmark of
  *    the tree and no other; its table's rows the Series its default filter shows, each figure
  *    and title as the tree gives it; the charts' marks' titles, the checked rows' labels, the
@@ -54,6 +57,7 @@ import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
 import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
 import { costSaid, duration, exactly, rate, said, tail } from "../src/home/format";
 import { HOME, PAGES, REGIONS } from "../src/pages.text";
+import { azNote, azRows, caption, cellTitle, CONTROL_WORDS } from "../src/regions/said";
 import { NO_TREE, REPOSITORY, treeArgument } from "./build";
 import { decodeEntities } from "./check-output";
 import { aboutOf, readmeOf } from "./op-pages";
@@ -463,15 +467,17 @@ export function checkFigures(
 		} else {
 			claim(note);
 		}
-		// Control pills ("S3 GET throughput", "S3 GET latency", "16", "64") and caption
+		// Control pills (the measures, "16", "64", the percentiles) and caption
 		for (const pill of elements(body, (e) => hasClass(e, "pill"))) {
 			const t = normalizeSpace(textOf(pill));
-			if (["S3 GET throughput", "S3 GET latency", "TCP RTT", "16", "64"].includes(t)) claim(pill);
+			if (CONTROL_WORDS.includes(t)) claim(pill);
 		}
-		const what = elements(body, (e) => hasClass(e, "rg-what"))[0];
-		if (what && normalizeSpace(textOf(what)) === "S3 Standard GET throughput, 16 connections · 16 MiB objects · median rate") claim(what);
-
 		const matrix = matrices.find((m) => m.key === "s3-throughput-16")!;
+		const what = elements(body, (e) => hasClass(e, "rg-what"))[0];
+		const expectedWhat = caption("throughput", matrix.row, "p50");
+		if (!what || normalizeSpace(textOf(what)) !== expectedWhat) say(`/regions caption is ${JSON.stringify(what ? normalizeSpace(textOf(what)) : "")}; expected ${JSON.stringify(expectedWhat)}`);
+		else claim(what);
+
 		const table = elements(body, (e) => e.tag === "table" && hasClass(e, "mx"))[0];
 		if (!table) say("/regions has no matrix table");
 		else {
@@ -511,7 +517,7 @@ export function checkFigures(
 							claimedTitles.add(btn);
 						}
 					} else {
-						const expectedTitle = cell ? `${from} → ${to}: no figure yet` : `${from} → ${to}: not measured`;
+						const expectedTitle = cellTitle("throughput", matrix.row, from, to, cell, "p50", rawCell && !isCell(rawCell) ? rawCell.absent : undefined);
 						if (!btn || normalizeSpace(textOf(btn)) !== "—") say(`/regions ${from} → ${to} shows ${JSON.stringify(btn ? normalizeSpace(textOf(btn)) : "")}; expected "—"`);
 						if (!btn || title !== expectedTitle) say(`/regions ${from} → ${to} title is ${JSON.stringify(title)}; expected ${JSON.stringify(expectedTitle)}`);
 						dashes += 1;
@@ -519,6 +525,54 @@ export function checkFigures(
 							claim(btn);
 							claimedTitles.add(btn);
 						}
+					}
+				});
+			});
+		}
+	}
+
+	// ---------------------------------------------------------------- /regions: same AZ vs cross AZ
+	if (regions) {
+		const card = data.regions.az;
+		const section = elements(body, (e) => e.tag === "section" && hasClass(e, "az"))[0];
+		if (!section) say("/regions has no Same AZ vs cross AZ card");
+		else {
+			const note = elements(section, (e) => hasClass(e, "note"))[0];
+			const expectedNote = azNote(card);
+			if (!note || normalizeSpace(textOf(note)) !== expectedNote) say(`/regions card note is ${JSON.stringify(note ? normalizeSpace(textOf(note)) : "")}; expected ${JSON.stringify(expectedNote)}`);
+			else claim(note);
+			const table = elements(section, (e) => e.tag === "table" && hasClass(e, "az-table"))[0];
+			const tbody = table ? elements(table, (e) => e.tag === "tbody")[0] : undefined;
+			const trs = tbody ? children(tbody, "tr") : [];
+			const rows = azRows(card);
+			if (trs.length !== rows.length) say(`/regions card has ${trs.length} rows; expected ${rows.length}`);
+			rows.forEach((row, ri) => {
+				const tr = trs[ri];
+				if (!tr) return;
+				const where = `/regions card row ${JSON.stringify(row.label)}`;
+				const th = children(tr, "th")[0];
+				const link = th ? elements(th, (e) => e.tag === "a")[0] : undefined;
+				if (!th || normalizeSpace(textOf(th)) !== row.label) say(`${where} is labelled ${JSON.stringify(th ? normalizeSpace(textOf(th)) : "")}`);
+				else if ((link?.attributes.get("href") ?? null) !== row.href) say(`${where} links to ${JSON.stringify(link?.attributes.get("href") ?? null)}; expected ${JSON.stringify(row.href)}`);
+				else claim(th);
+				const tds = children(tr, "td");
+				(["same", "cross"] as const).forEach((at, ci) => {
+					const td = tds[ci];
+					const want = row.by[at];
+					const span = td ? children(td, "span")[0] : undefined;
+					const text = span ? normalizeSpace(textOf(span)) : "";
+					const title = span?.attributes.get("title") ?? "";
+					if ("text" in want) {
+						if (text !== want.text || title !== want.title) say(`${where}, ${at} AZ shows ${JSON.stringify(text)} titled ${JSON.stringify(title)}; expected ${JSON.stringify(want.text)} titled ${JSON.stringify(want.title)}`);
+						else if (want.text.startsWith("$")) priceCount += 1;
+						else figures += 1;
+					} else {
+						if (text !== "—" || title !== want.dash) say(`${where}, ${at} AZ shows ${JSON.stringify(text)} titled ${JSON.stringify(title)}; expected "—" titled ${JSON.stringify(want.dash)}`);
+						else dashes += 1;
+					}
+					if (span) {
+						claim(span);
+						claimedTitles.add(span);
 					}
 				});
 			});

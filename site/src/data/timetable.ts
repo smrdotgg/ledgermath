@@ -639,12 +639,18 @@ export type TimetableCell = {
 	counted: number;
 	failed: number;
 	groups: number;
-	/** Nanoseconds. P50 per operation (ops, requests) or per repetition (runs); P99 per operation only. */
+	/** Nanoseconds. P50 per operation (ops, requests) or per repetition (runs); P99 and P99.9 per operation only. */
 	p50: number | null;
 	p99: number | null;
+	/** Null too where the Method publishes none: too few operations for a 99.9th percentile yet. */
+	p99_9: number | null;
 	/** Runs v1's time per repetition across counted Runs, in nanoseconds. */
 	runs: { p5: number | null; p50: number | null; p95: number | null; count: number } | null;
-	/** Runs v1's median bytes per second, where the row shows a rate. */
+	/**
+	 * The median bytes per second, where the row shows a rate: ops v1's own pooled rate where the
+	 * cell's percentiles are ops v1's and it publishes one, so that the rate and the tail are of the
+	 * same Runs (as the operation pages, src/data/ops.ts); runs v1's otherwise.
+	 */
 	rate: number | null;
 	/** The row's economics v1 figure, and the total price per hour it is made from. */
 	cost: number | null;
@@ -692,6 +698,8 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 	let method: MethodKey = "runs_v1";
 	let p50: number | null = runs?.p50 ?? null;
 	let p99: number | null = null;
+	let p99_9: number | null = null;
+	let opsRate: Loose | null | undefined;
 	let counted: number = runsV1?.counted_runs ?? 0;
 	let failed: number = runsV1?.failed_runs ?? 0;
 	let absent: string | null = runsV1 ? (runs ? (p50 === null ? "the median is given as null: infinite or undefined" : null) : "no Run of this Series counts yet") : "Method runs v1 does not derive this Series";
@@ -703,6 +711,8 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 		failed = ops?.failed_runs ?? failed;
 		p50 = m?.p50_ns ?? null;
 		p99 = m?.p99_ns ?? null;
+		p99_9 = m?.p99_9_ns ?? null;
+		opsRate = ops?.pool?.bytes_per_second as Loose | null | undefined;
 		absent = !ops ? "Method ops v1 does not derive this Series" : !m ? `no counted Run gave the ${def.metric} metric yet` : p50 === null ? "too few operations for a median" : null;
 	} else {
 		const key = d.requests_v2 ? "requests_v2" : d.requests_v1 ? "requests_v1" : null;
@@ -714,6 +724,7 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 			failed = r.failed_runs ?? 0;
 			p50 = total?.p50 ?? null;
 			p99 = total?.p99 ?? null;
+			p99_9 = total?.["p99.9"] ?? null;
 			absent = !total ? "no counted Run gave a request yet" : p50 === null ? "too few requests for a median" : null;
 		} else if (def.benchmark.startsWith("http_")) {
 			absent = runsV1 && runsV1.counted_runs === 0 ? "no Run of this Series counts yet" : "Method requests does not derive this Series yet";
@@ -732,8 +743,9 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 		groups: runsV1?.groups ?? 0,
 		p50,
 		p99,
+		p99_9,
 		runs,
-		rate: def.rate && bps && bps.p50 !== null ? bps.p50 : null,
+		rate: !def.rate ? null : opsRate != null ? (opsRate.p50 ?? null) : bps && bps.p50 !== null ? bps.p50 : null,
 		cost: def.cost && figures ? (figures[def.cost] ?? null) : null,
 		totalUsdPerHour: figures?.total_usd_per_hour ?? null,
 		newestRunStartedAt: (row.newest_run_started_at as string | undefined) ?? null,

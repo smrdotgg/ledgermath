@@ -44,7 +44,7 @@ export { benchmarkDocsUrl, DOCS_URL, GRAPH_BENCHMARKS, HEADLINE_CHOICES } from "
 export type { HeadlineChoice, Section } from "./headline";
 export type { Percentiles, SeriesRow, Tree } from "./tree";
 export { AWS_REGIONS, COST_UNITS, SUBSYSTEMS, TIMETABLE_ROWS } from "./timetable";
-export type { MatrixKey, RegionMatrix, RegionsData } from "./regions";
+export type { AzCard, AzFigure, AzKey, MatrixKey, RegionMatrix, RegionsData } from "./regions";
 export type { Cells, CostKey, MethodKey, Subsystem, TimetableCell, TimetableRow } from "./timetable";
 
 // ---------------------------------------------------------------- what siteData gives
@@ -301,7 +301,7 @@ export function siteData(tree: Tree): SiteData {
 		rounds,
 		timetable,
 		timetableNotes,
-		regions: regionMatrices(series),
+		regions: regionMatrices(series, tree.prices.measured.region),
 		region: tree.prices.measured.region,
 		newestRunStartedAt: tree.index.newest_run_started_at,
 		priceDate: tree.index.prices.newest.date,

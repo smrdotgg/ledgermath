@@ -27,12 +27,18 @@
  *     nothing. On /, every row's drawer opens with its figures (no "Loading…"), on another machine
  *     too, and a cross-region row's drawer on each destination; then /regions, in place, without
  *     fetching the pack again, its first cells' drawers likewise; and at 390 px no sideways scroll.
+ *  7. At both sizes, on /regions: each measure (src/regions/said.ts's MEASURES) and each of its
+ *     options and percentiles shows the 7×7 matrix with its own caption, the first cell with a
+ *     figure opens its drawer (from the pack, when DIR has one: nothing asked of the data API;
+ *     else its file's request is refused without counting), the Same AZ vs cross AZ card is
+ *     there, and at 390 px nothing scrolls sideways.
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright";
+import { MEASURES, PCTS } from "../src/regions/said";
 
 const PATHS = ["/", "/regions", "/docs/"];
 /** The operation pages loaded when DIR has them: one of each kind (sweep, Service, machine). */
@@ -244,7 +250,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 						seen.problems.push(...(await stillLoading(page, `/, destination ${i + 1}`)));
 					}
 					if (size.name === "phone") {
-						const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+						const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
 						if (over > 0) seen.problems.push(`/ with its drawers open scrolls sideways by ${over} px at 390 px wide`);
 					}
 					await page.getByRole("navigation", { name: "Site" }).getByRole("link", { name: "Regions", exact: true }).click();
@@ -263,6 +269,55 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				results.push({ name: `drawers on / and /regions from the pack, nothing from the data API, at ${size.name} size`, problems: seen.problems });
 				await context.close();
 			}
+		}
+
+		// /regions: every measure, option and percentile, and a drawer of each.
+		for (const size of SIZES) {
+			const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, pack ? undefined : API);
+			try {
+				await page.goto(`${origin}/regions`);
+				await hydrated(page);
+				if (pack) await packIn(page, seen);
+				const pill = (group: string, name: string) => page.locator(`.pills[aria-labelledby="${group}"]`).getByRole("button", { name, exact: true });
+				const captions = new Set<string>();
+				const look = async (where: string) => {
+					const cells = await page.locator("table.mx td button.mx-cell").count();
+					if (cells !== 49) seen.problems.push(`/regions, ${where}: ${cells} cells, not 49`);
+					const caption = (await page.locator(".rg-what").textContent())?.trim() ?? "";
+					if (captions.has(caption)) seen.problems.push(`/regions, ${where}: the caption ${JSON.stringify(caption)} is another view's`);
+					captions.add(caption);
+					const first = page.locator("table.mx td button.mx-cell:not([disabled])").filter({ hasNot: page.locator(".dash") }).first();
+					if ((await first.count()) === 0) return;
+					await first.click();
+					await page.locator(".rg-detail .inspector").waitFor({ timeout: 10000 });
+					if (pack) seen.problems.push(...(await stillLoading(page, `/regions, ${where}`)));
+					if (size.name === "phone") {
+						// Against 390 px, not innerWidth: a mobile viewport widens to fit what overflows it.
+						const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
+						if (over > 0) seen.problems.push(`/regions, ${where}, with a drawer open, scrolls sideways by ${over} px at 390 px wide`);
+					}
+					await page.locator(".rg-detail-head button.link").click();
+				};
+				for (const m of MEASURES) {
+					await pill("rg-measure", m.pill).click();
+					const options = m.id === "throughput" ? (["16", "64"] as const).map((o) => ["rg-conns", o] as const) : m.id === "warm" || m.id === "aged" ? (["reused", "new"] as const).map((o) => ["rg-connection", o] as const) : [null];
+					for (const option of options) {
+						if (option) await pill(option[0], option[1]).click();
+						const pcts = m.id === "throughput" ? [null] : PCTS.map((p) => p.pill);
+						for (const pct of pcts) {
+							if (pct) await pill("rg-pct", pct).click();
+							await look([m.pill, option?.[1], pct].filter(Boolean).join(", "));
+						}
+					}
+				}
+				if ((await page.locator("section.az table.az-table tbody tr").count()) === 0) seen.problems.push("/regions has no Same AZ vs cross AZ card");
+			} catch (error) {
+				seen.problems.push(`/regions views failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: `/regions: every measure, option and percentile, a drawer of each, at ${size.name} size`, problems: seen.problems });
+			await context.close();
 		}
 	} finally {
 		await browser.close();

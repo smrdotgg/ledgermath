@@ -162,7 +162,8 @@ describe("checkFigures passes", () => {
 
 		const rg = checkFigures(fixture.regionsHtml, fixture.tree, "regions/index.html", { home: false, regions: true });
 		expect(rg.problems).toEqual([]);
-		expect(rg.figures + rg.dashes).toBe(49);
+		// The 7×7 matrix, and the Same AZ vs cross AZ card's five rows of two.
+		expect(rg.figures + rg.dashes + rg.prices).toBe(49 + 10);
 	});
 
 	test("the pages built from lacking, failing, and nulls trees", () => {

@@ -36,6 +36,14 @@ describe("code excerpts", () => {
 		...TIMETABLE_ROWS.map((r) => ({ name: `timetable row ${r.key}`, benchmark: r.benchmark, params: r.params })),
 		...MATRICES.flatMap((m) => AWS_REGIONS.map((to) => ({ name: `/regions ${m.key} to ${to}`, benchmark: m.def.benchmark, params: { ...m.def.params, ...(m.to(to).params ?? {}) } }))),
 	];
+	test("the rows include every /regions matrix: TLS 1.3 handshakes and 48h-aged GETs among them", () => {
+		for (const key of ["s3-throughput-16", "s3-get-reused", "s3-get-aged-reused", "s3-get-aged-new", "tcp-rtt", "tls-rtt"]) {
+			expect(rows.filter((r) => r.name.startsWith(`/regions ${key} to `))).toHaveLength(AWS_REGIONS.length);
+		}
+		expect(excerptId("net_region_mesh", { target_region: "eu-west-1" }, false)).toBe("net-region-mesh");
+		expect(excerptId("http_get", { connection: "new", aged_days: 2 }, false)).toBe("http-get-new");
+	});
+
 	for (const row of rows) {
 		test(`${row.name} (${row.benchmark}) shows an excerpt on x86_64 and on arm64`, () => {
 			for (const arm of [false, true]) {

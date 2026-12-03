@@ -1,17 +1,15 @@
 // Between Regions: one measurement from each of seven AWS Regions (rows: where the EC2 machine
 // ran) to each of the seven (columns: where the S3 bucket or the TCP listener is), on one machine
 // type. Every figure is a cell of ../data's regions (src/data/regions.ts says which Series), said
-// in another unit at most. A cell's shade is drawing only: its value's place between the matrix's
+// in another unit at most (./said.ts, which the build's check of the figures reads too). Below the
+// matrix, a card of EC2 to EC2 within the home Region: same Availability Zone against cross. A cell's shade is drawing only: its value's place between the matrix's
 // least and greatest, on a log scale. A cell opens the same drawer as the timetable's rows.
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
-import { benchmarkDocsUrl, type MatrixKey, type PageData, type RegionsData, type TimetableCell } from "../data";
-import { duration, exactly, rate, said } from "../home/format";
+import { benchmarkDocsUrl, type PageData, type RegionsData, type TimetableCell } from "../data";
 import { createLoader, Inspector } from "../home/Inspector";
 import { savesData } from "../home/loader";
-
-type Metric = "throughput" | "latency" | "rtt";
-type Pct = "p50" | "p99";
+import { azNote, azRows, caption, cellShown, cellTitle, cellValue, matrixKey, type Measure, MEASURES, type Pct, PCTS } from "./said";
 
 const isCell = (c: unknown): c is TimetableCell => !!c && typeof c === "object" && "id" in c;
 
@@ -35,25 +33,25 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 	const loader = createLoader(props.drawers);
 	onSettled(() => void (savesData() || loader.warm()));
 
-	const [metric, setMetric] = createSignal<Metric>("throughput");
+	const [measure, setMeasure] = createSignal<Measure>("throughput");
 	const [conns, setConns] = createSignal<16 | 64>(16);
 	const [connection, setConnection] = createSignal<"reused" | "new">("reused");
 	const [pct, setPct] = createSignal<Pct>("p50");
 	const [picked, setPicked] = createSignal<{ from: number; to: number } | null>(null);
 
-	const key = (): MatrixKey => (metric() === "throughput" ? (conns() === 16 ? "s3-throughput-16" : "s3-throughput-64") : metric() === "latency" ? `s3-get-${connection()}` : "tcp-rtt");
-	const matrix = createMemo(() => matrices.find((m) => m.key === key())!);
+	const matrix = createMemo(() => matrices.find((m) => m.key === matrixKey(measure(), conns(), connection()))!);
 	const cellAt = (from: number, to: number) => {
 		const c = matrix().cells[from]?.[to];
 		return isCell(c) ? c : null;
 	};
 	/** The figure a cell shows: the median rate, or the chosen percentile. */
-	const value = (c: TimetableCell | null): number | null => (!c ? null : metric() === "throughput" ? c.rate : pct() === "p50" ? c.p50 : c.p99);
-	const said_ = (c: TimetableCell | null) => {
-		const v = value(c);
-		if (v === null) return null;
-		return metric() === "throughput" ? rate(v) : duration(v, matrix().row, 3);
+	const value = (c: TimetableCell | null): number | null => cellValue(measure(), c, pct());
+	const said_ = (c: TimetableCell | null) => cellShown(measure(), matrix().row, c, pct());
+	const absentAt = (from: number, to: number) => {
+		const c = matrix().cells[from]?.[to];
+		return c && !isCell(c) ? c.absent : undefined;
 	};
+	const az = azRows(props.regions.az);
 	const range = createMemo(() => {
 		const vs = matrix().cells.flatMap((row) => row.map((c) => value(isCell(c) ? c : null))).filter((v): v is number => v !== null && v > 0);
 		return vs.length ? { lo: Math.log(Math.min(...vs)), hi: Math.log(Math.max(...vs)) } : null;
@@ -94,58 +92,70 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 
 				<div class="controls">
 					<div class="control">
-						<span class="control-name" id="rg-metric">
+						<span class="control-name" id="rg-measure">
 							Measure
 						</span>
-						<div class="pills" role="group" aria-labelledby="rg-metric">
-							<button type="button" class="pill" aria-pressed={metric() === "throughput" ? "true" : "false"} onClick={() => setMetric("throughput")}>
-								S3 GET throughput
-							</button>
-							<button type="button" class="pill" aria-pressed={metric() === "latency" ? "true" : "false"} onClick={() => setMetric("latency")}>
-								S3 GET latency
-							</button>
-							<button type="button" class="pill" aria-pressed={metric() === "rtt" ? "true" : "false"} onClick={() => setMetric("rtt")}>
-								TCP RTT
-							</button>
+						<div class="pills" role="group" aria-labelledby="rg-measure">
+							<For each={MEASURES}>
+								{(m) => (
+									<button type="button" class="pill" aria-pressed={measure() === m.id ? "true" : "false"} onClick={() => setMeasure(m.id)}>
+										{m.pill}
+									</button>
+								)}
+							</For>
 						</div>
 					</div>
-					<div class="control">
-						<span class="control-name" id="rg-option">
-							{metric() === "throughput" ? "Conns" : metric() === "latency" ? "Connection" : "Percentile"}
-						</span>
-						<div class="pills" role="group" aria-labelledby="rg-option">
-							<Show when={metric() === "throughput"}>
-								<button type="button" class="pill" aria-pressed={conns() === 16 ? "true" : "false"} onClick={() => setConns(16)}>
-									16
-								</button>
-								<button type="button" class="pill" aria-pressed={conns() === 64 ? "true" : "false"} onClick={() => setConns(64)}>
-									64
-								</button>
-							</Show>
-							<Show when={metric() === "latency"}>
-								<button type="button" class="pill" aria-pressed={connection() === "reused" ? "true" : "false"} onClick={() => setConnection("reused")}>
-									reused
-								</button>
-								<button type="button" class="pill" aria-pressed={connection() === "new" ? "true" : "false"} onClick={() => setConnection("new")}>
-									new
-								</button>
-							</Show>
-							<Show when={metric() !== "throughput"}>
-								<button type="button" class="pill" aria-pressed={pct() === "p50" ? "true" : "false"} onClick={() => setPct("p50")}>
-									P50
-								</button>
-								<button type="button" class="pill" aria-pressed={pct() === "p99" ? "true" : "false"} onClick={() => setPct("p99")}>
-									P99
-								</button>
-							</Show>
+					<Show when={measure() === "throughput"}>
+						<div class="control">
+							<span class="control-name" id="rg-conns">
+								Conns
+							</span>
+							<div class="pills" role="group" aria-labelledby="rg-conns">
+								<For each={[16, 64] as const}>
+									{(n) => (
+										<button type="button" class="pill" aria-pressed={conns() === n ? "true" : "false"} onClick={() => setConns(n)}>
+											{String(n)}
+										</button>
+									)}
+								</For>
+							</div>
 						</div>
-					</div>
+					</Show>
+					<Show when={measure() === "warm" || measure() === "aged"}>
+						<div class="control">
+							<span class="control-name" id="rg-connection">
+								Connection
+							</span>
+							<div class="pills" role="group" aria-labelledby="rg-connection">
+								<For each={["reused", "new"] as const}>
+									{(c) => (
+										<button type="button" class="pill" aria-pressed={connection() === c ? "true" : "false"} onClick={() => setConnection(c)}>
+											{c}
+										</button>
+									)}
+								</For>
+							</div>
+						</div>
+					</Show>
+					<Show when={measure() !== "throughput"}>
+						<div class="control">
+							<span class="control-name" id="rg-pct">
+								Percentile
+							</span>
+							<div class="pills" role="group" aria-labelledby="rg-pct">
+								<For each={PCTS}>
+									{(p) => (
+										<button type="button" class="pill" aria-pressed={pct() === p.id ? "true" : "false"} onClick={() => setPct(p.id)}>
+											{p.pill}
+										</button>
+									)}
+								</For>
+							</div>
+						</div>
+					</Show>
 				</div>
 
-				<p class="rg-what">
-					{matrix().row.label}
-					{metric() === "throughput" ? " · 16 MiB objects · median rate" : ` · ${pct().toUpperCase()}`}
-				</p>
+				<p class="rg-what">{caption(measure(), matrix().row, pct())}</p>
 
 				<div class="scroll rg-scroll" tabindex="0" role="region" aria-label="From each Region to each">
 					<table class="mx">
@@ -182,7 +192,7 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 															disabled={!c()}
 															aria-pressed={on() ? "true" : "false"}
 															style={{ background: shade(value(c())) }}
-															title={s() ? `${from} → ${to}: ${exactly(s()!)}` : `${from} → ${to}: ${c() ? "no figure yet" : "not measured"}`}
+															title={cellTitle(measure(), matrix().row, from, to, c(), pct(), absentAt(i(), j()))}
 															onClick={() => pick(i(), j())}
 															onPointerEnter={() => soon(i(), j())}
 															onFocus={() => soon(i(), j())}
@@ -221,6 +231,49 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 						</section>
 					)}
 				</For>
+
+				<section class="az" aria-labelledby="az-head">
+					<div class="az-head">
+						<h2 id="az-head">Same AZ vs cross AZ</h2>
+						<p class="note">{azNote(props.regions.az)}</p>
+					</div>
+					<table class="az-table">
+						<thead>
+							<tr>
+								<td />
+								<th scope="col">Same AZ</th>
+								<th scope="col">Cross AZ</th>
+							</tr>
+						</thead>
+						<tbody>
+							<For each={az}>
+								{(r) => (
+									<tr>
+										<th scope="row">
+											{r.href ? <a href={r.href}>{r.label}</a> : r.label}
+										</th>
+										<For each={["same", "cross"] as const}>
+											{(at) => {
+												const f = r.by[at];
+												return (
+													<td>
+														{"text" in f ? (
+															<span title={f.title}>{f.text}</span>
+														) : (
+															<span class="dash" title={f.dash}>
+																—
+															</span>
+														)}
+													</td>
+												);
+											}}
+										</For>
+									</tr>
+								)}
+							</For>
+						</tbody>
+					</table>
+				</section>
 			</main>
 			<Footer links={data.links} />
 		</>
