@@ -291,8 +291,20 @@ describe("who wrote each page, and the pages for agents alone", () => {
 		for (const page of pages.filter((page) => page.address !== "/docs/what-is-ledgermath")) {
 			expect({ address: page.address, authorship: page.authorship, end: page.markdown.endsWith(BY_AI) }).toEqual({ address: page.address, authorship: "ai-written", end: true });
 		}
-		// Who wrote it is not part of the page's body: the shell around it shows it (src/docs/Page.tsx).
+		// The page's HTML says who wrote it just below its title, once, without the Markdown's "Authorship:".
+		expect(pageAt(pages, "/docs/what-is-ledgermath").html).toMatch(/^<h1[^>]*>What is LedgerMath<\/h1>\n<p class="doc-authorship">Written by a person, without AI<\/p>\n/);
+		for (const page of pages) {
+			expect({ address: page.address, below: /^<h1[^>]*>.*?<\/h1>\n<p class="doc-authorship">Written entirely by AI<\/p>\n/s.test(page.html) || page.authorship === "human" }).toEqual({ address: page.address, below: true });
+			expect({ address: page.address, tags: page.html.split('class="doc-authorship"').length - 1 }).toEqual({ address: page.address, tags: 1 });
+		}
 		expect(pageAt(pages, "/docs/glossary").html).not.toContain("Authorship");
+	});
+
+	test("only the page's title is followed by who wrote it, not a heading quoted in its body", () => {
+		const prices = pageAt(build(repository({ "site/content/docs/prices.md": "# Prices\n\nA day's prices.\n\n> # Quoted heading\n>\n> Quoted words.\n" })), "/docs/prices");
+		expect(prices.html).toMatch(/^<h1[^>]*>Prices<\/h1>\n<p class="doc-authorship">Written entirely by AI<\/p>\n/);
+		expect(prices.html).toMatch(/<blockquote>\n<h1[^>]*>Quoted heading<\/h1>\n<p>Quoted words.<\/p>/);
+		expect(prices.html.split('class="doc-authorship"').length - 1).toBe(1);
 	});
 
 	test("a page may open on a section heading: its description is the first paragraph after the title and the headings", () => {

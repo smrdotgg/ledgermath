@@ -106,7 +106,18 @@
  *     builds none), it says each round's age ("4 hours ago") once the page is running, and again
  *     after / → /regions → / in place; the built page, read without JavaScript, says none (the age
  *     moves nothing).
- * 17. At 1280×800 and 1440×900, on a documentation page (DOCS_PAGE, else /docs/): at the top of the
+ * 17. At both sizes, on a documentation page, "Copy page" (src/docs/Page.tsx): offered, it says
+ *     "Copying" while the Markdown comes (its fetch held), then "Copied", the Markdown on the
+ *     clipboard, then "Copy page" again after COPY_SHOWN_FOR; refused by the clipboard, "Copy
+ *     failed", then "Copy page" again. One label seen at a time, which names the button, and no
+ *     text shown beside it; disabled (aria-disabled) but while offered, a click then fetching
+ *     nothing; and the button, "View as Markdown" and the breadcrumb moving by no amount in any
+ *     state. Then copied, another page in place offers it at once, and the first page's timer,
+ *     falling due while the next page's copy is under way, leaves that copy alone. And a copy
+ *     dropped (the reader gone to another page while its Markdown was held) writes nothing: the
+ *     page copied since keeps the clipboard when the dropped page's Markdown comes, whether the
+ *     copy writes a ClipboardItem or (no clipboard.write) the text.
+ * 18. At 1280×800 and 1440×900, on a documentation page (DOCS_PAGE, else /docs/): at the top of the
  *     page, the list of pages scrolled to its end shows its last link whole, above the fold; and
  *     with the page scrolled down, the list stuck to the top of the window, its last link whole too.
  *
@@ -117,6 +128,7 @@ import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright";
 import { MATH_PATH, PRESETS } from "../src/math/math";
 import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../deploy/vercel-config";
+import { COPY_LABELS, COPY_SHOWN_FOR } from "../src/docs/sections";
 import { DIRECTORY_SORTS } from "../src/machines/said";
 import { MEASURES, PCTS, VIEWS } from "../src/regions/said";
 
@@ -1251,6 +1263,175 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				results.push({ name: `/machines: each head sorts, a second click at the same point turns it round, nothing moves, dashes last, at ${size.name} size`, problems: seen.problems });
 				await context.close();
 			}
+		}
+
+		// "Copy page" on a documentation page, at both sizes: its states, nothing moving, and each page's its own.
+		for (const size of SIZES) {
+			const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
+			await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+			const page = await context.newPage();
+			const seen = await watch(page, origin);
+			const said = (what: string) => seen.problems.push(`"Copy page" at ${size.name}: ${what}`);
+			try {
+				// The Markdown's fetch, held until released, so that "Copying" can be seen; and counted.
+				let fetched = 0;
+				let release = () => {};
+				let held = Promise.resolve();
+				const hold = () => (held = new Promise<void>((resolve) => (release = resolve)));
+				await page.route(
+					(url) => url.origin === origin && url.pathname.endsWith(".md"),
+					async (route) => {
+						fetched++;
+						await held;
+						// A fetch the page has aborted meanwhile (a copy dropped) cannot be continued.
+						await route.fallback().catch(() => {});
+					},
+				);
+				const first = existsSync(join(root, "docs", "what-is-ledgermath", "index.html")) ? "/docs/what-is-ledgermath" : "/docs/";
+				await page.goto(origin + first);
+				await hydrated(page);
+				const button = page.locator("main.doc button.copy");
+				/** Where the button, "View as Markdown" and the breadcrumb are, to 1/100 px. */
+				const boxes = () =>
+					page.locator("main.doc .doc-actions > a, main.doc button.copy, main.doc nav.crumbs").evaluateAll((els) =>
+						els.map((el) => {
+							const r = el.getBoundingClientRect();
+							return [r.left, r.top, r.width, r.height].map((n) => Math.round(n * 100) / 100).join(",");
+						}),
+					);
+				const start = await boxes();
+				/** The button as it stands: the words seen in it (innerText leaves out the hidden ones), its accessible name, whether it is offered, and every other piece of text shown beside it. */
+				const look = () =>
+					button.evaluate((el) => ({
+						seen: (el as HTMLElement).innerText.trim(),
+						disabled: el.getAttribute("aria-disabled"),
+						beside: [...el.parentElement!.children].filter((child) => child !== el && child.tagName !== "A" && child.getBoundingClientRect().width > 1 && (child as HTMLElement).innerText.trim() !== "").map((child) => (child as HTMLElement).innerText.trim()),
+					}));
+				const expect = async (where: string, label: string, offered: boolean) => {
+					const now = await look();
+					if (now.seen !== label) said(`${where}: it shows ${JSON.stringify(now.seen)}, not ${JSON.stringify(label)}`);
+					if ((now.disabled === null) !== offered) said(`${where}: aria-disabled is ${JSON.stringify(now.disabled)}; it should ${offered ? "be offered" : "be disabled"}`);
+					if (now.beside.length) said(`${where}: text shown beside the button: ${JSON.stringify(now.beside)}`);
+					if ((await page.getByRole("button", { name: label, exact: true }).count()) !== 1) said(`${where}: no button is named ${JSON.stringify(label)}`);
+					const moved = (await boxes()).map((b, i) => (b === start[i] ? null : `${start[i]} → ${b}`)).filter(Boolean);
+					if (moved.length) said(`${where}: the button, "View as Markdown" or the breadcrumb moved: ${moved.join("; ")}`);
+				};
+				const showing = (label: string) => page.waitForFunction((label) => (document.querySelector("main.doc button.copy") as HTMLElement | null)?.innerText.trim() === label, label, { timeout: 5000 });
+				await expect("loaded", COPY_LABELS.offered, true);
+
+				// Copied: "Copying" while the Markdown comes, clicks then and after doing nothing, the Markdown on the clipboard, and offered again after COPY_SHOWN_FOR.
+				hold();
+				await button.click();
+				await expect("copying", COPY_LABELS.copying, false);
+				// Forced: Playwright waits for a button it reads as disabled (aria-disabled) to be enabled.
+				await button.click({ force: true });
+				release();
+				await showing(COPY_LABELS.copied);
+				const copiedAt = Date.now();
+				await expect("copied", COPY_LABELS.copied, false);
+				await button.click({ force: true });
+				if (fetched !== 1) said(`clicks while copying and once copied fetched the Markdown ${fetched} times; only the first click should`);
+				/** Whether the clipboard holds this page's Markdown. */
+				const holdsMarkdown = () =>
+					page.evaluate(async () => {
+						const address = document.querySelector("main.doc .doc-actions > a")!.getAttribute("href")!;
+						const [copied, served] = await Promise.all([navigator.clipboard.readText(), fetch(address).then((r) => r.text())]);
+						return copied === served;
+					});
+				if (!(await holdsMarkdown())) said("the clipboard does not hold the page's Markdown");
+				await page.waitForTimeout(Math.max(0, COPY_SHOWN_FOR - 300 - (Date.now() - copiedAt)));
+				await expect(`${COPY_SHOWN_FOR - 300} ms after copied`, COPY_LABELS.copied, false);
+				await showing(COPY_LABELS.offered);
+				const back = Date.now() - copiedAt;
+				if (back > COPY_SHOWN_FOR + 1000) said(`it offered itself again ${back} ms after copied, not ${COPY_SHOWN_FOR}`);
+				await expect("offered again", COPY_LABELS.offered, true);
+
+				// Failed: the clipboard refuses, and the button offers itself again after COPY_SHOWN_FOR.
+				fetched = 0;
+				await page.evaluate(() => {
+					const refuse = () => Promise.reject(new DOMException("refused", "NotAllowedError"));
+					Object.defineProperty(navigator.clipboard, "write", { value: refuse, configurable: true });
+					Object.defineProperty(navigator.clipboard, "writeText", { value: refuse, configurable: true });
+				});
+				await button.click();
+				await showing(COPY_LABELS.failed);
+				const failedAt = Date.now();
+				await expect("failed", COPY_LABELS.failed, false);
+				await button.click({ force: true });
+				await page.waitForTimeout(Math.max(0, COPY_SHOWN_FOR - 300 - (Date.now() - failedAt)));
+				await expect(`${COPY_SHOWN_FOR - 300} ms after failed`, COPY_LABELS.failed, false);
+				await showing(COPY_LABELS.offered);
+				await expect("offered after failing", COPY_LABELS.offered, true);
+				await page.evaluate(() => {
+					delete (navigator.clipboard as unknown as Record<string, unknown>).write;
+					delete (navigator.clipboard as unknown as Record<string, unknown>).writeText;
+				});
+
+				// Each page its own: copied, then another page in place offers the button at once, and the
+				// first page's timer, when it falls due, leaves the next page's copy under way alone.
+				await button.click();
+				await showing(COPY_LABELS.copied);
+				const due = Date.now() + COPY_SHOWN_FOR;
+				await page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
+				const next = await page.locator("nav.pages a").evaluateAll((as, here) => as.map((a) => a.getAttribute("href")!).find((href) => href !== here)!, first);
+				const firstMarkdown = await page.locator("main.doc .doc-actions > a").getAttribute("href");
+				await page.locator(`nav.pages a[href="${next}"]`).click();
+				await page.waitForURL((url) => url.pathname === next, { timeout: 10000 });
+				await page.waitForFunction((was) => document.querySelector("main.doc .doc-actions > a")?.getAttribute("href") !== was, firstMarkdown, { timeout: 10000 });
+				if (!(await page.evaluate(() => (window as unknown as { __smoke?: number }).__smoke === 1))) said(`${next} was loaded as a new document`);
+				await expect(`on ${next}, reached in place`, COPY_LABELS.offered, true);
+				hold();
+				await button.click();
+				await page.waitForTimeout(Math.max(0, due - Date.now()) + 500);
+				await expect(`on ${next}, copying when ${first}'s timer fell due`, COPY_LABELS.copying, false);
+				release();
+				await showing(COPY_LABELS.copied);
+				await showing(COPY_LABELS.offered);
+
+				// A copy dropped writes nothing: copying on one page, its Markdown held, the reader goes to
+				// the other page in place and copies it; the first page's Markdown, let go then, does not
+				// overwrite the second's on the clipboard. Both ways of writing: a ClipboardItem holding
+				// the fetch, and (no clipboard.write) the text written once it has come.
+				const dropped = async (way: string, from: string, to: string) => {
+					hold();
+					const releaseDropped = release;
+					const before = fetched;
+					await button.click();
+					await expect(`${way}, on ${from}, copying before going to ${to}`, COPY_LABELS.copying, false);
+					// Held once its request has come (the route reads held then); the next page's is not.
+					for (let waited = 0; fetched === before && waited < 5000; waited += 20) await page.waitForTimeout(20);
+					if (fetched === before) said(`${way}, on ${from}: copying fetched no Markdown`);
+					held = Promise.resolve();
+					const fromMarkdown = await page.locator("main.doc .doc-actions > a").getAttribute("href");
+					await page.locator(`nav.pages a[href="${to}"]`).click();
+					await page.waitForURL((url) => url.pathname === to, { timeout: 10000 });
+					await page.waitForFunction((was) => document.querySelector("main.doc .doc-actions > a")?.getAttribute("href") !== was, fromMarkdown, { timeout: 10000 });
+					await expect(`${way}, on ${to}, ${from}'s copy dropped`, COPY_LABELS.offered, true);
+					await button.click();
+					await showing(COPY_LABELS.copied);
+					if (!(await holdsMarkdown())) said(`${way}, on ${to}, the clipboard does not hold its Markdown once copied`);
+					releaseDropped();
+					await page.waitForTimeout(500);
+					if (!(await holdsMarkdown())) said(`${way}: ${from}'s copy, dropped when the reader went to ${to}, overwrote ${to}'s Markdown on the clipboard when its fetch came`);
+					// Its fetch aborted, as it should be: the one failed request expected, taken from the problems.
+					const aborted = seen.problems.indexOf(`request failed: ${origin}${fromMarkdown} (net::ERR_ABORTED)`);
+					if (aborted === -1) said(`${way}: ${from}'s copy, dropped when the reader went to ${to}, did not abort its fetch`);
+					else seen.problems.splice(aborted, 1);
+					await showing(COPY_LABELS.offered);
+				};
+				await dropped("with a ClipboardItem", next, first);
+				await page.evaluate(() => Object.defineProperty(navigator.clipboard, "write", { value: undefined, configurable: true }));
+				await dropped("with writeText", first, next);
+				await page.evaluate(() => delete (navigator.clipboard as unknown as Record<string, unknown>).write);
+				if (size.name === "phone") {
+					const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
+					if (over > 0) said(`scrolls sideways by ${over} px at 390 px wide`);
+				}
+			} catch (error) {
+				said(error instanceof Error ? error.message : String(error));
+			}
+			results.push({ name: `/docs: "Copy page" copies, says Copying, Copied or Copy failed for ${COPY_SHOWN_FOR} ms, then offers itself again, moving nothing, each page its own, at ${size.name} size`, problems: seen.problems });
+			await context.close();
 		}
 
 		// /findings: every kind and severity filter, at both sizes, nothing fetched.
