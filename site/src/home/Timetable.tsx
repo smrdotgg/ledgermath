@@ -2,11 +2,11 @@
 // fastest to slowest, with a log10 ruler of the same medians above it. Every figure is a cell of
 // ../data's timetable (src/data/timetable.ts says which Series each cell is and which Method each
 // column comes from). The reader picks the machines (the Reference stack, or one instance type for
-// every row), whether the Unit cost column is shown, and which subsystems; a row opens a drawer
-// with its Series fetched whole from the API (./Inspector.tsx).
+// every row) and which subsystems; a row opens a drawer with its Series fetched whole from the API
+// (./Inspector.tsx).
 //
-// What the build renders is the default state: the Reference stack, Raw, every subsystem, no row
-// open. The application takes that over as it is and changes it only when the reader asks.
+// What the build renders is the default state: the Reference stack, every subsystem, no row open.
+// The application takes that over as it is and changes it only when the reader asks.
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { benchmarkDocsUrl, COST_UNITS, formatCount, formatMoment, type PageData, type PageMachine, type Subsystem, SUBSYSTEMS, type TimetableCell, type TimetableRow, formatUsd } from "../data";
 import { costSaid, duration, exactly, logShare, rate, said, tail } from "./format";
@@ -149,7 +149,6 @@ export function Timetable(props: { data: PageData }) {
 	const { timetable: rows, machines } = props.data;
 	/** -1: the Reference stack; else an index into machines. */
 	const [slice, setSlice] = createSignal(-1);
-	const [money, setMoney] = createSignal(false);
 	const [filter, setFilter] = createSignal<Subsystem | "all">("all");
 	const [open, setOpen] = createSignal<Set<string>>(new Set());
 	const loader = createLoader();
@@ -223,50 +222,33 @@ export function Timetable(props: { data: PageData }) {
 						</For>
 					</div>
 				</div>
-				<div class="control-row">
-					<div class="control">
-						<span class="control-name" id="filter-name">
-							Subsystem
-						</span>
-						<div class="pills" role="group" aria-labelledby="filter-name">
-							<button type="button" class="pill" aria-pressed={filter() === "all" ? "true" : "false"} onClick={() => setFilter("all")}>
-								All
-							</button>
-							<For each={SUBSYSTEMS}>
-								{(s) => (
-									<button type="button" class="pill" aria-pressed={filter() === s.id ? "true" : "false"} onClick={() => setFilter(s.id)}>
-										{s.pill}
-									</button>
-								)}
-							</For>
-						</div>
-					</div>
-					<div class="control">
-						<span class="control-name" id="money-name">
-							Show
-						</span>
-						<div class="pills" role="group" aria-labelledby="money-name">
-							<button type="button" class="pill" aria-pressed={money() ? "false" : "true"} onClick={() => setMoney(false)}>
-								Raw
-							</button>
-							<button type="button" class="pill" aria-pressed={money() ? "true" : "false"} onClick={() => setMoney(true)} title="Unit cost: economics v1, from the newest price file">
-								$/perf
-							</button>
-						</div>
+				<div class="control">
+					<span class="control-name" id="filter-name">
+						Subsystem
+					</span>
+					<div class="pills" role="group" aria-labelledby="filter-name">
+						<button type="button" class="pill" aria-pressed={filter() === "all" ? "true" : "false"} onClick={() => setFilter("all")}>
+							All
+						</button>
+						<For each={SUBSYSTEMS}>
+							{(s) => (
+								<button type="button" class="pill" aria-pressed={filter() === s.id ? "true" : "false"} onClick={() => setFilter(s.id)}>
+									{s.pill}
+								</button>
+							)}
+						</For>
 					</div>
 				</div>
 			</div>
 
 			<div class="scroll" tabindex="0" role="region" aria-label="The timetable">
-				<table class={{ tt: true, money: money() }}>
+				<table class="tt">
 					<colgroup>
 						<col class="c-op" />
 						<col class="c-p50" />
 						<col class="c-p99" />
 						<col class="c-rate" />
-						<Show when={money()}>
-							<col class="c-cost" />
-						</Show>
+						<col class="c-cost" />
 						<col class="c-host" />
 					</colgroup>
 					<thead>
@@ -275,11 +257,9 @@ export function Timetable(props: { data: PageData }) {
 							<th scope="col">P50</th>
 							<th scope="col">P99 (tail)</th>
 							<th scope="col">Rate</th>
-							<Show when={money()}>
-								<th scope="col" class="cost-head">
-									Unit cost
-								</th>
-							</Show>
+							<th scope="col" class="cost-head" title="Unit cost: economics v1, from the newest price file">
+								Unit cost
+							</th>
 							<th scope="col">Host</th>
 						</tr>
 					</thead>
@@ -287,7 +267,7 @@ export function Timetable(props: { data: PageData }) {
 						{(s) => (
 							<tbody hidden={filter() !== "all" && filter() !== s.id}>
 								<tr class="section">
-									<th scope="rowgroup" colspan={money() ? 6 : 5}>
+									<th scope="rowgroup" colspan={6}>
 										<span>{s.title}</span>
 										{(s.id === "net" || s.id === "s3") && (
 											<a class="section-link" href={props.data.links.regions}>
@@ -388,24 +368,22 @@ export function Timetable(props: { data: PageData }) {
 							</span>
 						)}
 					</td>
-					<Show when={money()}>
-						<td class="num cost">
-							{row.cost && cell()?.cost != null ? (
-								<span title={costSaid(row.cost, cell()!.cost!).title}>
-									{costSaid(row.cost, cell()!.cost!).short} <span class="u">{COST_UNITS[row.cost].short}</span>
-								</span>
-							) : (
-								<Dash why={!row.cost ? "No unit cost for this benchmark" : cell() ? "Not covered by pricing" : picked().absent} />
-							)}
-						</td>
-					</Show>
+					<td class="num cost">
+						{row.cost && cell()?.cost != null ? (
+							<span title={costSaid(row.cost, cell()!.cost!).title}>
+								{costSaid(row.cost, cell()!.cost!).short} <span class="u">{COST_UNITS[row.cost].short}</span>
+							</span>
+						) : (
+							<Dash why={!row.cost ? "No unit cost for this benchmark" : cell() ? "Not covered by pricing" : picked().absent} />
+						)}
+					</td>
 					<td class="host">
 						{host() && cell() ? <span title={hostTitle(host()!, cell()!.az)}>{host()!.instanceType}</span> : host() ? <span class="muted">{host()!.instanceType}</span> : <Dash why={picked().absent} />}
 					</td>
 				</tr>
 				<Show when={isOpen()}>
 					<tr class="drawer" id={`drawer-${row.key}`}>
-						<td colspan={money() ? 6 : 5}>
+						<td colspan={6}>
 							<Show when={row.destinations}>
 								{(d) => <Destinations from={props.data.region} regions={d().regions} cells={destCells} active={() => dest() ?? d().self} onPick={setDest} />}
 							</Show>

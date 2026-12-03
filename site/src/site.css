@@ -142,11 +142,8 @@ h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
 
 /* The controls: rows of pills, the one chosen filled. */
 .controls { margin-top: 2rem; display: grid; gap: .75rem; }
-.control-row { display: flex; flex-wrap: wrap; gap: .75rem 3rem; }
 .control { display: flex; align-items: baseline; gap: .5rem 1rem; }
 .control-name { flex: none; width: 5.5rem; color: var(--muted); font-size: .875rem; }
-.control-row .control-name { width: auto; }
-.control-row .control:first-child .control-name { width: 5.5rem; }
 .pills { display: flex; flex-wrap: wrap; gap: .4rem; }
 .pill, .seg button { font: inherit; font-size: .8125rem; line-height: 1.25; color: var(--muted); background: none; border: 1px solid var(--rule); border-radius: 0; padding: .28rem .58rem; cursor: pointer; transition: color .2s, border-color .2s; }
 .pill:hover, .pill:focus-visible, .seg button:hover, .seg button:focus-visible { color: var(--fg); border-color: var(--fg); outline: none; }
@@ -421,7 +418,7 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
   .tt .row.can:hover > *, .tt .row.open > * { background: var(--bg); }
   .inspector { position: sticky; left: 0; width: calc(100vw - 2rem); box-sizing: border-box; padding: .9rem; }
   .control { flex-wrap: wrap; }
-  .control-name, .control-row .control:first-child .control-name { width: 100%; }
+  .control-name { width: 100%; }
   .prose { font-size: 1rem; line-height: 1.6; }
 }
 @media (prefers-reduced-motion: reduce) { a, .copy, .pill, .seg button { transition: none; } }
