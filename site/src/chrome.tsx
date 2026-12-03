@@ -1,5 +1,7 @@
 // The header and footer every page has, as design v9 draws them (src/home/Page.tsx). Their
-// links come from the data module's `links`: the site's own pages and the API's addresses.
+// links come from the data module's `links`: the site's own pages and the API's addresses. The
+// header names the site's pages (Numbers, Compare, Regions, Machines, Docs); the API is the
+// footer's, which every page has too.
 //
 // The router marks every link to the page on screen with aria-current="page" (and data-active),
 // in the built HTML and after each click, so the header's "Docs" says it is the page on /docs/
@@ -25,10 +27,10 @@ export function Header(props: { links: PageData["links"] }) {
 				<a href={props.links.numbers} target={inPage() ? "_self" : undefined}>
 					Numbers
 				</a>
-				<a href={props.links.regions}>Regions</a>
 				<a href="/compare">Compare</a>
+				<a href={props.links.regions}>Regions</a>
+				<a href="/machines">Machines</a>
 				<a href={props.links.docs}>Docs</a>
-				<a href={props.links.index}>API</a>
 			</nav>
 		</header>
 	);

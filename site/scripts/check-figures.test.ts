@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { instanceTypeOf, readTree, type Tree } from "../src/data/tree";
 import { NO_TREE, REPOSITORY } from "./build";
-import { checkCompareFigures, checkFigures, checkOpFigures } from "./check-figures";
+import { checkCompareFigures, checkFigures, checkMachineFigures, checkOpFigures } from "./check-figures";
 import { SHOWDOWN_META } from "../src/data/showdowns";
 import { opBenchmarks } from "../src/data/ops";
 import { checkOutput } from "./check-output";
@@ -311,5 +311,59 @@ describe("the operation pages", () => {
 		const headline = index.replace(/(<dd><span title="[^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${figure.replace(/\d$/, (d) => String((Number(d) + 1) % 10))}`);
 		expect(headline).not.toBe(index);
 		expect(compareProblems(headline, null).some((p) => p.includes("headline"))).toBe(true);
+	});
+});
+
+describe("the machine pages", () => {
+	const machineFile = (built: Built, type: string | null) => join(built.out, "machines", ...(type ? [type] : []), "index.html");
+	const machineProblems = (html: string, type: string | null, tree = fixture.tree) => checkMachineFigures(html, tree, type).problems;
+	const typesOf = (tree: Tree) => tree.prices.measured.instance_types;
+	const bump = (figure: string) => figure.replace(/\d$/, (d) => String((Number(d) + 1) % 10));
+
+	test("the directory and a profile for each priced type, from every tree, as the build wrote them and without hydration markers", () => {
+		for (const built of [fixture, lacking, nulls, requestsOnly, failing]) {
+			for (const type of [null, ...typesOf(built.tree)]) {
+				const raw = readFileSync(machineFile(built, type), "utf8");
+				expect(machineProblems(raw, type, built.tree)).toEqual([]);
+				expect(machineProblems(withoutHydration(raw), type, built.tree)).toEqual([]);
+			}
+		}
+		const c8i = checkMachineFigures(readFileSync(machineFile(fixture, "c8i.2xlarge"), "utf8"), fixture.tree, "c8i.2xlarge");
+		expect(c8i.figures).toBeGreaterThan(20);
+		expect(c8i.prices).toBe(1);
+		expect(checkMachineFigures(readFileSync(machineFile(fixture, null), "utf8"), fixture.tree, null).prices).toBe(typesOf(fixture.tree).length);
+	});
+
+	test("refuse a profile's figure changed, a row missing, a price changed, a Spot price invented, and a figure the check does not know", () => {
+		const html = withoutHydration(readFileSync(machineFile(fixture, "c8i.2xlarge"), "utf8"));
+		const changed = html.replace(/(<tr[^>]* data-row="hash-sha256"[\s\S]*?<td class="num"><span title="P50 [^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${bump(figure)}`);
+		expect(changed).not.toBe(html);
+		expect(machineProblems(changed, "c8i.2xlarge")).toEqual([expect.stringMatching(/machines\/c8i\.2xlarge\/index\.html: cpu "SHA-256 of 64 B" P50 shows .*; expected/)]);
+		const gone = html.replace(/<tr[^>]* data-row="hash-sha256"[\s\S]*?<\/tr>/, "");
+		expect(gone).not.toBe(html);
+		expect(machineProblems(gone, "c8i.2xlarge").some((p) => p.includes("section cpu shows rows"))).toBe(true);
+		const price = html.replace(/(<div data-fact="price"[\s\S]*?<span title="[^"]+">\$)([\d.]+)/, (_, open: string, figure: string) => `${open}${bump(figure)}`);
+		expect(price).not.toBe(html);
+		expect(machineProblems(price, "c8i.2xlarge").some((p) => p.includes("On-Demand price"))).toBe(true);
+		const spot = html.replace(/(<div data-fact="spot"[\s\S]*?<dd>)<span class="dash"[^>]*>(—|&#8212;)<\/span>/, '$1<span title="Spot">$0.12</span>');
+		expect(spot).not.toBe(html);
+		expect(machineProblems(spot, "c8i.2xlarge").some((p) => p.includes("Spot price is not the dash"))).toBe(true);
+		expect(machineProblems(html.replace("</main>", "<p>c8i is 23% faster.</p></main>"), "c8i.2xlarge")).toEqual(['machines/c8i.2xlarge/index.html: a figure this check does not know, in <p>: "c8i is 23% faster."']);
+	});
+
+	test("refuse a directory figure changed, a type missing, and a Spot price the Series list would publish", () => {
+		const html = withoutHydration(readFileSync(machineFile(fixture, null), "utf8"));
+		const changed = html.replace(/(<tr[^>]* data-machine="c8i\.2xlarge"[\s\S]*?<span title="Sequential read, all cores: [^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${bump(figure)}`);
+		expect(changed).not.toBe(html);
+		expect(machineProblems(changed, null)).toEqual([expect.stringMatching(/machines\/index\.html: c8i\.2xlarge Memory shows .*; expected/)]);
+		const gone = html.replace(/<tr[^>]* data-machine="m5\.large"[\s\S]*?<\/tr>/, "");
+		expect(gone).not.toBe(html);
+		expect(machineProblems(gone, null).some((p) => p.includes("the directory lists"))).toBe(true);
+		// A Series list that names a Spot price: the dash would then hide a figure the data have.
+		const tree = structuredClone(fixture.tree);
+		const probe = tree.seriesList.series.find((r) => r.benchmark === "ec2_launch_probe") ?? tree.seriesList.series[0]!;
+		probe.benchmark = "ec2_launch_probe";
+		(probe.derivations as Record<string, unknown>).spot_v1 = { spot_price_usd: 0.1315 };
+		expect(checkMachineFigures(html, tree, null).problems.some((p) => p.includes("names the Spot price"))).toBe(true);
 	});
 });

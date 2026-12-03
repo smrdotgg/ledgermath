@@ -56,6 +56,10 @@ export type Machine = {
 	vcpu: string;
 	memory: string;
 	processor: string;
+	/** AWS's words for the type's instance store ("1 x 1875 NVMe SSD", "EBS only"), its clock speed and its network performance. */
+	storage: string;
+	clockSpeed: string;
+	network: string;
 	/** The hourly On-Demand Linux price, from the newest price file. */
 	price: {
 		/** As the price file writes it: "0.0960000000" (US dollars per hour). See formatUsd. */
@@ -224,6 +228,9 @@ function machine(prices: PriceFile, instanceType: string, series: readonly Serie
 		vcpu: a.vcpu ?? "",
 		memory: a.memory ?? "",
 		processor: a.physicalProcessor ?? "",
+		storage: a.storage ?? "",
+		clockSpeed: a.clockSpeed ?? "",
+		network: a.networkPerformance ?? "",
 		price: {
 			usdPerHour: dimension.pricePerUnit.USD,
 			description: dimension.description,

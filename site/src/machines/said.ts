@@ -1,0 +1,150 @@
+// How the machine pages (./Index.tsx, ./Page.tsx) say their figures: a timetable cell in the words
+// the home timetable gives it (../home/Timetable.tsx: the same titles, the same reasons for a
+// dash), a price in AWS's words, and every other word with a digit the pages show (instance types,
+// row labels, badges, zones), listed by knownWords, which scripts/check-figures.ts holds the pages
+// to. Plain TypeScript, so the checks import it.
+import { COST_UNITS, formatCount, formatUsd } from "../data";
+import { DIRECTORY_FIGURES, type DirectoryEntry, type DirectoryFigure, isMachineCell, type MachineFacts, type MachineProfile, type ProfileRow, type Spot, tierOf } from "../data/machines";
+import { costSaid, duration, exactly, rate, tail } from "../home/format";
+
+/** A figure: its rounded form and unit, its title with every digit; for a P99, its multiple of the P50 and whether that is 2 or more. */
+export type Fig = { short: string; unit: string; title: string; mult?: string; wide?: boolean };
+/** A dash, and why (said in its title as "No figure: WHY."); an empty why is a dash with no title, where no figure belongs. */
+export type Dash = { why: string };
+export type Cell = Fig | Dash;
+export const isFig = (cell: Cell): cell is Fig => "short" in cell;
+
+/** The title of a dash. */
+export const dashTitle = (why: string) => `No figure: ${why}.`;
+
+/** What one P50 is per: one of a repetition's parts (mutex), what a repetition is, an operation or a request (the timetable's words). */
+export const perLabel = (row: ProfileRow) => (row.perCount ? `/ ${row.perCount.of}` : row.per ? `/ ${row.per}` : isMachineCell(row.cell) && row.cell.method === "ops_v1" ? "/ op" : "/ request");
+
+/** A row's P50, P99 (with its multiple of the P50), rate, unit cost and Runs, as the home timetable says them for the same cell. */
+export function profileCells(row: ProfileRow): { p50: Cell; p99: Cell; rate: Cell; cost: Cell; runs: Cell } {
+	const cell = isMachineCell(row.cell) ? row.cell : null;
+	const absent = isMachineCell(row.cell) ? (row.cell.absent ?? "the data give none") : row.cell.absent;
+	let p50: Cell = { why: absent };
+	if (cell && cell.p50 !== null) {
+		const d = duration(cell.p50, row);
+		p50 = { short: d.short, unit: d.unit, title: `P50 ${exactly(d)} ${perLabel(row)}${cell.method === "runs_v1" ? ` (median across ${formatCount(cell.runs?.count ?? 0).full} runs)` : ""}` };
+	}
+	let p99: Cell = { why: !cell ? absent : cell.method === "runs_v1" ? "Timed as a loop, so no per-operation tail is recorded" : (cell.absent ?? "Too few operations for P99 (needs 100)") };
+	if (cell && cell.p99 !== null) {
+		const d = duration(cell.p99, row);
+		const w = tail(cell.p50, cell.p99);
+		p99 = { short: d.short, unit: d.unit, title: `P99 ${exactly(d)}${w ? ` · P99/P50 = ${w.ratio.toFixed(2)}` : ""}`, ...(w ? { mult: w.text, wide: w.ratio >= 2 } : {}) };
+	}
+	let r: Cell = { why: row.rate ? (cell ? "No throughput observed" : absent) : "" };
+	if (cell?.rate != null) {
+		const s = rate(cell.rate);
+		r = { short: s.short, unit: s.unit, title: `Median throughput: ${exactly(s)}` };
+	}
+	let cost: Cell = { why: !row.cost ? "No unit cost for this benchmark" : cell ? "Not covered by pricing" : absent };
+	if (row.cost && cell?.cost != null) {
+		const c = costSaid(row.cost, cell.cost);
+		cost = { short: c.short, unit: COST_UNITS[row.cost].short, title: c.title };
+	}
+	const runs: Cell = cell
+		? {
+				short: formatCount(cell.counted).full,
+				unit: cell.failed > 0 ? `+${formatCount(cell.failed).full} failed` : "",
+				title: `${formatCount(cell.counted).full} counted Runs, ${formatCount(cell.failed).full} failed (${cell.method.replace("_v", " v")}), Series ${cell.id}`,
+			}
+		: { why: "" };
+	return { p50, p99, rate: r, cost, runs };
+}
+
+/** A directory figure: the row's rate (Memory) or P50 (NVMe, S3), its title naming the row; a dash says why, the NVMe column of a type with no instance store in AWS's words. */
+export function directoryCell(entry: DirectoryEntry, key: DirectoryFigure): Cell {
+	const row = entry.figures[key];
+	const cells = profileCells(row);
+	if (key === "nvme" && !entry.facts.localDisk) return { why: `${entry.facts.instanceType} has no instance store: AWS's price list says ${JSON.stringify(entry.facts.storage)}` };
+	const cell = key === "memory" ? cells.rate : cells.p50;
+	if (!isFig(cell)) return cell.why ? cell : { why: "the data give none" };
+	return { ...cell, title: `${row.label}: ${cell.title}` };
+}
+
+/** The value a directory column sorts by (lower first; a rate is negated, so the fastest comes first); null for a dash, which sorts last. */
+export function sortValue(entry: DirectoryEntry, key: DirectoryFigure | "price"): number | null {
+	if (key === "price") return Number(entry.facts.price.usdPerHour);
+	const row = entry.figures[key];
+	if (key === "nvme" && !entry.facts.localDisk) return null;
+	if (!isMachineCell(row.cell)) return null;
+	return key === "memory" ? (row.cell.rate === null ? null : -row.cell.rate) : row.cell.p50;
+}
+
+/** The On-Demand hourly price, as AWS writes it, and its words. */
+export function priceFig(facts: Pick<MachineFacts, "price">): Fig {
+	const usd = formatUsd(facts.price.usdPerHour);
+	return { short: `$${usd.short}`, unit: "/h", title: `${facts.price.description} (the price file: ${usd.source})` };
+}
+
+/** Why the Spot price is a dash: the Series list gives a probe only the time of its calls; or no probe reads the type's price. */
+export function spotWhy(type: string, spot: Spot): string {
+	if (spot.probes.length === 0) return `no ec2_launch_probe Series reads the Spot price of ${type}`;
+	const zones = [...new Set(spot.probes.map((p) => p.zone ?? "an unnamed zone"))].join(", ");
+	return `ec2_launch_probe reads the Spot price of ${type} in ${zones}, and the Series list gives it only the time of its EC2 calls, not the price read`;
+}
+
+/** A Spot probe's calls, as the profile says them: their median time and how many calls. */
+export function probeFig(probe: Spot["probes"][number]): Cell {
+	if (probe.p50 === null) return { why: probe.counted === 0 ? "no Run of this Series counts yet" : "too few calls for a median" };
+	const d = duration(probe.p50, {});
+	return { short: d.short, unit: d.unit, title: `P50 ${exactly(d)} / both calls, over ${formatCount(probe.calls ?? 0).full} calls (ops v1, ec2_probe_latency), Series ${probe.id}` };
+}
+
+/** A probe's line on a profile, before its figure. */
+export const probeLine = (probe: Spot["probes"][number]) => `Read in ${probe.zone ?? "an unnamed zone"} from ${probe.from ?? "an unknown machine"}; the two EC2 calls took`;
+
+/** The facts a type's line under its name says: its processor and architecture. */
+export const archLabel = (facts: Pick<MachineFacts, "arch">) => facts.arch ?? "unknown";
+
+/** "8 Series" */
+export const seriesCount = (n: number) => `${formatCount(n).full} Series`;
+
+/** The fixed text of the directory's caption: what each figure column is. */
+export const DIRECTORY_CAPTION = DIRECTORY_FIGURES.map((f) => `${f.head}: ${f.what}`).join(" · ");
+
+/** The pending note of a profile whose type has no Series. */
+export const pendingNote = (type: string) => `No Series has run on ${type} yet: every row shows a dash, and its title says why.`;
+
+/** Every word with a digit the directory may show, besides its figures, prices and dashes. */
+export function knownDirectoryWords(entries: readonly DirectoryEntry[]): Set<string> {
+	const words = new Set<string>([DIRECTORY_CAPTION]);
+	for (const e of entries) for (const w of factWords(e.facts)) words.add(w);
+	return words;
+}
+
+/** Every word with a digit a profile may show, besides its figures, prices and dashes; and every title with one. */
+export function knownProfileWords(profile: MachineProfile): { texts: Set<string>; titles: Set<string> } {
+	const texts = new Set<string>(factWords(profile.facts));
+	const titles = new Set<string>();
+	texts.add(pendingNote(profile.facts.instanceType));
+	for (const z of profile.facts.zones) {
+		texts.add(z.region);
+		for (const az of z.azs) texts.add(az);
+	}
+	texts.add(seriesCount(profile.facts.series));
+	for (const p of profile.spot.probes) {
+		texts.add(probeLine(p));
+		if (p.from) texts.add(p.from);
+	}
+	for (const g of profile.groups) {
+		for (const row of g.rows) {
+			texts.add(row.label);
+			for (const b of row.badges) texts.add(b);
+			const tier = tierOf(row.subsystem);
+			if (tier) texts.add(tier);
+		}
+		if (g.elsewhere.length) texts.add(g.elsewhere.join(" · "));
+	}
+	for (const b of profile.benchmarks) {
+		texts.add(b.benchmark);
+		texts.add(seriesCount(b.series));
+	}
+	return { texts, titles };
+}
+
+/** The words of a type's facts that may hold a digit: its name, vCPU, memory, storage, processor, clock and network (AWS's words). */
+const factWords = (f: MachineFacts) => [f.instanceType, f.vcpu, f.memory, f.storage, f.processor, f.clockSpeed, f.network, ...(f.arch ? [f.arch] : [])];
