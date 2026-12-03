@@ -106,6 +106,9 @@
  *     builds none), it says each round's age ("4 hours ago") once the page is running, and again
  *     after / → /regions → / in place; the built page, read without JavaScript, says none (the age
  *     moves nothing).
+ * 17. At 1280×800 and 1440×900, on a documentation page (DOCS_PAGE, else /docs/): at the top of the
+ *     page, the list of pages scrolled to its end shows its last link whole, above the fold; and
+ *     with the page scrolled down, the list stuck to the top of the window, its last link whole too.
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
@@ -148,6 +151,8 @@ const PRESET_ROWS: Record<string, number> = Object.fromEntries(PRESETS.map((p) =
 const PRESET_FIRST = PRESETS[0]!.workload.rows.map((r) => r.op).join();
 /** The Run inspector's page, loaded when DIR has it: with no Run, it asks the data API for nothing. */
 const RUNS_PATHS = ["/runs"];
+
+const DOCS_PAGE = "/docs/what-is-ledgermath/";
 const API = "https://api.ledgermath.com";
 /** The drawers pack's address, and the pages that fetch it once they have loaded (the scratchpad for its fan-outs' histograms). */
 const PACK = /^\/assets\/drawers-[0-9a-f]{12}\.json$/;
@@ -425,6 +430,45 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				problems.push(`the home page failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			results.push({ name: latest ? `the home page: the timetable's head above the fold; "Latest runs" says each round's age, moving nothing` : `the home page (no "Latest runs"): the timetable's head above the fold`, problems: [...seen.problems, ...problems] });
+			await context.close();
+		}
+
+		// The documentation's list of pages: its last link in reach wherever the page stands.
+		for (const viewport of [{ width: 1280, height: 800 }, { width: 1440, height: 900 }]) {
+			const path = existsSync(join(root, DOCS_PAGE.slice(1), "index.html")) ? DOCS_PAGE : "/docs/";
+			const context = await browser.newContext({ viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin);
+			try {
+				await page.goto(origin + path);
+				await hydrated(page);
+				// The list scrolled to its end, the page scrolled to Y; where its last link and the list's box then stand.
+				const at = (y: number) =>
+					page.evaluate(async (y) => {
+						window.scrollTo(0, y);
+						const nav = document.querySelector<HTMLElement>("nav.pages");
+						if (!nav) return null;
+						nav.scrollTop = nav.scrollHeight;
+						await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+						const link = [...nav.querySelectorAll("a")].at(-1)?.getBoundingClientRect();
+						return { scrollY: window.scrollY, height: window.innerHeight, top: nav.getBoundingClientRect().top, last: link ? { top: link.top, bottom: link.bottom } : null };
+					}, y);
+				const top = await at(0);
+				if (!top) throw new Error(`${path} has no nav.pages`);
+				if (!top.last) throw new Error(`${path}'s nav.pages has no link`);
+				if (top.scrollY !== 0) seen.problems.push(`the page stands at scrollY ${top.scrollY}, not at its top`);
+				if (top.last.bottom > top.height || top.last.top < 0) seen.problems.push(`at the top of the page, the list scrolled to its end shows its last link at ${Math.round(top.last.top)}–${Math.round(top.last.bottom)} px, not whole in the window's ${top.height} px`);
+				// Scrolled 100 px past where the list starts, the list sticks to the window's top and its last link is in reach as well.
+				const y = Math.round(top.top) + 100;
+				const down = await at(y);
+				if (down?.last && down.scrollY === y) {
+					if (Math.abs(down.top) > 1) seen.problems.push(`scrolled to ${down.scrollY} px, the list stands ${Math.round(down.top)} px from the window's top, not stuck to it`);
+					if (down.last.bottom > down.height || down.last.top < 0) seen.problems.push(`scrolled to ${down.scrollY} px, the list scrolled to its end shows its last link at ${Math.round(down.last.top)}–${Math.round(down.last.bottom)} px, not whole in the window's ${down.height} px`);
+				}
+			} catch (error) {
+				seen.problems.push(`${path} failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: `${path} at ${viewport.width}×${viewport.height}: the list of pages scrolled to its end shows its last link, at the top of the page and scrolled down`, problems: seen.problems });
 			await context.close();
 		}
 
