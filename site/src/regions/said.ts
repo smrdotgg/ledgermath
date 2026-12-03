@@ -26,6 +26,16 @@ export const PCTS: readonly { id: Pct; pill: string }[] = [
 	{ id: "p99_9", pill: "P99.9" },
 ];
 
+export type View = "heatmap" | "reciprocity" | "given" | "diagonal";
+
+/** The views of the matrix, as their pills say them: the heatmap first, and the default. */
+export const VIEWS: readonly { id: View; pill: string }[] = [
+	{ id: "heatmap", pill: "Heatmap" },
+	{ id: "reciprocity", pill: "Reciprocity" },
+	{ id: "given", pill: "Given vs received" },
+	{ id: "diagonal", pill: "Same vs cross" },
+];
+
 /** Every word of the controls: what check-figures holds to be the page's own. */
 export const CONTROL_WORDS = [...MEASURES.map((m) => m.pill), ...PCTS.map((p) => p.pill), "16", "64", "reused", "new"];
 
@@ -50,11 +60,13 @@ const pctPill = (pct: Pct) => PCTS.find((p) => p.id === pct)!.pill;
 /** The figure a cell shows: its median rate for throughput, else the chosen percentile, in nanoseconds. */
 export const cellValue = (measure: Measure, c: TimetableCell | null, pct: Pct): number | null => (!c ? null : measure === "throughput" ? c.rate : c[pct]);
 
+/** A figure of MEASURE as a cell says it: a rate, or a time in nanoseconds. */
+export const shownOf = (measure: Measure, row: Pick<TimetableRow, "perCount">, v: number): Shown => (measure === "throughput" ? rate(v) : duration(v, row, 3));
+
 /** The cell's figure as the page says it, or null for a dash. */
 export function cellShown(measure: Measure, row: Pick<TimetableRow, "perCount">, c: TimetableCell | null, pct: Pct): Shown | null {
 	const v = cellValue(measure, c, pct);
-	if (v === null) return null;
-	return measure === "throughput" ? rate(v) : duration(v, row, 3);
+	return v === null ? null : shownOf(measure, row, v);
 }
 
 /** Why a cell that has a Series shows a dash: its own reason, or that the Method gives no such percentile yet. */

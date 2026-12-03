@@ -3,6 +3,8 @@ import { MATRICES, regionMatrices } from "../data/regions";
 import { AWS_REGIONS, cellOf, type TimetableCell } from "../data/timetable";
 import type { SeriesRow } from "../data/tree";
 import { azNote, azRows, caption, cellShown, cellTitle, matrixKey, MEASURES } from "./said";
+import { cellColours, contrast, COOL, css, gradient, legendOf, legendText, ramp, speedScale, TEXT, toSrgb, WARM } from "./scale";
+import { asymmetry, diagonal, givenReceived, logDomain, logScale, logTicks, nearest, pairAt, pairs, penalty, placeLabels, placeNames, ratioSaid, tier, times } from "./stats";
 
 const AZ: Record<string, string> = { "us-east-2": "use2-az1", "eu-west-1": "euw1-az1" };
 
@@ -123,4 +125,304 @@ describe("the Same AZ vs cross AZ card", () => {
 			expect("dash" in r.by.same && "dash" in r.by.cross).toBe(true);
 		}
 	});
+});
+
+// ---------------------------------------------------------------- the colour scale (./scale.ts)
+
+const N = 101;
+const samples = Array.from({ length: N }, (_, i) => i / (N - 1));
+/** OKLCH to OKLab. */
+const lab = (o: { l: number; c: number; h: number }) => [o.l, o.c * Math.cos((o.h * Math.PI) / 180), o.c * Math.sin((o.h * Math.PI) / 180)];
+const dist = (p: number[], q: number[]) => Math.hypot(p[0]! - q[0]!, p[1]! - q[1]!, p[2]! - q[2]!);
+
+describe("the heatmap's colour scale: by speed, on a log scale", () => {
+	test("throughput: the highest figure is the fastest (0), the lowest the slowest (1), the geometric mean the midpoint", () => {
+		const s = speedScale([1e9, 1e8, 1e7, null], "throughput")!;
+		expect([s.fast, s.slow]).toEqual([1e9, 1e7]);
+		expect(s.mid).toBeCloseTo(1e8, 3);
+		expect([s.t(1e9), s.t(1e7)]).toEqual([0, 1]);
+		expect(s.t(1e8)).toBeCloseTo(0.5, 12);
+	});
+
+	test("a latency: the lowest figure is the fastest (0), the highest the slowest (1)", () => {
+		const s = speedScale([1e6, 1e8, 1e7], "tcp")!;
+		expect([s.fast, s.slow]).toEqual([1e6, 1e8]);
+		expect([s.t(1e6), s.t(1e8)]).toEqual([0, 1]);
+		expect(s.t(1e7)).toBeCloseTo(0.5, 12);
+		for (const m of ["warm", "aged", "tls"] as const) expect(speedScale([1, 100], m)!.t(1)).toBe(0);
+	});
+
+	test("so a fast pair is the same colour whichever measure is shown", () => {
+		const rates = [2e9, 5e8, 1e8, 4e7];
+		const rtts = rates.map((r) => 1e18 / r);
+		const a = speedScale(rates, "throughput")!;
+		const b = speedScale(rtts, "tcp")!;
+		rates.forEach((r, i) => expect(a.t(r)!).toBeCloseTo(b.t(rtts[i]!)!, 12));
+		expect(cellColours(a.t(2e9))).toEqual(cellColours(b.t(1e18 / 2e9)));
+	});
+
+	test("a dash, a zero, a negative or a non-number has no colour; one figure alone sits at the midpoint; none, no scale", () => {
+		const s = speedScale([0, -5, Number.NaN, null, 300], "throughput")!;
+		expect([s.fast, s.slow]).toEqual([300, 300]);
+		expect([s.t(null), s.t(0), s.t(-1), s.t(Number.NaN)]).toEqual([null, null, null, null]);
+		expect(s.t(300)).toBe(0.5);
+		expect(speedScale([null, 0], "tcp")).toBeNull();
+		expect(cellColours(null)).toBeUndefined();
+	});
+
+	test("the ramp: blue-teal for faster, amber for slower, neutral grey at the midpoint; no other hue, no red or green", () => {
+		for (const theme of ["light", "dark"] as const) {
+			expect(ramp(0, theme).h).toBe(COOL);
+			expect(ramp(1, theme).h).toBe(WARM);
+			expect(ramp(0.5, theme).c).toBe(0);
+			for (const t of samples) expect([COOL, WARM]).toContain(ramp(t, theme).h);
+		}
+		// Blue-teal and amber: far from red (≈ 25–30) and from green (≈ 140–150) in OKLCH.
+		expect(COOL).toBeGreaterThan(200);
+		expect(COOL).toBeLessThan(260);
+		expect(WARM).toBeGreaterThan(50);
+		expect(WARM).toBeLessThan(90);
+	});
+
+	test("the ramp is perceptually uniform: equal steps of the scale are equal steps of OKLab distance", () => {
+		for (const theme of ["light", "dark"] as const) {
+			const steps = samples.slice(1).map((t, i) => dist(lab(ramp(samples[i]!, theme)), lab(ramp(t, theme))));
+			const [lo, hi] = [Math.min(...steps), Math.max(...steps)];
+			expect(lo).toBeGreaterThan(0);
+			expect(hi / lo).toBeLessThan(1.0001);
+		}
+	});
+
+	test("every colour of both ramps is in the sRGB gamut", () => {
+		for (const theme of ["light", "dark"] as const)
+			for (const t of samples) for (const ch of toSrgb(ramp(t, theme))) expect(ch >= -1e-9 && ch <= 1 + 1e-9).toBe(true);
+	});
+
+	test("WCAG AA: the figure and its unit are at least 4.5:1 against every colour of the ramp, in both schemes", () => {
+		for (const theme of ["light", "dark"] as const) {
+			const worst = { fg: Infinity, unit: Infinity };
+			for (const t of samples) {
+				const bg = toSrgb(ramp(t, theme));
+				worst.fg = Math.min(worst.fg, contrast(bg, TEXT[theme].fg));
+				worst.unit = Math.min(worst.unit, contrast(bg, TEXT[theme].unit));
+			}
+			expect(worst.fg).toBeGreaterThanOrEqual(4.5);
+			expect(worst.unit).toBeGreaterThanOrEqual(4.5);
+		}
+		// The page's own scheme colours behind a cell with no figure.
+		expect(contrast("#ffffff", "#000000")).toBeCloseTo(21, 6);
+		expect(contrast(TEXT.dark.unit, "#000000")).toBeGreaterThanOrEqual(4.5);
+		expect(contrast(TEXT.light.unit, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+	});
+
+	test("the legend: the fastest, the geometric midpoint and the slowest, each said as a cell says it", () => {
+		const rateLegend = legendOf("throughput", {}, [1.581e9, 61.54e6, null, 500e6])!;
+		expect(rateLegend).toEqual({ fast: "1.581 GB/s", mid: "311.9 MB/s", slow: "61.54 MB/s", one: false });
+		expect(legendText(rateLegend)).toBe("Faster 1.581 GB/s 311.9 MB/s 61.54 MB/s Slower · log scale");
+		expect(legendOf("tcp", {}, [1e6, 100e6])).toEqual({ fast: "1 ms", mid: "10 ms", slow: "100 ms", one: false });
+		expect(legendOf("tls", {}, [null])).toBeNull();
+		// One figure, however many cells: no scale, so no gradient; the figure alone, on the neutral midpoint.
+		const one = legendOf("tcp", {}, [12.6e6, null, 12.6e6])!;
+		expect(one.one).toBe(true);
+		expect(legendText(one)).toBe("Every figure 12.6 ms");
+		expect(speedScale([12.6e6, 12.6e6], "tcp")!.t(12.6e6)).toBe(0.5);
+		const g = gradient();
+		expect(g["--gd"]).toBe(`linear-gradient(90deg, ${css(ramp(0, "dark"))}, ${css(ramp(0.5, "dark"))}, ${css(ramp(1, "dark"))})`);
+		expect(g["--gl"]).toContain("oklch(0.97 0 ");
+	});
+});
+
+// ---------------------------------------------------------------- the diagnostic views (./stats.ts)
+
+/** A 7×7 grid where from→to is BASE·(1 + from) + 10·to, the diagonal 10× faster: every figure distinct. */
+const full = (base = 100): (number | null)[][] => Array.from({ length: 7 }, (_, i) => Array.from({ length: 7 }, (_, j) => (i === j ? 10_000 : base * (1 + i) + 10 * j)));
+
+describe("Reciprocity: each pair of Regions, A → B against B → A", () => {
+	test("a full matrix gives all 21 pairs, A before B, with each way's figure and their asymmetry", () => {
+		const { pairs: ps, total } = pairs(full());
+		expect([ps.length, total]).toEqual([21, 21]);
+		expect(ps.every((p) => p.a < p.b)).toBe(true);
+		const p = ps.find((x) => x.a === 0 && x.b === 6)!;
+		expect([p.ab, p.ba]).toEqual([160, 700]);
+		expect(p.ratio).toBeCloseTo(700 / 160, 12);
+		expect(asymmetry(2, 1)).toBe(2);
+		expect(asymmetry(1, 2)).toBe(2);
+	});
+
+	test("a pair missing either way, or with a zero, is left out, and the total still says 21", () => {
+		const g = full();
+		g[0]![1] = null;
+		g[3]![2] = 0;
+		const { pairs: ps, total } = pairs(g);
+		expect([ps.length, total]).toEqual([19, 21]);
+		expect(ps.some((p) => (p.a === 0 && p.b === 1) || (p.a === 2 && p.b === 3))).toBe(false);
+		expect(pairs([]).pairs).toEqual([]);
+	});
+
+	test("the pair pointed at is found again in the matrix shown, by its Regions alone: another measure's figures, or none", () => {
+		const tcp = full(1e6);
+		const held = { a: 0, b: 6 };
+		expect(pairAt(pairs(tcp).pairs, held)!.ab).toBe(1e6 + 60);
+		// Switched to throughput: the same pair, with throughput's figures, not TCP's.
+		const rate = full(50e6);
+		expect(pairAt(pairs(rate).pairs, held)!.ab).toBe(50e6 + 60);
+		// A matrix without that pair, or with none: nothing to say.
+		rate[6]![0] = null;
+		expect(pairAt(pairs(rate).pairs, held)).toBeNull();
+		expect(pairAt(pairs([]).pairs, held)).toBeNull();
+		expect(pairAt(pairs(tcp).pairs, null)).toBeNull();
+	});
+
+	test("where marks overlap, a pointer means the nearest within reach, or none", () => {
+		const pts = [
+			[100, 100],
+			[104, 101],
+			[200, 50],
+		] as const;
+		expect(nearest(pts, 103, 101)).toBe(1);
+		expect(nearest(pts, 101, 100)).toBe(0);
+		expect(nearest(pts, 150, 150)).toBe(-1);
+		expect(nearest(pts, 205, 55, 8)).toBe(2);
+	});
+
+	test("accents by the asymmetry as the page says it, and the ratio said to two places", () => {
+		expect([tier(1.24), tier(1.2499), tier(1.25), tier(1.4997), tier(1.6)]).toEqual(["lo", "mid", "mid", "hi", "hi"]);
+		expect(ratioSaid(1.4997)).toBe("×1.50");
+	});
+});
+
+describe("Given vs received: each Region's cross-region row and column means, itself left out", () => {
+	test("the row mean is the Region as the origin, the column mean as the destination, the diagonal never counted", () => {
+		const g = full();
+		const sides = givenReceived(g);
+		expect(sides).toHaveLength(7);
+		// Row 0: 100 + 10·j for j = 1..6 → mean 135. Column 0: 100·(1 + i) for i = 1..6 → mean 450.
+		expect(sides[0]).toEqual({ region: 0, row: 135, rowN: 6, col: 450, colN: 6, ratio: 135 / 450 });
+		for (const s of sides) expect(s.row).toBeLessThan(10_000);
+	});
+
+	test("a partial row or column: the mean of what there is, and how many", () => {
+		const g = full();
+		g[0]![1] = null;
+		g[0]![2] = null;
+		g[5]![0] = null;
+		const s = givenReceived(g)[0]!;
+		expect([s.row, s.rowN]).toEqual([(130 + 140 + 150 + 160) / 4, 4]);
+		expect([s.col, s.colN]).toEqual([(200 + 300 + 400 + 500 + 700) / 5, 5]);
+		const empty = givenReceived([[1, null], [null, 1]]);
+		expect(empty[0]).toEqual({ region: 0, row: null, rowN: 0, col: null, colN: 0, ratio: null });
+	});
+});
+
+describe("Same vs cross: the diagonal pulled out", () => {
+	test("same Region against the cross-region mean, least and greatest, and how many times slower", () => {
+		const d = diagonal(full(), "throughput")[0]!;
+		expect(d).toEqual({ region: 0, same: 10_000, mean: 135, min: 110, max: 160, n: 6, penalty: 10_000 / 135 });
+		expect(times(d.penalty!)).toBe("74× slower");
+	});
+
+	test("for a latency the penalty is cross ÷ same, so slower reads the same way round", () => {
+		const g = [
+			[1e6, 4e6, 5e6],
+			[3e6, 2e6, null],
+			[7e6, 8e6, null],
+		];
+		const [a, b, c] = diagonal(g, "tcp");
+		expect(a!.penalty).toBe(4.5);
+		expect(times(a!.penalty!)).toBe("4.5× slower");
+		expect([b!.mean, b!.n, b!.penalty]).toEqual([3e6, 1, 1.5]);
+		expect([c!.same, c!.mean, c!.min, c!.max, c!.penalty]).toEqual([null, 7.5e6, 7e6, 8e6, null]);
+		expect(penalty("throughput", 400, 100)).toBe(4);
+		expect(penalty("tls", 100, 400)).toBe(4);
+	});
+
+	test("multipliers: one place below 10, whole above, faster when below 1, and same within 5%", () => {
+		expect([times(4.24), times(14.2), times(1.02), times(0.5), times(1 / 1.04)]).toEqual(["4.2× slower", "14× slower", "same", "2.0× faster", "same"]);
+	});
+});
+
+describe("the charts' axes and labels", () => {
+	test("log ticks: round figures within the domain, at most the number asked for", () => {
+		expect(logTicks(60e6, 1.7e9)).toEqual([1e8, 2e8, 5e8, 1e9]);
+		const many = logTicks(1, 1e9);
+		expect(many.length).toBeLessThanOrEqual(6);
+		// Within a factor of 2 (the narrowest domain logDomain gives), finer steps.
+		expect(logTicks(100, 200)).toEqual([100, 150, 200]);
+		// A narrow domain with no power of ten in it, thinned to 3: never no ticks.
+		const narrow = logTicks(3.39, 7.37, 3);
+		expect(narrow.length).toBeGreaterThanOrEqual(1);
+		expect(narrow.length).toBeLessThanOrEqual(3);
+		expect(narrow.every((t) => t >= 3.39 && t <= 7.37)).toBe(true);
+		expect(narrow).toEqual([4, 6]);
+		for (const [lo, hi] of [[3.39, 7.37], [8, 30], [0.9, 1.9], [47, 99]] as const) for (const max of [1, 2, 3, 4, 6]) expect(logTicks(lo, hi, max).length).toBeGreaterThanOrEqual(1);
+	});
+
+	test("a log domain pads both ends and widens to a factor of 2 at least", () => {
+		const [lo, hi] = logDomain(100, 100);
+		expect(hi / lo).toBeCloseTo(2 * Math.exp(Math.LN2 * 0.12), 9);
+		const [a, b] = logDomain(10, 1000);
+		expect(a).toBeLessThan(10);
+		expect(b).toBeGreaterThan(1000);
+		const x = logScale(10, 1000, 0, 100);
+		expect(x(100)).toBeCloseTo(50, 12);
+	});
+
+	const apart = (ls: readonly { box: { x: number; y: number; w: number; h: number } }[]) => {
+		let overlaps = 0;
+		for (let i = 0; i < ls.length; i++)
+			for (let j = i + 1; j < ls.length; j++) {
+				const [p, q] = [ls[i]!.box, ls[j]!.box];
+				if (p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h) overlaps++;
+			}
+		return overlaps;
+	};
+	const within = (b: { x: number; y: number; w: number; h: number }, o: { x: number; y: number; w: number; h: number }) => b.x >= o.x && b.y >= o.y && b.x + b.w <= o.x + o.w && b.y + b.h <= o.y + o.h;
+
+	test("labels never overlap one another, a point or the plot's edge; one with no room is left out", () => {
+		const bounds = { x: 0, y: 0, w: 200, h: 100 };
+		const dot = { x: 95, y: 45, w: 10, h: 10 };
+		const wants = Array.from({ length: 12 }, (_, i) => ({ key: `k${i}`, x: 100, y: 50, w: 60, h: 13, rank: i }));
+		const placed = placeLabels(wants, bounds, [dot]);
+		// The most important first, to the right; the rest round it until there is no room.
+		expect(placed[0]).toMatchObject({ key: "k11", anchor: "start" });
+		expect(placed.length).toBeGreaterThan(2);
+		expect(placed.length).toBeLessThan(12);
+		expect(apart(placed)).toBe(0);
+		for (const p of placed) {
+			expect(within(p.box, bounds)).toBe(true);
+			expect(apart([p, { box: dot }])).toBe(0);
+		}
+		expect(placeLabels([{ key: "edge", x: 2, y: 2, w: 300, h: 13, rank: 1 }], bounds)).toEqual([]);
+	});
+
+	test("seven Regions clustered tight on a phone's plot are each named, by a short name if need be, and no two names overlap", () => {
+		// The square plot at 390 px wide (358 px of SVG): 70 px in, 272 px a side; Given vs received's label size.
+		const bounds = { x: 70, y: 12, w: 272, h: 272 };
+		const width = (s: string) => s.length * 6.6 + 2;
+		const regions = ["us-east-1", "us-east-2", "us-west-2", "eu-west-1", "eu-central-1", "ap-northeast-1", "ap-southeast-1"];
+		const short = ["use1", "use2", "usw2", "euw1", "euc1", "apne1", "apse1"];
+		const clusters: [number, number][][] = [
+			// All seven within a 40 px square in the middle.
+			[[200, 140], [212, 148], [222, 136], [206, 160], [230, 152], [196, 172], [218, 168]],
+			// Seven along a short stretch of the diagonal, as near-equal figures fall.
+			[[190, 160], [196, 154], [202, 148], [208, 142], [214, 136], [220, 130], [226, 124]],
+			// Crowded into the top right corner.
+			[[330, 22], [322, 30], [334, 34], [316, 18], [326, 42], [338, 26], [312, 36]],
+			// The live tree's S3 Throughput at 16 connections, which once overlapped by 0.3 px.
+			[[308, 42], [327, 46], [203, 126], [277, 112], [202, 145], [142, 213], [84, 262]],
+		];
+		for (const at of clusters) {
+			const points = at.map(([x, y], i) => ({ key: String(i), x, y, full: regions[i]!, short: short[i]! }));
+			const dots = points.map((p) => ({ x: p.x - 5, y: p.y - 5, w: 10, h: 10 }));
+			const placed = placeNames(points, width, 16, bounds, dots);
+			expect(placed.map((l) => l.key).sort()).toEqual(points.map((p) => p.key));
+			expect(apart(placed)).toBe(0);
+			for (const l of placed) {
+				expect(within(l.box, bounds)).toBe(true);
+				expect([regions[+l.key], short[+l.key]]).toContain(l.text);
+				for (const d of dots) expect(apart([l, { box: d }])).toBe(0);
+			}
+		}
+	});
+
 });
