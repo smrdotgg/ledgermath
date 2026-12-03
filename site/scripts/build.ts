@@ -53,6 +53,7 @@ import { pageData, siteData } from "../src/data";
 import { readTree } from "../src/data/tree";
 import type { RenderedSite } from "../src/entry-server";
 import { buildDocs, chunkName, generateApiReference, llmsTxt, SITE_ORIGIN, writeDocsModules } from "./docs";
+import { writeExcerptsModule } from "./excerpts";
 
 // Real paths: Vite loads modules by their real path.
 export const SITE = realpathSync(resolve(import.meta.dir, ".."));
@@ -140,6 +141,8 @@ export type BuildResult = { out: string; files: string[]; notes: readonly string
 const DOCS_MODULE = "virtual:ledgermath-docs";
 /** The name the application imports the lazy data-page modules (`/` and `/regions`) by. */
 const PAGES_MODULE = "virtual:ledgermath-pages";
+/** The name the application imports the code excerpts' build-time syntax colours by (scripts/excerpts.ts). */
+const EXCERPTS_MODULE = "virtual:ledgermath-excerpts";
 
 /** Writes the lazy route modules for `/` (holding `timetable`) and `/regions` (holding `regions`). */
 function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: string): string {
@@ -211,10 +214,11 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		const docs = buildDocs(REPOSITORY, generateApiReference(REPOSITORY, docsWork));
 		const docsModule = writeDocsModules(docs, join(docsWork, "modules"), SITE);
 		const pagesModule = writePageModules(data, join(docsWork, "modules"), SITE);
+		const excerptsModule = await writeExcerptsModule(join(docsWork, "modules"));
 		const docsPlugin: Plugin = {
 			name: "ledgermath-docs",
 			enforce: "pre",
-			resolveId: (id) => (id === DOCS_MODULE ? docsModule : id === PAGES_MODULE ? pagesModule : null),
+			resolveId: (id) => (id === DOCS_MODULE ? docsModule : id === PAGES_MODULE ? pagesModule : id === EXCERPTS_MODULE ? excerptsModule : null),
 		};
 		const shared: InlineConfig = {
 			configFile: false,
