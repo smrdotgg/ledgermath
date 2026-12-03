@@ -5,14 +5,18 @@
  * timetable chooses one (./timetable: the most counted Runs, then the newest, then the lowest id),
  * on one machine type, so that a column compares Regions and nothing else; its figures are copied
  * from the Series list as the Methods derived them.
+ *
+ * Beside the matrices, one card within the home Region: EC2 to EC2 in the same Availability Zone
+ * and across two (net_rtt, net_throughput), each figure a cell chosen by the same rule on the first
+ * machine type of the peers' that has one, and the transfer price economics v1 gives each.
  */
-import { AWS_REGIONS, type Cells, candidates, cellOf, type RowDef, s3FixturesService, type TimetableRow } from "./timetable";
+import { AWS_REGIONS, type Cells, candidates, cellOf, type RowDef, s3FixturesService, selectCells, type TimetableCell, type TimetableRow } from "./timetable";
 import type { SeriesRow } from "./tree";
 
 /** The one machine type every matrix is measured on: the remote Regions run only it. */
 export const MATRIX_MACHINE = "c8i.2xlarge";
 
-export type MatrixKey = "s3-throughput-16" | "s3-throughput-64" | "s3-get-reused" | "s3-get-new" | "tcp-rtt";
+export type MatrixKey = "s3-throughput-16" | "s3-throughput-64" | "s3-get-reused" | "s3-get-new" | "s3-get-aged-reused" | "s3-get-aged-new" | "tcp-rtt" | "tls-rtt";
 
 type MatrixDef = {
 	key: MatrixKey;
@@ -56,26 +60,49 @@ const S3_GET = (connection: "reused" | "new"): MatrixDef => ({
 	to: (destination) => ({ service: s3FixturesService(destination) }),
 });
 
+/** A GET of an object seeded two UTC dates earlier, each key read once. */
+const S3_GET_AGED = (connection: "reused" | "new"): MatrixDef => ({
+	key: `s3-get-aged-${connection}`,
+	def: {
+		key: `regions-s3-get-aged-${connection}`,
+		subsystem: "s3",
+		label: `S3 Standard GET 4 KiB, 48h-aged object, ${connection} connection`,
+		benchmark: "http_get",
+		params: { auth: "sigv4", connection, object_bytes: 4096, aged_days: 2 },
+		cost: "usd_per_1m_ops",
+		badges: ["Standard", connection, "4 KiB", "48h aged", "read once"],
+		ref: [MATRIX_MACHINE],
+		pending: "aged Runs count once objects seeded two days earlier exist",
+	},
+	to: (destination) => ({ service: s3FixturesService(destination) }),
+});
+
+/** net_region_mesh's handshakes to the Region's listener: TCP's (connect) and TLS 1.3's after it. */
+const MESH = (key: "tcp-rtt" | "tls-rtt"): MatrixDef => ({
+	key,
+	def: {
+		key: `regions-${key}`,
+		subsystem: "net",
+		label: key === "tcp-rtt" ? "TCP connect" : "TLS 1.3 handshake",
+		benchmark: "net_region_mesh",
+		params: {},
+		metric: key === "tcp-rtt" ? "tcp_rtt" : "tls_rtt",
+		cost: null,
+		badges: [key === "tcp-rtt" ? "TCP handshake" : "TLS 1.3 handshake"],
+		ref: [MATRIX_MACHINE],
+	},
+	to: (destination) => ({ params: { target_region: destination } }),
+});
+
 export const MATRICES: readonly MatrixDef[] = [
 	S3_THROUGHPUT(16),
 	S3_THROUGHPUT(64),
 	S3_GET("reused"),
 	S3_GET("new"),
-	{
-		key: "tcp-rtt",
-		def: {
-			key: "regions-tcp-rtt",
-			subsystem: "net",
-			label: "TCP connect",
-			benchmark: "net_region_mesh",
-			params: {},
-			metric: "tcp_rtt",
-			cost: null,
-			badges: ["TCP handshake"],
-			ref: [MATRIX_MACHINE],
-		},
-		to: (destination) => ({ params: { target_region: destination } }),
-	},
+	S3_GET_AGED("reused"),
+	S3_GET_AGED("new"),
+	MESH("tcp-rtt"),
+	MESH("tls-rtt"),
 ];
 
 export type RegionMatrix = {
@@ -86,10 +113,79 @@ export type RegionMatrix = {
 	cells: Cells[];
 };
 
-export type RegionsData = { regions: readonly string[]; machine: string; matrices: RegionMatrix[] };
+/** Within the home Region, EC2 to EC2: the same Availability Zone and across two. */
+export type AzKey = "same" | "cross";
 
-/** Every matrix, from every Series of the tree. */
-export function regionMatrices(series: readonly SeriesRow[]): RegionsData {
+/** One figure of the card: the cell it is of (null for why there is none), and the measurement's own page. */
+export type AzFigure = { cell: TimetableCell | null; absent: string | null; machine: string | null };
+
+export type AzCard = {
+	region: string;
+	rtt: Record<AzKey, AzFigure>;
+	/** By streams: one stream and four. */
+	throughput: { streams: number; by: Record<AzKey, AzFigure> }[];
+};
+
+export type RegionsData = { regions: readonly string[]; machine: string; matrices: RegionMatrix[]; az: AzCard };
+
+/** The peers' machine types, in the timetable's order of preference (its net rows' `ref`). */
+export const AZ_MACHINES = ["c8g.2xlarge", "c8i.2xlarge"] as const;
+/** The card's throughput rows: the stream counts it shows. */
+export const AZ_STREAMS = [1, 4] as const;
+
+const SCOPE: Record<AzKey, { scope: string; service: string; words: string }> = {
+	same: { scope: "same_az", service: "net_peer_same_az", words: "same AZ" },
+	cross: { scope: "cross_az", service: "net_peer_cross_az", words: "cross AZ" },
+};
+
+/** The card's RTT row for one scope: a 64 B TCP echo, its ops v1 rtt, and the transfer price. */
+export const azRttDef = (at: AzKey): RowDef => ({
+	key: `regions-az-rtt-${at}`,
+	subsystem: "net",
+	label: `TCP round trip, ${SCOPE[at].words}`,
+	benchmark: "net_rtt",
+	service: SCOPE[at].service,
+	params: { scope: SCOPE[at].scope, protocol: "tcp_echo", size_bytes: 64 },
+	metric: "rtt",
+	cost: "transfer_usd_per_gb",
+	badges: [SCOPE[at].words, "64 B"],
+	ref: AZ_MACHINES,
+});
+
+/** The card's throughput row for one scope and stream count: runs v1's median rate. */
+export const azThroughputDef = (at: AzKey, streams: number): RowDef => ({
+	key: `regions-az-throughput-${at}-${streams}`,
+	subsystem: "net",
+	label: `TCP throughput, ${SCOPE[at].words}, ${streams} stream${streams === 1 ? "" : "s"}`,
+	benchmark: "net_throughput",
+	service: SCOPE[at].service,
+	params: { scope: SCOPE[at].scope, streams },
+	rate: true,
+	cost: "transfer_usd_per_gb",
+	badges: [SCOPE[at].words, `${streams} stream${streams === 1 ? "" : "s"}`],
+	ref: AZ_MACHINES,
+});
+
+/** The cell of DEF on the first of its machine types with a figure (FIGURE says which), else the first with a Series, else why none. */
+function azFigure(def: RowDef, series: readonly SeriesRow[], region: string, figure: (c: TimetableCell) => boolean): AzFigure {
+	const cells = selectCells(def, series, def.ref, region);
+	const at = [cells.findIndex((c) => "id" in c && figure(c)), cells.findIndex((c) => "id" in c)].find((i) => i >= 0);
+	if (at === undefined) return { cell: null, absent: (cells[0] as { absent: string }).absent, machine: null };
+	return { cell: cells[at] as TimetableCell, absent: null, machine: def.ref[at]! };
+}
+
+/** The Same-AZ vs Cross-AZ card, from every Series of the tree, in REGION (the price file's). */
+export function azCard(series: readonly SeriesRow[], region: string): AzCard {
+	const both = (f: (at: AzKey) => AzFigure): Record<AzKey, AzFigure> => ({ same: f("same"), cross: f("cross") });
+	return {
+		region,
+		rtt: both((at) => azFigure(azRttDef(at), series, region, (c) => c.p50 !== null)),
+		throughput: AZ_STREAMS.map((streams) => ({ streams, by: both((at) => azFigure(azThroughputDef(at, streams), series, region, (c) => c.rate !== null)) })),
+	};
+}
+
+/** Every matrix, from every Series of the tree, and the card within REGION (the home one by default). */
+export function regionMatrices(series: readonly SeriesRow[], region: string = AWS_REGIONS[0]): RegionsData {
 	const matrices = MATRICES.map(({ key, def, to }): RegionMatrix => {
 		const { params: _p, without: _w, build: _b, service: _s, pending: _n, destinations: _d, ...shown } = def;
 		const cells = AWS_REGIONS.map((origin) =>
@@ -97,10 +193,13 @@ export function regionMatrices(series: readonly SeriesRow[]): RegionsData {
 				const at = { ...def, ...to(destination) };
 				at.params = { ...def.params, ...(to(destination).params ?? {}) };
 				const found = candidates(at, series, MATRIX_MACHINE, origin);
-				return found.length ? cellOf(at, found[0]!) : { absent: `not measured from ${origin} to ${destination}` };
+				if (!found.length) return { absent: `not measured from ${origin} to ${destination}` };
+				const cell = cellOf(at, found[0]!);
+				if (cell.absent && def.pending) cell.absent = `${cell.absent}: ${def.pending}`;
+				return cell;
 			}),
 		);
 		return { key, row: { ...shown, cells: [], refIndex: null }, cells };
 	});
-	return { regions: AWS_REGIONS, machine: MATRIX_MACHINE, matrices };
+	return { regions: AWS_REGIONS, machine: MATRIX_MACHINE, matrices, az: azCard(series, region) };
 }

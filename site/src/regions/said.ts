@@ -1,0 +1,129 @@
+// How /regions says its figures, in one place, so that the page (./Page.tsx) and the build's check
+// of its figures (scripts/check-figures.ts) say them alike: which matrix a choice of the controls
+// shows, the figure a cell shows for the chosen percentile, its title, the caption, and the
+// Same-AZ vs Cross-AZ card's rows. Nothing here computes a figure: each is a cell's, said in
+// another unit at most.
+import type { AzCard, AzFigure, AzKey, MatrixKey, Shown, TimetableCell, TimetableRow } from "../data";
+import { opPath } from "../data/ops";
+import { costSaid, duration, exactly, rate } from "../home/format";
+
+export type Measure = "throughput" | "warm" | "aged" | "tcp" | "tls";
+export type Pct = "p50" | "p99" | "p99_9";
+
+/** The measures, as their pills say them. */
+export const MEASURES: readonly { id: Measure; pill: string }[] = [
+	{ id: "throughput", pill: "S3 Throughput" },
+	{ id: "warm", pill: "S3 Repeated-key GET" },
+	{ id: "aged", pill: "S3 Aged Read-once GET" },
+	{ id: "tcp", pill: "TCP RTT" },
+	{ id: "tls", pill: "TLS 1.3 Handshake" },
+];
+
+/** The percentiles a latency matrix offers, as their pills say them. */
+export const PCTS: readonly { id: Pct; pill: string }[] = [
+	{ id: "p50", pill: "P50" },
+	{ id: "p99", pill: "P99" },
+	{ id: "p99_9", pill: "P99.9" },
+];
+
+/** Every word of the controls: what check-figures holds to be the page's own. */
+export const CONTROL_WORDS = [...MEASURES.map((m) => m.pill), ...PCTS.map((p) => p.pill), "16", "64", "reused", "new"];
+
+/** The matrix the controls choose. */
+export function matrixKey(measure: Measure, conns: 16 | 64, connection: "reused" | "new"): MatrixKey {
+	switch (measure) {
+		case "throughput":
+			return conns === 16 ? "s3-throughput-16" : "s3-throughput-64";
+		case "warm":
+			return `s3-get-${connection}`;
+		case "aged":
+			return `s3-get-aged-${connection}`;
+		case "tcp":
+			return "tcp-rtt";
+		case "tls":
+			return "tls-rtt";
+	}
+}
+
+const pctPill = (pct: Pct) => PCTS.find((p) => p.id === pct)!.pill;
+
+/** The figure a cell shows: its median rate for throughput, else the chosen percentile, in nanoseconds. */
+export const cellValue = (measure: Measure, c: TimetableCell | null, pct: Pct): number | null => (!c ? null : measure === "throughput" ? c.rate : c[pct]);
+
+/** The cell's figure as the page says it, or null for a dash. */
+export function cellShown(measure: Measure, row: Pick<TimetableRow, "perCount">, c: TimetableCell | null, pct: Pct): Shown | null {
+	const v = cellValue(measure, c, pct);
+	if (v === null) return null;
+	return measure === "throughput" ? rate(v) : duration(v, row, 3);
+}
+
+/** Why a cell that has a Series shows a dash: its own reason, or that the Method gives no such percentile yet. */
+function whyNone(measure: Measure, c: TimetableCell, pct: Pct): string {
+	if (measure === "throughput") return c.absent ?? "no median rate yet";
+	if (c.p50 === null) return c.absent ?? "no median yet";
+	const of = c.method === "ops_v1" ? "operations" : "requests";
+	return `no ${pctPill(pct)} yet: too few ${of} for it so far`;
+}
+
+/** A cell's title: every digit of its figure, or why it shows none. ABSENT is the matrix's word for a pair it has no Series of. */
+export function cellTitle(measure: Measure, row: Pick<TimetableRow, "perCount">, from: string, to: string, c: TimetableCell | null, pct: Pct, absent?: string): string {
+	const s = cellShown(measure, row, c, pct);
+	if (s) return `${from} → ${to}: ${exactly(s)}`;
+	if (!c) return `${from} → ${to}: ${absent ?? "not measured"}`;
+	return `${from} → ${to}: ${whyNone(measure, c, pct)}`;
+}
+
+/** The line above the matrix: what it measures, and which figure it shows. */
+export const caption = (measure: Measure, row: Pick<TimetableRow, "label">, pct: Pct) => `${row.label} · ${measure === "throughput" ? "16 MiB objects · median rate" : pctPill(pct)}`;
+
+// ---------------------------------------------------------------- the Same-AZ vs Cross-AZ card
+
+export type AzSaid = { text: string; title: string } | { dash: string };
+
+/** One row of the card: its label, the operation page it links to (null when the tree has no Series of it, so no such page), and each scope's figure. */
+export type AzRow = { label: string; href: string | null; by: Record<AzKey, AzSaid> };
+
+const AZ_WORDS: Record<AzKey, string> = { same: "same AZ", cross: "cross AZ" };
+
+function figure(f: AzFigure, at: AzKey, what: string, value: (c: TimetableCell) => Shown | { short: string; unit: string; title: string } | null): AzSaid {
+	if (!f.cell) return { dash: `${AZ_WORDS[at]}, ${what}: ${f.absent ?? "not measured"}` };
+	const v = value(f.cell);
+	if (!v) return { dash: `${AZ_WORDS[at]}, ${what}: ${f.cell.absent ?? "no figure yet"}` };
+	const detail = "title" in v ? v.title : exactly(v);
+	return { text: `${v.short} ${v.unit}`, title: `${AZ_WORDS[at]}, ${what}: ${detail} · ${f.machine}${f.cell.az ? `, ${f.cell.az}` : ""}` };
+}
+
+const both = (f: (at: AzKey) => AzSaid): Record<AzKey, AzSaid> => ({ same: f("same"), cross: f("cross") });
+/** The operation page of BENCHMARK when either figure has a Series of it: the build makes one for each benchmark of the tree. */
+const page = (benchmark: string, by: Record<AzKey, AzFigure>) => (by.same.cell || by.cross.cell ? opPath(benchmark) : null);
+
+/** The card's rows, in order: RTT P50 and P99, throughput by streams, the transfer price. */
+export function azRows(card: AzCard): AzRow[] {
+	const ns = (v: number | null) => (v === null ? null : duration(v, {}, 4));
+	const rows: AzRow[] = [
+		{ label: "RTT P50", href: page("net_rtt", card.rtt), by: both((at) => figure(card.rtt[at], at, "TCP round trip P50", (c) => ns(c.p50))) },
+		{ label: "RTT P99", href: page("net_rtt", card.rtt), by: both((at) => figure(card.rtt[at], at, "TCP round trip P99", (c) => ns(c.p99))) },
+	];
+	for (const t of card.throughput) {
+		const what = `${t.streams} stream${t.streams === 1 ? "" : "s"}`;
+		rows.push({ label: `Throughput, ${what}`, href: page("net_throughput", t.by), by: both((at) => figure(t.by[at], at, `TCP throughput, ${what}`, (c) => (c.rate === null ? null : rate(c.rate)))) });
+	}
+	rows.push({
+		label: "Transfer",
+		href: page("net_rtt", card.rtt),
+		by: both((at) => figure(card.rtt[at], at, "transfer price", (c) => (c.cost === null ? null : { ...costSaid("transfer_usd_per_gb", c.cost), unit: "/GB" }))),
+	});
+	return rows;
+}
+
+/** The machine types the card's figures are of, in the order the peers' list prefers them. */
+export function azMachines(card: AzCard): string[] {
+	const all = [card.rtt.same, card.rtt.cross, ...card.throughput.flatMap((t) => [t.by.same, t.by.cross])];
+	return [...new Set(all.filter((f) => f.cell).map((f) => f.machine!))];
+}
+
+/** The card's note: where and on what. */
+export const azNote = (card: AzCard) => {
+	const machines = azMachines(card);
+	return `EC2 to EC2 in ${card.region}${machines.length ? ` · ${machines.join(", ")}` : ""}`;
+};
