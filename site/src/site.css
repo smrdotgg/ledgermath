@@ -95,7 +95,7 @@ header nav a.on, header nav a[aria-current="page"], footer a[aria-current="page"
 footer.wrap { display: flex; justify-content: center; flex-wrap: wrap; gap: .5rem 1.75rem; padding-top: 4rem; padding-bottom: 1.75rem; color: var(--muted); }
 
 /* ---------------------------------------------------------------- headline and latest runs */
-.hero { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; gap: 2rem 4rem; align-items: end; padding: 5.5rem 0 5rem; }
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) 21rem; gap: 2rem 4rem; align-items: end; padding: 3.5rem 0 3rem; }
 
 /* The headline is one column as wide as its longer line; the shorter line ends in dot art that
    runs to the same edge, as the daisies and the church fill the last line on smr.gg. The longer
@@ -129,6 +129,8 @@ h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
 .latest h2 { color: var(--muted); padding-bottom: .75rem; }
 .latest li { display: grid; gap: .1rem; padding: .8rem 0; border-top: 1px solid var(--rule); }
 .latest li span { color: var(--muted); }
+/* A round's age is said once the application has the page (home/Page.tsx): until then its line is held empty, so nothing moves. */
+.latest time { min-height: 1lh; }
 
 /* ---------------------------------------------------------------- the timetable (home/Timetable.tsx)
    One operation per row, as a train timetable: thin rules, figures in tabular columns, nothing
@@ -136,33 +138,12 @@ h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
    nothing; a row's drawer opens beneath it. */
 .unit, .price, .note, .muted, .dash { color: var(--muted); }
 .small { font-size: .75rem; line-height: 1.4; }
-.numbers { padding-top: 1rem; }
+.numbers { padding-top: 0; }
 .numbers h2 { font-size: 1.5rem; line-height: 2rem; }
 .tt-top .note { margin-top: .4rem; max-width: 54rem; }
 
-/* The ruler: a log10 axis from 10 ns to 100 ms, each median a dot on it with its name on a lane
-   above, joined to it by a dotted leader. Every label is a button that opens its row. */
-.ruler { margin: 2.25rem 0 0; overflow-x: auto; font-size: .8125rem; line-height: 1.2; }
-.ruler-in { min-width: 46rem; padding: 0 .25rem; }
-.ruler-marks { position: relative; height: calc(var(--lanes) * 2.25rem + .75rem); }
-.ruler-mark { position: absolute; bottom: 0; width: 0; height: calc((var(--lane) + 1) * 2.25rem); pointer-events: none; }
-.ruler-mark::before { content: ""; position: absolute; left: 0; top: .2rem; bottom: 0; border-left: 1px dotted var(--rule); }
-.ruler-mark::after { content: ""; position: absolute; left: -.25rem; bottom: -.25rem; width: .5rem; height: .5rem; border-radius: 50%; background: var(--fg); }
-.ruler-label { position: absolute; top: 0; left: .35rem; display: grid; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; white-space: nowrap; cursor: pointer; pointer-events: auto; }
-.ruler-mark.right .ruler-label { left: auto; right: .35rem; text-align: right; }
-.ruler-mark:hover::before, .ruler-mark:focus-within::before { border-left-color: var(--fg); }
-.ruler-label:hover .muted, .ruler-label:focus-visible .muted { color: var(--fg); }
-.ruler-label:focus-visible { outline: none; }
-.ruler-label:focus-visible > span:first-child, .ruler-label:hover > span:first-child { text-decoration: underline; text-underline-offset: .25em; }
-.ruler-axis { position: relative; height: 1.75rem; border-top: 1px solid var(--rule); color: var(--muted); }
-.ruler-tick { position: absolute; top: 0; height: .4rem; border-left: 1px solid var(--rule); }
-.ruler-tick span { position: absolute; top: .55rem; transform: translateX(-50%); white-space: nowrap; }
-.ruler-tick:first-child span { transform: none; }
-.ruler-tick:last-child span { transform: translateX(-100%); }
-@media (prefers-color-scheme: light) { .ruler-mark::after { border-radius: 0; } }
-
 /* The controls: rows of pills, the one chosen filled. */
-.controls { margin-top: 2rem; display: grid; gap: .75rem; }
+.controls { margin-top: 1.5rem; display: grid; gap: .75rem; }
 .control { display: flex; align-items: baseline; gap: .5rem 1rem; }
 .control-name { flex: none; width: 5.5rem; color: var(--muted); font-size: .875rem; }
 .pills { display: flex; flex-wrap: wrap; gap: .4rem; }

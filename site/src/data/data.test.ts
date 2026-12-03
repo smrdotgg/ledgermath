@@ -491,6 +491,14 @@ describe("readTree", () => {
 		expect(readTree(rounds([r("2026-11-19T10:11:03.5Z", 2), r("2026-11-19T10:11:03.499999999Z")])).index.recent_rounds!.rounds[0]!.failed_runs).toBe(2);
 	});
 
+	test("refuses a moment with the shape of one that is not on the calendar", () => {
+		const rounds = (started_at: string) => onDisk((path, json) => (path === "v1/index.json" ? { ...json, recent_rounds: { rounds: [{ started_at, boots: 1, runs: 1, failed_runs: 0 }] } } : json));
+		for (const bad of ["2026-13-03T12:00:00Z", "2026-00-03T12:00:00Z", "2026-02-30T12:00:00Z", "2026-12-03T24:00:00Z", "2026-12-03T12:60:00Z", "2026-12-03T12:00:60Z"]) {
+			expect(() => readTree(rounds(bad))).toThrow(`recent_rounds.rounds[0].started_at is not a moment on the calendar: "${bad}"`);
+		}
+		expect(readTree(rounds("2028-02-29T23:59:59.999999999Z")).index.recent_rounds!.rounds[0]!.started_at).toBe("2028-02-29T23:59:59.999999999Z");
+	});
+
 	test("takes every null the Series list's schema allows, in any Series, used by the page or not", () => {
 		const t = readTree(
 			onDisk((path, json) => {

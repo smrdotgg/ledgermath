@@ -101,6 +101,11 @@
  *     direction, the second turns it round, its arrow shown each time, the dashes (and, under
  *     Local disk, the types with no instance store) last both ways, and no head's button or label
  *     moving by any amount.
+ * 16. At desktop size, on /: the timetable's head is above the fold, and the page stands where it
+ *     stands without JavaScript. When the page has "Latest runs" (a tree without recent_rounds
+ *     builds none), it says each round's age ("4 hours ago") once the page is running, and again
+ *     after / → /regions → / in place; the built page, read without JavaScript, says none (the age
+ *     moves nothing).
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
@@ -367,6 +372,60 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				results.push({ name, problems: seen.problems });
 				await context.close();
 			}
+		}
+
+		// The home page: the timetable's head above the fold, and, when the page has "Latest runs"
+		// (check-figures holds it to the tree: there iff the tree gives recent_rounds), each round's
+		// age said once the page is running, moving nothing.
+		if (existsSync(join(root, "index.html"))) {
+			const where = () =>
+				Array.from(document.querySelectorAll(".latest li, table.tt thead")).map((e) => {
+					const r = e.getBoundingClientRect();
+					return `${Math.round(r.top)}+${Math.round(r.height)}`;
+				});
+			const ages = () => Array.from(document.querySelectorAll(".latest time")).map((t) => t.textContent ?? "");
+			const AGE = /^(just now|(a|an|\d+) (minute|hour|day|month|year)s? ago)$/;
+			const problems: string[] = [];
+			const still = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce", javaScriptEnabled: false });
+			const built = await still.newPage();
+			await built.goto(`${origin}/`, { waitUntil: "load" });
+			const before = await built.evaluate(where);
+			const unsaid = await built.evaluate(ages);
+			const latest = await built.evaluate(() => document.querySelector(".latest") !== null);
+			await still.close();
+			if (latest && unsaid.length === 0) problems.push(`the built page has "Latest runs" but no round under it`);
+			if (unsaid.some((t) => t.trim() !== "")) problems.push(`the built page says the rounds' ages: ${JSON.stringify(unsaid)}`);
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin);
+			try {
+				await page.goto(`${origin}/`);
+				await hydrated(page);
+				const said = async (when: string) => {
+					if (!latest) return;
+					await page.waitForFunction((n) => document.querySelectorAll(".latest time").length === n && Array.from(document.querySelectorAll(".latest time")).every((t) => (t.textContent ?? "") !== ""), unsaid.length, { timeout: 5000 }).catch(() => undefined);
+					const now = await page.evaluate(ages);
+					if (now.length !== unsaid.length || !now.every((t) => AGE.test(t))) problems.push(`${when}, "Latest runs" says ${JSON.stringify(now)}, not each round's age`);
+				};
+				await said("once the page is running");
+				const after = await page.evaluate(where);
+				if (JSON.stringify(after) !== JSON.stringify(before)) problems.push(`running the page moved it: ${JSON.stringify(before)} without JavaScript, ${JSON.stringify(after)} with it`);
+				const head = await page.evaluate(() => document.querySelector("table.tt thead")?.getBoundingClientRect().bottom ?? Infinity);
+				if (head > SIZES[0]!.viewport.height) problems.push(`the timetable's head ends ${Math.round(head)} px down, below the fold of ${SIZES[0]!.viewport.height} px`);
+				if (latest) {
+					const nav = page.getByRole("navigation", { name: "Site" });
+					await nav.getByRole("link", { name: "Regions", exact: true }).click();
+					await page.waitForURL(/\/regions$/, { timeout: 10000 });
+					await page.locator("header a.mark").click();
+					await page.waitForURL(/\/$/, { timeout: 10000 });
+					await said("after / → /regions → / in place");
+					if (seen.documents !== 1) problems.push(`${seen.documents} documents were loaded; only the first should be`);
+				}
+			} catch (error) {
+				problems.push(`the home page failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: latest ? `the home page: the timetable's head above the fold; "Latest runs" says each round's age, moving nothing` : `the home page (no "Latest runs"): the timetable's head above the fold`, problems: [...seen.problems, ...problems] });
+			await context.close();
 		}
 
 		// In-app navigation, from the header's links.

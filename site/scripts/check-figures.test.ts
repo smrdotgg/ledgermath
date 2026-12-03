@@ -169,10 +169,16 @@ describe("the build", () => {
 		expect(checkFigures(requestsOnly.html, requestsOnly.tree).problems).toEqual([]);
 	});
 
-	test("a round with failed Runs says how many; the others say 0 because the tree does", () => {
+	test("a round with failed Runs says its pass rate, rounded down, and how many failed in its title; the others pass 100% because the tree says none failed", () => {
 		expect(failing.status).toBe(0);
-		expect(failing.html).toContain("5 machines · 187 Runs · 3 failed");
-		expect(failing.html.match(/187 Runs · 0 failed/g)).toHaveLength(2);
+		expect(failing.html).toContain('<span title="184 of 187 Runs passed; 3 failed">5 machines · 187 Runs · 98.3% pass</span>');
+		expect(failing.html.match(/187 Runs · 100% pass/g)).toHaveLength(2);
+		expect(checkFigures(failing.html, failing.tree).problems).toEqual([]);
+	});
+
+	test("a round's age is not in the built page: its <time> is empty, with the exact start in datetime, title and aria-label", () => {
+		expect(fixture.html).toMatch(/<time datetime="2026-11-19T16:11:43.513987246Z" title="2026-11-19 16:11:43.513987246 UTC" aria-label="2026-11-19 16:11:43.513987246 UTC"><\/time>/);
+		expect(fixture.html).not.toContain(" ago<");
 	});
 });
 
@@ -230,12 +236,6 @@ describe("checkFigures refuses", () => {
 		expect(problems(html).some((p) => p.includes("m5.large pill title is"))).toBe(true);
 	});
 
-	test("a ruler marker figure changed", () => {
-		const html = fixture.html.replace(/(<button type="button" class="ruler-label" title="[^"]+"><span>[^<]+<\/span><span class="muted">)([\d.]+)/, (_, open: string, figure: string) => `${open}${figure.replace(/\d$/, (d) => String((Number(d) + 1) % 10))}`);
-		expect(html).not.toBe(fixture.html);
-		expect(problems(html)).toEqual([expect.stringMatching(/ruler marker .* shows .*; expected/)]);
-	});
-
 	test("a figure the check does not know, in the text or in a title", () => {
 		expect(problems(fixture.html.replace("</main>", "<p>Up to 42% faster.</p></main>"))).toEqual(['index.html: a figure this check does not know, in <p>: "Up to 42% faster."']);
 		expect(problems(fixture.html.replace('<h2 id="numbers">', '<h2 id="numbers" title="Since 2026">'))).toEqual([
@@ -243,11 +243,18 @@ describe("checkFigures refuses", () => {
 		]);
 	});
 
-	test("a round's counts or start changed, or \"Latest runs\" missing while the tree gives rounds", () => {
-		expect(problems(fixture.html.replace("187 Runs · 0 failed", "187 Runs · 1 failed"))).toEqual([
-			'index.html: "Latest runs" item 1 says "5 machines · 187 Runs · 1 failed"; the tree gives "5 machines · 187 Runs · 0 failed"',
+	test("a round's counts, pass rate or start changed, its exact moment unnamed, an age baked into the built page, or \"Latest runs\" missing while the tree gives rounds", () => {
+		expect(problems(fixture.html.replace("187 Runs · 100% pass", "187 Runs · 99.9% pass"))).toEqual([
+			'index.html: "Latest runs" item 1 says "5 machines · 187 Runs · 99.9% pass"; the tree gives "5 machines · 187 Runs · 100% pass"',
 		]);
-		expect(problems(fixture.html.replace(">19 Nov 2026, 16:11 UTC<", ">19 Nov 2026, 16:12 UTC<"))[0]).toContain('"Latest runs" item 1 says "19 Nov 2026, 16:12 UTC"');
+		expect(problems(fixture.html.replace('title="187 of 187 Runs passed; 0 failed"', 'title="186 of 187 Runs passed; 1 failed"'))).toEqual([
+			'index.html: "Latest runs" item 1\'s title is "186 of 187 Runs passed; 1 failed"; the tree gives "187 of 187 Runs passed; 0 failed"',
+		]);
+		expect(problems(fixture.html.replace('datetime="2026-11-19T16:11:43.513987246Z"', 'datetime="2026-11-19T16:12:43.513987246Z"'))[0]).toContain('"Latest runs" item 1\'s <time> is 2026-11-19T16:12:43.513987246Z');
+		expect(problems(fixture.html.replace(' aria-label="2026-11-19 16:11:43.513987246 UTC"', ""))[0]).toContain("aria-label undefined); the tree's round started at 2026-11-19T16:11:43.513987246Z");
+		expect(problems(fixture.html.replace('UTC"></time>', 'UTC">3 hours ago</time>'))).toEqual([
+			'index.html: "Latest runs" item 1\'s <time> says "3 hours ago" in the built page; its age is the browser\'s to say',
+		]);
 		expect(problems(fixture.html.replace(/<section class="latest"[\s\S]*?<\/section>/, ""))).toEqual(['index.html: the tree gives recent_rounds, but the page has no "Latest runs"']);
 		expect(problems(fixture.html, lacking.tree).some((p) => p.includes('"Latest runs" is on the page, but the tree gives no recent_rounds'))).toBe(true);
 	});

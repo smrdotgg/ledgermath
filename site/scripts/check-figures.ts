@@ -8,15 +8,14 @@
  * and holds every rendered figure, dash, price, round, and title attribute to the tree:
  *
  *  - Home (`index.html`):
- *    - Scale ruler: every marker matches its Reference-stack cell's P50 median and title; decade
- *      labels are fixed.
  *    - Machine pills: every machine type the price file names, in order, with its exact vCPU,
  *      memory, processor, description and hourly price in its title.
  *    - Timetable (`table.tt`): every row in TIMETABLE_ROWS, in order, with its Reference-stack
  *      P50, P99 (and P99/P50 multiplier when ≥ 2×), Rate, Unit cost, and Host (or dash with its
  *      exact reason in its title when absent).
- *    - "Latest runs": present iff the tree gives recent_rounds, with each round's exact timestamp,
- *      machine count, Run count, and failed-Run count.
+ *    - "Latest runs": present iff the tree gives recent_rounds, each round with its exact start in
+ *      its <time>'s datetime, title and aria-label and no words (the page says its age once it is running),
+ *      its machine and Run counts and pass rate, and its passed and failed Runs in the title.
  *    - Timetable note: the price file's region, newest Run timestamp, and price date.
  *  - Between Regions (`regions/index.html`):
  *    - Header note: the matrix machine type and AWS.
@@ -85,7 +84,7 @@ import { readTree, type Tree } from "../src/data/tree";
 import { matchesRow } from "../src/data/timetable";
 import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
 import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
-import { costSaid, duration, exactly, rate, said, tail } from "../src/home/format";
+import { costSaid, duration, exactly, rate, roundCounts, said, tail } from "../src/home/format";
 import { COMPARE, FINDINGS, HOME, MACHINES, MATH, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
 import { MATH_OPS, mathCatalog } from "../src/math/catalog";
 import { ASSUMPTIONS, DEFAULT_WORKLOAD, estimates, EXCLUDED, FRAME_LEAD, FRAME_TEXT, MATH_GROUPS, PRESETS, workloadResult } from "../src/math/math";
@@ -165,7 +164,6 @@ function describe(node: Node): string {
 // ---------------------------------------------------------------- exact page helpers (mirroring Timetable / Regions)
 
 const isCell = (c: TimetableRow["cells"][number] | undefined): c is TimetableCell => !!c && "id" in c;
-const RULER_DECADES = new Set(["10 ns", "100 ns", "1 µs", "10 µs", "100 µs", "1 ms", "10 ms", "100 ms"]);
 const SHORT_REGIONS = new Set(["use2", "use1", "usw2", "euw1", "euc1", "apne1", "apse1"]);
 const hostTitle = (m: PageMachine, az: string | null) =>
 	`${m.instanceType}: ${m.vcpu} vCPU, ${m.memory}, ${m.processor}. ${m.price.description} ($${formatUsd(m.price.usdPerHour).full}/h).${az ? ` Ran in ${az}.` : ""}`;
@@ -247,14 +245,17 @@ export function checkFigures(
 				}
 				roundCount += 1;
 				const at = formatMoment(round.started_at);
-				const date = `${at.longDate.replace(/^(\d+ [A-Za-z]{3})[a-z]*/, "$1")}, ${at.minute} UTC`;
-				if (time.attributes.get("datetime") !== round.started_at || normalizeSpace(textOf(time)) !== date || time.attributes.get("title") !== at.full) {
-					say(`"Latest runs" item ${i + 1} says ${JSON.stringify(textOf(time))} (${time.attributes.get("datetime")}); the tree's round started at ${round.started_at}`);
+				if (time.attributes.get("datetime") !== round.started_at || time.attributes.get("title") !== at.full || time.attributes.get("aria-label") !== at.full) {
+					say(`"Latest runs" item ${i + 1}'s <time> is ${time.attributes.get("datetime")} (title ${time.attributes.get("title")}, aria-label ${time.attributes.get("aria-label")}); the tree's round started at ${round.started_at}, ${at.full}`);
 				}
-				const counts = `${formatCount(round.boots).full} machines · ${formatCount(round.runs).full} Runs · ${formatCount(round.failed_runs).full} failed`;
-				if (normalizeSpace(textOf(span)) !== counts) say(`"Latest runs" item ${i + 1} says ${JSON.stringify(normalizeSpace(textOf(span)))}; the tree gives ${JSON.stringify(counts)}`);
+				// Its age is said in the browser, from the moment the page is read: the built page says none.
+				if (normalizeSpace(textOf(time)) !== "") say(`"Latest runs" item ${i + 1}'s <time> says ${JSON.stringify(normalizeSpace(textOf(time)))} in the built page; its age is the browser's to say`);
+				const counts = roundCounts({ boots: round.boots, runs: round.runs, failedRuns: round.failed_runs });
+				if (normalizeSpace(textOf(span)) !== counts.text) say(`"Latest runs" item ${i + 1} says ${JSON.stringify(normalizeSpace(textOf(span)))}; the tree gives ${JSON.stringify(counts.text)}`);
+				if (span.attributes.get("title") !== counts.title) say(`"Latest runs" item ${i + 1}'s title is ${JSON.stringify(span.attributes.get("title"))}; the tree gives ${JSON.stringify(counts.title)}`);
 				claim(li);
 				claimedTitles.add(time);
+				claimedTitles.add(span);
 			});
 		}
 
@@ -277,45 +278,7 @@ export function checkFigures(
 			claim(note);
 		}
 
-		// 3. Scale ruler
-		const ruler = elements(body, (e) => hasClass(e, "ruler"))[0];
-		if (!ruler) say("the home page has no latency scale ruler");
-		else {
-			const ticks = elements(ruler, (e) => hasClass(e, "ruler-tick"));
-			for (const tick of ticks) {
-				if (RULER_DECADES.has(normalizeSpace(textOf(tick)))) claim(tick);
-			}
-			const expectedMarks = data.timetable
-				.filter((row) => !!row.ruler)
-				.flatMap((row) => {
-					const cell = pickRef(row).cell;
-					if (!cell || cell.p50 === null) return [];
-					const shown = duration(cell.p50, row, 3);
-					return [{ label: row.ruler!, value: said(shown), title: `${row.label}: P50 ${exactly(shown)}` }];
-				});
-			const markButtons = elements(ruler, (e) => hasClass(e, "ruler-label"));
-			if (markButtons.length !== expectedMarks.length) {
-				say(`the ruler shows ${markButtons.length} markers; expected ${expectedMarks.length}`);
-			}
-			const byRulerLabel = new Map(expectedMarks.map((m) => [m.label, m]));
-			for (const btn of markButtons) {
-				const spans = children(btn, "span");
-				const label = spans[0] ? normalizeSpace(textOf(spans[0])) : "";
-				const value = spans[1] ? normalizeSpace(textOf(spans[1])) : "";
-				const title = btn.attributes.get("title") ?? "";
-				const exp = byRulerLabel.get(label);
-				if (!exp) say(`the ruler has an unknown marker ${JSON.stringify(label)}`);
-				else {
-					if (value !== exp.value) say(`ruler marker ${JSON.stringify(label)} shows ${JSON.stringify(value)}; expected ${JSON.stringify(exp.value)}`);
-					if (title !== exp.title) say(`ruler marker ${JSON.stringify(label)} title is ${JSON.stringify(title)}; expected ${JSON.stringify(exp.title)}`);
-					figures += 1;
-				}
-				claim(btn);
-				claimedTitles.add(btn);
-			}
-		}
-
-		// 4. Machine selector pills (prices & hardware specs in titles)
+		// 3. Machine selector pills (prices & hardware specs in titles)
 		const controls = elements(body, (e) => hasClass(e, "controls"))[0];
 		if (controls) {
 			const pills = elements(controls, (e) => hasClass(e, "pill"));
@@ -340,7 +303,7 @@ export function checkFigures(
 			}
 		}
 
-		// 5. Timetable table
+		// 4. Timetable table
 		const table = elements(body, (e) => e.tag === "table" && hasClass(e, "tt"))[0];
 		if (!table) say("the page has no timetable table");
 		else {

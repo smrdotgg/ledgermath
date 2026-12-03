@@ -334,9 +334,16 @@ function stringOrNull(value: unknown, where: Where): string | null {
 
 const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
+/**
+ * A UTC moment as the API writes it: the shape, and a moment on the calendar. A month 13, a 30
+ * February, an hour 24 or a second 60 has the shape but is no moment (or names another one), so
+ * it is refused: what Date.parse makes of the text must say the same second back.
+ */
 function moment(value: unknown, where: Where): string {
 	const text = string(value, where);
 	if (!MOMENT.test(text)) fail(where, `is not a UTC moment: ${JSON.stringify(text)}`);
+	const ms = Date.parse(text);
+	if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 19) !== text.slice(0, 19)) fail(where, `is not a moment on the calendar: ${JSON.stringify(text)}`);
 	return text;
 }
 
