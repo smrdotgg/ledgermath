@@ -154,7 +154,7 @@ export const MACHINES: SitePage = {
 	file: "machines/index.html",
 	title: "Machines: LedgerMath",
 	description: "Every machine type LedgerMath runs on: AWS's facts and On-Demand price, and its memory, local NVMe and S3 figures, every one from the data.",
-	text: [...HEADER_AND_FOOTER, "Machines", "Arch", "Local NVMe", "Sort", "Machine", "vCPU", "RAM", "Local disk", "$/hr", "Spot", "Memory", "NVMe", "S3"],
+	text: [...HEADER_AND_FOOTER, "Machines", "Arch", "Local NVMe", "Machine", "vCPU", "RAM", "Local disk", "$/hr", "Spot", "Memory", "NVMe", "S3"],
 };
 
 /**

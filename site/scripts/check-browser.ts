@@ -95,6 +95,12 @@
  * 14. With a drawers pack, at desktop size: P99 chosen in a drawer on /regions holds on its
  *     operation page, reached in place by "Explore all variants →": the overlay of the checked
  *     rows' histograms (their files from the pack the tab holds) shows P99 pressed.
+ * 15. At both sizes, on /machines (when DIR has it): it loads sorted by $/hr, ascending, and only
+ *     that head says so (aria-sort); then for each sortable column (src/machines/said.ts's
+ *     DIRECTORY_SORTS), two clicks at one point of its head: the first sorts by it in its first
+ *     direction, the second turns it round, its arrow shown each time, the dashes (and, under
+ *     Local disk, the types with no instance store) last both ways, and no head's button or label
+ *     moving by any amount.
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
@@ -103,6 +109,7 @@ import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright";
 import { MATH_PATH, PRESETS } from "../src/math/math";
 import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../deploy/vercel-config";
+import { DIRECTORY_SORTS } from "../src/machines/said";
 import { MEASURES, PCTS, VIEWS } from "../src/regions/said";
 
 const PATHS = ["/", "/regions", "/docs/"];
@@ -1067,6 +1074,80 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "/ → /machines → c8i.2xlarge's row → its profile → an operation page in place", problems: seen.problems });
 			await context.close();
+		}
+
+		// /machines: every column's head sorts, and a second click at the same point flips it, with nothing moving.
+		if (existsSync(join(root, "machines", "index.html"))) {
+			for (const size of SIZES) {
+				const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
+				const page = await context.newPage();
+				const seen = await watch(page, origin, API);
+				try {
+					await page.goto(`${origin}/machines`);
+					await hydrated(page);
+					const said = (what: string) => seen.problems.push(`/machines at ${size.name}: ${what}`);
+					const sorted = () => page.locator("table.mctbl thead th[aria-sort]").evaluateAll((ths) => ths.map((th) => `${th.getAttribute("data-sort")} ${th.getAttribute("aria-sort")}`));
+					const loaded = await sorted();
+					if (loaded.join() !== "price ascending") said(`it loads with ${JSON.stringify(loaded)} sorted; expected $/hr, ascending, alone`);
+					/** Every head's button and label, where they are on the page. */
+					const boxes = () =>
+						page.locator("table.mctbl thead .sorter, table.mctbl thead .sorter-label").evaluateAll((els) =>
+							els.map((el) => {
+								const r = el.getBoundingClientRect();
+								return [r.left, r.top, r.width, r.height].map((n) => Math.round(n * 100) / 100).join(",");
+							}),
+						);
+					/** The column's cells, row by row: each row's text, and whether it is a dash (or, under Local disk, no instance store). */
+					const column = (key: string) =>
+						page.evaluate((key) => {
+							const ths = [...document.querySelectorAll("table.mctbl thead th")];
+							const at = ths.findIndex((th) => th.getAttribute("data-sort") === key);
+							return [...document.querySelectorAll("table.mctbl tbody tr[data-machine]")].map((tr) => {
+								const cell = tr.children[at]!;
+								return { text: (cell.textContent ?? "").trim(), last: !!cell.querySelector(".dash, .muted") };
+							});
+						}, key);
+					for (const sort of DIRECTORY_SORTS) {
+						const button = page.locator(`table.mctbl thead th[data-sort="${sort.key}"] > button.sorter`);
+						await button.scrollIntoViewIfNeeded();
+						const before = await boxes();
+						const box = await button.boundingBox();
+						if (!box) throw new Error(`the ${sort.head} head's button is not on the page`);
+						const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+						const flip = sort.first === "ascending" ? "descending" : "ascending";
+						const runs: { text: string; last: boolean }[][] = [];
+						for (const want of [sort.first, flip]) {
+							await page.mouse.click(x, y);
+							const now = await sorted();
+							if (now.join() !== `${sort.key} ${want}`) said(`a click on ${sort.head} at (${x}, ${y}) left ${JSON.stringify(now)} sorted; expected ${sort.key} ${want}, alone`);
+							const arrow = await button.locator(".sorter-arrow").evaluate((el) => ({ text: el.textContent, opacity: getComputedStyle(el).opacity }));
+							if (arrow.text !== (want === "ascending" ? "↑" : "↓") || arrow.opacity !== "1") said(`${sort.head}, ${want}, shows the arrow ${JSON.stringify(arrow.text)} at opacity ${arrow.opacity}`);
+							const after = await boxes();
+							const moved = after.map((b, i) => (b === before[i] ? null : `${before[i]} → ${b}`)).filter(Boolean);
+							if (moved.length) said(`a click on ${sort.head} (${want}) moved ${moved.length} head buttons or labels: ${moved.slice(0, 3).join("; ")}`);
+							const cells = await column(sort.key);
+							const firstLast = cells.findIndex((c) => c.last);
+							if (firstLast >= 0 && cells.slice(firstLast).some((c) => !c.last)) said(`${sort.head}, ${want}: a dash sorts above a figure (${cells.map((c) => c.text).join(", ")})`);
+							runs.push(cells);
+						}
+						// Turned round: the same rows, and (where they differ at all) another first. Ties keep the price file's order both ways, and
+						// tied values may read differently ("1 x 1875 SSD", "1 x 1875 NVMe SSD"), so the exact order is src/machines/machines.test.ts's to hold.
+						const figures = (cells: { text: string; last: boolean }[]) => cells.filter((c) => !c.last).map((c) => c.text);
+						const [up, down] = [figures(runs[0]!), figures(runs[1]!)];
+						if ([...up].sort().join(" | ") !== [...down].sort().join(" | ")) said(`${sort.head}: the second click changed which rows have figures (${up.join(", ")} then ${down.join(", ")})`);
+						else if (new Set(up).size > 1 && up[0] === down[0]) said(`${sort.head}: the second click did not turn the order round (${up.join(", ")} then ${down.join(", ")})`);
+						if (runs[0]!.filter((c) => c.last).map((c) => c.text).join() !== runs[1]!.filter((c) => c.last).map((c) => c.text).join()) said(`${sort.head}: the dashes moved when the order turned round`);
+					}
+					if (size.name === "phone") {
+						const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
+						if (over > 0) said(`scrolls sideways by ${over} px at 390 px wide`);
+					}
+				} catch (error) {
+					seen.problems.push(`/machines at ${size.name}: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				results.push({ name: `/machines: each head sorts, a second click at the same point turns it round, nothing moves, dashes last, at ${size.name} size`, problems: seen.problems });
+				await context.close();
+			}
 		}
 
 		// /findings: every kind and severity filter, at both sizes, nothing fetched.

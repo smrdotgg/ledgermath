@@ -748,6 +748,16 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
 .mctbl .row.can:hover > * { background: color-mix(in srgb, var(--fg) 5%, transparent); }
 .mctbl .lead a { color: var(--fg); }
 .mctbl .variant { width: auto; }
+/* A sortable head: a button whose arrow keeps its room whether shown or not, so a click (to sort, or to flip) moves nothing under the pointer; before the label where the column's figures are right-aligned. */
+.sorter { display: inline-flex; align-items: baseline; gap: .2rem; margin: 0; padding: 0; border: 0; background: none; font: inherit; line-height: inherit; color: inherit; white-space: nowrap; cursor: pointer; transition: color .2s; }
+.sorter:hover, .sorter:focus-visible { color: var(--fg); }
+.sorter:focus-visible { outline: 1px solid var(--fg); outline-offset: 2px; }
+.sorter-arrow { display: inline-block; width: .75em; text-align: center; opacity: 0; transition: opacity .2s; }
+.sorter:hover .sorter-arrow, .sorter:focus-visible .sorter-arrow { opacity: .45; }
+th[aria-sort] > .sorter { color: var(--fg); }
+th[aria-sort] > .sorter .sorter-arrow { opacity: 1; }
+.mctbl thead th:not(:first-child):not(.variant) .sorter { flex-direction: row-reverse; }
+@media (prefers-reduced-motion: reduce) { .sorter, .sorter-arrow { transition: none; } }
 .mc-caption { margin-top: .9rem; font-size: .75rem; overflow-wrap: anywhere; }
 .mc-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: .9rem 2rem; margin: 1.75rem 0 0; font-size: .875rem; }
 .mc-facts > div { min-width: 0; border-top: 1px solid var(--off); padding-top: .45rem; }
