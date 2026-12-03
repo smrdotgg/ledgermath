@@ -37,7 +37,9 @@
  *    first entry.
  *  - The machine directory (`machines/index.html`, checkMachineFigures): every type the newest price
  *    file names, cheapest first, its facts as AWS writes them, its price, its Spot price's dash
- *    (with why), and its memory, NVMe and S3 figures or dashes as the timetable's cells give them.
+ *    (with why), and its memory, NVMe and S3 figures or dashes as the timetable's cells give them;
+ *    every column's head but Spot a button that sorts by it, with its arrow, and only $/hr's
+ *    saying the page is sorted by it (aria-sort ascending).
  *  - Each machine profile (`machines/<type>/index.html`, one for each type the price file names and
  *    no other): its facts, price, Spot probes and zones; every row of each group, its link, badges
  *    and five cells; the rows not measured on it; and how many Series of each benchmark ran on it.
@@ -89,7 +91,7 @@ import { ASSUMPTIONS, DEFAULT_WORKLOAD, estimates, EXCLUDED, FRAME_LEAD, FRAME_T
 import { cardBenchmarks, contextLine, emptyNote, FINDINGS_DOCS, filterCards, KIND_TABS, runLabel, SEVERITY_ORDER } from "../src/data/findings";
 import { treeFindings } from "./findings-page";
 import { DIRECTORY_FIGURES, isMachineCell, machinePath, machinesData, PROFILE_GROUPS, type ProfileRow, type SpotProbe, tierOf } from "../src/data/machines";
-import { archLabel, type Cell as MachineSaidCell, dashTitle, DIRECTORY_CAPTION, directoryCell, isFig as isMachineFig, knownDirectoryWords, knownProfileWords, priceFig, probeFig, probeLine, profileCells, seriesCount, spotWhy } from "../src/machines/said";
+import { archLabel, type Cell as MachineSaidCell, dashTitle, DEFAULT_ORDER, DIRECTORY_CAPTION, DIRECTORY_SORTS, directoryCell, isFig as isMachineFig, knownDirectoryWords, knownProfileWords, priceFig, probeFig, probeLine, profileCells, seriesCount, spotWhy } from "../src/machines/said";
 import { compareCards, compareData, entryRow } from "../src/data/compare";
 import { COLUMN_HEAD, entryCells, knownIndexWords, knownWords, ladderTitle, ladderValues, primaryOf, sectionRows, statusWords, sweepChecked, sweepFilter } from "../src/compare/said";
 import { azNote, azRows, caption, cellTitle, CONTROL_WORDS } from "../src/regions/said";
@@ -1102,9 +1104,31 @@ export function checkMachineFigures(html: string, tree: Tree, type: string | nul
 		const subWant = `Every machine type LedgerMath runs on: AWS's facts and On-Demand price from the newest price file, and three figures of the timetable on each · AWS ${data.region} · prices ${data.priceDate}`;
 		if (!sub || normalizeSpace(textOf(sub)) !== subWant) say(`the directory's line says ${JSON.stringify(sub ? normalizeSpace(textOf(sub)) : "")}; expected ${JSON.stringify(subWant)}`);
 		else claim(sub);
-		const heads = elements(body, (e) => e.tag === "table" && hasClass(e, "mctbl")).flatMap((t) => elements(t, (e) => e.tag === "th" && e.attributes.get("scope") === "col").map((th) => normalizeSpace(textOf(th))));
+		const headCells = elements(body, (e) => e.tag === "table" && hasClass(e, "mctbl")).flatMap((t) => elements(t, (e) => e.tag === "th" && e.attributes.get("scope") === "col"));
+		// A sortable head's words are its label's; its arrow (aria-hidden) says only the direction.
+		const labelOf = (th: Element) => elements(th, (e) => hasClass(e, "sorter-label"))[0] ?? th;
+		const heads = headCells.map((th) => normalizeSpace(textOf(labelOf(th))));
 		const headsWant = ["Machine", "Arch", "vCPU", "RAM", "Local disk", "$/hr", "Spot", ...DIRECTORY_FIGURES.map((f) => f.head)];
 		if (heads.join(" | ") !== headsWant.join(" | ")) say(`the directory's columns are ${JSON.stringify(heads)}; expected ${JSON.stringify(headsWant)}`);
+		// Every head but Spot is a button that sorts by its column, its arrow always there; the page loads sorted by DEFAULT_ORDER, and only its head says so.
+		for (const th of headCells) {
+			const head = normalizeSpace(textOf(labelOf(th)));
+			const sort = DIRECTORY_SORTS.find((s) => s.head === head);
+			const button = elements(th, (e) => e.tag === "button" && hasClass(e, "sorter"))[0];
+			const arrow = button ? elements(button, (e) => hasClass(e, "sorter-arrow"))[0] : undefined;
+			const arrowText = arrow ? normalizeSpace(textOf(arrow)) : "";
+			const ariaSort = th.attributes.get("aria-sort");
+			if (!sort) {
+				if (button || ariaSort !== undefined) say(`the directory's ${head} head sorts; no column of DIRECTORY_SORTS is ${head}`);
+				continue;
+			}
+			if (!button || th.attributes.get("data-sort") !== sort.key) say(`the directory's ${head} head is not a button that sorts by ${sort.key}`);
+			else if (!arrow || arrow.attributes.get("aria-hidden") !== "true" || !["↑", "↓"].includes(arrowText)) say(`the directory's ${head} head has no arrow (↑ or ↓, aria-hidden) to keep its room`);
+			const dir = sort.key === DEFAULT_ORDER.key ? DEFAULT_ORDER.dir : undefined;
+			if (ariaSort !== dir) say(`the directory's ${head} head has aria-sort ${JSON.stringify(ariaSort ?? null)}; the page loads sorted by ${DEFAULT_ORDER.key} (${DEFAULT_ORDER.dir}), so expected ${JSON.stringify(dir ?? null)}`);
+			const arrowWant = (dir ?? sort.first) === "ascending" ? "↑" : "↓";
+			if (["↑", "↓"].includes(arrowText) && arrowText !== arrowWant) say(`the directory's ${head} head's arrow is ${arrowText}; expected ${arrowWant}`);
+		}
 		const trs = elements(body, (e) => e.tag === "tr" && e.attributes.has("data-machine"));
 		const have = trs.map((tr) => tr.attributes.get("data-machine"));
 		const want = data.machines.map((m) => m.instanceType);

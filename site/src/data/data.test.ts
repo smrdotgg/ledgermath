@@ -106,7 +106,7 @@ describe("pageData: what the pages render, as the browser gets it", () => {
 		expect(page.machines.map((m) => [m.instanceType, m.price.usdPerHour])).toEqual(data.machines.map((m) => [m.instanceType, m.price.usdPerHour]));
 		expect(page.rounds).toEqual(data.rounds ? [...data.rounds] : null);
 		expect(page.region).toBe(data.region);
-		expect(page.links).toEqual({ home: "/", numbers: "/#numbers", regions: "/regions", licences: "/third-party-notices.txt", docs: "/docs/", index: data.links.index, prices: data.links.prices });
+		expect(page.links).toEqual({ home: "/", numbers: "/", regions: "/regions", licences: "/third-party-notices.txt", docs: "/docs/", index: data.links.index, prices: data.links.prices });
 	});
 });
 
@@ -120,7 +120,7 @@ describe("links", () => {
 
 	test("the site's own are inside the site: the home page, its table, the notices", () => {
 		expect(data.links.home).toBe("/");
-		expect(data.links.numbers).toBe("/#numbers");
+		expect(data.links.numbers).toBe("/");
 		expect(data.links.licences).toBe("/third-party-notices.txt");
 	});
 

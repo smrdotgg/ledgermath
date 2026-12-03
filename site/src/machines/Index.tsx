@@ -1,40 +1,41 @@
 // The machine directory (/machines): one row per instance type the newest price file names, its
 // facts in AWS's words, its On-Demand price, and three figures of the home timetable on it (memory,
 // local NVMe, S3), each said as the timetable says it (./said.ts). Filters by architecture and by
-// instance store, and an order by any column, all on the page: everything is rendered into it by
-// the build (its route's chunk, scripts/machine-pages.ts); nothing is fetched. Each row leads to
-// the type's profile (/machines/<instance type>).
+// instance store, and an order by any column but Spot (a click on its head; another flips it), all
+// on the page: everything is rendered into it by the build (its route's chunk,
+// scripts/machine-pages.ts); nothing is fetched. Each row leads to the type's profile
+// (/machines/<instance type>).
 import { useNavigate } from "@solidjs/router";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import type { PageData } from "../data";
-import { type Arch, DIRECTORY_FIGURES, type DirectoryEntry, type DirectoryFigure, machinePath } from "../data/machines";
+import { type Arch, DIRECTORY_FIGURES, type DirectoryEntry, machinePath } from "../data/machines";
 import { Figure } from "./Figure";
-import { archLabel, DIRECTORY_CAPTION, directoryCell, priceFig, sortValue, spotWhy } from "./said";
-
-type Order = "name" | "price" | DirectoryFigure;
-const ORDERS: readonly { key: Order; label: string }[] = [
-	{ key: "name", label: "Name" },
-	{ key: "price", label: "$/hr" },
-	...DIRECTORY_FIGURES.map((f) => ({ key: f.key, label: f.head })),
-];
+import { archLabel, DEFAULT_ORDER, DIRECTORY_CAPTION, DIRECTORY_SORTS, type DirectorySort, directoryCell, nextOrder, type Order, priceFig, sortEntries, spotWhy } from "./said";
 
 export default function MachinesIndex(props: { data: PageData; entries: readonly DirectoryEntry[] }) {
 	const data = props.data;
 	const navigate = useNavigate();
 	const [arch, setArch] = createSignal<Arch | "all">("all");
 	const [disk, setDisk] = createSignal<"all" | "nvme">("all");
-	const [order, setOrder] = createSignal<Order>("price");
-	const shown = createMemo(() => {
-		const rows = props.entries.filter((e) => (arch() === "all" || e.facts.arch === arch()) && (disk() === "all" || e.facts.localDisk));
-		const by = order();
-		if (by === "name") return [...rows].sort((a, b) => a.facts.instanceType.localeCompare(b.facts.instanceType));
-		// The page's order (cheapest first) breaks ties, and a dash sorts last.
-		return rows
-			.map((e, i) => ({ e, i, v: sortValue(e, by) }))
-			.sort((a, b) => (a.v === null ? (b.v === null ? a.i - b.i : 1) : b.v === null ? -1 : a.v - b.v || a.i - b.i))
-			.map((x) => x.e);
-	});
+	const [order, setOrder] = createSignal<Order>(DEFAULT_ORDER);
+	const shown = createMemo(() => sortEntries(props.entries.filter((e) => (arch() === "all" || e.facts.arch === arch()) && (disk() === "all" || e.facts.localDisk)), order()));
+	// A sortable head: its button holds the label and an arrow, always there (hidden until the column
+	// is sorted by, or the head pointed at), so a click moves nothing under the pointer.
+	const head = (key: DirectorySort, cls?: string) => {
+		const sort = DIRECTORY_SORTS.find((s) => s.key === key)!;
+		const dir = () => (order().key === key ? order().dir : undefined);
+		return (
+			<th scope="col" class={cls} data-sort={key} aria-sort={dir()}>
+				<button type="button" class="sorter" onClick={() => setOrder(nextOrder(order(), key))}>
+					<span class="sorter-label">{sort.head}</span>
+					<span class="sorter-arrow" aria-hidden="true">
+						{(dir() ?? sort.first) === "ascending" ? "↑" : "↓"}
+					</span>
+				</button>
+			</th>
+		);
+	};
 	const pill = <T,>(value: T, now: () => T, set: (v: T) => void, label: string) => (
 		<button type="button" class="pill" aria-pressed={now() === value ? "true" : "false"} onClick={() => set(value)}>
 			{label}
@@ -67,41 +68,19 @@ export default function MachinesIndex(props: { data: PageData; entries: readonly
 							{pill<"all" | "nvme">("nvme", disk, setDisk, "With NVMe")}
 						</div>
 					</div>
-					<div class="control">
-						<span class="control-name" id="f-order">
-							Sort
-						</span>
-						<div class="pills" role="group" aria-labelledby="f-order">
-							<For each={ORDERS}>{(o) => pill<Order>(o.key, order, setOrder, o.label)}</For>
-						</div>
-					</div>
 				</div>
 				<div class="scroll op-scroll" tabindex="0" role="region" aria-label="Machines">
 					<table class="optbl mctbl">
 						<thead>
 							<tr>
-								<th scope="col" aria-sort={order() === "name" ? "ascending" : undefined}>
-									Machine
-								</th>
-								<th scope="col" class="variant">
-									Arch
-								</th>
-								<th scope="col">vCPU</th>
-								<th scope="col">RAM</th>
-								<th scope="col" class="variant">
-									Local disk
-								</th>
-								<th scope="col" aria-sort={order() === "price" ? "ascending" : undefined}>
-									$/hr
-								</th>
+								{head("name")}
+								{head("arch", "variant")}
+								{head("vcpu")}
+								{head("ram")}
+								{head("disk", "variant")}
+								{head("price")}
 								<th scope="col">Spot</th>
-								<For each={DIRECTORY_FIGURES}>
-									{(f) => (
-										<th scope="col" aria-sort={order() === f.key ? (f.key === "memory" ? "descending" : "ascending") : undefined}>
-											{f.head}
-										</th>
-									)}
-								</For>
+								<For each={DIRECTORY_FIGURES}>{(f) => head(f.key)}</For>
 							</tr>
 						</thead>
 						<tbody>

@@ -58,7 +58,7 @@
   }
 }
 
-html { background: var(--bg); color: var(--fg); -webkit-text-size-adjust: 100%; }
+html { background: var(--bg); color: var(--fg); -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; }
 /* Set by the script in Document.tsx: font-loading from before the body is read until the face --pixel names has loaded or
    failed, or 3 s have passed since the first stylesheet event; font-fallback, when the page is shown without the face, until
    it comes, so that the text is drawn at once in the reader's own monospace font (the next family the body names).
@@ -89,6 +89,7 @@ main { flex: 1; }
 header.wrap { display: flex; justify-content: space-between; align-items: baseline; gap: 1.5rem; padding-top: 1.75rem; padding-bottom: 1.75rem; }
 .mark { font-size: 1.25rem; }
 nav { display: flex; gap: 1.75rem; color: var(--muted); }
+header nav a.on, header nav a[aria-current="page"], footer a[aria-current="page"] { color: var(--fg); text-decoration-color: var(--fg); }
 /* Five pages in the header: on a phone they wrap under one another at the right, not off the page. */
 @media (max-width: 40rem) { header nav { flex-wrap: wrap; justify-content: flex-end; gap: .2rem 1rem; } }
 footer.wrap { display: flex; justify-content: center; flex-wrap: wrap; gap: .5rem 1.75rem; padding-top: 4rem; padding-bottom: 1.75rem; color: var(--muted); }
@@ -738,6 +739,16 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
 .mctbl .row.can:hover > :last-child::after, .mctbl .row.can:has(:focus-visible) > :last-child::after { color: var(--fg); transform: translate(.15rem, -50%); }
 @media (prefers-reduced-motion: reduce) { .mctbl .row.can > :last-child::after { transition: none; } }
 .mctbl .variant { width: auto; }
+/* A sortable head: a button whose arrow keeps its room whether shown or not, so a click (to sort, or to flip) moves nothing under the pointer; before the label where the column's figures are right-aligned. */
+.sorter { display: inline-flex; align-items: baseline; gap: .2rem; margin: 0; padding: 0; border: 0; background: none; font: inherit; line-height: inherit; color: inherit; white-space: nowrap; cursor: pointer; transition: color .2s; }
+.sorter:hover, .sorter:focus-visible { color: var(--fg); }
+.sorter:focus-visible { outline: 1px solid var(--fg); outline-offset: 2px; }
+.sorter-arrow { display: inline-block; width: .75em; text-align: center; opacity: 0; transition: opacity .2s; }
+.sorter:hover .sorter-arrow, .sorter:focus-visible .sorter-arrow { opacity: .45; }
+th[aria-sort] > .sorter { color: var(--fg); }
+th[aria-sort] > .sorter .sorter-arrow { opacity: 1; }
+.mctbl thead th:not(:first-child):not(.variant) .sorter { flex-direction: row-reverse; }
+@media (prefers-reduced-motion: reduce) { .sorter, .sorter-arrow { transition: none; } }
 .mc-caption { margin-top: .9rem; font-size: .75rem; overflow-wrap: anywhere; }
 .mc-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: .9rem 2rem; margin: 1.75rem 0 0; font-size: .875rem; }
 .mc-facts > div { min-width: 0; border-top: 1px solid var(--off); padding-top: .45rem; }
@@ -762,8 +773,11 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
 .mc-benchmarks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr)); gap: .3rem 2rem; margin-top: .9rem; font-size: .8125rem; }
 .mc-benchmarks li { display: flex; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--off); padding: .2rem 0; overflow-wrap: anywhere; }
 @media (max-width: 44rem) { .mc-facts div[data-fact="spot"] { grid-column: auto; } }
-/* On a narrow screen the directory scrolls in its box, its machine names staying at the left. */
-@media (max-width: 60rem) { .mctbl th:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); padding-right: .6rem; } }
+/* On a narrow screen the directory scrolls in its box, its machine names staying at the left, and focused headers scroll clear of the sticky column. */
+@media (max-width: 60rem) {
+  .mc-page .op-scroll { scroll-padding-inline: 8.5rem 1rem; }
+  .mctbl th:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); padding-right: .6rem; }
+}
 
 /* ---------------------------------------------------------------- the scratchpad (math/Page.tsx)
    One column of sections: the framing, presets, the workload's rows (inputs, then what each adds),

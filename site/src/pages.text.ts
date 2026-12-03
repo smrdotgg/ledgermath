@@ -64,7 +64,7 @@ export const NAPKIN_MATH = "https://github.com/sirupsen/napkin-math";
 export const OUTSIDE_LINKS: readonly string[] = [NAPKIN_MATH];
 
 /** The words of the header and footer every page has. */
-export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Compare", "Regions", "Machines", "Findings", "Docs", "Math", "API", "Prices", "Licences"];
+export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Compare", "Regions", "Machines", "Docs", "Math", "API", "Prices", "Licences"];
 
 export const HOME: SitePage = {
 	path: "/",
@@ -154,7 +154,7 @@ export const MACHINES: SitePage = {
 	file: "machines/index.html",
 	title: "Machines: LedgerMath",
 	description: "Every machine type LedgerMath runs on: AWS's facts and On-Demand price, and its memory, local NVMe and S3 figures, every one from the data.",
-	text: [...HEADER_AND_FOOTER, "Machines", "Arch", "Local NVMe", "Sort", "Machine", "vCPU", "RAM", "Local disk", "$/hr", "Spot", "Memory", "NVMe", "S3"],
+	text: [...HEADER_AND_FOOTER, "Machines", "Arch", "Local NVMe", "Machine", "vCPU", "RAM", "Local disk", "$/hr", "Spot", "Memory", "NVMe", "S3"],
 };
 
 /**

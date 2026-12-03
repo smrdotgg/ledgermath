@@ -68,13 +68,80 @@ export function directoryCell(entry: DirectoryEntry, key: DirectoryFigure): Cell
 	return { ...cell, title: `${row.label}: ${cell.title}` };
 }
 
-/** The value a directory column sorts by (lower first; a rate is negated, so the fastest comes first); null for a dash, which sorts last. */
-export function sortValue(entry: DirectoryEntry, key: DirectoryFigure | "price"): number | null {
-	if (key === "price") return Number(entry.facts.price.usdPerHour);
+/** A column the directory sorts by: Machine, Arch, vCPU, RAM, Local disk, $/hr and the three figures (Spot is always a dash). */
+export type DirectorySort = "name" | "arch" | "vcpu" | "ram" | "disk" | "price" | DirectoryFigure;
+export type Direction = "ascending" | "descending";
+export type Order = { key: DirectorySort; dir: Direction };
+
+/** The sortable columns, in the table's order: each one's head, and the direction its first click sorts in (the best first: the cheapest, the fastest, the most). */
+export const DIRECTORY_SORTS: readonly { key: DirectorySort; head: string; first: Direction }[] = [
+	{ key: "name", head: "Machine", first: "ascending" },
+	{ key: "arch", head: "Arch", first: "ascending" },
+	{ key: "vcpu", head: "vCPU", first: "descending" },
+	{ key: "ram", head: "RAM", first: "descending" },
+	{ key: "disk", head: "Local disk", first: "descending" },
+	{ key: "price", head: "$/hr", first: "ascending" },
+	...DIRECTORY_FIGURES.map((f) => ({ key: f.key, head: f.head, first: f.key === "memory" ? ("descending" as const) : ("ascending" as const) })),
+];
+
+/** The directory's order when the page loads: the price file's, cheapest first. */
+export const DEFAULT_ORDER: Order = { key: "price", dir: "ascending" };
+
+/** The order after a click on KEY's head: the other direction of the column sorted by, else KEY's first direction. */
+export function nextOrder(now: Order, key: DirectorySort): Order {
+	if (now.key === key) return { key, dir: now.dir === "ascending" ? "descending" : "ascending" };
+	return { key, dir: DIRECTORY_SORTS.find((s) => s.key === key)?.first ?? "ascending" };
+}
+
+/** A number AWS writes first in a fact ("16 GiB", "8"); null when it writes none. */
+const leading = (words: string) => {
+	const n = Number.parseFloat(words.replace(/,/g, ""));
+	return Number.isFinite(n) ? n : null;
+};
+
+/** Memory size normalised to GiB ("512 MiB", "16 GiB", "1 TiB") so mixed units sort in order. */
+const MEM_GIB: Record<string, number> = { kib: 1 / 1048576, kb: 1e3 / 1073741824, mib: 1 / 1024, mb: 1e6 / 1073741824, gib: 1, gb: 1e9 / 1073741824, tib: 1024, tb: 1e12 / 1073741824 };
+const memoryGiB = (words: string) => {
+	const m = /^\s*([\d.,]+)\s*(kib|kb|mib|mb|gib|gb|tib|tb)\b/i.exec(words);
+	if (!m) return leading(words);
+	const n = Number.parseFloat(m[1]!.replace(/,/g, ""));
+	return Number.isFinite(n) ? n * MEM_GIB[m[2]!.toLowerCase()]! : null;
+};
+
+/** The value a directory column sorts by: a name, a fact's number, the price, a figure (a rate or a P50); null for a dash or no instance store, which sorts last either way. */
+export function sortValue(entry: DirectoryEntry, key: DirectorySort): number | string | null {
+	const f = entry.facts;
+	switch (key) {
+		case "name":
+			return f.instanceType;
+		case "arch":
+			return archLabel(f);
+		case "vcpu":
+			return leading(f.vcpu);
+		case "ram":
+			return memoryGiB(f.memory);
+		case "disk": {
+			// "2 x 1900 NVMe SSD": the instance store's total GB.
+			const m = f.localDisk ? /^\s*([\d.]+)\s*x\s*([\d.,]+)/i.exec(f.storage) : null;
+			return m ? Number(m[1]) * Number(m[2]!.replace(/,/g, "")) : null;
+		}
+		case "price":
+			return Number(f.price.usdPerHour);
+	}
 	const row = entry.figures[key];
-	if (key === "nvme" && !entry.facts.localDisk) return null;
+	if (key === "nvme" && !f.localDisk) return null;
 	if (!isMachineCell(row.cell)) return null;
-	return key === "memory" ? (row.cell.rate === null ? null : -row.cell.rate) : row.cell.p50;
+	return key === "memory" ? row.cell.rate : row.cell.p50;
+}
+
+/** ENTRIES in ORDER: a dash last whichever the direction, and ties in the entries' own order (the price file's, cheapest first). */
+export function sortEntries(entries: readonly DirectoryEntry[], order: Order): DirectoryEntry[] {
+	const sign = order.dir === "ascending" ? 1 : -1;
+	const compare = (a: number | string, b: number | string) => (typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b)));
+	return entries
+		.map((e, i) => ({ e, i, v: sortValue(e, order.key) }))
+		.sort((a, b) => (a.v === null ? (b.v === null ? a.i - b.i : 1) : b.v === null ? -1 : sign * compare(a.v, b.v) || a.i - b.i))
+		.map((x) => x.e);
 }
 
 /** The On-Demand hourly price, as AWS writes it, and its words. */
