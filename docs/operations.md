@@ -46,7 +46,7 @@ as the base the build started from (last section).
 | `scripts/lib/price-rules.ts` | The selection rules, versioned: which of AWS's price records a price file keeps |
 | `scripts/lib/offer-file.ts`, `scripts/lib/prices.ts`, `scripts/lib/price-file-check.ts` | Reading AWS's offer files without holding them in memory; the cut, the download and the price file; whether a price file holds together |
 | `.github/workflows/prices.yml` | The price fetch, twice a day, adding at most one file a day to the Runs repository |
-| `site/` | The website: the home page (design v9) with every figure read at build time from a tree of the data API, and a placeholder at `/docs/`; SolidJS 2, rendered to static files and hydrated in the browser, where Solid Router changes the page in place (section "The website" below); `.github/workflows/site.yml` builds and checks it, and deploys it to Vercel (`site/deploy/`) at https://ledgermath.com, and the `runs` workflow rebuilds and deploys it after every publish |
+| `site/` | The website: the home page (design v9) with every figure read at build time from a tree of the data API, and a placeholder at `/docs/`; SolidJS 2, rendered to static files and hydrated in the browser, where Solid Router changes the page in place (section "The website" below); `.github/workflows/site.yml` builds and checks it, and uploads it to S3 behind CloudFront (`site/deploy/upload-aws.ts`) at https://ledgermath.com, and the `runs` workflow rebuilds and deploys it after every publish |
 | `CONTRIBUTING.md` | How to add a benchmark in any language, a target, a Method version, and what a pull request says |
 | `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md` | The code's licence (Apache-2.0), its notice, and what comes from other projects, with their licences (section "Licence" below) |
 | `third-party/` | glibc 2.34's `COPYING.LIB` and `LICENSES`, and `sources.lock.json`, the third-party source packages kept in the bucket beside the binaries |
@@ -1664,8 +1664,10 @@ allowance.
 **The name and its TLS.** `api.ledgermath.com` is the distribution's one alternate name,
 with a certificate the stage makes in ACM (us-east-1, where CloudFront takes certificates
 from), validated by a record in the hosted zone the subdomain is delegated to,
-`Z03039811C7UWLHZE7CZQ` in the production account; the parent domain's DNS, at Vercel, is
-not touched. The TLS policy is `TLSv1.2_2025`, the newest that still speaks TLS 1.2 to
+`Z03039811C7UWLHZE7CZQ` in the production account. The parent domain, `ledgermath.com`, is
+its own Route 53 zone in the production account, `Z0500689ZI6XOTQED0HL` ("The hosting on
+AWS"): it delegates `api` to that zone and `preview` to the previews' zone, and aliases the
+apex and `www` to the website's distribution; this stage does not touch it. The TLS policy is `TLSv1.2_2025`, the newest that still speaks TLS 1.2 to
 clients without 1.3. The distribution's own `*.cloudfront.net` name (the stage output
 `publicApi.domainName`) still reaches it, as every distribution's does, and gets 403 from
 the request function: the API has one host.
@@ -1831,8 +1833,8 @@ API", "The API bucket"); its failure is its own and changes nothing of the first
 not `runs`, so the shared lock is held exactly as long as before it existed. A third job,
 `site`, runs after `publish`, only when it succeeded and only on main: inside the production
 deploys' concurrency group, it reads the tree from the API bucket itself, with the same role
-(only reading), builds the website from exactly those bytes, checks it, deploys it to Vercel
-production and checks the live pages, so ledgermath.com shows what the public API holds ("The
+(only reading), builds the website from exactly those bytes, checks it, uploads it to the
+website's bucket with the site's deploy role, taken through OIDC, and checks the live pages, so ledgermath.com shows what the public API holds ("The
 website", "Where it is deployed"). Each Method runs on its own: when one fails, `derive.ts`
 still writes the other's Derivations and, in place of the failed one's, a note saying why
 (`page/<name>.failed.json`); the page is built from what there is and says which part is
@@ -1867,8 +1869,8 @@ It needs:
 | Secret | `RUNS_REPO_DEPLOY_KEY` | The private half of an SSH key whose public half is a deploy key of `smrdotgg/ledgermath-runs` **with write access** (it pushes) |
 | Secret | `TELEGRAM_BOT_TOKEN` | The token of the Telegram bot the alarm's message comes from ("The alarm", "A Telegram message") |
 | Secret | `TELEGRAM_CHAT_ID` | The maintainer's chat with that bot; while either secret is unset, no message is sent and nothing fails |
-| Secret | `VERCEL_TOKEN` | For the `site` job's deploy step alone: the Vercel token `site.yml` uses ("Where it is deployed") |
-| Variable | `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` | The same two IDs `site.yml` uses, also for that one step |
+| Variable | `SITE_AWS_ROLE_ARN` | For the `site` job alone: the `production-site` stage's deploy role, taken through OIDC, its keys handed to the upload step alone ("Where it is deployed") |
+| Variable | `SITE_BUCKET`, `SITE_DISTRIBUTION_ID` | The website's bucket and distribution, which `site.yml`'s `deploy-production` uses too, for that one step |
 
 For the key: `ssh-keygen -t ed25519 -N '' -C ledgermath-runs-copy -f runs-deploy-key`,
 add `runs-deploy-key.pub` under the Runs repository's Settings → Deploy keys with
@@ -3851,10 +3853,11 @@ built from it.
 `.github/workflows/site.yml` runs on pull requests and pushes to main that touch what the
 site is built from (`site/`, `benchmarks/`, `schemas/`, `scripts/`, `methods/` and
 `infra/runs/`, which the API reference's generator imports through `scripts/lib/api.ts`,
-`docs/`, `schedule.json`, the root's `package.json` and `bun.lock`, and the workflow; a test of
-`site/deploy/fresh.ts` holds the list to every file the build and the generator import; a pull
-request that breaks a documentation link, or the generator, there fails here, not in the next
-rebuild of production), and by hand.
+`infra/site/` and `tests/s3-standin.ts`, which the site's checks, its upload and their tests
+import, `docs/`, `schedule.json`, the root's `package.json` and `bun.lock`, and the workflow; a
+test of `site/deploy/fresh.ts` holds the list to every file the build, the generator and every
+other module of `site/` import; a pull request that breaks a documentation link, the
+generator, or a check, there fails here, not in the next rebuild of production), and by hand.
 It installs the root's packages and the site's with the lockfiles frozen, then type-checks,
 tests, fetches the tree as published (`bun scripts/fetch-tree.ts`), builds from it, runs
 `bun run check` with it and then the browser checks (`bun run check:browser`, below), and
@@ -4040,8 +4043,9 @@ to a number you can cite", the how-to an agent reads first. The build serves its
 (`/docs/from-a-question-to-a-number.md`), and `llms.txt` and `/docs/index.md` list it in its
 section, by its Markdown, "(Markdown only)" first in its description (after the colon, so each
 line is the llms.txt convention's own, `- [Title](url): description`); the host answers its address without `.md` with the same Markdown, whatever
-the request's `Accept` (`site/deploy/vercel-config.ts` finds such a page as Markdown under
-`docs/` with no HTML beside it). The site shows it nowhere: it has no HTML page, no route and no
+the request's `Accept` (the upload, `site/deploy/upload-aws.ts`, finds such a page as Markdown
+under `docs/` with no HTML beside it, and writes it at `<page>.md`, `<page>/index.md` and
+`<page>/index.html`, all `text/markdown`). The site shows it nowhere: it has no HTML page, no route and no
 chunk, and neither the list of pages nor `/docs/` as the site shows it names it: `/docs/index.md`
 is the one place where a page's Markdown and its HTML differ, by those lines, which the build's
 check of the one against the other (`servedProblems`) is told of and leaves out, every other link
@@ -4060,10 +4064,11 @@ llms.txt convention has it, and at its own address when the request's `Accept` n
 any parameters but a `q` below 1, `text/markdown; charset=utf-8` among them, a `;` with
 nothing after it allowed and no white space around a parameter's `=`, as RFC 9110 writes them;
 a media range starts after a comma outside a quoted string, so `text/markdown` inside a
-parameter's quoted value is none; `ACCEPTS_MARKDOWN`, which no text can match in two ways, so
-that no header makes it slow): the deploy's `config.json` holds a route per page,
-read from the built files (`site/deploy/vercel-config.ts`), with `Vary: Accept` on every
-answer at a page's address and `Content-Type: text/markdown` on the Markdown, and it refuses
+parameter's quoted value is none): CloudFront's request function reads the header by a scan
+that gives the answer of `ACCEPTS_MARKDOWN`, the expression kept as its reference in
+`tests/site-functions.test.ts`, and answers with the page's Markdown at `<page>/index.md`,
+which the upload writes; the response function adds `Vary: Accept` to every answer at a
+page's address, and the upload sets `Content-Type: text/markdown` on the Markdown and refuses
 a site with a documentation page that has no Markdown, which would answer an agent with 404.
 `/llms.txt` follows the convention (<https://llmstxt.org>, v2): the site's name, what
 LedgerMath is (the home page's description), where the numbers are, then each section's
@@ -4105,12 +4110,12 @@ page it is, every link an ordinary link (`src/entry-client.tsx`).
 
 ### Where it is deployed
 
-The site is at https://ledgermath.com, hosted on Vercel (project `ledgermath`). Vercel only
-hosts files: the site is built in GitHub Actions, and Vercel is handed the finished files.
+The site is at https://ledgermath.com, served by CloudFront from a private S3 bucket in the
+production account (ADR-0040; "The hosting on AWS", below). The site is built in GitHub
+Actions, and the built files are uploaded to the bucket (`site/deploy/upload-aws.ts`).
 Two jobs build and deploy production: the `runs` workflow's job `site`, after every publish
 of the data API, and `site.yml`'s `deploy-production`, after a push to main that touches
-`site/` or `site.yml`. It can also be deployed by hand (below). The
-Vercel project has no Git repository connected, and Vercel's build system never runs.
+`site/` or `site.yml`. It can also be deployed by hand (below).
 
 **Kept fresh: rebuilt after every publish** (ADR-0035). The home page's figures are read
 when the site is built, so they are only as new as its last build. The `runs` workflow's
@@ -4118,10 +4123,11 @@ third job, `site`, runs after its `publish` job, four times a day (00:05, 06:05,
 18:05 UTC, once after each round of boots, "The workflow"), and when the workflow is run by
 hand on main; only when `publish` succeeded, not when it failed, was skipped or was
 cancelled. It builds the page from what the API bucket holds, by the rule below, runs
-`bun run check` against those files, compares the notices, deploys with
-`site/deploy/deploy.sh site/dist/client production`, and runs `site/scripts/check-live.ts`.
-The deployment records the commit that was checked out, and the summary names the
-deployment, the newest Run of the tree it read, and main's commit.
+`bun run check` against those files, compares the notices, uploads with
+`site/deploy/upload-aws.ts --dir site/dist/client --bucket "$SITE_BUCKET" --distribution
+"$SITE_DISTRIBUTION_ID"`, and runs `site/scripts/check-live.ts --aws`. The upload writes
+what it did to the job's summary, and the job adds the newest Run of the tree it read and
+main's commit.
 
 A rebuild takes about a minute. Run by hand on 2026-11-25 against the production API bucket,
 stopping before the deploy, the page held 85 figures (70 in the table, 15 in the graphs), no
@@ -4240,13 +4246,17 @@ refused address and in S3's message, which reaches neither stdout nor stderr.
 **When a rebuild fails.** The `site` job fails, red, and its last step names the step that
 failed, in an error at the top of the run's page and in the job's summary, and says what
 ledgermath.com serves. A failure before the deploy step (the packages, the credentials,
-reading the bucket, the build, `bun run check`, the notices, the Vercel CLI) leaves
-production on the build it had.
-A failure of the deploy step itself is not confirmed either way: `deploy.sh` calls Vercel
-with `--prod` and only then reads and checks the receipt, so production may already serve
-the new deployment; the notice says so, and to look at the project's deployments in Vercel.
-A failure after a deploy step that succeeded (reading the deployment's URL, the live check)
-cannot undo the deploy, and says that the new build is served. The next publish rebuilds
+reading the bucket, the build, `bun run check`, the notices, the site's credentials)
+leaves production on the build it had.
+A failure of the upload step itself is not confirmed either way: it writes phase by phase
+(the hashed files, then everything else that is not a page, then the pages), then asks
+CloudFront for the invalidation, then writes its summary, so it may have stopped while
+writing the new build or after the invalidation was accepted; the notice says so. The next
+upload finishes it. An upload that succeeded confirms that the files are in the bucket and
+that CloudFront accepted the invalidation, which can take some minutes to reach every edge,
+not what every edge serves; a failure after it (the summary, the live check) cannot undo the
+deploy, and the notice says the upload succeeded and that what ledgermath.com serves is not
+verified, since the live check failed or did not run. The next publish rebuilds
 from scratch; to rebuild sooner, re-run the failed job, which reads the bucket afresh.
 Nothing tells the maintainer beyond the red run and GitHub's own failed-run e-mail (#87).
 The first job, its caches and `publish` are untouched by it.
@@ -4254,16 +4264,13 @@ The first job, its caches and `publish` are untouched by it.
 `site.yml`'s deploy jobs run after its build job has passed, `bun run check` included. The
 preview job, `deploy-preview`, takes the `site` artifact that job uploaded (built from the
 public API's tree) and builds nothing. The production job, `deploy-production`, does not
-take it: it builds again inside the group, from the bucket, by the rule above. Both deploy
-with `site/deploy/deploy.sh`: that lays the files out as Vercel's Build Output API asks
-(`.vercel/output/static`, and a `config.json` of version 3 with the routes that serve each
-documentation page's Markdown to `Accept: text/markdown`, which `site/deploy/vercel-config.ts`
-writes from the files, with Bun) in a temporary directory, and runs `vercel deploy --prebuilt`
-on it. The Vercel CLI is pinned in `site/deploy/package.json` and its `bun.lock`, apart from
-the site's own packages.
+take it: it builds again inside the group, from the bucket, by the rule above. Both upload
+with `site/deploy/upload-aws.ts` ("The hosting on AWS", below), each with a role of its own
+taken through GitHub's OIDC token.
 
-- A push to main, or a run by hand on main, deploys production: ledgermath.com moves to
-  the new deployment. The job then checks the live site (`site/scripts/check-live.ts`) and
+- A push to main, or a run by hand on main, deploys production: the new build is uploaded
+  and the distribution invalidated. The job then checks the live site
+  (`site/scripts/check-live.ts --aws`) and
   fails unless each answer is 200, without a redirect, of its type: https://ledgermath.com/
   with each of its fixed words (`site/src/pages.text.ts`) in its HTML outside any script, the
   same test `bun run check` makes of the built files; https://ledgermath.com/docs/index.md,
@@ -4272,8 +4279,11 @@ the site's own packages.
   `Accept: text/markdown`, which must give the Markdown, with `Vary: Accept`; `/llms.txt`;
   and each page for agents alone it lists, as `text/markdown` at its Markdown's address and
   at its own.
-  So the live pages are this site's, read with JavaScript off, and the host serves the
-  Markdown. It looks for the fixed words, not the figures, which change with every tree.
+  With `--aws`, also that `/` is answered through CloudFront, that `www.ledgermath.com`
+  answers with a 308 to the apex, and that a hashed file the home page names is immutable
+  for a year. So the live pages are this site's, read with JavaScript off, and the host
+  serves the Markdown. It looks for the fixed words, not the figures, which change with
+  every tree.
 
   Production deploys run in the job `deploy-production`; its jobs, one per run, share one
   concurrency group with each other and with the `runs` workflow's `site` job (above): one
@@ -4284,7 +4294,7 @@ the site's own packages.
   order they began waiting; it does not promise that order. Up to 100 can wait; GitHub
   cancels any beyond that. Jobs arrive in the order their builds finish, not the order of
   their commits, and a re-run of an old run arrives whenever it is started, still with its
-  old commit. So before calling Vercel, each production job checks out main as it is then
+  old commit. So before uploading, each production job checks out main as it is then
   (all its commits and trees, and of its files only the workflow) and runs
   `site/deploy/fresh.ts`: the deploy goes ahead only if the run's commit is on main and
   nothing under the paths that start the workflow on a push (`site/**` and the workflow
@@ -4315,40 +4325,44 @@ the site's own packages.
   starts (a push that skips CI), ledgermath.com stays on an older site while every older
   run's job skips, until the next publish's rebuild; run the workflow by hand on main to
   deploy main's tip sooner.
-- A pull request from a branch of this repository, or a run by hand on another branch,
-  gets a preview deployment from the job `deploy-preview`, which ledgermath.com does not
-  serve. A newer push cancels the preview before it.
-- A pull request from a fork is not given the repository's secrets, so its run skips
-  `deploy-preview` and still passes. The workflow uses `pull_request`, never
-  `pull_request_target`, and the token is set only in the deploy step of a job that runs
-  for this repository's own branches, so no code from a fork runs where the token is. No
-  pull request gets AWS credentials either: only `deploy-production`, on main, asks for an
-  OIDC token, and the role trusts main alone (`infra/runs/github-role.ts`).
+- A pull request from a branch of this repository gets a public preview from the job
+  `deploy-preview`, at `https://pr-<number>.preview.ledgermath.com/`: the `site` artifact
+  uploaded under `pr-<number>/` in the previews' bucket. The job writes the address to the
+  run's summary and then checks the preview's live pages (`check-live.ts` without `--aws`:
+  a preview has no `www`, and its hashed files are kept a day, not a year). A newer push
+  cancels the preview before it. A push, or a run by hand, has no pull request and gets no
+  preview.
+- A pull request from a fork is given no OIDC token, so its run skips `deploy-preview` and
+  still passes. The workflow uses `pull_request`, never `pull_request_target`, and the job
+  runs only for this repository's own branches, so no code from a fork runs where a role's
+  keys are. The previews' role trusts `pull_request` runs alone and may write only `pr-*/`
+  keys; the website's role, and the runs workflow's, trust main alone.
 
 So a pull request from a fork runs only the `build` job, with a read-only GitHub token and
-no repository secret: no AWS credential and no Vercel token. `deploy-production` never runs
-for a pull request, and `deploy-preview` runs only when the pull request's head is a branch
-of this repository. Such a pull request gets the Vercel token in its preview's deploy step,
-and never the AWS role.
+no AWS credential. `deploy-production` never runs for a pull request, and `deploy-preview`
+runs only when the pull request's head is a branch of this repository.
 
-The job writes the deployment's URL to the run's summary. Preview URLs need a Vercel login
-(the project's Vercel Authentication covers every deployment URL; only the custom domain is
-public), so CI checks only production.
+The workflows need, in the repository's settings, these variables (no secret is stored):
 
-The workflows need, in the repository's settings:
+| Name | What it is |
+|------|------------|
+| `SITE_AWS_ROLE_ARN` | The `production-site` stage's deploy role (`SiteDeployRole`) |
+| `SITE_BUCKET` | Its bucket (the stage's output `website.bucket`) |
+| `SITE_DISTRIBUTION_ID` | Its distribution, ledgermath.com's |
+| `PREVIEW_AWS_ROLE_ARN` | The `preview-site` stage's deploy role (`PreviewSiteDeployRole`) |
+| `PREVIEW_SITE_BUCKET` | Its bucket (the stage's output `previews.bucket`) |
+| `PREVIEW_SITE_DISTRIBUTION_ID` | Its distribution, `*.preview.ledgermath.com`'s |
 
-| Name | Kind | What it is |
-|------|------|------------|
-| `VERCEL_TOKEN` | secret | A Vercel token scoped to the project `ledgermath` alone; it expires on 2027-11-18 |
-| `VERCEL_ORG_ID` | variable | The ID of the Vercel team that owns the project |
-| `VERCEL_PROJECT_ID` | variable | The project's ID |
-
-Only deploy steps see them: in `runs.yml`, the `site` job's deploy step; in `site.yml`, the
-deploy step of each of its two deploy jobs. `tests/runs-workflow.test.ts` reads every file
-under `.github` and fails on a reference anywhere else, on secrets handed over whole
-(`secrets: inherit`, `toJSON(secrets)`), and on `runs.yml` being started by a pull request.
-The production deploys also read the variables `RUNS_AWS_ROLE_ARN` and `API_BUCKET`, which
-`runs.yml` already uses ("The workflow").
+Each job that deploys takes its role in one `configure-aws-credentials` step, with
+`output-env-credentials: false` and `output-credentials: true`, and hands the keys to its
+upload step alone: the website's in `runs.yml`'s `site` job and `site.yml`'s
+`deploy-production`, the previews' in `deploy-preview`. `tests/runs-workflow.test.ts` reads
+every file under `.github` and fails on a reference to any of the six anywhere else, on the
+keys reaching any other step, on a preview without the fork check or its prefix, on
+anything handed over whole (`toJSON(secrets)`, `toJSON(vars)`), on `pull_request_target`,
+on `runs.yml` being started by a pull request, and on any mention of Vercel. The production
+deploys also read the variables `RUNS_AWS_ROLE_ARN` and `API_BUCKET`, which `runs.yml`
+already uses ("The workflow"), with keys of their own handed to the read step alone.
 
 **What `site.yml`'s production deploy relies on.** In AWS, the role, which trusts any
 workflow of this repository on `refs/heads/main` (the OIDC token's `sub`,
@@ -4358,18 +4372,13 @@ repository variables it reads, which `runs.yml` reads too. If the role's trust i
 ever narrowed to `runs.yml` alone (by `job_workflow_ref`), `deploy-production` must be
 added to it, or production deployed by a re-run of the `site` job instead.
 
-The Vercel CLI reads all three from the environment, so nothing runs `vercel login` or
-`vercel link`. Nor does anything run `vercel pull`: it fetches the project's settings and
-environment variables for a build, and this site is built without either.
-
 **To deploy by hand.** The safe way goes through the queue: re-run the `site` job of any run
 of `runs.yml` on main whose `publish` job succeeded (the run's page, "Re-run jobs"). It
 reads the bucket afresh and deploys main's site by the rule above, whichever run it was.
 (Running `runs.yml` by hand on main does the same after a whole pass of copying, deriving
-and publishing.) A deploy from this machine with `site/deploy/deploy.sh` is outside the
-queue: make it only while no production deploy of either workflow is running or waiting,
-from a tree read from the bucket just before, or it can put an older tree over a newer one
-until the next publish. With the three Vercel values in the environment:
+and publishing.) An upload from this machine is outside the queue: make it only while no
+production deploy of either workflow is running or waiting, from a tree read from the bucket
+just before, or it can put an older tree over a newer one until the next publish:
 
 ```bash
 # The tree as the bucket holds it, into a directory that does not exist yet, with the
@@ -4385,40 +4394,24 @@ export LEDGERMATH_TREE=/path/to/new-tree
 bun run typecheck && bun test && bun run build && bun run check
 cmp public/third-party-notices.txt dist/client/third-party-notices.txt
 cd ..
-(cd site/deploy && bun install --frozen-lockfile)
-site/deploy/deploy.sh site/dist/client preview      # or production
-(cd site && bun scripts/check-live.ts)              # after production: / and /docs/ are this site's, and the Markdown is served
+# The website's bucket and distribution are the production-site stage's outputs (the
+# repository variables SITE_BUCKET and SITE_DISTRIBUTION_ID); --dry-run first says what would change.
+( eval "$(aws configure export-credentials --profile tabot-production --format env)" && bun site/deploy/upload-aws.ts --dir site/dist/client --bucket "$SITE_BUCKET" --distribution "$SITE_DISTRIBUTION_ID" --region us-east-2 )
+(cd site && bun scripts/check-live.ts --aws)        # / and /docs/ are this site's, the Markdown is served, through CloudFront
 ```
 
-It prints the deployment as JSON; `.url` is its URL. It needs `jq`, and checks for it
-before the CLI runs. It fails, saying what was wrong, unless the CLI printed exactly one
-deployment object, READY, whose `url` is an absolute `https://` URL; with `production`, that
-check comes after Vercel has been asked to move production, so a failure there does not mean
-nothing was deployed. The deployment records, as its `commit`, the commit of the checkout
-`deploy.sh` is in (`GITHUB_SHA` only outside a git checkout): the `site` job checks out
-main, which can be newer than its run's commit.
-
-The Vercel project was set up once by hand, not as infrastructure code. To repeat it:
-
-1. `vercel project add ledgermath` in the Hobby team, with framework preset none and no Git
-   repository connected.
-2. `vercel domains add ledgermath.com ledgermath`, with the domain's nameservers pointed at
-   Vercel's. `www.ledgermath.com` is not attached.
-3. Vercel Authentication on for every deployment except custom domains.
-4. A token scoped to that one project, saved as the secret `VERCEL_TOKEN`, and the team's
-   and project's IDs as the variables `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`. Replace the
-   token before it expires.
+The hosting is infrastructure code ("The hosting on AWS", below); nothing of it was set up
+by hand but the domain's nameservers, where it is registered.
 
 The box never sees it built or run: a box builds the benchmarks and runs `runner/`, nothing
 else. `site/` is in the source archive a deploy makes (a `git archive` of the whole commit),
 but not in a Run's runner manifest, which lists `runner/` alone.
 
-### Moving to AWS (issue #119)
+### The hosting on AWS (issue #119, ADR-0040)
 
-The site is moving from Vercel to CloudFront, in two pull requests: this one builds the
-stacks, the functions and the upload, and leaves Vercel serving and the workflows as they
-are; the next one switches the workflows over and removes Vercel. Until then nothing here
-serves a reader.
+The site moved from Vercel to CloudFront in December 2026: the stacks, the functions and
+the upload first, then the two names (`dns: "live"`), then the workflows, with Vercel's
+deploy removed.
 
 Two SST stages, kept apart from the `-runs` ones (`infra/site/stages.ts`):
 `production-site`, in the production account, protected, its resources kept on removal;

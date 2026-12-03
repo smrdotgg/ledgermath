@@ -169,7 +169,7 @@ export const MACHINES: SitePage = {
 
 /**
  * The Run inspector (src/runs/Page.tsx): one page, which the host serves at /runs and at every
- * /runs/<Run ID> (deploy/vercel-config.ts); its words are the lookup's, which the build renders
+ * /runs/<Run ID> (infra/site/site-functions.ts); its words are the lookup's, which the build renders
  * (the page reads the address, and asks the data API for a Run, only in the browser).
  */
 export const RUNS: SitePage = {

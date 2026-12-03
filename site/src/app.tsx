@@ -79,7 +79,7 @@ export const Router = createRouter({
 			return route(page, () => <Body data={data} />);
 		}),
 		// The Run inspector: one route, and one page the host serves for every Run (runs/index.html,
-		// deploy/vercel-config.ts), so that a Run's address hydrates the page the build rendered
+		// infra/site/site-functions.ts), so that a Run's address hydrates the page the build rendered
 		// (src/runs/Page.tsx reads the Run's ID from the address once it has).
 		{ path: [RUNS.path, `/${RUNS.file}`, `${RUNS.path}/:runId`], component: () => <RunsRoute data={data} />, info: { page: RUNS } },
 		// The documentation: one layout, the header, the navigation and the footer, which stays while

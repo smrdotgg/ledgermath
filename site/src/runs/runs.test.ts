@@ -3,7 +3,7 @@
 // Run with `bun test` inside site/.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../../deploy/vercel-config";
+import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../../../infra/site/site-functions";
 import { RUN_ID as SERVED_RUN_ID } from "../../../infra/runs/public-blobs";
 import { recentRuns } from "../data/runs";
 import { blobUrl, bootDays, candidateDays, dayOf, idDay, idOfPath, isDay, readLookup, RUN_ID, RUN_ID_SOURCE, runFileUrl, runPath, uuidMilliseconds } from "./address";

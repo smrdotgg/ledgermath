@@ -29,7 +29,6 @@ import {
 	UploadStopped,
 	uploadSite,
 } from "./upload-aws";
-import { HASHED_ASSET as VERCEL_HASHED_ASSET } from "./vercel-config";
 
 setDefaultTimeout(30_000);
 
@@ -99,8 +98,16 @@ class Recorded implements Invalidator {
 }
 
 describe("what a built site is staged as", () => {
-	test("HASHED_ASSET is Vercel's, so the move changes no file's caching", () => {
-		expect(HASHED_ASSET).toBe(VERCEL_HASHED_ASSET);
+	test("HASHED_ASSET takes every file of assets/ named for its content, the drawers pack among them, and nothing else; each is immutable for a year", () => {
+		expect(IMMUTABLE_CACHE_CONTROL).toBe("public, max-age=31536000, immutable");
+		const hashed = new RegExp(HASHED_ASSET);
+		for (const path of ["/assets/drawers-0123456789ab.json", "/assets/app-BrRYM0eU.js", "/assets/docs-api-series-list-Cp_3-g9G.js", "/assets/docs-benchmarks-disk_read_io_uring--ZTWrLnR.js", "/assets/GeistMono-Variable-BoRIzn25.woff2", "/assets/app-Dk3s9_aZ.css"]) {
+			expect([path, hashed.test(path)]).toEqual([path, true]);
+			expect([path, cacheControlOf(path.slice(1))]).toEqual([path, IMMUTABLE_CACHE_CONTROL]);
+		}
+		for (const path of ["/", "/index.html", "/llms.txt", "/assets/app.js", "/assets/drawers.json", "/assets/drawers-abc.json", "/third-party-notices.txt", "/docs/glossary.md", "/assets/sub/app-BrRYM0eU.js", "/x/assets/app-BrRYM0eU.js"]) {
+			expect([path, hashed.test(path)]).toEqual([path, false]);
+		}
 	});
 
 	test("Content-Type, Cache-Control and phase by key", () => {

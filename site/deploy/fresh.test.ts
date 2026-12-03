@@ -2,7 +2,7 @@
 // inside site/.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { freshness, SKIP, sitePaths, WORKFLOW } from "./fresh";
@@ -57,8 +57,10 @@ describe("sitePaths", () => {
 			":(glob)scripts/**",
 			":(glob)methods/**",
 			":(glob)infra/runs/**",
+			":(glob)infra/site/**",
 			":(glob)docs/**",
 			":(glob)schedule.json",
+			":(glob)tests/s3-standin.ts",
 			":(glob)package.json",
 			":(glob)bun.lock",
 			":(glob).github/workflows/site.yml",
@@ -67,7 +69,8 @@ describe("sitePaths", () => {
 
 	// What the site is built from includes every module the build runs through its imports: the
 	// site's own, and the API reference's generator's (scripts/lib/api.ts brings in methods/ and
-	// infra/runs/). A change to one of them must start the workflow, which checks the build.
+	// infra/runs/), and every other module of site/ (its checks and the upload import infra/site/).
+	// A change to one of them must start the workflow, which checks the build.
 	test("cover every repository file the build and the API reference's generator import", () => {
 		const repository = join(import.meta.dir, "..", "..");
 		const seen = new Set<string>();
@@ -80,7 +83,10 @@ describe("sitePaths", () => {
 				if (found) visit(found);
 			}
 		};
-		for (const entry of ["site/scripts/build.ts", "scripts/api-reference.ts"]) visit(join(repository, entry));
+		// The build and the generator, and every other module of site/ (the checks, the upload, the tests), which CI runs on a change to what they import too.
+		const own = (dir: string): string[] =>
+			readdirSync(join(repository, dir), { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? own(join(dir, entry.name)) : /\.tsx?$/.test(entry.name) ? [join(dir, entry.name)] : []));
+		for (const entry of ["site/scripts/build.ts", "scripts/api-reference.ts", ...["site/src", "site/scripts", "site/deploy"].flatMap(own)]) visit(join(repository, entry));
 		const patterns = PATHS.map((pathspec) => new Bun.Glob(pathspec.replace(":(glob)", "")));
 		const outside = [...seen].map((file) => relative(repository, file)).filter((path) => !patterns.some((glob) => glob.match(path)));
 		expect(seen.size).toBeGreaterThan(30);

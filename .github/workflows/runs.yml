@@ -29,12 +29,13 @@
 # The third, site, runs after the second, only when it succeeded and only on
 # main: inside the production deploys' concurrency group, it reads the tree
 # from the API bucket itself (with the same role, only reading), builds the
-# website in site/ from exactly those bytes, checks it, deploys it to Vercel
-# production (https://ledgermath.com) and checks the live pages, so the home
+# website in site/ from exactly those bytes, checks it, uploads it to the
+# website's bucket behind CloudFront (https://ledgermath.com; ADR-0040) and
+# checks the live pages, so the home
 # page shows what the public API holds (ADR-0035). Its failure is its own red
 # job, and ledgermath.com keeps the build it had until a step deploys.
 #
-# It needs, in this repository's settings (README, "The Runs repository, the
+# It needs, in this repository's settings (docs/operations.md, "The Runs repository, the
 # Method and the page"):
 #   variable RUNS_AWS_ROLE_ARN     the scheduled stage's runsReaderRole output
 #   variable RUNS_BUCKET           the scheduled stage's bucket output
@@ -43,18 +44,18 @@
 #   secret   TELEGRAM_BOT_TOKEN    the bot the alarm's Telegram message is sent
 #   secret   TELEGRAM_CHAT_ID      from, and the maintainer's chat with it;
 #                                  while either is unset, no message is sent
-# and, once the scheduled stage is deployed with an API bucket (README, "The
+# and, once the scheduled stage is deployed with an API bucket (docs/operations.md, "The
 # data API", "The API bucket"):
 #   variable API_BUCKET            the scheduled stage's apiBucket output; while
 #                                  it is not set, the publish job is skipped and
 #                                  the alarm does not read the bucket
-# and, for the site job, the three site.yml uses (README, "Where it is
-# deployed"), which in this workflow only that job's deploy step sees (a test
-# holds that):
-#   secret   VERCEL_TOKEN          a Vercel token scoped to the project ledgermath
-#   variable VERCEL_ORG_ID         the Vercel team's ID
-#   variable VERCEL_PROJECT_ID     the project's ID
-# infra/runs/stages.ts names the scheduled stage; the README ("Moving the
+# and, for the site job, three of the variables site.yml's production deploy
+# uses (ADR-0040), the role's keys reaching that job's upload step alone (a
+# test holds that):
+#   variable SITE_AWS_ROLE_ARN     the production-site stage's deploy role
+#   variable SITE_BUCKET           its bucket
+#   variable SITE_DISTRIBUTION_ID  its distribution, ledgermath.com's
+# infra/runs/stages.ts names the scheduled stage; docs/operations.md ("Moving the
 # schedule to the production account") says when the variables change.
 name: runs
 
@@ -93,7 +94,7 @@ on:
       # alarm_drill makes the alarm, after its ordinary pass, post one comment
       # on its issue (opening it if none is open) saying it is a drill and
       # that nothing is wrong, and send one Telegram message saying the same,
-      # so the maintainer sees whether its notification arrives (README,
+      # so the maintainer sees whether its notification arrives (docs/operations.md,
       # "Turning it on", step 0). It reads nothing and changes no state the
       # alarm reads back. Only by hand: a scheduled run has no inputs. The
       # publish job never sees it.
@@ -473,8 +474,8 @@ jobs:
       - name: Check that the API bucket holds the data API's files
         run: bun scripts/check-api-bucket.ts --tree api --bucket "$API_BUCKET" --run "$GITHUB_RUN_ID"
 
-  # The home page, rebuilt from what the API bucket holds and deployed to Vercel
-  # production, after the publish job and apart from it (ADR-0035): only when
+  # The home page, rebuilt from what the API bucket holds and deployed to
+  # ledgermath.com, after the publish job and apart from it (ADR-0035): only when
   # that job succeeded (never when it failed, was skipped or was cancelled),
   # and only on main (a scheduled run, or one by hand on main).
   #
@@ -497,8 +498,11 @@ jobs:
   # A failure (reading the bucket, the build, its checks, the deploy, the live
   # check) is this job's own, red, with a notice naming the step and saying
   # what ledgermath.com serves: before the deploy step, the build it had; after
-  # a failed deploy step, not confirmed (Vercel may have moved production
-  # before the receipt was read); after one that succeeded, the new build.
+  # a failed deploy step, not confirmed (the upload may have stopped while
+  # writing the new build, or after CloudFront accepted its invalidation);
+  # after one that succeeded, the new build uploaded and its invalidation
+  # accepted, which takes some minutes to reach every edge, and only the live
+  # check verifies what is served.
   # Nothing else tells the maintainer yet (#87). The first job, its caches and
   # the publish job are untouched by it.
   site:
@@ -509,7 +513,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read # main's sources
-      id-token: write # the OIDC token AWS exchanges for the role, with which this job only reads the API bucket
+      id-token: write # the OIDC token AWS exchanges for two roles: the publish job's, to read the API bucket, and the site's, to upload
     concurrency:
       group: site-deploy-production
       queue: max
@@ -535,7 +539,7 @@ jobs:
       # The publish job's role. It may read and write the API bucket's v1/*;
       # this job only reads (one GET per file, scripts/read-api-tree.ts). The
       # keys are not put in the job's environment, where every later step (the
-      # installs, the build, the deploy) would hold them: they are this step's
+      # installs, the build, the upload) would hold them: they are this step's
       # outputs, handed to the read step alone.
       - name: AWS credentials for the API bucket, through OIDC
         id: credentials
@@ -584,50 +588,61 @@ jobs:
         working-directory: site
         run: cmp public/third-party-notices.txt dist/client/third-party-notices.txt
 
-      - name: The Vercel CLI, at the version site/deploy/package.json pins
-        id: cli
-        working-directory: site/deploy
-        env:
-          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
-        run: bun install --frozen-lockfile
+      # The site's deploy role (infra/site/site-hosting.ts), which it may
+      # assume from main alone: it may write the website's bucket and
+      # invalidate its distribution. Taken after the build and its checks,
+      # its keys this step's outputs, handed to the upload step alone.
+      - name: AWS credentials for the website's bucket and distribution, through OIDC
+        id: site-credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.SITE_AWS_ROLE_ARN }}
+          aws-region: us-east-2
+          output-env-credentials: false
+          output-credentials: true
 
-      # The only step of this workflow that sees the Vercel token or the
-      # project's IDs.
-      - name: Deploy as prebuilt files (production)
+      # Only what changed is written, the hashed files first and the pages
+      # last, then one invalidation of /* (site/deploy/upload-aws.ts); the
+      # upload writes what it did to the job summary. The only step of this
+      # workflow that holds the site role's keys.
+      - name: Upload to the website's bucket, and invalidate ledgermath.com's distribution
         id: deploy
         env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
-        run: site/deploy/deploy.sh site/dist/client production >"$RUNNER_TEMP/deployment.json"
+          SITE_BUCKET: ${{ vars.SITE_BUCKET }}
+          SITE_DISTRIBUTION_ID: ${{ vars.SITE_DISTRIBUTION_ID }}
+          AWS_ACCESS_KEY_ID: ${{ steps.site-credentials.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.site-credentials.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.site-credentials.outputs.aws-session-token }}
+        run: bun site/deploy/upload-aws.ts --dir site/dist/client --bucket "$SITE_BUCKET" --distribution "$SITE_DISTRIBUTION_ID" --region us-east-2
 
-      - name: The deployment's URL, in the job summary
+      - name: What was deployed, in the job summary
         id: summary
         run: |
-          url=$(jq -er '.url' "$RUNNER_TEMP/deployment.json")
           newest=$(jq -r '.newest_run_started_at' "$RUNNER_TEMP/tree/v1/index.json")
           {
-            echo "### Site deployed to Vercel: production"
+            echo "### Site deployed: production"
             echo
-            echo "- Deployment: $url"
             echo "- Production: https://ledgermath.com/"
             echo "- Tree: as the API bucket held it when this job read it; newest Run $newest"
             echo "- Site: main at $(git rev-parse HEAD)"
           } >>"$GITHUB_STEP_SUMMARY"
-          echo "$url"
 
-      - name: https://ledgermath.com/ and /docs/ answer 200 with their fixed words in their HTML, and /docs/ as Markdown, to Accept text/markdown too, and llms.txt
+      - name: https://ledgermath.com/ and /docs/ answer 200 with their fixed words in their HTML, and /docs/ as Markdown, to Accept text/markdown too, and llms.txt; through CloudFront, www redirected, hashed files immutable
         id: live
         working-directory: site
-        run: bun scripts/check-live.ts https://ledgermath.com/
+        run: bun scripts/check-live.ts --aws https://ledgermath.com/
 
       # Which step failed, and what ledgermath.com serves now, as an error the
       # run's page shows at the top, and in the job summary. Before the deploy
-      # step, nothing was deployed. If the deploy step itself failed, Vercel may
-      # have taken the deployment and moved production to it before deploy.sh
-      # read its receipt, so what production serves is not confirmed. After a
-      # deploy step that succeeded (its receipt read and checked), the new build
-      # is served.
+      # step, nothing was deployed. If the upload step itself failed, it may
+      # have stopped while writing the new build (each phase whole before the
+      # next: the hashed files, then the rest, then the pages), or after
+      # CloudFront accepted its invalidation (writing its summary, say), so
+      # what ledgermath.com serves is not confirmed; the next upload finishes
+      # it. After an upload that succeeded, the new build is uploaded and
+      # CloudFront has accepted its invalidation, which can take some minutes
+      # to reach every edge: it says so, and that the live check, which failed
+      # or did not run, is what would have verified what is served.
       - name: Say which step failed, and what ledgermath.com serves
         if: failure()
         env:
@@ -638,13 +653,13 @@ jobs:
           BUILD: ${{ steps.build.outcome }}
           CHECK: ${{ steps.check.outcome }}
           NOTICES: ${{ steps.notices.outcome }}
-          CLI: ${{ steps.cli.outcome }}
+          SITE_CREDENTIALS: ${{ steps.site-credentials.outcome }}
           DEPLOY: ${{ steps.deploy.outcome }}
           SUMMARY: ${{ steps.summary.outcome }}
           LIVE: ${{ steps.live.outcome }}
         run: |
           failed="the checkout of main, or setting up Bun"
-          for step in PACKAGES CREDENTIALS TREE SITE_PACKAGES BUILD CHECK NOTICES CLI DEPLOY SUMMARY LIVE; do
+          for step in PACKAGES CREDENTIALS TREE SITE_PACKAGES BUILD CHECK NOTICES SITE_CREDENTIALS DEPLOY SUMMARY LIVE; do
             [ "${!step}" = failure ] || continue
             case $step in
               PACKAGES) failed="installing the repository's packages" ;;
@@ -654,17 +669,22 @@ jobs:
               BUILD) failed="building the site from the bucket's files" ;;
               CHECK) failed="bun run check, against the bucket's files" ;;
               NOTICES) failed="comparing the notices" ;;
-              CLI) failed="installing the Vercel CLI" ;;
-              DEPLOY) failed="the deploy to Vercel" ;;
-              SUMMARY) failed="reading the deployment's URL" ;;
+              SITE_CREDENTIALS) failed="taking AWS credentials for the website's bucket" ;;
+              DEPLOY) failed="the upload to the website's bucket" ;;
+              SUMMARY) failed="writing the job summary" ;;
               LIVE) failed="the live check of https://ledgermath.com/" ;;
             esac
             break
           done
           if [ "$DEPLOY" = success ]; then
-            serves="The deploy succeeded, so ledgermath.com serves the new build; a step after it failed."
+            uploaded="The upload succeeded: the new build is in the bucket and CloudFront accepted its invalidation, which can take some minutes to reach every edge."
+            if [ "$LIVE" = failure ]; then
+              serves="${uploaded} The live check of https://ledgermath.com/ then failed, so what ledgermath.com serves is not verified."
+            else
+              serves="${uploaded} The live check did not run, so what ledgermath.com serves is not verified."
+            fi
           elif [ "$DEPLOY" = failure ]; then
-            serves="What ledgermath.com serves is not confirmed: Vercel may have moved production to the new deployment before its receipt was read. Check the project's deployments in Vercel."
+            serves="What ledgermath.com serves is not confirmed: the upload may have stopped while writing the new build, or after CloudFront accepted its invalidation. Its output says how far it got; the next upload finishes it."
           else
             serves="Nothing was deployed: ledgermath.com serves the build it had."
           fi

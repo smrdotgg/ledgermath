@@ -17,17 +17,19 @@
  *  - /docs/ as HTML holding the header's and footer's words and that Markdown's title and
  *    description: the page is the one rendered from it;
  *  - /docs/ asked for with Accept: text/markdown: the same Markdown, with Vary: Accept, so that no
- *    cache gives a reader the one for the other (site/deploy/vercel-config.ts);
+ *    cache gives a reader the one for the other (infra/site/site-functions.ts);
  *  - /llms.txt, the index for agents, starting with the site's name;
  *  - each page for agents alone that it lists (marked "(Markdown only)"): its Markdown, and its
- *    address without .md, each text/markdown starting with its title (site/deploy/vercel-config.ts).
+ *    address without .md, each text/markdown starting with its title (site/deploy/upload-aws.ts).
  *
  * With --aws, that AWS serves it (awsChecks; issue #119): `/` answered through CloudFront (an
  * x-amz-cf-id header), www.<host> answered with a 308 to https://<host>/, and a hashed file of
- * assets/ that the home page names served immutable for a year. Off by default, so the checks pass
- * against Vercel until the move.
+ * assets/ that the home page names served immutable for a year. Production's alone: a pull
+ * request's preview (https://pr-<number>.preview.ledgermath.com/) has no www name, and its hashed
+ * files are not kept a year (infra/site/site-hosting.ts), so it is checked without --aws.
  *
- * .github/workflows/site.yml and the runs workflow's site job run it after each production deploy.
+ * .github/workflows/site.yml and the runs workflow's site job run it, with --aws, after each
+ * production deploy, and site.yml without it after each preview.
  *
  *     bun scripts/check-live.ts [BASE] [--aws]     (BASE defaults to https://ledgermath.com/)
  *

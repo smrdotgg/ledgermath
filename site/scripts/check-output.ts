@@ -65,7 +65,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
-import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../deploy/vercel-config";
+import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../../infra/site/site-functions";
 import { API_ORIGIN, COMPARE_PAGES, FINDINGS, MATH, OUTSIDE_LINKS, PAGES, REPOSITORY_FILES, RUNS } from "../src/pages.text";
 import { authorshipOf, pageFile, readLlmsTxt, SITE_ORIGIN } from "./docs";
 import { docsPages, LLMS_TXT, machinePages, opPages } from "./site-pages";
@@ -311,7 +311,7 @@ function target(dir: string, from: string, reference: string): { file: string; f
 	try {
 		bare = decodeURIComponent(raw);
 	} catch {}
-	// A Run's address is the Run inspector's page, as the host answers it (deploy/vercel-config.ts).
+	// A Run's address is the Run inspector's page, as the host answers it (infra/site/site-functions.ts).
 	const path = bare.startsWith("/") ? join(dir, new RegExp(RUN_PAGE_ADDRESS).test(bare) ? RUN_PAGE : bare) : resolve(dirname(from), bare);
 	const file = existsSync(path) && statSync(path).isDirectory() ? join(path, "index.html") : path;
 	return { file, fragment };
@@ -522,7 +522,8 @@ export function checkOutput(
  * of DIR) and nothing else, each by its Markdown, at the site's address; the site has that Markdown,
  * which starts with the page's title; and the page names it in <head> (a link rel="alternate" of
  * type text/markdown), as a host that answers Accept: text/markdown needs: a page without its
- * Markdown would answer such a request with 404 (site/deploy/vercel-config.ts). A page for agents
+ * Markdown would answer such a request with 404 (infra/site/site-functions.ts; site/deploy/upload-aws.ts
+ * refuses such a site). A page for agents
  * alone, which llms.txt marks "(Markdown only)", has its Markdown and no HTML; no page of the site
  * links to its address (checkOutput: a link to a file the site does not have), nor names it in the
  * list of pages; /docs/index.md lists it, by its Markdown. Every Markdown file under docs/ is listed

@@ -9,8 +9,8 @@
  *
  * Run it in a clone that holds all of main's history (not shallow); a
  * blobless one will do, since the comparison reads commits and trees alone.
- * The workflow runs it inside the production concurrency group, before Vercel
- * is called, in a second checkout of main made there, with MAIN that clone's
+ * The workflow runs it inside the production concurrency group, before the upload
+ * (site/deploy/upload-aws.ts), in a second checkout of main made there, with MAIN that clone's
  * refs/remotes/origin/main. (The job's own checkout cannot serve: when main
  * has moved since the run began, actions/checkout points its origin/main at
  * the run's commit.)

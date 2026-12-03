@@ -2,9 +2,9 @@
  * The website's CloudFront Functions (infra/site/site-functions.ts), run here
  * as CloudFront runs them: each function's code, as given to CloudFront, is
  * evaluated and its handler called with viewer-request and viewer-response
- * events. Every form of address the site answers, every Accept header
- * site/deploy/vercel-config.test.ts holds ACCEPTS_MARKDOWN to (and a seeded
- * fuzz against that expression), every host and method.
+ * events. Every form of address the site answers, every Accept header the
+ * reference expression ACCEPTS_MARKDOWN is held to (and a seeded fuzz against
+ * it), every host and method.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -23,7 +23,27 @@ import {
 	STATIC_EXTENSIONS,
 } from "../infra/site/site-functions";
 import { FUNCTION_CODE_LIMIT_BYTES } from "../infra/runs/public-blobs";
-import { ACCEPTS_MARKDOWN, RUN_PAGE as VERCEL_RUN_PAGE, RUN_PAGE_ADDRESS as VERCEL_RUN_PAGE_ADDRESS } from "../site/deploy/vercel-config";
+
+/**
+ * The reference for acceptsMarkdown: an Accept header that asks for Markdown at full weight, as
+ * ADR-0037 (decision 5) has it, written as one regular expression. One of its media ranges,
+ * wherever it stands in the list, is text/markdown (in any case) with any parameters but a weight
+ * below 1: no q, or q=1, 1., 1.0, 1.00 or 1.000. Parameters as RFC 9110 writes them (sections
+ * 5.6.6 and 12.5.1): white space allowed around each ";" and none around a parameter's "=", and a
+ * ";" with no parameter after it allowed; a value is a quoted string or any run of other characters
+ * up to the next ";", "," or space. A media range starts after a comma outside a quoted string.
+ *
+ * The Vercel deploy served the site with it until the move to AWS (ADR-0040). CloudFront Functions
+ * cannot run it on a long header (infra/site/site-functions.ts), so the functions scan the header
+ * instead, and this is what that scan is held to. No text can be matched by it in two ways, so it
+ * answers at once here too (the test "the reference expression...").
+ */
+const TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]";
+const TOKEN_NOT_Q = "[!#$%&'*+.^_`|~0-9A-PR-Za-pr-z-]";
+const QUOTED = '"(?:[^"\\\\]|\\\\.)*"';
+const PARAMETER_NOT_Q = `(?:${TOKEN}{2,}|${TOKEN_NOT_Q})=(?:${QUOTED}|[^;,"\\s]*)`;
+const FULL_WEIGHT = "[qQ]=1(?:\\.0{0,3})?";
+const ACCEPTS_MARKDOWN = `^(?:(?:[^",]|${QUOTED})*,)*\\s*[tT][eE][xX][tT]/[mM][aA][rR][kK][dD][oO][wW][nN]\\s*(?:;\\s*(?:(?:${FULL_WEIGHT}|${PARAMETER_NOT_Q})\\s*)?)*(?:,|$)`;
 
 type Header = { value: string; multiValue?: Array<{ value: string }> };
 type Headers = Record<string, Header>;
@@ -79,7 +99,7 @@ const BROWSER = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avi
 const AGENT = "text/markdown";
 const RUN = "01a23888-9a92-7b99-89f3-1daeb662c2e5";
 
-/** site/deploy/vercel-config.test.ts's cases, every one. */
+/** The cases ACCEPTS_MARKDOWN is held to, every one. */
 const POSITIVE = [
 	"text/markdown",
 	"text/markdown;q=1",
@@ -138,7 +158,19 @@ const ADVERSARIAL = [
 ];
 
 describe("acceptsMarkdown: the Accept header read by a scan, with no regular expression", () => {
-	test("every request for Markdown site/deploy/vercel-config.test.ts lists", () => {
+	test("the reference expression gives each case its answer, and answers at once each header written to send a backtracking engine down many ways", () => {
+		const accepts = new RegExp(ACCEPTS_MARKDOWN);
+		for (const accept of POSITIVE) expect([accept, accepts.test(accept)]).toEqual([accept, true]);
+		for (const accept of NEGATIVE) expect([accept, accepts.test(accept)]).toEqual([accept, false]);
+		for (const accept of ADVERSARIAL) {
+			const started = performance.now();
+			const found = accepts.test(accept);
+			const took = performance.now() - started;
+			expect([accept.slice(0, 40), found, took < 100]).toEqual([accept.slice(0, 40), false, true]);
+		}
+	});
+
+	test("every request for Markdown the cases list", () => {
 		for (const accept of POSITIVE) expect([accept, acceptsMarkdown(accept)]).toEqual([accept, true]);
 	});
 
@@ -287,8 +319,12 @@ describe("ledgermath.com's request function: each address to its key", () => {
 	});
 
 	test("every Run's address to the inspector's one page, and nothing else under /runs/", () => {
-		expect(RUN_PAGE_ADDRESS).toBe(VERCEL_RUN_PAGE_ADDRESS);
-		expect(RUN_PAGE).toBe(VERCEL_RUN_PAGE);
+		expect(RUN_PAGE).toBe("/runs/index.html");
+		const address = new RegExp(RUN_PAGE_ADDRESS);
+		for (const path of [`/runs/${RUN}`, `/runs/${RUN}/`]) expect([path, address.test(path)]).toEqual([path, true]);
+		for (const path of ["/runs", "/runs/", "/runs/index.html", `/runs/${RUN.toUpperCase()}`, `/runs/${RUN.replace("-7b99", "-4b99")}`, `/runs/${RUN}/x`, `/runs/${RUN}.json`, `/x/runs/${RUN}`, "/runs/2026/12/02/x.json", "/machines/c8i.2xlarge", "/"]) {
+			expect([path, address.test(path)]).toEqual([path, false]);
+		}
 		for (const uri of [`/runs/${RUN}`, `/runs/${RUN}/`]) expect([uri, siteKey(uri)]).toEqual([uri, "/runs/index.html"]);
 		for (const [uri, key] of [
 			[`/runs/${RUN.replace("-7b99", "-4b99")}`, `/runs/${RUN.replace("-7b99", "-4b99")}/index.html`],
