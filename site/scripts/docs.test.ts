@@ -291,7 +291,12 @@ describe("who wrote each page, and the pages for agents alone", () => {
 		for (const page of pages.filter((page) => page.address !== "/docs/what-is-ledgermath")) {
 			expect({ address: page.address, authorship: page.authorship, end: page.markdown.endsWith(BY_AI) }).toEqual({ address: page.address, authorship: "ai-written", end: true });
 		}
-		// Who wrote it is not part of the page's body: the shell around it shows it (src/docs/Page.tsx).
+		// The page's HTML says who wrote it just below its title, once, without the Markdown's "Authorship:".
+		expect(pageAt(pages, "/docs/what-is-ledgermath").html).toMatch(/^<h1[^>]*>What is LedgerMath<\/h1>\n<p class="doc-authorship">Written by a person, without AI<\/p>\n/);
+		for (const page of pages) {
+			expect({ address: page.address, below: /^<h1[^>]*>.*?<\/h1>\n<p class="doc-authorship">Written entirely by AI<\/p>\n/s.test(page.html) || page.authorship === "human" }).toEqual({ address: page.address, below: true });
+			expect({ address: page.address, tags: page.html.split('class="doc-authorship"').length - 1 }).toEqual({ address: page.address, tags: 1 });
+		}
 		expect(pageAt(pages, "/docs/glossary").html).not.toContain("Authorship");
 	});
 

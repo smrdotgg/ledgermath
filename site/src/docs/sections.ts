@@ -20,7 +20,7 @@ export const SECTIONS: readonly { id: SectionId; title: string }[] = [
  */
 export type Authorship = "human" | "ai-edited" | "ai-assisted" | "ai-written";
 
-/** What each page says of who wrote it: on the page, above its body, and at the end of its Markdown. */
+/** What each page says of who wrote it: on the page, just below its title, and at the end of its Markdown. */
 export const AUTHORSHIP: Readonly<Record<Authorship, string>> = {
 	human: "Written by a person, without AI",
 	"ai-edited": "Written by a person; AI helped with formatting and small edits",
