@@ -184,6 +184,14 @@ static void ctx_init(memory_write_ctx_t *ctx, size_t elements, lm_fn write) {
         ctx->order = (size_t *)lm_alloc(64, elements * sizeof(size_t));
         for (size_t i = 0; i < elements; i++) ctx->order[i] = i;
         shuffle_order(ctx->order, elements);
+        /* A short slice can shuffle back to front-to-back (two elements do
+         * when the seed's first draw is even, as it is): its first two then
+         * trade places, so the random loop never writes in order. An order
+         * already shuffled, every one of the July 2026 sizes, is untouched. */
+        if (elements >= 2 && order_is_identity(ctx->order, elements)) {
+            ctx->order[0] = 1;
+            ctx->order[1] = 0;
+        }
         if (order_is_identity(ctx->order, elements)) lm_die("the random write order was not shuffled");
     }
 }

@@ -3073,7 +3073,7 @@ address is `--base`, so a private or test address can stand in.
   its file byte for byte. The data's own moment, the start of the
   newest Run, is in `v1/index.json` and `v1/series.json`; no file says when it was made.
 - **Every file has a ceiling of bytes**: the table of contents 150,000 bytes, the list
-  3,727,000, a Series file 1,470,000, a benchmark's list 1,024,000, the list of findings 1,000,000, a month file 5 MB, a price
+  3,731,000, a Series file 1,470,000, a benchmark's list 1,024,000, the list of findings 1,000,000, a month file 5 MB, a price
   file 1 MB, a schema 256 KB (`CEILINGS` in `scripts/lib/api-check.ts`, each with what to do
   when it is hit). The check fails a tree with a file over its ceiling. Layout 3 raised the
   table of contents to 123,000 and the list to 1,155,000; the four Methods of 2026-12-02

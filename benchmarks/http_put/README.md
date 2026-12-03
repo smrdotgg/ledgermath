@@ -49,7 +49,7 @@ empties.
 | `LM_PARAM_CONNECTION` | `new` | `new` (fresh DNS/TCP/TLS per request) or `reused` (single kept connection) |
 | `LM_PARAM_GAP_MEAN_MS` | `10` | Mean exponential inter-request pause in milliseconds (fixed seed) |
 | `LM_PARAM_BUDGET_SECONDS` | `60` | Wall-clock budget before ending the Run early |
-| `LM_PARAM_TIMEOUT_MS` | `5000` | Socket read/write/connect timeout in milliseconds |
+| `LM_PARAM_TIMEOUT_MS` | `5000` | Socket read/write/connect timeout in milliseconds, and each PUT's whole exchange (its write and its response) from its start: a receiver that takes the body a little at a time cannot hold it longer, and it fails as `timeout` |
 | `LM_PARAM_CA_FILE` | `/etc/pki/tls/certs/ca-bundle.crt` | PEM CA bundle for TLS certificate verification |
 | `LM_PARAM_RESOLV_CONF` | `/etc/resolv.conf` | Resolver file (first IPv4 `nameserver`, optional `:port`) |
 | `LM_PARAM_AUTH` | `sigv4` | `sigv4` (service `s3`), `s3express` (service `s3express`, `x-amz-s3session-token`), or `none` |

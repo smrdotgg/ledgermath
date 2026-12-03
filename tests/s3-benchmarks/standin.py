@@ -128,6 +128,9 @@ SLOW_AFTER = 2
 SLOW_SECONDS = 0.9
 _slow_counts = {"dns": 0, "handshake": 0, "get": 0}
 
+SLOWREAD_BYTES = 16384
+SLOWREAD_SECONDS = 0.05
+
 
 def slow_turn(what):
     """The number of this DNS query, handshake or GET of "slowreconnect", from 1."""
@@ -206,6 +209,10 @@ def read_request(conn, buffered):
     req = {"method": method, "target": target, "version": version, "headers": headers}
     cl_str = header(req, "content-length")
     body = b""
+    # "slowread": a receiver that takes the body SLOWREAD_BYTES every
+    # SLOWREAD_SECONDS, so a large PUT's every write makes a little progress
+    # and no socket timeout of the sender's ever ends it.
+    slow = scenario_of((header(req, "host") or "").split(":")[0]) == "slowread"
     if cl_str is not None:
         cl = int(cl_str)
         chunks = []
@@ -216,7 +223,9 @@ def read_request(conn, buffered):
             rest = rest[take:]
             have = take
         while have < cl:
-            more = conn.recv(min(65536, cl - have))
+            if slow:
+                time.sleep(SLOWREAD_SECONDS)
+            more = conn.recv(min(SLOWREAD_BYTES if slow else 65536, cl - have))
             if not more:
                 return None, b""
             chunks.append(more)

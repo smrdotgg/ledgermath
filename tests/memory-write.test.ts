@@ -85,6 +85,15 @@ describe("memory_write, threads all", () => {
 		expect(checksumOf(ran)).toBe(expectedChecksum(elements, 3));
 	}, RUN_TIMEOUT_MS);
 
+	// Two elements a slice, the least it may have: the seed shuffles a slice of two back to front-to-back, so its first two trade places.
+	test.if(HAS_TASKSET && allowedCpus() >= 2)("random at the least size_bytes, 256, on two allowed CPUs: two elements a slice, written out of order", () => {
+		const allowed = spawnSync("python3", ["-c", "import os; print(','.join(map(str, sorted(os.sched_getaffinity(0))[:2])))"], { encoding: "utf8" }).stdout.trim();
+		const ran = run(["taskset", "-c", allowed, BIN], { size_bytes: "256", threads: "all", order: "random" });
+		expect(ran.status, ran.stderr).toBe(0);
+		expect(observedOf(ran)).toEqual({ bytes_per_repetition: 256, threads_used: 2, order_taken: "random" });
+		expect(checksumOf(ran)).toBe(expectedChecksum(4, 2));
+	}, RUN_TIMEOUT_MS);
+
 	test("threads 1 still writes on one thread, as its Series always has", () => {
 		const ran = run([BIN], { size_bytes: String(1000 * 64), threads: "1", order: "sequential" });
 		expect(ran.status, ran.stderr).toBe(0);

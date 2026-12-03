@@ -9,7 +9,7 @@ import { For, Show } from "solid-js";
 import { COST_UNITS, formatCount, type TimetableCell, type TimetableRow } from "../data";
 import { regionOf } from "../data/tree";
 import { CODE } from "virtual:ledgermath-excerpts";
-import { excerptId, isArm } from "./excerpts";
+import { excerptId, isArm, pathTaken } from "./excerpts";
 import { usd } from "./format";
 
 type Loose = Record<string, any>;
@@ -44,7 +44,10 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 	};
 	const priceFile = () => priceFileUrl(((ratio()?.citations ?? []) as Loose[])[0]?.price_file);
 	const code = () => {
-		const id = excerptId(String(props.file().benchmark ?? props.row.benchmark), params(), isArm(String(target().instance_type ?? "")));
+		const instanceType = String(target().instance_type ?? "");
+		const points = (derivation()?.newest_points ?? runsV1()?.newest_points ?? []) as Loose[];
+		const recorded = props.file().path_taken ?? points[points.length - 1]?.path_taken;
+		const id = excerptId(String(props.file().benchmark ?? props.row.benchmark), params(), isArm(instanceType), pathTaken(instanceType, recorded));
 		return id ? CODE[id] : undefined;
 	};
 
