@@ -16,7 +16,7 @@ advice.
 2. [In the published benchmark binaries](#2-in-the-published-benchmark-binaries): the GNU
    C Library; GCC's runtime library; AWS-LC
 3. [JavaScript packages](#3-javascript-packages): the tools; the website, `site/`, the
-   Solid packages its script carries, and its fonts, Geist Pixel Circle and Geist Pixel Square
+   Solid packages its script carries, and its font, Geist Mono
 4. [What is not listed](#4-what-is-not-listed)
 
 ## 1. In this repository
@@ -839,15 +839,13 @@ but for Solid's hydration bootstrap, which `@solidjs/web` writes.
 | `typescript` | 7.0.2 | Apache-2.0 | Type checking (`bun run typecheck` in `site/`) |
 | `@types/bun` | 1.3.14 | MIT | Type definitions |
 
-**The fonts.** The site serves two fonts of one family, Geist Pixel: Geist Pixel Circle in
-the dark colour scheme and Geist Pixel Square in the light one. Each is whole and
-unchanged, byte for byte the file of the same name in `dist/fonts/geist-pixel/` of the npm
-package `geist` 1.9.2 (<https://github.com/vercel/geist-font>):
+**The fonts.** The site serves one variable font, Geist Mono (`GeistMono-Variable.woff2`),
+whole and unchanged, as the npm package `geist` 1.9.2 (<https://github.com/vercel/geist-font>)
+publishes it:
 
 | File | sha256 |
 |---|---|
-| `site/src/fonts/GeistPixel-Circle.woff2` | `eb52582a433e572688338d51b894852bef0bd9f18a296616d779051a225f904d` |
-| `site/src/fonts/GeistPixel-Square.woff2` | `80887afede26bc861e92dbfbb17a775d769e46e7c84f336b1c9f17959f60606d` |
+| `site/src/fonts/GeistMono-Variable.woff2` | `5d93ee62680bbec1abc5405c2658311f9396f6f9a821ef8551ec463887e600d4` |
 
 Copyright (c) 2023 Vercel, in collaboration with basement.studio. Licence: SIL Open Font
 License 1.1, which requires its copyright notice and the licence's text to travel with the
