@@ -46,7 +46,7 @@ as the base the build started from (last section).
 | `scripts/lib/price-rules.ts` | The selection rules, versioned: which of AWS's price records a price file keeps |
 | `scripts/lib/offer-file.ts`, `scripts/lib/prices.ts`, `scripts/lib/price-file-check.ts` | Reading AWS's offer files without holding them in memory; the cut, the download and the price file; whether a price file holds together |
 | `.github/workflows/prices.yml` | The price fetch, twice a day, adding at most one file a day to the Runs repository |
-| `site/` | The website: the home page (design v9) with every figure read at build time from a tree of the data API, and a placeholder at `/docs/`; SolidJS 2, rendered to static files and hydrated in the browser, where Solid Router changes the page in place (section "The website" below); `.github/workflows/site.yml` builds and checks it, and deploys it to Vercel (`site/deploy/`) at https://ledgermath.com, and the `runs` workflow rebuilds and deploys it after every publish |
+| `site/` | The website: the home page (design v9) with every figure read at build time from a tree of the data API, and a placeholder at `/docs/`; SolidJS 2, rendered to static files and hydrated in the browser, where Solid Router changes the page in place (section "The website" below); `.github/workflows/site.yml` builds and checks it, and uploads it to S3 behind CloudFront (`site/deploy/upload-aws.ts`) at https://ledgermath.com, and the `runs` workflow rebuilds and deploys it after every publish |
 | `CONTRIBUTING.md` | How to add a benchmark in any language, a target, a Method version, and what a pull request says |
 | `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md` | The code's licence (Apache-2.0), its notice, and what comes from other projects, with their licences (section "Licence" below) |
 | `third-party/` | glibc 2.34's `COPYING.LIB` and `LICENSES`, and `sources.lock.json`, the third-party source packages kept in the bucket beside the binaries |
@@ -1664,8 +1664,10 @@ allowance.
 **The name and its TLS.** `api.ledgermath.com` is the distribution's one alternate name,
 with a certificate the stage makes in ACM (us-east-1, where CloudFront takes certificates
 from), validated by a record in the hosted zone the subdomain is delegated to,
-`Z03039811C7UWLHZE7CZQ` in the production account; the parent domain's DNS, at Vercel, is
-not touched. The TLS policy is `TLSv1.2_2025`, the newest that still speaks TLS 1.2 to
+`Z03039811C7UWLHZE7CZQ` in the production account. The parent domain, `ledgermath.com`, is
+its own Route 53 zone in the production account, `Z0500689ZI6XOTQED0HL` ("The hosting on
+AWS"): it delegates `api` to that zone and `preview` to the previews' zone, and aliases the
+apex and `www` to the website's distribution; this stage does not touch it. The TLS policy is `TLSv1.2_2025`, the newest that still speaks TLS 1.2 to
 clients without 1.3. The distribution's own `*.cloudfront.net` name (the stage output
 `publicApi.domainName`) still reaches it, as every distribution's does, and gets 403 from
 the request function: the API has one host.
@@ -1831,8 +1833,8 @@ API", "The API bucket"); its failure is its own and changes nothing of the first
 not `runs`, so the shared lock is held exactly as long as before it existed. A third job,
 `site`, runs after `publish`, only when it succeeded and only on main: inside the production
 deploys' concurrency group, it reads the tree from the API bucket itself, with the same role
-(only reading), builds the website from exactly those bytes, checks it, deploys it to Vercel
-production and checks the live pages, so ledgermath.com shows what the public API holds ("The
+(only reading), builds the website from exactly those bytes, checks it, uploads it to the
+website's bucket with the site's deploy role, taken through OIDC, and checks the live pages, so ledgermath.com shows what the public API holds ("The
 website", "Where it is deployed"). Each Method runs on its own: when one fails, `derive.ts`
 still writes the other's Derivations and, in place of the failed one's, a note saying why
 (`page/<name>.failed.json`); the page is built from what there is and says which part is
@@ -1867,8 +1869,8 @@ It needs:
 | Secret | `RUNS_REPO_DEPLOY_KEY` | The private half of an SSH key whose public half is a deploy key of `smrdotgg/ledgermath-runs` **with write access** (it pushes) |
 | Secret | `TELEGRAM_BOT_TOKEN` | The token of the Telegram bot the alarm's message comes from ("The alarm", "A Telegram message") |
 | Secret | `TELEGRAM_CHAT_ID` | The maintainer's chat with that bot; while either secret is unset, no message is sent and nothing fails |
-| Secret | `VERCEL_TOKEN` | For the `site` job's deploy step alone: the Vercel token `site.yml` uses ("Where it is deployed") |
-| Variable | `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` | The same two IDs `site.yml` uses, also for that one step |
+| Variable | `SITE_AWS_ROLE_ARN` | For the `site` job alone: the `production-site` stage's deploy role, taken through OIDC, its keys handed to the upload step alone ("Where it is deployed") |
+| Variable | `SITE_BUCKET`, `SITE_DISTRIBUTION_ID` | The website's bucket and distribution, which `site.yml`'s `deploy-production` uses too, for that one step |
 
 For the key: `ssh-keygen -t ed25519 -N '' -C ledgermath-runs-copy -f runs-deploy-key`,
 add `runs-deploy-key.pub` under the Runs repository's Settings → Deploy keys with
@@ -3851,10 +3853,11 @@ built from it.
 `.github/workflows/site.yml` runs on pull requests and pushes to main that touch what the
 site is built from (`site/`, `benchmarks/`, `schemas/`, `scripts/`, `methods/` and
 `infra/runs/`, which the API reference's generator imports through `scripts/lib/api.ts`,
-`docs/`, `schedule.json`, the root's `package.json` and `bun.lock`, and the workflow; a test of
-`site/deploy/fresh.ts` holds the list to every file the build and the generator import; a pull
-request that breaks a documentation link, or the generator, there fails here, not in the next
-rebuild of production), and by hand.
+`infra/site/` and `tests/s3-standin.ts`, which the site's checks, its upload and their tests
+import, `docs/`, `schedule.json`, the root's `package.json` and `bun.lock`, and the workflow; a
+test of `site/deploy/fresh.ts` holds the list to every file the build, the generator and every
+other module of `site/` import; a pull request that breaks a documentation link, the
+generator, or a check, there fails here, not in the next rebuild of production), and by hand.
 It installs the root's packages and the site's with the lockfiles frozen, then type-checks,
 tests, fetches the tree as published (`bun scripts/fetch-tree.ts`), builds from it, runs
 `bun run check` with it and then the browser checks (`bun run check:browser`, below), and
@@ -4245,11 +4248,15 @@ failed, in an error at the top of the run's page and in the job's summary, and s
 ledgermath.com serves. A failure before the deploy step (the packages, the credentials,
 reading the bucket, the build, `bun run check`, the notices, the site's credentials)
 leaves production on the build it had.
-A failure of the upload itself is not confirmed either way: it writes phase by phase (the
-hashed files, then everything else that is not a page, then the pages) and invalidates
-last, so it may have written part of the new build and made no invalidation; the notice
-says so. The next upload finishes it. A failure after an upload that succeeded (the
-summary, the live check) cannot undo the deploy, and says that the new build is served. The next publish rebuilds
+A failure of the upload step itself is not confirmed either way: it writes phase by phase
+(the hashed files, then everything else that is not a page, then the pages), then asks
+CloudFront for the invalidation, then writes its summary, so it may have stopped while
+writing the new build or after the invalidation was accepted; the notice says so. The next
+upload finishes it. An upload that succeeded confirms that the files are in the bucket and
+that CloudFront accepted the invalidation, which can take some minutes to reach every edge,
+not what every edge serves; a failure after it (the summary, the live check) cannot undo the
+deploy, and the notice says the upload succeeded and that what ledgermath.com serves is not
+verified, since the live check failed or did not run. The next publish rebuilds
 from scratch; to rebuild sooner, re-run the failed job, which reads the bucket afresh.
 Nothing tells the maintainer beyond the red run and GitHub's own failed-run e-mail (#87).
 The first job, its caches and `publish` are untouched by it.

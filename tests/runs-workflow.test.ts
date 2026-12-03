@@ -135,6 +135,17 @@ const PREVIEW_IF = "github.event_name == 'pull_request' && github.event.pull_req
 const UPLOAD = "bun site/deploy/upload-aws.ts ";
 /** A name, as itself: SITE_BUCKET is not PREVIEW_SITE_BUCKET. */
 const named = (name: string) => new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`);
+/**
+ * A reference to the outputs of the step ID, however an expression spells it: steps.ID.outputs,
+ * steps['ID'].outputs, steps['ID']['outputs'], and steps.*.outputs, which reaches every step's, in
+ * any case, with white space allowed. Read on a step's JSON, so a quote may come escaped.
+ */
+function outputsOf(id: string): RegExp {
+	const quote = `\\\\?['"]`;
+	const member = (name: string) => `(?:\\.\\s*${name}(?![A-Za-z0-9_-])|\\[\\s*${quote}${name}${quote}\\s*\\])`;
+	const escaped = id.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&");
+	return new RegExp(`steps\\s*(?:${member(escaped)}|\\.\\s*\\*)\\s*${member("outputs")}`, "i");
+}
 /** A reference to a variable of that name, however it is spelled (vars.X, vars['X'], in any case). */
 const variableReferences = (text: string, name: string) => text.match(new RegExp(`vars\\s*(?:\\.|\\[\\s*['"])\\s*${name}(?![A-Za-z0-9_])`, "gi"))?.length ?? 0;
 
@@ -156,6 +167,7 @@ function siteDeployProblems(files: Array<{ name: string; text: string }>): strin
 	for (const { name, text } of files) {
 		if (/vercel/i.test(text)) problems.push(`${name}: names Vercel`);
 		if (/toJSON\(\s*(secrets|vars)\s*\)/i.test(text)) problems.push(`${name}: hands over every secret or variable with toJSON`);
+		if (/toJSON\(\s*steps\s*\)/i.test(text)) problems.push(`${name}: hands over every step's outputs, a role's keys among them, with toJSON(steps)`);
 		if (/pull_request_target/.test(text)) problems.push(`${name}: started by pull_request_target, which hands a fork's code the repository's credentials`);
 		for (const spec of DEPLOY_ROLES) {
 			const allowed = spec.jobs[name] ?? [];
@@ -206,7 +218,8 @@ function siteDeployProblems(files: Array<{ name: string; text: string }>): strin
 				}
 				// The action's outputs reach one step, the upload, in its environment: exactly the bucket, the distribution and the three keys.
 				const outputs = `steps.${action.id}.outputs`;
-				const holding = steps.filter((step) => step !== action && JSON.stringify(step).includes(outputs));
+				const reads = outputsOf(action.id);
+				const holding = steps.filter((step) => step !== action && reads.test(JSON.stringify(step)));
 				const upload = holding[0];
 				const env = {
 					[spec.bucket]: `\${{ vars.${spec.bucket} }}`,
@@ -223,7 +236,7 @@ function siteDeployProblems(files: Array<{ name: string; text: string }>): strin
 				const command = upload.run ?? "";
 				if (!command.startsWith(UPLOAD) || command.includes("\n")) problems.push(`${name}: job ${id}: the keys of ${spec.role} reach ${JSON.stringify(command)}, not the upload alone`);
 				if (JSON.stringify(upload.env) !== JSON.stringify(env)) problems.push(`${name}: job ${id}'s upload step's environment is ${JSON.stringify(upload.env)}`);
-				if (JSON.stringify(uploadBesidesEnv).includes(outputs) || mentions(uploadBesidesEnv.name) || /\$\{\{/.test(command)) problems.push(`${name}: job ${id}'s upload step names its keys or variables outside its environment`);
+				if (reads.test(JSON.stringify(uploadBesidesEnv)) || mentions(uploadBesidesEnv.name) || /\$\{\{/.test(command)) problems.push(`${name}: job ${id}'s upload step names its keys or variables outside its environment`);
 				if (!command.includes(`--bucket "$${spec.bucket}" --distribution "$${spec.distribution}"`) || !/ --region us-east-2$/.test(command)) problems.push(`${name}: job ${id} uploads elsewhere than its bucket and distribution, in us-east-2: ${command}`);
 				if (spec.preview !== / --prefix "\$PREVIEW" /.test(command)) problems.push(`${name}: job ${id}'s upload ${spec.preview ? "lacks" : "has"} a pull request's prefix`);
 				// No other step names the bucket or the distribution, nor holds keys of AWS from anywhere but its own action.
@@ -861,6 +874,7 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 		const key = "          AWS_ACCESS_KEY_ID: ${{ steps.site-credentials.outputs.aws-access-key-id }}\n";
 		const build = '        run: bun run build --tree "$RUNNER_TEMP/tree"\n';
 		const live = "        run: bun scripts/check-live.ts --aws https://ledgermath.com/\n\n";
+		const previewLive = '        working-directory: site\n        run: bun scripts/check-live.ts "https://$PREVIEW.preview.ledgermath.com/"\n';
 		const extra = (step: string) => `name: extra\non: workflow_dispatch\njobs:\n  leak:\n    runs-on: ubuntu-24.04\n    steps:\n      - ${step}\n`;
 		const fixtures: Array<[string, Array<{ name: string; text: string }>]> = [
 			["a Vercel token back in the site job", variant(RUNS_WORKFLOW, replaced(live, `        env:\n          VERCEL_TOKEN: \${{ secrets.VERCEL_TOKEN }}\n${live}`))],
@@ -877,6 +891,11 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 			["the previews' role in the production deploy", variant(SITE_WORKFLOW, replaced("role-to-assume: ${{ vars.SITE_AWS_ROLE_ARN }}", "role-to-assume: ${{ vars.PREVIEW_AWS_ROLE_ARN }}"))],
 			["a preview for a fork's pull request too", variant(SITE_WORKFLOW, replaced(`    if: ${PREVIEW_IF}\n`, "    if: github.event_name == 'pull_request'\n"))],
 			["a preview without its pull request's prefix", variant(SITE_WORKFLOW, replaced(' --prefix "$PREVIEW"', ""))],
+			["the previews' keys in the preview's live check, by bracket notation", variant(SITE_WORKFLOW, replaced(previewLive, `        env:\n          K: \${{ steps['credentials']['outputs']['aws-secret-access-key'] }}\n${previewLive}`))],
+			["the previews' keys in the preview's live check, by bracket notation in another case and spacing", variant(SITE_WORKFLOW, replaced(previewLive, `        env:\n          K: \${{ Steps [ 'Credentials' ] . outputs['aws-session-token'] }}\n${previewLive}`))],
+			["every step's outputs in the preview's live check", variant(SITE_WORKFLOW, replaced(previewLive, `        env:\n          K: \${{ steps.*.outputs['aws-access-key-id'] }}\n${previewLive}`))],
+			["the site role's keys in the summary, by bracket notation", variant(RUNS_WORKFLOW, replaced("        id: summary\n", "        id: summary\n        env:\n          K: ${{ steps['site-credentials'].outputs.aws-secret-access-key }}\n"))],
+			["toJSON(steps)", variant(RUNS_WORKFLOW, same, extra("run: echo ${{ toJSON(steps) }}"))],
 			["the site role in another workflow", variant(RUNS_WORKFLOW, same, extra("run: echo ${{ vars.SITE_AWS_ROLE_ARN }}"))],
 			["the previews' bucket spelled another way, in another workflow", variant(RUNS_WORKFLOW, same, extra("run: echo ${{ vars['preview_site_bucket'] }}"))],
 			["a distribution named as a secret", variant(RUNS_WORKFLOW, same, extra("run: echo ${{ secrets.SITE_DISTRIBUTION_ID }}"))],
@@ -971,21 +990,23 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 		expect(notice({ packages: "success", credentials: "success", tree: "success", "site-packages": "success", build: "failure" }).stdout).toBe(
 			"::error title=Site not rebuilt::The step that failed: building the site from the bucket's files. Nothing was deployed: ledgermath.com serves the build it had.",
 		);
-		// The upload writes phase by phase and invalidates last: a failure of that step cannot say nothing was deployed.
+		// The upload writes phase by phase, invalidates, then writes its summary: a failure of that step cannot say nothing was deployed, nor that nothing was invalidated.
 		const deployFailed = notice({ ...built, deploy: "failure" });
 		expect(deployFailed.stdout).toBe(
-			"::error title=Site not rebuilt::The step that failed: the upload to the website's bucket. What ledgermath.com serves is not confirmed: the upload may have written part of the new build before it stopped, and made no invalidation. Its output says which phase it reached; the next upload finishes it.",
+			"::error title=Site not rebuilt::The step that failed: the upload to the website's bucket. What ledgermath.com serves is not confirmed: the upload may have stopped while writing the new build, or after CloudFront accepted its invalidation. Its output says how far it got; the next upload finishes it.",
 		);
 		expect(notice({ ...built, "site-credentials": "failure" }).stdout).toContain("The step that failed: taking AWS credentials for the website's bucket. Nothing was deployed");
 		expect(deployFailed.stdout).not.toContain("Nothing was deployed");
 		expect(notice({ ...built, notices: "failure" }).stdout).toContain("Nothing was deployed: ledgermath.com serves the build it had.");
 		expect(notice({ packages: "success", credentials: "success", tree: "failure" }).stdout).toContain("The step that failed: reading the data API's files from the API bucket. Nothing was deployed");
 		expect(notice({ packages: "success", credentials: "failure" }).stdout).toContain("The step that failed: taking AWS credentials for the API bucket. Nothing was deployed");
+		// A successful upload confirms the files and CloudFront's acceptance of the invalidation, not what every edge serves: only the live check verifies that.
+		const uploaded = "The upload succeeded: the new build is in the bucket and CloudFront accepted its invalidation, which can take some minutes to reach every edge.";
 		const live = notice({ ...built, deploy: "success", summary: "success", live: "failure" });
-		expect(live.stdout).toBe(
-			"::error title=Site not rebuilt::The step that failed: the live check of https://ledgermath.com/. The deploy succeeded, so ledgermath.com serves the new build; a step after it failed.",
-		);
-		expect(live.summary).toBe("### Site not rebuilt\n\nThe step that failed: the live check of https://ledgermath.com/. The deploy succeeded, so ledgermath.com serves the new build; a step after it failed.\n");
+		expect(live.stdout).toBe(`::error title=Site not rebuilt::The step that failed: the live check of https://ledgermath.com/. ${uploaded} The live check of https://ledgermath.com/ then failed, so what ledgermath.com serves is not verified.`);
+		expect(live.summary).toBe(`### Site not rebuilt\n\nThe step that failed: the live check of https://ledgermath.com/. ${uploaded} The live check of https://ledgermath.com/ then failed, so what ledgermath.com serves is not verified.\n`);
+		expect(notice({ ...built, deploy: "success", summary: "failure" }).stdout).toBe(`::error title=Site not rebuilt::The step that failed: writing the job summary. ${uploaded} The live check did not run, so what ledgermath.com serves is not verified.`);
+		for (const outcomes of [{ ...built, deploy: "success", live: "failure" }, { ...built, deploy: "success", summary: "failure" }, { ...built, deploy: "failure" }]) expect(notice(outcomes).stdout).not.toMatch(/serves the new build/);
 		expect(notice({ packages: "failure" }).stdout).toContain("The step that failed: installing the repository's packages.");
 		expect(notice({}).stdout).toContain("The step that failed: the checkout of main, or setting up Bun.");
 	});

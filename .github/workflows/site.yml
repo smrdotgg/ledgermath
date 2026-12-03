@@ -51,8 +51,11 @@ name: site
 # reference's generator with its schemas, sample and words, and the modules it
 # imports through scripts/lib/api.ts, in methods/ and infra/runs/;
 # schedule.json, the files of docs/ a page may link, and the packages the
-# generator runs with). A pull request that breaks a link in any of them, or
-# the generator, fails here, not in the next rebuild of production.
+# generator runs with); and what the site's checks, its upload and their tests
+# import outside it (infra/site/, the CloudFront functions and the hosting's
+# constants, and tests/s3-standin.ts). A pull request that breaks a link in any
+# of them, the generator, or a check, fails here, not in the next rebuild of
+# production (site/deploy/fresh.test.ts holds the list to every import).
 on:
   pull_request:
     paths:
@@ -62,8 +65,10 @@ on:
       - "scripts/**"
       - "methods/**"
       - "infra/runs/**"
+      - "infra/site/**"
       - "docs/**"
       - "schedule.json"
+      - "tests/s3-standin.ts"
       - "package.json"
       - "bun.lock"
       - ".github/workflows/site.yml"
@@ -77,8 +82,10 @@ on:
       - "scripts/**"
       - "methods/**"
       - "infra/runs/**"
+      - "infra/site/**"
       - "docs/**"
       - "schedule.json"
+      - "tests/s3-standin.ts"
       - "package.json"
       - "bun.lock"
       - ".github/workflows/site.yml"

@@ -498,9 +498,11 @@ jobs:
   # A failure (reading the bucket, the build, its checks, the deploy, the live
   # check) is this job's own, red, with a notice naming the step and saying
   # what ledgermath.com serves: before the deploy step, the build it had; after
-  # a failed deploy step, not confirmed (the upload may have written part of
-  # the new build, and made no invalidation); after one that succeeded, the
-  # new build.
+  # a failed deploy step, not confirmed (the upload may have stopped while
+  # writing the new build, or after CloudFront accepted its invalidation);
+  # after one that succeeded, the new build uploaded and its invalidation
+  # accepted, which takes some minutes to reach every edge, and only the live
+  # check verifies what is served.
   # Nothing else tells the maintainer yet (#87). The first job, its caches and
   # the publish job are untouched by it.
   site:
@@ -632,12 +634,15 @@ jobs:
 
       # Which step failed, and what ledgermath.com serves now, as an error the
       # run's page shows at the top, and in the job summary. Before the deploy
-      # step, nothing was deployed. If the upload itself failed, it may have
-      # written part of the new build (each phase whole before the next: the
-      # hashed files, then the rest, then the pages) and made no invalidation,
-      # so what ledgermath.com serves is not confirmed; the next upload
-      # finishes it. After an upload that succeeded (its invalidation made),
-      # the new build is served.
+      # step, nothing was deployed. If the upload step itself failed, it may
+      # have stopped while writing the new build (each phase whole before the
+      # next: the hashed files, then the rest, then the pages), or after
+      # CloudFront accepted its invalidation (writing its summary, say), so
+      # what ledgermath.com serves is not confirmed; the next upload finishes
+      # it. After an upload that succeeded, the new build is uploaded and
+      # CloudFront has accepted its invalidation, which can take some minutes
+      # to reach every edge: it says so, and that the live check, which failed
+      # or did not run, is what would have verified what is served.
       - name: Say which step failed, and what ledgermath.com serves
         if: failure()
         env:
@@ -672,9 +677,14 @@ jobs:
             break
           done
           if [ "$DEPLOY" = success ]; then
-            serves="The deploy succeeded, so ledgermath.com serves the new build; a step after it failed."
+            uploaded="The upload succeeded: the new build is in the bucket and CloudFront accepted its invalidation, which can take some minutes to reach every edge."
+            if [ "$LIVE" = failure ]; then
+              serves="${uploaded} The live check of https://ledgermath.com/ then failed, so what ledgermath.com serves is not verified."
+            else
+              serves="${uploaded} The live check did not run, so what ledgermath.com serves is not verified."
+            fi
           elif [ "$DEPLOY" = failure ]; then
-            serves="What ledgermath.com serves is not confirmed: the upload may have written part of the new build before it stopped, and made no invalidation. Its output says which phase it reached; the next upload finishes it."
+            serves="What ledgermath.com serves is not confirmed: the upload may have stopped while writing the new build, or after CloudFront accepted its invalidation. Its output says how far it got; the next upload finishes it."
           else
             serves="Nothing was deployed: ledgermath.com serves the build it had."
           fi
