@@ -14,7 +14,7 @@ import { createLoader, Inspector } from "../home/Inspector";
 import { savesData } from "../home/loader";
 import { GivenReceived, Reciprocity, SameCross } from "./charts";
 import { azNote, azRows, caption, cellShown, cellTitle, cellValue, matrixKey, type Measure, MEASURES, type Pct, PCTS, type View, VIEWS } from "./said";
-import { cellColours, gradient, legendOf, speedScale } from "./scale";
+import { cellColours, speedScale } from "./scale";
 
 const isCell = (c: unknown): c is TimetableCell => !!c && typeof c === "object" && "id" in c;
 
@@ -61,7 +61,6 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 	/** Every cell's figure, values[from][to], null for a dash: what the colours and the other views are drawn from. */
 	const grid = createMemo(() => matrix().cells.map((row) => row.map((c) => value(isCell(c) ? c : null))));
 	const scale = createMemo(() => speedScale(grid().flat(), measure()));
-	const legend = createMemo(() => legendOf(measure(), matrix().row, grid().flat()));
 	/** Drawing only: the cell's colour in each theme, by its place between the fastest and slowest on a log scale. */
 	const colours = (v: number | null) => cellColours(scale()?.t(v) ?? null);
 	/** The control that opened the drawer, which Close gives the focus back to. */
@@ -189,36 +188,6 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 
 				<div class="rg-view">
 					<Show when={view() === "heatmap"}>
-						<div class="rg-key">
-							<Show when={legend()} fallback={<span class="rg-nokey">No figure to colour yet</span>}>
-								{(l) => (
-									<div class="rg-legend">
-										<Show
-											when={!l().one}
-											fallback={
-												<>
-													<i class="rg-swatch" style={cellColours(0.5)} />
-													<span class="rg-end">
-														Every figure <b>{l().fast}</b>
-													</span>
-												</>
-											}
-										>
-										<span class="rg-end">
-											Faster <b>{l().fast}</b>
-										</span>
-										<span class="rg-bar" style={gradient()}>
-											<b>{l().mid}</b>
-										</span>
-										<span class="rg-end">
-											<b>{l().slow}</b> Slower
-										</span>
-										<span class="rg-log">· log scale</span>
-										</Show>
-									</div>
-								)}
-							</Show>
-						</div>
 						<div class="scroll rg-scroll" tabindex="0" role="region" aria-label="From each Region to each">
 							<table class="mx">
 								<thead>

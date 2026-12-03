@@ -3,7 +3,7 @@ import { MATRICES, regionMatrices } from "../data/regions";
 import { AWS_REGIONS, cellOf, type TimetableCell } from "../data/timetable";
 import type { SeriesRow } from "../data/tree";
 import { azNote, azRows, caption, cellShown, cellTitle, matrixKey, MEASURES } from "./said";
-import { cellColours, contrast, COOL, css, gradient, legendOf, legendText, ramp, speedScale, TEXT, toSrgb, WARM } from "./scale";
+import { cellColours, contrast, COOL, css, ramp, speedScale, TEXT, toSrgb, WARM } from "./scale";
 import { asymmetry, diagonal, givenReceived, logDomain, logScale, logTicks, nearest, pairAt, pairs, penalty, placeLabels, placeNames, ratioSaid, tier, times } from "./stats";
 
 const AZ: Record<string, string> = { "us-east-2": "use2-az1", "eu-west-1": "euw1-az1" };
@@ -215,20 +215,8 @@ describe("the heatmap's colour scale: by speed, on a log scale", () => {
 		expect(contrast(TEXT.light.unit, "#ffffff")).toBeGreaterThanOrEqual(4.5);
 	});
 
-	test("the legend: the fastest, the geometric midpoint and the slowest, each said as a cell says it", () => {
-		const rateLegend = legendOf("throughput", {}, [1.581e9, 61.54e6, null, 500e6])!;
-		expect(rateLegend).toEqual({ fast: "1.581 GB/s", mid: "311.9 MB/s", slow: "61.54 MB/s", one: false });
-		expect(legendText(rateLegend)).toBe("Faster 1.581 GB/s 311.9 MB/s 61.54 MB/s Slower · log scale");
-		expect(legendOf("tcp", {}, [1e6, 100e6])).toEqual({ fast: "1 ms", mid: "10 ms", slow: "100 ms", one: false });
-		expect(legendOf("tls", {}, [null])).toBeNull();
-		// One figure, however many cells: no scale, so no gradient; the figure alone, on the neutral midpoint.
-		const one = legendOf("tcp", {}, [12.6e6, null, 12.6e6])!;
-		expect(one.one).toBe(true);
-		expect(legendText(one)).toBe("Every figure 12.6 ms");
+	test("a single distinct value sits on the neutral midpoint", () => {
 		expect(speedScale([12.6e6, 12.6e6], "tcp")!.t(12.6e6)).toBe(0.5);
-		const g = gradient();
-		expect(g["--gd"]).toBe(`linear-gradient(90deg, ${css(ramp(0, "dark"))}, ${css(ramp(0.5, "dark"))}, ${css(ramp(1, "dark"))})`);
-		expect(g["--gl"]).toContain("oklch(0.97 0 ");
 	});
 });
 
