@@ -913,7 +913,7 @@ export function checkCompareFigures(html: string, tree: Tree, slug: string | nul
 		const cards = compareCards(shows);
 		texts = new Set([...texts, ...knownIndexWords(cards)]);
 		const sub = elements(body, (e) => hasClass(e, "op-sub"))[0];
-		const subWant = `Showdowns: a few Series side by side, each answering one question, every figure as the data give it · AWS ${data.region}`;
+		const subWant = `AWS ${data.region}`;
 		if (!sub || normalizeSpace(textOf(sub)) !== subWant) say(`the index's line says ${JSON.stringify(sub ? normalizeSpace(textOf(sub)) : "")}; expected ${JSON.stringify(subWant)}`);
 		else claim(sub);
 		const lis = elements(body, (e) => e.tag === "li" && hasClass(e, "cmp-card"));
@@ -923,11 +923,6 @@ export function checkCompareFigures(html: string, tree: Tree, slug: string | nul
 			if (!li) return;
 			const h2 = elements(li, (e) => e.tag === "h2")[0];
 			if (!h2 || normalizeSpace(textOf(h2)) !== card.title) say(`card ${i + 1} is ${JSON.stringify(h2 ? textOf(h2) : "")}; expected ${JSON.stringify(card.title)}`);
-			const words = statusWords(card.status);
-			const status = elements(li, (e) => hasClass(e, "cmp-status"))[0];
-			if (!status || normalizeSpace(textOf(status)) !== words.line) say(`card ${card.slug} says ${JSON.stringify(status ? textOf(status) : "")}; expected ${JSON.stringify(words.line)}`);
-			const shown = elements(li, (e) => e.tag === "li" && !!e.parent && hasClass(e.parent, "cmp-notes")).map((n) => normalizeSpace(textOf(n)));
-			if (shown.join(" | ") !== words.notes.join(" | ")) say(`card ${card.slug} notes ${JSON.stringify(shown)}; expected ${JSON.stringify(words.notes)}`);
 			const dds = elements(li, (e) => e.tag === "dd");
 			if (dds.length !== card.headlines.length) say(`card ${card.slug} shows ${dds.length} headline figures; expected ${card.headlines.length}`);
 			card.headlines.forEach((h, j) => {

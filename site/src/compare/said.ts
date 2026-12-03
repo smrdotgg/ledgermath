@@ -179,21 +179,16 @@ export const sweepChecked = (show: Pick<ShowdownData, "ops">, section: CompareSe
 	return section.entries.flatMap((entry) => (entry.id && ids.has(entry.id) ? [entry.id] : []));
 };
 
-/** The words with a digit the index may show beside its figures: each card's words and its headlines' labels. */
+/** The words with a digit the index may show beside its figures: each card's title and its headlines' labels. */
 export function knownIndexWords(cards: readonly ShowdownCard[]): Set<string> {
 	const texts = new Set<string>();
 	for (const card of cards) {
 		texts.add(card.title);
-		texts.add(card.lede);
-		const words = statusWords(card.status);
-		texts.add(words.line);
-		for (const n of words.notes) texts.add(n);
 		for (const h of card.headlines) {
 			texts.add(h.label);
 			texts.add(h.section);
 			if (h.row?.type) texts.add(h.row.type);
 		}
-		for (const b of card.benchmarks) texts.add(b.benchmark);
 	}
 	return texts;
 }
