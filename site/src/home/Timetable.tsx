@@ -94,7 +94,7 @@ function ScaleRuler(props: { rows: readonly TimetableRow[]; machineCount: number
 			<div class="ruler-marks" style={{ "--lanes": String(maxLanes()) }}>
 				<For each={marks()}>
 					{(m) => (
-						<span class={{ "ruler-mark": true, right: m.right }} style={{ left: `${(m.at * 100).toFixed(3)}%`, "--lane": String(m.lane) }}>
+						<span class={{ "ruler-mark": true, right: m.right }} data-sub={m.row.subsystem} style={{ left: `${(m.at * 100).toFixed(3)}%`, "--lane": String(m.lane) }}>
 							<button type="button" class="ruler-label" title={m.title} onClick={() => props.onPick(m.row)}>
 								<span>{m.label}</span>
 								<span class="muted">{m.value}</span>
@@ -125,7 +125,7 @@ export function Timetable(props: { data: PageData }) {
 	const [slice, setSlice] = createSignal(-1);
 	const [money, setMoney] = createSignal(false);
 	const [filter, setFilter] = createSignal<Subsystem | "all">("all");
-	const [open, setOpen] = createSignal<string | null>(null);
+	const [open, setOpen] = createSignal<Set<string>>(new Set());
 	const loader = createLoader();
 
 	const pickFor = (row: TimetableRow, sliceIndex: number): Picked => {
@@ -135,10 +135,21 @@ export function Timetable(props: { data: PageData }) {
 		return { index, cell: isCell(c) ? c : null, absent: c && "absent" in c && c.absent ? c.absent : "the data give none" };
 	};
 	const pick = (row: TimetableRow): Picked => pickFor(row, slice());
-	const toggle = (row: TimetableRow) => setOpen((now) => (now === row.key ? null : row.key));
+	const toggle = (row: TimetableRow) =>
+		setOpen((now) => {
+			const next = new Set(now);
+			if (next.has(row.key)) next.delete(row.key);
+			else next.add(row.key);
+			return next;
+		});
 	const goTo = (row: TimetableRow) => {
 		setFilter("all");
-		setOpen(row.key);
+		setOpen((now) => {
+			if (now.has(row.key)) return now;
+			const next = new Set(now);
+			next.add(row.key);
+			return next;
+		});
 		requestAnimationFrame(() => {
 			const el = document.getElementById(`row-${row.key}`);
 			el?.scrollIntoView({ block: "start" });
@@ -249,9 +260,12 @@ export function Timetable(props: { data: PageData }) {
 					<For each={SUBSYSTEMS}>
 						{(s) => (
 							<tbody hidden={filter() !== "all" && filter() !== s.id}>
-								<tr class="section">
+								<tr class="section" data-sub={s.id}>
 									<th scope="rowgroup" colspan={money() ? 6 : 5}>
-										<span>{s.title}</span>
+										<span>
+											<span class="sub-dot" aria-hidden="true" />
+											{s.title}
+										</span>
 									</th>
 								</tr>
 								<For each={rows.filter((row) => row.subsystem === s.id)}>{(row) => <Row row={row} />}</For>
@@ -268,7 +282,7 @@ export function Timetable(props: { data: PageData }) {
 		const picked = () => pick(row);
 		const cell = () => picked().cell;
 		const host = () => machines[picked().index];
-		const isOpen = () => open() === row.key && !!cell();
+		const isOpen = () => open().has(row.key) && !!cell();
 		const p50 = () => {
 			const c = cell();
 			return c && c.p50 !== null ? duration(c.p50, row) : null;
