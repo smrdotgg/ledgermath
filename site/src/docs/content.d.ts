@@ -24,15 +24,18 @@ declare module "virtual:ledgermath-docs" {
 }
 
 /**
- * The data-bearing non-documentation pages (`/` and `/regions`), each a lazy() component whose
- * module holds its own figure table (timetable or region matrices) so documentation pages never
- * load those figures. Written by scripts/build.ts at build time.
+ * The data-bearing non-documentation pages (`/`, `/regions` and each operation page,
+ * /op/<benchmark>), each a lazy() component whose module holds its own figures (the timetable, the
+ * region matrices, one benchmark's Series) so no other page loads them. Written by scripts/build.ts
+ * at build time.
  */
 declare module "virtual:ledgermath-pages" {
 	import type { Component } from "solid-js";
 	import type { PageData } from "../data";
 	export const PAGE_BODIES: Readonly<Record<string, Component<{ data: PageData }> & { preload(): Promise<unknown> }>>;
 	export const PAGE_LOADED: Set<string>;
+	/** The benchmarks with an operation page: every one the tree holds (scripts/op-pages.ts). */
+	export const OP_BENCHMARKS: readonly string[];
 }
 
 /**

@@ -1,0 +1,433 @@
+/**
+ * The operation pages (/op/<benchmark>): every Series of one benchmark, side by side, as the
+ * Series list gives them. One page per benchmark the tree holds. Every figure a row carries is
+ * copied from the Series list as the Methods derived it (runs v1, ops v1, requests v1 and v2,
+ * economics v1), as src/data/timetable.ts copies them for the home page; nothing is computed here.
+ *
+ * What a row carries: its P50 → P99.9 per operation (ops v1's metric, or requests' total), or for
+ * a benchmark that times a loop, runs v1's time per repetition (P5, P50, P95 across counted Runs);
+ * runs v1's median bytes per second; the economics v1 figure the benchmark's page shows (OP_META's
+ * `cost`); for a request, each phase's own P50; and the params that tell it from the benchmark's
+ * other Series. The params every Series of the benchmark shares are said once, for the page
+ * (`fixed`), so that a page with 250 Series stays small.
+ *
+ * Plain TypeScript with no file system: the build (scripts/build.ts), the checks
+ * (scripts/check-figures.ts) and the page itself (src/op/Page.tsx) all import it.
+ */
+import { type CostKey, type MethodKey, TIMETABLE_ROWS } from "./timetable";
+import { instanceTypeOf, regionOf, type SeriesRow } from "./tree";
+
+type Scalar = string | number | boolean;
+type Loose = Record<string, any>;
+
+/** How a page compares its Series: across machine types, along a sweep (queue depth, connections), or across Services. */
+export type OpKind = "machine" | "sweep" | "service";
+
+export type OpMeta = {
+	benchmark: string;
+	/** The page's name for the operation. */
+	title: string;
+	kind: OpKind;
+	/** The economics v1 figure of the Unit cost column; null when the Method gives none that fits. */
+	cost: CostKey | null;
+	/** The ops v1 metric whose per-operation percentiles a row shows. */
+	metric?: string;
+	/** The param a sweep page walks. */
+	sweep?: "queue_depth" | "concurrency";
+	/** What runs v1's time is the time of ("64 B hash"). */
+	per?: string;
+	/** Where one repetition is a power-of-ten count of smaller operations (mutex). */
+	perCount?: { count: number; of: string };
+	/** The home timetable's row whose settings the page opens on (by its key); default its first row of the benchmark. */
+	prefer?: string;
+	/** Dims the page opens with every value of, side by side, whatever the timetable's row fixes. */
+	open?: readonly string[];
+};
+
+/** Each benchmark's page, in the home timetable's order of subsystems. A benchmark missing here still gets a page, by its name. */
+export const OP_META: readonly OpMeta[] = [
+	{ benchmark: "hash", title: "Hash 64 bytes", kind: "machine", cost: "compute_usd_per_1m_ops", per: "hash" },
+	{ benchmark: "memory_read", title: "Read memory sequentially", kind: "machine", cost: "usd_per_gb_s", per: "1 GiB pass" },
+	{ benchmark: "memory_read_random", title: "Read memory in random order", kind: "machine", cost: null, per: "1 GiB pass" },
+	{ benchmark: "memory_write", title: "Write memory", kind: "machine", cost: "usd_per_gb_s", per: "1 GiB pass" },
+	{ benchmark: "compressed_memory_read", title: "Decode bit-packed integers", kind: "machine", cost: "usd_per_gb_s", per: "256 B block" },
+	{ benchmark: "sort", title: "Sort 1 MiB", kind: "machine", cost: "compute_usd_per_1m_ops", per: "1 MiB sort" },
+	{ benchmark: "mutex", title: "Lock and unlock a mutex", kind: "machine", cost: "compute_usd_per_1m_ops", perCount: { count: 10000, of: "critical section" } },
+	{ benchmark: "syscall", title: "System call", kind: "machine", cost: "compute_usd_per_1m_ops", per: "call" },
+	{ benchmark: "tcp_echo", title: "TCP echo over loopback", kind: "machine", cost: null, per: "round trip" },
+	{ benchmark: "disk_read_latency", title: "Random disk read, idle", kind: "machine", cost: "usd_per_10k_iops", metric: "read_latency" },
+	{ benchmark: "disk_write_latency", title: "Durable disk write, idle", kind: "machine", cost: "usd_per_10k_iops", metric: "write_latency" },
+	{ benchmark: "disk_read_random", title: "Random disk read", kind: "machine", cost: "usd_per_10k_iops", per: "read" },
+	{ benchmark: "disk_read_sequential", title: "Sequential disk read", kind: "machine", cost: "usd_per_gb_s", per: "8 KiB pread" },
+	{ benchmark: "disk_write", title: "Disk write", kind: "machine", cost: "usd_per_10k_iops", per: "write" },
+	{ benchmark: "disk_read_io_uring", title: "Disk read with io_uring", kind: "sweep", sweep: "queue_depth", cost: "usd_per_10k_iops", metric: "io_uring_read_latency" },
+	{ benchmark: "disk_write_io_uring", title: "Durable disk write with io_uring", kind: "sweep", sweep: "queue_depth", cost: "usd_per_10k_iops", metric: "io_uring_write_latency" },
+	{ benchmark: "net_rtt", title: "TCP round trip between machines", kind: "service", cost: "transfer_usd_per_gb", metric: "rtt" },
+	{ benchmark: "net_throughput", title: "TCP throughput between machines", kind: "service", cost: "usd_per_gb_s", per: "sample" },
+	{ benchmark: "net_region_mesh", title: "TCP connect between Regions", kind: "service", cost: null, metric: "tcp_rtt" },
+	{ benchmark: "ec2_launch_probe", title: "Launch an EC2 instance", kind: "machine", cost: null, metric: "ec2_probe_latency" },
+	{ benchmark: "http_head", title: "S3 HEAD", kind: "service", cost: "usd_per_1m_ops", prefer: "s3-head", open: ["connection"] },
+	{ benchmark: "http_get", title: "S3 GET", kind: "service", cost: "usd_per_1m_ops", prefer: "s3-get", open: ["connection"] },
+	{ benchmark: "http_put", title: "S3 PUT", kind: "service", cost: "usd_per_1m_ops", open: ["service", "condition"] },
+	{ benchmark: "s3_throughput", title: "S3 GET throughput", kind: "sweep", sweep: "concurrency", cost: "usd_per_gb_s", metric: "get_latency" },
+];
+
+/** BENCHMARK's page: its entry in OP_META, or one made from its name. */
+export function opMeta(benchmark: string): OpMeta {
+	return OP_META.find((m) => m.benchmark === benchmark) ?? { benchmark, title: benchmark.replace(/_/g, " "), kind: "machine", cost: null };
+}
+
+/** The address of BENCHMARK's page. */
+export const opPath = (benchmark: string) => `/op/${benchmark}`;
+
+/**
+ * Params that set how a Series was run rather than what it measures (a file, a timeout, a key's
+ * name): never a filter. Where one tells two Series apart that the page's filters do not, the row
+ * says so in its `note`.
+ */
+export const SETUP_PARAMS: ReadonlySet<string> = new Set([
+	"ca_file",
+	"resolv_conf",
+	"timeout_ms",
+	"budget_seconds",
+	"gap_mean_ms",
+	"gap_ms",
+	"duration_ms",
+	"key_prefix",
+	"dir",
+	"span_bytes",
+	"file_bytes",
+	"bytes_per_sample",
+	"max_total_bytes",
+	"chunk_bytes",
+	"key",
+	"interval_ms",
+	"launch_timeout_seconds",
+	"target_zone",
+	"auth",
+	"mode",
+]);
+
+/** One Series as an operation page shows it: figures copied from the Series list. */
+export type OpRow = {
+	id: string;
+	url: string;
+	/** Instance type, Region (from its Availability Zone ID) and Availability Zone ID; null when the Series does not say. */
+	type: string | null;
+	region: string | null;
+	az: string | null;
+	service: string | null;
+	build: string;
+	/** Its params that not every Series of the benchmark shares (the rest are the page's `fixed`). */
+	p: Record<string, Scalar>;
+	/** The Method the percentiles come from. */
+	method: MethodKey;
+	counted: number;
+	failed: number;
+	/** P50, P90, P95, P99, P99.9 per operation, in nanoseconds (ops v1's metric or requests' total); null for runs v1 alone. */
+	q: [number | null, number | null, number | null, number | null, number | null] | null;
+	/** How many operations (or requests) the percentiles rest on. */
+	n: number | null;
+	/** Runs v1's time per repetition across counted Runs: P5, P50, P95 (nanoseconds), and how many Runs. */
+	runs: [number | null, number | null, number | null, number] | null;
+	/** Runs v1's median bytes per second. */
+	rate: number | null;
+	/** The page's economics v1 figure. */
+	cost: number | null;
+	/** Each request phase's own P50 (requests v1 and v2), in nanoseconds. */
+	phases: Record<string, number> | null;
+	newest: string | null;
+	/** What tells it from Series the filters do not tell it from (a setup param): "duration_ms 3000". */
+	note?: string;
+};
+
+/** A param (or the Service, the Region it ran from, the build, the architecture) the page filters by. */
+export type OpDim = { key: string; label: string; values: (Scalar | null)[] };
+
+export type OpData = {
+	benchmark: string;
+	title: string;
+	kind: OpKind;
+	metric: string | null;
+	sweep: string | null;
+	cost: CostKey | null;
+	per: string | null;
+	perCount: { count: number; of: string } | null;
+	/** Params every Series of the benchmark has, with one value. */
+	fixed: Record<string, Scalar>;
+	dims: OpDim[];
+	/** The filter the page opens with: each dim's value, or "*" for every value. */
+	defaults: Record<string, Scalar | null>;
+	/** The rows checked when the page opens, by id. */
+	checked: string[];
+	rows: OpRow[];
+};
+
+const DIM_LABELS: Record<string, string> = {
+	service: "Service",
+	from: "From",
+	build: "Build",
+	arch: "CPU",
+	algorithm: "Algorithm",
+	size_bytes: "Size",
+	object_bytes: "Object",
+	request_bytes: "Request",
+	threads: "Threads",
+	path: "Path",
+	disk: "Disk",
+	call: "Call",
+	placement: "Placement",
+	sync: "Sync",
+	access: "Access",
+	order: "Order",
+	connection: "Connection",
+	condition: "Condition",
+	aged_days: "Aged",
+	key_pool_size: "Key pool",
+	scope: "Scope",
+	streams: "Streams",
+	queue_depth: "Queue depth",
+	concurrency: "Connections",
+	target_region: "To",
+	target_instance_type: "Launch",
+	critical_section_lines: "Section",
+	idle_threads: "Idle",
+	lock: "Lock",
+	bits: "Bits",
+	blocks: "Blocks",
+	protocol: "Protocol",
+};
+
+/** Whether an instance type is a Graviton (arm64) one: c8g, i4g, m6gd. */
+export const isGraviton = (type: string | null) => !!type && /^[a-z]+\d+[a-z]*g[a-z]*\./.test(type);
+
+/** A row's value of DIM: its Service, the Region it ran from, its build, its CPU, or a param (null when it has none). */
+export function dimValue(data: Pick<OpData, "fixed">, row: OpRow, key: string): Scalar | null {
+	if (key === "service") return row.service;
+	if (key === "from") return row.region;
+	if (key === "build") return row.build;
+	if (key === "arch") return row.type ? (isGraviton(row.type) ? "Graviton" : "x86") : null;
+	return row.p[key] ?? data.fixed[key] ?? null;
+}
+
+/** A row's full params: the page's fixed ones and its own. */
+export const paramsOf = (data: Pick<OpData, "fixed">, row: OpRow): Record<string, Scalar> => ({ ...data.fixed, ...row.p });
+
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/** One Series as the page shows it (its `p` filled in by opData). */
+function rowOf(meta: OpMeta, row: SeriesRow): OpRow {
+	const d = row.derivations as Loose;
+	const runsV1 = d.runs_v1 as Loose | undefined;
+	const time = runsV1?.percentiles?.time_per_repetition_ns as Loose | null | undefined;
+	const bps = runsV1?.percentiles?.bytes_per_second as Loose | null | undefined;
+	let method: MethodKey = "runs_v1";
+	let counted: number = runsV1?.counted_runs ?? 0;
+	let failed: number = runsV1?.failed_runs ?? 0;
+	let q: OpRow["q"] = null;
+	let n: number | null = null;
+	let phases: OpRow["phases"] = null;
+	const ops = d.ops_v1 as Loose | undefined;
+	const metrics = (ops?.pool?.metrics ?? {}) as Record<string, Loose>;
+	const metric = meta.metric ?? Object.keys(metrics).sort()[0];
+	const requests = d.requests_v2 ? "requests_v2" : d.requests_v1 ? "requests_v1" : null;
+	if (ops && metric) {
+		const m = metrics[metric];
+		method = "ops_v1";
+		counted = ops.counted_runs ?? 0;
+		failed = ops.failed_runs ?? failed;
+		if (m) {
+			q = [num(m.p50_ns), num(m.p90_ns), num(m.p95_ns), num(m.p99_ns), num(m.p99_9_ns)];
+			n = num(m.count);
+		}
+	} else if (requests) {
+		const r = d[requests] as Loose;
+		method = requests;
+		counted = r.counted_runs ?? 0;
+		failed = r.failed_runs ?? 0;
+		const all = (r.pool?.phases ?? {}) as Record<string, Loose>;
+		const total = all.total;
+		if (total) {
+			q = [num(total.p50), num(total.p90), num(total.p95), num(total.p99), num(total["p99.9"])];
+			n = num(total.count);
+		}
+		const own: Record<string, number> = {};
+		for (const [name, t] of Object.entries(all)) if (name !== "total" && num(t?.p50) !== null) own[name] = t.p50;
+		if (Object.keys(own).length > 0) phases = own;
+	}
+	const e = d.economics_v1 as Loose | undefined;
+	const figures = e?.covered ? (e.figures as Loose) : null;
+	return {
+		id: row.id,
+		url: row.url,
+		type: instanceTypeOf(row),
+		region: regionOf(row),
+		az: (row.target.availability_zone_id as string | null | undefined) ?? null,
+		service: row.service,
+		build: row.build,
+		p: {},
+		method,
+		counted,
+		failed,
+		q,
+		n,
+		runs: time ? [num(time.p5), num(time.p50), num(time.p95), time.count ?? 0] : null,
+		rate: bps ? num(bps.p50) : null,
+		cost: meta.cost && figures ? num(figures[meta.cost]) : null,
+		phases,
+		newest: (row.newest_run_started_at as string | undefined) ?? null,
+	};
+}
+
+const sortValue = (v: Scalar | null) => (v === null ? "" : typeof v === "number" ? v : String(v));
+const compareValues = (a: Scalar | null, b: Scalar | null) => {
+	if (a === b) return 0;
+	if (a === null) return -1;
+	if (b === null) return 1;
+	if (typeof a === "number" && typeof b === "number") return a - b;
+	// "all" after any number of threads; otherwise as text.
+	if (typeof a === "number") return -1;
+	if (typeof b === "number") return 1;
+	return String(sortValue(a)).localeCompare(String(sortValue(b)));
+};
+
+/** The order a row's speed sorts it in: the fastest first (the highest rate, else the lowest P50); rows with no figure last. */
+export function speedOf(row: OpRow): { value: number; higher: boolean } | null {
+	if (row.rate !== null) return { value: row.rate, higher: true };
+	const p50 = row.q?.[0] ?? row.runs?.[1] ?? null;
+	return p50 === null ? null : { value: p50, higher: false };
+}
+
+/**
+ * Every Series of BENCHMARK among SERIES as its page shows them, measured anywhere (a Region other
+ * than HOME's is a value of the dim "From"). Rows are sorted by their dims, then machine type.
+ */
+export function opData(benchmark: string, series: readonly SeriesRow[], home: string, machineOrder: readonly string[] = []): OpData {
+	const meta = opMeta(benchmark);
+	const mine = series.filter((row) => row.benchmark === benchmark);
+	const rows = mine.map((row) => rowOf(meta, row));
+
+	// Params with one value across every Series (and present on every one) are the page's; the rest each row's.
+	const keys = [...new Set(mine.flatMap((row) => Object.keys(row.params)))].sort();
+	const fixed: Record<string, Scalar> = {};
+	const varying: string[] = [];
+	for (const key of keys) {
+		const values = new Set(mine.map((row) => (key in row.params ? JSON.stringify(row.params[key]) : "∅")));
+		if (values.size === 1 && !values.has("∅")) fixed[key] = mine[0]!.params[key]!;
+		else varying.push(key);
+	}
+	mine.forEach((row, i) => {
+		for (const key of varying) if (key in row.params) rows[i]!.p[key] = row.params[key]!;
+	});
+
+	// The dims: the Service, the Region a Series ran from, the build, the CPU (where both kinds ran), and every param that varies and says what is measured.
+	const candidates = ["service", "from", "build", "arch", ...varying.filter((key) => !SETUP_PARAMS.has(key))];
+	const partial: Pick<OpData, "fixed"> = { fixed };
+	const dims: OpDim[] = [];
+	for (const key of candidates) {
+		const values = [...new Set(rows.map((row) => JSON.stringify(dimValue(partial, row, key))))].map((v) => JSON.parse(v) as Scalar | null).sort(compareValues);
+		if (values.length < 2) continue;
+		dims.push({ key, label: DIM_LABELS[key] ?? key.replace(/_/g, " "), values });
+	}
+	// A sweep page walks its sweep param last; the "From" Region and the Service lead.
+	const order = (key: string) => (key === meta.sweep ? 99 : key === "from" ? 0 : key === "service" ? 1 : 2);
+	dims.sort((a, b) => order(a.key) - order(b.key));
+
+	// A setup param that tells apart rows the dims and the machine type do not: said in the row's note.
+	const identity = (row: OpRow) => JSON.stringify([row.type, ...dims.map((dim) => dimValue(partial, row, dim.key))]);
+	const groups = new Map<string, OpRow[]>();
+	for (const row of rows) {
+		const id = identity(row);
+		groups.set(id, [...(groups.get(id) ?? []), row]);
+	}
+	for (const group of groups.values()) {
+		if (group.length < 2) continue;
+		const differing = varying.filter((key) => SETUP_PARAMS.has(key) && new Set(group.map((row) => JSON.stringify(row.p[key] ?? null))).size > 1);
+		for (const row of group) {
+			const note = differing.map((key) => `${key} ${row.p[key] ?? "none"}`).join(" · ");
+			if (note) row.note = note;
+		}
+	}
+
+	const machineIndex = (type: string | null) => {
+		const i = type ? machineOrder.indexOf(type) : -1;
+		return i < 0 ? machineOrder.length : i;
+	};
+	rows.sort((a, b) => {
+		for (const dim of dims) {
+			const c = compareValues(dimValue(partial, a, dim.key), dimValue(partial, b, dim.key));
+			if (c !== 0) return c;
+		}
+		return machineIndex(a.type) - machineIndex(b.type) || String(a.type).localeCompare(String(b.type)) || String(a.note ?? "").localeCompare(String(b.note ?? "")) || a.id.localeCompare(b.id);
+	});
+
+	// The filter the page opens with: the home timetable's first row of the benchmark, where it fixes a dim; the home Region; otherwise every value.
+	const def = TIMETABLE_ROWS.find((row) => row.key === meta.prefer) ?? TIMETABLE_ROWS.find((row) => row.benchmark === benchmark);
+	const defaults: Record<string, Scalar | null> = {};
+	for (const dim of dims) {
+		let want: Scalar | null | "*" = "*";
+		if (dim.key === "from") want = dim.values.includes(home) ? home : "*";
+		else if (dim.key === "service" && def && !meta.open?.includes("service")) want = def.service ?? null;
+		else if (dim.key === "build") want = dim.values.includes("static") ? "static" : "*";
+		else if (dim.key === meta.sweep || dim.key === "arch" || meta.open?.includes(dim.key)) want = "*";
+		else if (def && dim.key in def.params) {
+			const p = def.params[dim.key]!;
+			want = Array.isArray(p) ? ((p as Scalar[]).find((v) => dim.values.includes(v)) ?? "*") : (p as Scalar);
+		} else if (def?.without?.includes(dim.key)) want = null;
+		defaults[dim.key] = dim.values.some((v) => v === want) ? want : "*";
+	}
+	// A filter that leaves nothing (the timetable's row has no Series here): every value of the dims it set instead.
+	const shown = (filter: Record<string, Scalar | null>) => rows.filter((row) => dims.every((dim) => filter[dim.key] === "*" || dimValue(partial, row, dim.key) === filter[dim.key]));
+	if (shown(defaults).length === 0) for (const dim of dims) if (dim.key !== "from") defaults[dim.key] = "*";
+
+	// The rows checked when the page opens: up to three with a figure, at the timetable's sweep value
+	// where the page sweeps; each of another machine type, and where the page opens with a dim's every
+	// value (reused and new connections), of another such value first.
+	const sweepWant = meta.sweep && def ? def.params[meta.sweep] : undefined;
+	const openKeys = dims.filter((dim) => defaults[dim.key] === "*" && dim.key !== "arch" && dim.key !== meta.sweep).map((dim) => dim.key);
+	const first = shown(defaults)
+		.filter((row) => speedOf(row) !== null && (sweepWant === undefined || (row.p[meta.sweep!] ?? fixed[meta.sweep!]) === sweepWant))
+		.sort((a, b) => machineIndex(a.type) - machineIndex(b.type));
+	const checked: string[] = [];
+	const types = new Set<string | null>();
+	const combos = new Set<string>();
+	const combo = (row: OpRow) => JSON.stringify(openKeys.map((key) => dimValue(partial, row, key)));
+	for (const fresh of [true, false]) {
+		for (const row of first) {
+			if (checked.length >= 3) break;
+			if (checked.includes(row.id) || types.has(row.type) || (fresh && combos.has(combo(row)))) continue;
+			types.add(row.type);
+			combos.add(combo(row));
+			checked.push(row.id);
+		}
+	}
+	if (checked.length === 0) checked.push(...shown(defaults).filter((row) => speedOf(row) !== null).slice(0, 3).map((row) => row.id));
+
+	return {
+		benchmark,
+		title: meta.title,
+		kind: meta.kind,
+		metric: meta.metric ?? null,
+		sweep: meta.sweep && dims.some((dim) => dim.key === meta.sweep) ? meta.sweep : null,
+		cost: meta.cost,
+		per: meta.per ?? null,
+		perCount: meta.perCount ?? null,
+		fixed,
+		dims,
+		defaults,
+		checked,
+		rows,
+	};
+}
+
+/** A piece of a sentence from a benchmark's README: text, or code (`algorithm`). */
+export type AboutSegment = string | { code: string };
+/** What a benchmark's README says it measures and does not, cut short, for its operation page (scripts/op-pages.ts). */
+export type About = { measures: AboutSegment[]; not: AboutSegment[][] };
+
+/** Every benchmark of SERIES, in OP_META's order, then any other by name. */
+export function opBenchmarks(series: readonly SeriesRow[]): string[] {
+	const present = new Set(series.map((row) => row.benchmark));
+	const known = OP_META.map((m) => m.benchmark).filter((b) => present.has(b));
+	return [...known, ...[...present].filter((b) => !known.includes(b)).sort()];
+}

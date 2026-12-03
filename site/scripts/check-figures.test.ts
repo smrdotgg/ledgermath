@@ -7,8 +7,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { instanceTypeOf, readTree, type Tree } from "../src/data/tree";
-import { NO_TREE } from "./build";
-import { checkFigures } from "./check-figures";
+import { NO_TREE, REPOSITORY } from "./build";
+import { checkFigures, checkOpFigures } from "./check-figures";
+import { opBenchmarks } from "../src/data/ops";
 import { checkOutput } from "./check-output";
 
 const SITE = join(import.meta.dir, "..");
@@ -243,5 +244,41 @@ describe("checkFigures refuses", () => {
 		expect(tampered).not.toBe(fixture.regionsHtml);
 		const ps = checkFigures(tampered, fixture.tree, "regions/index.html", { home: false, regions: true }).problems;
 		expect(ps.some((p) => p.includes("/regions us-east-2 → us-east-2 title is"))).toBe(true);
+	});
+});
+
+describe("the operation pages", () => {
+	const opHtml = (built: Built, benchmark: string) => withoutHydration(readFileSync(join(built.out, "op", benchmark, "index.html"), "utf8"));
+	const opProblems = (html: string, benchmark: string, tree = fixture.tree) => checkOpFigures(html, tree, benchmark, REPOSITORY).problems;
+
+	test("one for each benchmark of the tree, each passing the figures check", () => {
+		const benchmarks = opBenchmarks(fixture.tree.seriesList.series);
+		expect(benchmarks.length).toBeGreaterThan(5);
+		let figures = 0;
+		for (const b of benchmarks) {
+			const result = checkOpFigures(opHtml(fixture, b), fixture.tree, b, REPOSITORY);
+			expect(result.problems).toEqual([]);
+			figures += result.figures;
+		}
+		expect(figures).toBeGreaterThan(50);
+		for (const built of [lacking, nulls, requestsOnly]) for (const b of opBenchmarks(built.tree.seriesList.series)) expect(opProblems(opHtml(built, b), b, built.tree)).toEqual([]);
+	});
+
+	test("refuse a P50 figure changed, a row missing, and a figure the check does not know", () => {
+		const html = opHtml(fixture, "hash");
+		const changed = html.replace(/(<tr[^>]* data-id="[^"]+"[\s\S]*?<td class="num"><span title="P50 [^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${figure.replace(/\d$/, (d) => String((Number(d) + 1) % 10))}`);
+		expect(changed).not.toBe(html);
+		expect(opProblems(changed, "hash")).toEqual([expect.stringMatching(/op\/hash\/index\.html: row .* cell 1 shows .*; expected/)]);
+		const gone = html.replace(/<tr[^>]* data-id="[^"]+"[\s\S]*?<\/tr>/, "");
+		expect(gone).not.toBe(html);
+		expect(opProblems(gone, "hash").some((p) => p.includes("the default filter shows"))).toBe(true);
+		expect(opProblems(html.replace("</main>", "<p>Up to 42% faster.</p></main>"), "hash")).toEqual(['op/hash/index.html: a figure this check does not know, in <p>: "Up to 42% faster."']);
+	});
+
+	test("refuse a Series' configuration changed", () => {
+		const html = opHtml(fixture, "hash");
+		const changed = html.replace(/(<span class="muted">params\.size_bytes<\/span><span>)(\d+)/, (_, open: string, n: string) => `${open}${Number(n) + 1}`);
+		expect(changed).not.toBe(html);
+		expect(opProblems(changed, "hash").some((p) => p.includes("Configuration lists"))).toBe(true);
 	});
 });

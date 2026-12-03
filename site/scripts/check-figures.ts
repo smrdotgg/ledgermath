@@ -1,5 +1,6 @@
 /**
- * Checks that every figure on the built pages (`/` and `/regions`) is one the tree holds, exactly.
+ * Checks that every figure on the built pages (`/`, `/regions` and each operation page,
+ * /op/<benchmark>) is one the tree holds, exactly.
  *
  *     bun scripts/check-figures.ts [DIR] --tree TREE     (or LEDGERMATH_TREE=TREE; DIR defaults to dist/client)
  *
@@ -21,6 +22,10 @@
  *    - Header note: the matrix machine type and AWS.
  *    - Matrix (`table.mx`): all 7×7 AWS Region pairs for the default view (S3 GET throughput,
  *      16 connections), every figure and dash title matching the tree's Series.
+ *  - Each operation page (`op/<benchmark>/index.html`, checkOpFigures): one for each benchmark of
+ *    the tree and no other; its table's rows the Series its default filter shows, each figure
+ *    and title as the tree gives it; the charts' marks' titles, the checked rows' labels, the
+ *    README's words and the code and configuration of the row checked last.
  *  - Anything else on a page that holds a digit, in its text or in a `title`, must be one of the
  *    page's fixed words (row labels, badges, subsystem titles, region names): otherwise it is a
  *    figure this check does not know, and fails.
@@ -43,11 +48,16 @@ import {
 	type TimetableCell,
 	type TimetableRow,
 } from "../src/data";
+import { dimValue, opBenchmarks, opData, type AboutSegment, type OpRow, paramsOf } from "../src/data/ops";
 import { readTree, type Tree } from "../src/data/tree";
+import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
+import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
 import { costSaid, duration, exactly, rate, said, tail } from "../src/home/format";
 import { HOME, PAGES, REGIONS } from "../src/pages.text";
-import { NO_TREE, treeArgument } from "./build";
+import { NO_TREE, REPOSITORY, treeArgument } from "./build";
 import { decodeEntities } from "./check-output";
+import { aboutOf, readmeOf } from "./op-pages";
+import { opPages } from "./site-pages";
 
 // ---------------------------------------------------------------- reading the HTML the build wrote
 
@@ -533,6 +543,206 @@ export function checkFigures(
 	return { problems, figures, prices: priceCount, rounds: roundCount, dashes };
 }
 
+// ---------------------------------------------------------------- an operation page (/op/<benchmark>)
+
+/** The words of an operation page's chrome that hold a digit: its headings and notes. */
+const OP_FIXED = new Set([
+	"P50",
+	"P99",
+	"Tail: P50 → P99.9",
+	"Saturation: throughput against P99",
+	"each phase's own P50, one scale",
+	"newest counted Runs, each Run's P50",
+	...PERCENTILES,
+	...SPREAD,
+]);
+
+/** An axis label: a round number and its unit, drawing only (where a tick falls), never a figure of the data. */
+const TICK = /^\d+(\.\d+)? (ns|µs|ms|s|B\/s|kB\/s|MB\/s|GB\/s|TB\/s)$/;
+
+/**
+ * Checks the figures of BENCHMARK's operation page (op/<benchmark>/index.html) against TREE, as the
+ * build renders it: the table's rows are the Series the page opens on (its default filter), each
+ * with every figure (P50, P99, rate, unit cost, Runs) and title as the tree gives it; the rows
+ * checked on load, their labels, the charts' titles (every percentile, rate and phase a mark
+ * stands for), the code and configuration of the row checked last, and what the README says.
+ * Anything else holding a digit fails, as on the other pages.
+ */
+const squash = (text: string) => text.replace(/\s+/g, "");
+
+export function checkOpFigures(html: string, tree: Tree, benchmark: string, repository: string): FiguresResult {
+	const page = `op/${benchmark}/index.html`;
+	const problems: string[] = [];
+	const say = (what: string) => problems.push(`${page}: ${what}`);
+	const doc = parseHtml(html);
+	const body = elements(doc, (e) => e.tag === "body")[0];
+	if (!body) return { problems: [`${page}: has no <body>`], figures: 0, prices: 0, rounds: 0, dashes: 0 };
+	const data = siteData(tree);
+	const op = opData(benchmark, data.series, data.region, data.machines.map((m) => m.instanceType));
+	const byId = new Map(op.rows.map((row) => [row.id, row]));
+	const machineOf = (type: string | null) => data.machines.find((m) => m.instanceType === type);
+	const filter = op.defaults;
+	const shown = op.rows.filter((row) => op.dims.every((dim) => filter[dim.key] === "*" || dimValue(op, row, dim.key) === filter[dim.key]));
+	const checkedRows = op.checked.map((id) => byId.get(id)!);
+	const keys = differing(op, checkedRows);
+	const label = (row: OpRow) => seriesLabel(op, row, keys);
+	const primary = checkedRows.at(-1) ?? shown[0];
+
+	const claimed = new Set<Node>();
+	const claimedTitles = new Set<Element>();
+	const claim = (node: Node) => claimed.add(node);
+	const titles = new Set<string>(["Each phase's own P50 median"]);
+	const texts = new Set<string>(OP_FIXED);
+	let figures = 0;
+	let dashes = 0;
+	let prices = 0;
+
+	// Every title a mark of the charts the build draws may carry, and every label.
+	for (const m of data.machines) for (const row of op.rows) if (row.type === m.instanceType) titles.add(opHostTitle(m, row.az));
+	for (const row of checkedRows) {
+		texts.add(label(row));
+		for (const [i, ns] of (row.q ?? []).entries()) if (ns !== null) titles.add(tailTitle(op, label(row), PERCENTILES[i]!, ns));
+		for (const [i, ns] of (row.runs?.slice(0, 3) ?? []).entries()) if (typeof ns === "number") titles.add(spreadTitle(op, label(row), SPREAD[i]!, ns));
+		for (const [phase, ns] of Object.entries(row.phases ?? {})) titles.add(phaseTitle(label(row), phase, ns));
+	}
+	for (const row of shown) {
+		titles.add(sweepTitle(op, row, filter));
+		texts.add(groupName(op, row, filter));
+		texts.add(leadLabel(op, row));
+	}
+	for (const dim of op.dims) for (const v of dim.values) texts.add(valueLabel(dim.key, v));
+
+	// The header: the name, and how many Series on how many machine types.
+	const types = new Set(op.rows.map((row) => row.type).filter(Boolean)).size;
+	const sub = elements(body, (e) => hasClass(e, "op-sub"))[0];
+	const expectedSub = `${benchmark} · compared ${{ machine: "across machine types", sweep: "along a sweep", service: "across Services" }[op.kind]} · ${formatCount(op.rows.length).full} Series on ${formatCount(types).full} machine types · AWS ${data.region}`;
+	if (!sub || normalizeSpace(textOf(sub)) !== expectedSub) say(`the heading's line says ${JSON.stringify(sub ? normalizeSpace(textOf(sub)) : "")}; expected ${JSON.stringify(expectedSub)}`);
+	else claim(sub);
+	for (const e of elements(body, (e) => e.tag === "h1" || (e.tag === "a" && !!e.parent && hasClass(e.parent, "op-top")))) {
+		const t = normalizeSpace(textOf(e));
+		if (t === op.title || t === `How ${benchmark} works`) claim(e);
+	}
+
+	// The table: the Series the default filter shows, each row's figures as the tree gives them.
+	const table = elements(body, (e) => e.tag === "table" && hasClass(e, "optbl"))[0];
+	if (!table) say("the page has no table of Series");
+	else {
+		const trs = elements(table, (e) => e.tag === "tr" && e.attributes.has("data-id"));
+		const ids = trs.map((tr) => tr.attributes.get("data-id")!);
+		const want = shown.map((row) => row.id);
+		if ([...ids].sort().join() !== [...want].sort().join()) say(`the table shows Series ${ids.join(", ")}; the default filter shows ${want.join(", ")}`);
+		const hasRate = op.rows.some((row) => row.rate !== null);
+		for (const tr of trs) {
+			const row = byId.get(tr.attributes.get("data-id")!);
+			if (!row) {
+				say(`the table has a row for Series ${tr.attributes.get("data-id")}, which the tree's ${benchmark} does not have`);
+				continue;
+			}
+			const where = `row ${row.id}`;
+			const cells = rowCells(op, row);
+			const expected = [cells.p50, cells.p99, ...(hasRate ? [cells.rate] : []), ...(op.cost ? [cells.cost] : [])];
+			const nums = children(tr, "td").filter((td) => hasClass(td, "num"));
+			if (nums.length !== expected.length + 1) {
+				say(`${where} has ${nums.length} figure cells; expected ${expected.length + 1}`);
+				continue;
+			}
+			expected.forEach((cell, i) => {
+				const td = nums[i]!;
+				const span = children(td, "span")[0];
+				const title = span?.attributes.get("title") ?? "";
+				if (isFig(cell)) {
+					const text = `${cell.short} ${cell.unit}`;
+					if (!span || normalizeSpace(textOf(span)) !== text || title !== cell.title) say(`${where} cell ${i + 1} shows ${JSON.stringify(normalizeSpace(textOf(td)))} (${JSON.stringify(title)}); expected ${JSON.stringify(text)} (${JSON.stringify(cell.title)})`);
+					else figures += 1;
+				} else {
+					const why = `No figure: ${cell.why}.`;
+					if (!span || !hasClass(span, "dash") || title !== why) say(`${where} cell ${i + 1} has ${JSON.stringify(title)}; expected the dash ${JSON.stringify(why)}`);
+					else dashes += 1;
+				}
+				if (span) claimedTitles.add(span);
+			});
+			const runs = nums[expected.length]!;
+			const runsSpan = children(runs, "span")[0];
+			const runsText = normalizeSpace(`${cells.runs.short} ${cells.runs.unit}`);
+			if (!runsSpan || normalizeSpace(textOf(runsSpan)) !== runsText || runsSpan.attributes.get("title") !== cells.runs.title) say(`${where} Runs shows ${JSON.stringify(normalizeSpace(textOf(runs)))}; expected ${JSON.stringify(runsText)}`);
+			else figures += 1;
+			if (runsSpan) claimedTitles.add(runsSpan);
+			// Its name, its machine and its badges.
+			const badges = rowBadges(op, row, badgeDims(op, filter));
+			const shownBadges = elements(tr, (e) => hasClass(e, "badge")).map((b) => normalizeSpace(textOf(b)));
+			if (shownBadges.join(" | ") !== badges.join(" | ")) say(`${where} has badges ${JSON.stringify(shownBadges)}; expected ${JSON.stringify(badges)}`);
+			const lead = elements(tr, (e) => hasClass(e, "lead"))[0];
+			const leadWant = op.kind === "machine" ? (row.type ?? "—") : leadLabel(op, row);
+			if (!lead || normalizeSpace(textOf(lead)) !== leadWant) say(`${where} is named ${JSON.stringify(lead ? normalizeSpace(textOf(lead)) : "")}; expected ${JSON.stringify(leadWant)}`);
+			const m = machineOf(row.type);
+			for (const span of elements(tr, (e) => e.tag === "span" && e.attributes.has("title") && normalizeSpace(textOf(e)) === row.type)) {
+				if (m && span.attributes.get("title") === opHostTitle(m, row.az)) {
+					claimedTitles.add(span);
+					prices += 1;
+				}
+			}
+			const check = elements(tr, (e) => e.tag === "input")[0];
+			if (check && (check.attributes.has("checked") !== op.checked.includes(row.id))) say(`${where} is ${check.attributes.has("checked") ? "" : "not "}checked; the page opens with ${op.checked.join(", ")} checked`);
+			claim(tr);
+		}
+	}
+
+	// What the README says, as the build takes it.
+	const about = elements(body, (e) => hasClass(e, "op-about"))[0];
+	if (about) {
+		const a = aboutOf(readmeOf(repository, benchmark));
+		const say_ = (parts: AboutSegment[]) => normalizeSpace(parts.map((p) => (typeof p === "string" ? p : p.code)).join(""));
+		// Compared without spaces: the page's headings and items are elements, not words with spaces between.
+		const want = squash(`What this measures ${say_(a.measures)} What it does not measure ${a.not.map(say_).join(" ")}`);
+		if (!squash(textOf(about)).startsWith(want)) say(`what the page says the benchmark measures is not its README's: ${JSON.stringify(normalizeSpace(textOf(about)).slice(0, 200))}`);
+		else claim(about);
+	}
+
+	// Code & config: the row checked last, its excerpt and what its Series fixed.
+	const pv = elements(body, (e) => hasClass(e, "op-pv"))[0];
+	if (pv && primary) {
+		const forRow = elements(pv, (e) => hasClass(e, "op-for"))[0];
+		if (!forRow || normalizeSpace(textOf(forRow)) !== seriesLabel(op, primary)) say(`Code & config is for ${JSON.stringify(forRow ? textOf(forRow) : "")}; expected ${JSON.stringify(seriesLabel(op, primary))}`);
+		else claim(forRow);
+		const id = excerptId(benchmark, paramsOf(op, primary), isArm(primary.type ?? ""));
+		const excerpt = id ? EXCERPTS[id] : undefined;
+		const code = elements(pv, (e) => hasClass(e, "pv-code"))[0];
+		if (excerpt && (!code || code.attributes.get("href") !== githubUrl(excerpt))) say(`Code & config does not show the excerpt ${id} (${githubUrl(excerpt)})`);
+		else if (code) {
+			const numbers = elements(code, (e) => hasClass(e, "pv-no")).map((e) => normalizeSpace(textOf(e))).filter(Boolean);
+			const lines = excerpt!.lines.flatMap((l) => ("gap" in l ? [] : [String(l.line)]));
+			if (numbers.join(",") !== lines.join(",")) say(`the excerpt's line numbers are not ${id}'s`);
+			else claim(code);
+		}
+		const items = elements(pv, (e) => e.tag === "li" && !!e.parent && hasClass(e.parent.parent ?? e, "pv-env"));
+		const config = configLines(op, primary).map(([k, v]) => squash(k + v));
+		const listed = items.map((li) => squash(textOf(li)));
+		if (listed.join(" | ") !== config.join(" | ")) say(`Configuration lists ${JSON.stringify(listed)}; expected ${JSON.stringify(config)}`);
+		else items.forEach(claim);
+		const build = elements(pv, (e) => hasClass(e, "op-build"))[0];
+		if (build && normalizeSpace(textOf(build)) === `Show the ${primary.build} build behind the newest Run: compiler, flags, SHA-256`) claim(build);
+	}
+
+	// Anything else with a digit: a label, a chart's mark, or a figure this check does not know.
+	const accounted = (node: Node): boolean => {
+		for (let at: Node | null = node; at; at = at.parent) if (claimed.has(at)) return true;
+		return false;
+	};
+	for (const node of walk(body)) {
+		if (isElement(node)) {
+			if (node.tag === "script" || node.tag === "style") continue;
+			const title = node.attributes.get("title");
+			if (title && /\d/.test(title) && !claimedTitles.has(node) && !titles.has(title)) say(`a title this check does not know holds a digit, on ${describe(node)}: ${JSON.stringify(title)}`);
+			continue;
+		}
+		const t = normalizeSpace(node.text);
+		if (!/\d/.test(t) || accounted(node)) continue;
+		if (texts.has(t) || (hasClass(node.parent, "tick") && TICK.test(t))) continue;
+		say(`a figure this check does not know, in ${describe(node)}: ${JSON.stringify(t)}`);
+	}
+	return { problems, figures, prices, rounds: 0, dashes };
+}
+
 if (import.meta.main) {
 	const argv = process.argv.slice(2);
 	const treeDir = treeArgument(argv);
@@ -555,6 +765,18 @@ if (import.meta.main) {
 		problems.push(...result.problems);
 		lines.push(`${page.file}: ${result.figures} figures, ${result.dashes} dashes, ${result.prices} prices, ${result.rounds} rounds`);
 	}
+	// The operation pages: one for each benchmark of the tree, and no other.
+	const built = opPages(dir).map((p) => p.path.slice("/op/".length));
+	const benchmarks = opBenchmarks(tree.seriesList.series);
+	for (const b of benchmarks.filter((b) => !built.includes(b))) problems.push(`op/${b}/index.html is missing: the tree has Series of ${b}`);
+	for (const b of built.filter((b) => !benchmarks.includes(b))) problems.push(`op/${b}/index.html is a page for ${b}, of which the tree has no Series`);
+	let opFigures = 0;
+	for (const b of benchmarks.filter((b) => built.includes(b))) {
+		const result = checkOpFigures(readFileSync(join(dir, "op", b, "index.html"), "utf8"), tree, b, REPOSITORY);
+		problems.push(...result.problems);
+		opFigures += result.figures;
+	}
+	lines.push(`${built.length} operation pages: ${opFigures} figures`);
 	if (problems.length > 0) {
 		for (const problem of problems) console.error(problem);
 		process.exit(1);

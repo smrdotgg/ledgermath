@@ -27,11 +27,11 @@ import { createRouter, eagerPreload, intentPreload, useBeforeLeave, useLocation,
 import { createEffect, onSettled, untrack } from "solid-js";
 import { isServer, type JSX, useHead } from "@solidjs/web";
 import { DOC_BODIES, DOC_PAGES, LOADED } from "virtual:ledgermath-docs";
-import { PAGE_BODIES, PAGE_LOADED } from "virtual:ledgermath-pages";
+import { OP_BENCHMARKS, PAGE_BODIES, PAGE_LOADED } from "virtual:ledgermath-pages";
 import type { PageData } from "./data";
 import DocsShell from "./docs/Page";
 import type { DocMeta } from "./docs/sections";
-import { HOME, PAGES, REGIONS, type SitePage } from "./pages.text";
+import { HOME, opPage, PAGES, REGIONS, type SitePage } from "./pages.text";
 
 /** What the pages render: scripts/build.ts compiles it in (Vite's `define`) from the tree the site is built from. */
 declare const __PAGE_DATA__: PageData;
@@ -39,6 +39,9 @@ const data: PageData = __PAGE_DATA__;
 
 const HomeRoute = PAGE_BODIES[HOME.path]!;
 const RegionsRoute = PAGE_BODIES[REGIONS.path]!;
+
+/** Each benchmark's operation page (/op/<benchmark>), its body the lazy() component of its own chunk. */
+export const OP_PAGES: readonly SitePage[] = OP_BENCHMARKS.map(opPage);
 
 /** A page's route: its address, and its file, which the host serves at its own address too (/docs/index.html). */
 const route = (page: SitePage, component: () => JSX.Element) => ({ path: [page.path, `/${page.file}`], component, info: { page } });
@@ -64,6 +67,10 @@ export const Router = createRouter({
 	routes: [
 		route(HOME, () => <HomeRoute data={data} />),
 		route(REGIONS, () => <RegionsRoute data={data} />),
+		...OP_PAGES.map((page) => {
+			const Body = PAGE_BODIES[page.path]!;
+			return route(page, () => <Body data={data} />);
+		}),
 		// The documentation: one layout, the header, the navigation and the footer, which stays while
 		// the reader goes from page to page, around each page's body.
 		{ path: "/docs", component: (props: { children?: JSX.Element }) => <DocsShell data={data}>{props.children}</DocsShell>, children: DOC_PAGES.map(docRoute) },

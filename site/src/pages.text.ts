@@ -15,6 +15,7 @@
 //
 // Plain TypeScript with no JSX, so the scripts can import it without the build.
 
+import { opMeta, opPath } from "./data/ops";
 import { SUBSYSTEMS, TIMETABLE_ROWS } from "./data/timetable";
 
 export type SitePage = {
@@ -98,5 +99,24 @@ export const REGIONS: SitePage = {
 	text: [...HEADER_AND_FOOTER, "Between Regions", "Measure", "From", "To"],
 };
 
-/** The pages that are not documentation, which the build renders besides the documentation's, and whose figures `bun run check` holds to the tree (scripts/check-figures.ts). */
+/** The pages that are not documentation, which the build renders besides the documentation's and the operation pages, and whose figures `bun run check` holds to the tree (scripts/check-figures.ts). */
 export const PAGES: readonly SitePage[] = [HOME, REGIONS];
+
+/** The words every operation page has, whatever its benchmark. */
+export const OP_TEXT: readonly string[] = ["← All benchmarks", "Compare", "Variant", "P50", "P99", "Runs", "Compared:", "What this measures", "What it does not measure", "Code & config", "Configuration", "Beat this hot path on GitHub ↗"];
+
+/**
+ * A benchmark's operation page (src/op/Page.tsx): every Series of it, side by side. The build makes
+ * one for each benchmark the tree holds (scripts/op-pages.ts), so they are not listed in PAGES;
+ * `bun run check` reads them back from the built site (scripts/site-pages.ts).
+ */
+export function opPage(benchmark: string): SitePage {
+	const meta = opMeta(benchmark);
+	return {
+		path: opPath(benchmark),
+		file: `op/${benchmark}/index.html`,
+		title: `${meta.title} (${benchmark}): LedgerMath`,
+		description: `Every Series of ${benchmark} side by side, across machine types and settings: percentiles, rates and unit costs, with the measured code.`,
+		text: [...HEADER_AND_FOOTER, ...OP_TEXT, meta.title, benchmark],
+	};
+}
