@@ -306,9 +306,11 @@ export function speedOf(row: OpRow): { value: number; higher: boolean } | null {
 /**
  * Every Series of BENCHMARK among SERIES as its page shows them, measured anywhere (a Region other
  * than HOME's is a value of the dim "From"). Rows are sorted by their dims, then machine type.
+ * OVERRIDE replaces OP_META's economics v1 figure or ops v1 metric (a showdown, src/data/compare.ts,
+ * that shows what a transfer costs where the operation page shows what a rate costs).
  */
-export function opData(benchmark: string, series: readonly SeriesRow[], home: string, machineOrder: readonly string[] = []): OpData {
-	const meta = opMeta(benchmark);
+export function opData(benchmark: string, series: readonly SeriesRow[], home: string, machineOrder: readonly string[] = [], override: Partial<Pick<OpMeta, "cost" | "metric">> = {}): OpData {
+	const meta: OpMeta = { ...opMeta(benchmark), ...override };
 	const mine = series.filter((row) => row.benchmark === benchmark);
 	const rows = mine.map((row) => rowOf(meta, row));
 

@@ -28,6 +28,8 @@
  *   index.html                    the home page (src/pages.text.ts)
  *   regions/index.html            Between Regions
  *   op/<benchmark>/index.html     each benchmark's operation page (src/op/Page.tsx, scripts/op-pages.ts)
+ *   compare/index.html            the showdowns' index (src/compare/Index.tsx, scripts/compare-pages.ts)
+ *   compare/<slug>/index.html     each showdown (src/compare/Page.tsx)
  *   docs/…/index.html, docs/….md  each documentation page, and its Markdown (scripts/docs.ts)
  *   llms.txt                      the index of the documentation for agents
  *   assets/…                      the application's script, the documentation's chunks, the stylesheet and the two fonts, their names hashed
@@ -58,6 +60,7 @@ import type { RenderedSite } from "../src/entry-server";
 import { buildDocs, chunkName, generateApiReference, llmsTxt, SITE_ORIGIN, writeDocsModules } from "./docs";
 import { type DrawersPack, drawersPack } from "./drawers-pack";
 import { writeExcerptsModule } from "./excerpts";
+import { writeCompareModules } from "./compare-pages";
 import { writeOpModules } from "./op-pages";
 
 // Real paths: Vite loads modules by their real path.
@@ -155,7 +158,7 @@ const EXCERPTS_MODULE = "virtual:ledgermath-excerpts";
  * the module that lists them (virtual:ledgermath-pages); returns its path and the benchmarks. Each
  * is given DRAWERS, the address of the drawers pack (or null), and nothing of it.
  */
-function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: string, drawers: string | null): { entry: string; benchmarks: string[] } {
+function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: string, drawers: string | null): { entry: string; benchmarks: string[]; compare: string[] } {
 	const pagesDir = join(dir, "route-pages");
 	mkdirSync(pagesDir, { recursive: true });
 	const rel = (from: string, to: string) => relative(from, to).split(sep).join("/");
@@ -181,6 +184,7 @@ function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: 
 		REPOSITORY,
 		drawers,
 	);
+	const compare = writeCompareModules(data.series, data.region, data.machines.map((m) => m.instanceType), pagesDir, root);
 	const entry = join(dir, "pages.tsx");
 	writeFileSync(
 		entry,
@@ -194,12 +198,13 @@ function writePageModules(data: ReturnType<typeof siteData>, dir: string, root: 
 			`\t"/": body("/", () => import(${JSON.stringify(`./${rel(dir, homeFile)}`)}), ${JSON.stringify(rel(root, homeFile))}),`,
 			`\t"/regions": body("/regions", () => import(${JSON.stringify(`./${rel(dir, regionsFile)}`)}), ${JSON.stringify(rel(root, regionsFile))}),`,
 			...ops.map((op) => `\t${JSON.stringify(`/op/${op.benchmark}`)}: body(${JSON.stringify(`/op/${op.benchmark}`)}, () => import(${JSON.stringify(`./${rel(dir, op.file)}`)}), ${JSON.stringify(rel(root, op.file))}),`),
+			...compare.map((c) => `\t${JSON.stringify(c.path)}: body(${JSON.stringify(c.path)}, () => import(${JSON.stringify(`./${rel(dir, c.file)}`)}), ${JSON.stringify(rel(root, c.file))}),`),
 			"};",
 			`export const OP_BENCHMARKS: readonly string[] = ${JSON.stringify(ops.map((op) => op.benchmark))};`,
 			"",
 		].join("\n"),
 	);
-	return { entry, benchmarks: ops.map((op) => op.benchmark) };
+	return { entry, benchmarks: ops.map((op) => op.benchmark), compare: compare.map((c) => c.chunk) };
 }
 
 /**
@@ -236,7 +241,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		// module of it (virtual:ledgermath-docs), which the plugin below resolves for both bundles.
 		const docs = buildDocs(REPOSITORY, generateApiReference(REPOSITORY, docsWork));
 		const docsModule = writeDocsModules(docs, join(docsWork, "modules"), SITE);
-		const { entry: pagesModule, benchmarks } = writePageModules(data, join(docsWork, "modules"), SITE, drawers.pack?.url ?? null);
+		const { entry: pagesModule, benchmarks, compare } = writePageModules(data, join(docsWork, "modules"), SITE, drawers.pack?.url ?? null);
 		const excerptsModule = await writeExcerptsModule(join(docsWork, "modules"));
 		const docsPlugin: Plugin = {
 			name: "ledgermath-docs",
@@ -280,7 +285,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		const scripts = filesUnder(client)
 			.filter((file) => /\.m?js$/.test(file))
 			.map((file) => relative(client, file).split(sep).join("/"));
-		const chunks = new Set([...docs.map((page) => chunkName(page.address)), "home", "regions", ...benchmarks.map((b) => `op-${b}`)]);
+		const chunks = new Set([...docs.map((page) => chunkName(page.address)), "home", "regions", ...benchmarks.map((b) => `op-${b}`), ...compare]);
 		const pageChunks = scripts.filter((file) => chunks.has(/^assets\/(.+)-[\w-]{8}\.js$/.exec(file)?.[1] ?? ""));
 		const chunkImported = new Set<string>();
 		const byFile = new Map(Object.values(clientManifest).map((record) => [record.file, record]));
@@ -295,9 +300,9 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		};
 		for (const file of pageChunks) follow(file);
 		const stray = scripts.filter((file) => file !== app && !imported.has(file) && !pageChunks.includes(file) && !chunkImported.has(file));
-		const expected = docs.length + 2 + benchmarks.length;
+		const expected = docs.length + 2 + benchmarks.length + compare.length;
 		if (stray.length > 0 || pageChunks.length !== expected) {
-			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${docs.length} documentation pages, home, regions and the ${benchmarks.length} operation pages (${pageChunks.length} found, ${expected} expected)${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
+			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${docs.length} documentation pages, home, regions, the ${benchmarks.length} operation pages and the ${compare.length} showdown pages (${pageChunks.length} found, ${expected} expected)${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
 		}
 
 		await build({
