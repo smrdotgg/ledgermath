@@ -359,6 +359,27 @@ describe("net_throughput", () => {
 				for (const s of perStream) for (const key of ["retransmits", "snd_cwnd", "pmtu", "rtt_us"]) expect(typeof s[key]).toBe("number");
 			}
 			expect(named(r, "work")[0]).toMatchObject({ total_bytes_sent: 4 * bytes, streams_completed: 4 * streams });
+			// Each stream's progress points (benchmarks/harness/c/lm_progress.h), after its sample: one per
+			// whole MiB of its share, at the MiB exactly (it sends 128 KiB at a time), ns from sample_started.
+			const progress = named(r, "transfer_progress");
+			expect(progress).toHaveLength(4 * streams);
+			const starts = named(r, "sample_started");
+			const ends = named(r, "sample_ended");
+			progress.forEach((event, k) => {
+				const sample = Math.floor(k / streams);
+				const share = Math.floor(bytes / streams) + ((k % streams) < bytes % streams ? 1 : 0);
+				expect(event).toMatchObject({ sample, stream: k % streams, bytes: share, step_bytes: 1024 * 1024, anchor: "sample_started" });
+				const points = event.points as Array<[number, number]>;
+				expect(points.map(([, b]) => b)).toEqual(Array.from({ length: Math.floor(share / (1024 * 1024)) }, (_, i) => (i + 1) * 1024 * 1024));
+				let previous = 0;
+				for (const [ns] of points) {
+					expect(ns).toBeGreaterThanOrEqual(previous);
+					previous = ns;
+				}
+				expect((starts[sample] as { t: number }).t + previous).toBeLessThanOrEqual((ends[sample] as { t: number }).t);
+				// Written after its sample, so it is in no sample.
+				expect(event.t).toBeGreaterThan((ends[sample] as { t: number }).t);
+			});
 			expect(await stop(peer.child)).toBe(0);
 		});
 	}
@@ -371,6 +392,7 @@ describe("net_throughput", () => {
 		checkStream(r, 3);
 		expect(observed(r)).toMatchObject({ chunk_bytes: 4097, bytes_per_repetition: bytes, streams: 2 });
 		expect(named(r, "work")[0]).toMatchObject({ total_bytes_sent: 4 * bytes, streams_completed: 8 });
+		expect(named(r, "transfer_progress")).toEqual([]); // a share under 1 MiB records no progress
 		// The same under AddressSanitizer: a write past the 4097-byte chunk is an error there, not luck.
 		const asan = join(scratch, "net_throughput-asan");
 		const harness = join(ROOT, "benchmarks", "harness", "c");

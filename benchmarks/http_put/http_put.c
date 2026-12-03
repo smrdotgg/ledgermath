@@ -27,6 +27,7 @@
  * through lm_lines secret guards.
  */
 #include "lm_s3_common.h"
+#include "lm_progress.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -389,6 +390,8 @@ typedef struct {
     lm_http_response resp;
     lm_s3_failure_record f;
     uint64_t surplus;
+    bool body_started;       /* the request's head was written, so its body began */
+    lm_progress progress;    /* the body's progress points (lm_progress.h), when object_bytes is 1 MiB or more */
 } put_exchange;
 
 static outcome fail_at(put_exchange *x, lm_s3_mark at, int failure, const char *phase, const char *detail) {
@@ -413,12 +416,16 @@ static bool surplus_found(lm_s3_conn *c, put_exchange *x, size_t unread) {
     return true;
 }
 
-static int write_put_request(lm_s3_conn *c, const put_request *rq) {
+/* Writes the head, then the body in pieces of at most 1 MiB, noting the
+ * body's progress after each piece (a body of 1 MiB or more never takes the
+ * combined path: COMBINED_THRESHOLD is 64 KiB). */
+static int write_put_request(lm_s3_conn *c, const put_request *rq, put_exchange *x) {
     if (g_combined != NULL) {
         return lm_tls_write(c->tls, g_combined, rq->head_len + (size_t)P.object_bytes);
     }
     int e = lm_tls_write(c->tls, rq->text, rq->head_len);
     if (e != LM_TLS_OK) return e;
+    x->body_started = true;
     size_t sent = 0;
     while (sent < (size_t)P.object_bytes) {
         size_t chunk = (size_t)P.object_bytes - sent;
@@ -426,6 +433,7 @@ static int write_put_request(lm_s3_conn *c, const put_request *rq) {
         e = lm_tls_write(c->tls, g_payload + sent, chunk);
         if (e != LM_TLS_OK) return e;
         sent += chunk;
+        lm_progress_note(&x->progress, sent);
     }
     return LM_TLS_OK;
 }
@@ -463,7 +471,7 @@ static outcome do_put_exchange(lm_s3_conn *c, const put_request *rq, put_exchang
 
 static outcome put_exchange_io(lm_s3_conn *c, const put_request *rq, put_exchange *x) {
     lm_s3_failure_none(&x->f);
-    int e = write_put_request(c, rq);
+    int e = write_put_request(c, rq, x);
     if (e != LM_TLS_OK) {
         x->end = lm_s3_now_mark();
         lm_s3_failure_from_tls(&x->f, c->tls, e, "send");
@@ -527,6 +535,14 @@ static outcome put_exchange_io(lm_s3_conn *c, const put_request *rq, put_exchang
     return fail_at(x, lm_s3_now_mark(), LM_S3_F_PROTOCOL, !x->got_head ? "headers" : "body", resp->error);
 }
 
+/* The body's progress, ns from `before`: the boundary before the request was
+ * written, connection_secured's t on a new connection, sample_started's on a
+ * kept one. Present whenever the body began to be written. */
+static void progress_field(const put_exchange *x, lm_s3_mark before) {
+    if (!lm_progress_on(&x->progress) || !x->body_started) return;
+    lm_progress_lines(&g_out, "progress", &x->progress, P.connection == LM_S3_CONN_NEW ? "connection_secured" : "sample_started", before.t);
+}
+
 static void exchange_events(lm_s3_conn *c, const put_request *rq, put_exchange *x, unsigned req_num, outcome o, lm_s3_mark before) {
     lm_http_response *resp = &x->resp;
     if (x->wrote) {
@@ -563,6 +579,7 @@ static void exchange_events(lm_s3_conn *c, const put_request *rq, put_exchange *
         lm_lines_u64(&g_out, "bytes_sent", x->wrote ? P.object_bytes : 0);
         lm_lines_u64(&g_out, "bytes_received", resp->head_len + resp->wire_bytes);
         if (x->surplus > 0) lm_lines_u64(&g_out, "surplus_bytes", x->surplus);
+        progress_field(x, before);
         if (x->wrote && !x->got_head && resp->head_len > 0) {
             if (resp->head_len <= LM_S3_MAX_PRINTED_HEAD) {
                 lm_lines_bytes(&g_out, "head_received", resp->head, resp->head_len);
@@ -593,6 +610,7 @@ static void exchange_events(lm_s3_conn *c, const put_request *rq, put_exchange *
     if (etag != NULL) lm_lines_bytes(&g_out, "etag", etag, etag_len);
     lm_lines_u64(&g_out, "bytes", resp->body_len);
     lm_lines_u64(&g_out, "cpu_ns", x->end.cpu - x->head.cpu);
+    progress_field(x, before);
     lm_s3_tcp_info_fields(&g_out, c->fd);
     if (!ok_status) {
         R.any_error = true;
@@ -880,6 +898,7 @@ int main(int argc, char **argv) {
         put_exchange x;
         memset(&x, 0, sizeof(x));
         lm_http_init(&x.resp, g_resp_body, sizeof(g_resp_body), LM_S3_MAX_HEAD);
+        lm_progress_init(&x.progress, P.object_bytes);
         bool warmup = sample == 0;
         bool reached = false, stop = false;
         if (P.connection == LM_S3_CONN_NEW) {

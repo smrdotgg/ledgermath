@@ -28,7 +28,7 @@ AWS_LC_DEFINES := -DLM_AWS_LC_VERSION='"$(AWS_LC_VERSION)"' -DLM_AWS_LC_SHA256='
 PARTS   := $(HARNESS)/lm_lines.c $(HARNESS)/lm_dns.c $(HARNESS)/lm_http.c $(HARNESS)/lm_sigv4.c \
            $(HARNESS)/lm_tls.c $(HARNESS)/lm_s3_common.c
 HEADERS := $(HARNESS)/lm.h $(HARNESS)/lm_lines.h $(HARNESS)/lm_dns.h $(HARNESS)/lm_http.h $(HARNESS)/lm_sigv4.h \
-           $(HARNESS)/lm_tls.h $(HARNESS)/lm_fixture.h $(HARNESS)/lm_s3_common.h
+           $(HARNESS)/lm_tls.h $(HARNESS)/lm_fixture.h $(HARNESS)/lm_s3_common.h $(HARNESS)/lm_progress.h
 SOURCES := $(NAME).c $(HARNESS)/lm.c $(PARTS)
 
 build: $(OUT)

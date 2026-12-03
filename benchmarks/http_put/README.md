@@ -97,6 +97,28 @@ verifying S3 conditional write semantics end to end.
    request ID if `ETag` is absent) in order.
 5. Exit codes: `0` all 2xx, `1` fatal setup error, `2` usage error, `3` stdout error, `4` any
    non-2xx (including 412 Precondition Failed), failed request, seed failure, or early stop.
+6. With `object_bytes` of 1 MiB or more, `http_op_ended` and `http_op_failed` carry
+   `progress`, the moments inside the Send phase at which the body had been written up to
+   each whole step (`benchmarks/harness/c/lm_progress.h`):
+   `{"step_bytes": 1048576, "anchor": "sample_started", "points": [[ns, bytes], ...]}`. The
+   body is written 1 MiB at a time after the request's head, and after each piece whose
+   bytes reach the next step the clock (`CLOCK_MONOTONIC_RAW`) is read once, so a 16 MiB
+   `PUT` has 16 points at exactly 1 MiB, 2 MiB, … 16 MiB (`step_bytes` is 1 MiB below
+   65 MiB, then the least power of two times 1 MiB that keeps the points at 64 or fewer).
+   `ns` counts from the boundary before the request was written, which `anchor` names:
+   `connection_secured` on a new connection, `sample_started` on a kept one, so
+   `anchor.t + ns` places a point on the stream's clock, at or before `request_sent.t`. A
+   point is the moment the TLS library returned from writing that piece: its bytes are in
+   the kernel's send buffer, not yet acknowledged by S3, so the points lead the wire by at
+   most the send buffer. The ramp of TCP's slow start and a stall while S3 stops reading
+   still show, as the writes block. A `PUT` that fails after its head was written keeps the
+   points it reached (`http_op_failed` with `phase` `send` and `error` `timeout`, after a
+   receiver that stopped reading, shows how far the body got). The cost inside the sample
+   is one comparison per piece and one clock read at each step, into a fixed array of 64
+   points in the request's own struct: nothing is allocated, the CPU clock is not read, and
+   under 1 MiB nothing is done at all. About 75 B plus about 21 B a point, so about 410 B
+   per 16 MiB request: about 9 KB more for the schedule's 16 MiB sets (20 counted requests
+   and the warmup).
 
 ## Building and testing
 
@@ -105,4 +127,6 @@ make -C benchmarks/http_put AWS_LC_ARCHIVE=/path/to/aws-lc.tar.gz
 ```
 
 Produces `benchmarks/http_put/build/static/http_put`. Verified end-to-end against the local
-HTTPS stand-in in `tests/s3-benchmarks.test.ts`.
+HTTPS stand-in in `tests/s3-benchmarks.test.ts`, including `progress` for 16 MiB (kept
+connection) and 2 MiB (new connections) bodies and its absence under 1 MiB, and in
+`tests/http-put.test.ts` the points a 16 MiB `PUT` keeps when its receiver stops reading.

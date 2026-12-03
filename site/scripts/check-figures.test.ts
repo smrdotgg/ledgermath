@@ -271,6 +271,14 @@ describe("checkFigures refuses", () => {
 		expect(ps.some((p) => p.includes("/regions us-east-2 → us-east-2 title is"))).toBe(true);
 	});
 
+	test("the colour legend: none for a matrix with no figure, and one the page makes up refused", () => {
+		const check = (html: string) => checkFigures(html, fixture.tree, "regions/index.html", { home: false, regions: true }).problems;
+		expect(fixture.regionsHtml).not.toContain('class="rg-legend"');
+		const made = fixture.regionsHtml.replace('<div class="scroll rg-scroll"', '<div class="rg-legend"><span class="rg-end">Faster <b>1 GB/s</b></span></div><div class="scroll rg-scroll"');
+		expect(made).not.toBe(fixture.regionsHtml);
+		expect(check(made)).toContain("regions/index.html: /regions has a colour legend, but its matrix has no figure");
+	});
+
 	test("a Same AZ vs cross AZ card whose two columns are not Same AZ then Cross AZ", () => {
 		const check = (html: string) => checkFigures(html, fixture.tree, "regions/index.html", { home: false, regions: true }).problems;
 		const twice = fixture.regionsHtml.replace('<th scope="col">Same AZ</th>', '<th scope="col">Cross AZ</th>');

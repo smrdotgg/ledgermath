@@ -109,6 +109,42 @@ counted samples; check `derivations.ops_v1` alongside `derivations.runs_v1`.
    per-worker digest accumulators are hashed into `verified`.
 5. Exit codes: `0` all requests verified 2xx, `1` body mismatch or fatal setup error, `2` usage
    error, `3` stdout error, `4` any failed request or empty sample.
+6. With `object_bytes` of 1 MiB or more, some requests of each sample are traced: each worker
+   among the first 16 traces its first 16 / min(`concurrency`, 16) requests of the sample
+   (rounded down) that reach their body, so at most 16 per sample (16 requests of one worker
+   at `concurrency` `1`, 4 of each of 4 workers, one each of workers 0 to 15 at `16` and
+   `64`). A request reaches its body when its header block announces one: a response that
+   ends at its headers (a `503` with `Content-Length: 0`, a `204`) or fails before them takes
+   no slot, so a burst of them does not use up the sample's traces. Past that the choice does
+   not depend on how a request goes: a body that stalls, is cut off or fails keeps its slot
+   and the points it reached. Each traced request is a
+   `transfer_progress` event inside its sample, after `sample_started`, in the order the
+   requests started:
+
+   ```json
+   {"event":"transfer_progress","t":…,"sample":1,"worker":3,"status":200,"outcome":"verified",
+    "bytes":16777216,"head_ns":…,"end_ns":…,"step_bytes":1048576,"anchor":"request_start",
+    "points":[[ns,1048576],[ns,2097152],…]}
+   ```
+
+   `t` is the request's start, the same clock read that starts its `get_latency` time, and
+   every `*_ns` counts from it (`anchor` `request_start`): `head_ns` when its header block
+   was parsed, `end_ns` the read that ends `get_latency` (its body complete, or its failure).
+   `points` (`benchmarks/harness/c/lm_progress.h`) are `[ns, bytes]`, one each time the body
+   read reached the next whole step (1 MiB below 65 MiB; past that the least power of two
+   times 1 MiB that keeps the points at 64 or fewer), `bytes` the count after that read, past
+   the step by less than one read (64 KiB). `bytes` is the body received; `outcome` is
+   `verified` or `mismatch` for a whole 2xx body, `complete` for a whole body of another
+   `status`, `cut` for one cut off at the hard deadline, otherwise the failure's name
+   (`eof`, `reset`, `protocol`, …). A failed or cut request keeps the points it reached. The
+   points show the shape inside one stream: the ramp of TCP's slow start, a stall partway.
+   Cost inside the sample: for a traced request one extra clock read at its header block and
+   one at each step, into a fixed array of 64 points in the worker's own struct (allocated
+   and touched before the first sample); for every other request one comparison per read;
+   under 1 MiB, nothing. Size: about 230 B plus about 21 B a point, about 570 B per 16 MiB
+   request, so at most about 9 KB per sample: about 55 KB for a scheduled Run of 5 counted
+   samples and the warmup, however high `concurrency` is. Methods `ops` v1 and `runs` v1
+   read nothing of it.
 
 ## Building and testing
 
@@ -117,4 +153,8 @@ make -C benchmarks/s3_throughput AWS_LC_ARCHIVE=/path/to/aws-lc.tar.gz
 ```
 
 Produces `benchmarks/s3_throughput/build/static/s3_throughput`. Verified end-to-end against the
-local HTTPS stand-in in `tests/s3-benchmarks.test.ts`.
+local HTTPS stand-in in `tests/s3-benchmarks.test.ts`, including the traced requests of 2 MiB
+objects at `concurrency` `1`, of 1 MiB objects at `concurrency` `20` (workers 0 to 15, one
+each), a traced request cut off at the hard deadline, a sample opened by 20 `503`s with
+`Content-Length: 0` whose verified GETs after them are still traced, and no
+`transfer_progress` under 1 MiB.

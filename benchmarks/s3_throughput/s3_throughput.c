@@ -27,9 +27,18 @@
  * DEADLINE_REPEAT_MS until the worker stops, interrupts whatever call the
  * worker is blocked in then (a handshake read at a time, each within its
  * timeout, would otherwise go on). No signal is sent before the hard deadline.
+ *
+ * With object_bytes of 1 MiB or more, some requests of each sample carry
+ * progress points (lm_progress.h), each written as a transfer_progress event
+ * inside its sample: at most PROGRESS_TRACES per sample, each worker of the
+ * first PROGRESS_TRACES tracing its first PROGRESS_TRACES / min(concurrency,
+ * PROGRESS_TRACES) requests of the sample whose header block leaves them in
+ * their body (a response that ends at its headers takes no slot). The other
+ * workers, and every request after a worker's quota, read no extra clock.
  */
 #include "lm_s3_common.h"
 #include "lm_hist.h"
+#include "lm_progress.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -59,6 +68,8 @@
 #define MAX_CONCURRENCY 128
 /* After the hard deadline, the worker's timer signals it this often until it stops. */
 #define DEADLINE_REPEAT_MS 5
+/* The most requests per sample whose progress points are written (transfer_progress). */
+#define PROGRESS_TRACES 16
 
 #ifndef sigev_notify_thread_id
 #define sigev_notify_thread_id _sigev_un._tid
@@ -91,6 +102,17 @@ static uint64_t g_sample_deadline_ns;      /* no request starts after it */
 static uint64_t g_sample_hard_deadline_ns; /* no response is read after it: duration_ms + timeout_ms from the start */
 static _Atomic unsigned g_conn_seq;
 
+/* One traced request: its progress and how it ended. The clocks are lm_now_ns(). */
+typedef struct {
+    uint64_t t0;        /* the request's start: get_latency's own start */
+    uint64_t head;      /* its header block parsed */
+    uint64_t t1;        /* its body complete, or its failure: get_latency's end */
+    uint64_t bytes;     /* body bytes received */
+    unsigned status;
+    const char *outcome;
+    lm_progress progress;
+} trace_t;
+
 typedef struct {
     unsigned id;
     pthread_t thread;
@@ -110,6 +132,13 @@ typedef struct {
     uint64_t sample_conns_opened;
     unsigned sample_statuses[1000];
     unsigned sample_failures[LM_S3_F_COUNT];
+
+    /* Traced requests of the current sample (written by the worker during the sample,
+     * read by main after end_barrier); touched before the first sample. */
+    unsigned trace_quota; /* per sample; 0 for an untraced worker */
+    unsigned traces;
+    trace_t trace[PROGRESS_TRACES];
+    lm_progress untraced; /* all zero, so off: what an untraced request notes into */
 } worker_t;
 
 static void read_params(void) {
@@ -411,6 +440,17 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
     lm_http_response resp;
     lm_http_init(&resp, NULL, 0, LM_S3_MAX_HEAD);
 
+    /* A traced request takes the next slot; it is kept (w->traces counts it) only if its
+     * header block leaves it in its body (LM_HTTP_BODY): a response that ends at its
+     * headers (a 503 with Content-Length: 0, a 204) or fails before them gives the slot
+     * back to the worker's next request. */
+    trace_t *tr = w->traces < w->trace_quota ? &w->trace[w->traces] : NULL;
+    lm_progress *pg = &w->untraced;
+    if (tr != NULL) {
+        lm_progress_init(&tr->progress, P.object_bytes);
+        pg = &tr->progress;
+    }
+
     uint64_t t0 = lm_now_ns();
     int we = lm_tls_write(w->conn.tls, req_buf, req_len);
     OPENSSL_cleanse(req_buf, req_len);
@@ -440,6 +480,7 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
                 break;
             }
             if (resp.state != LM_HTTP_HEAD) {
+                if (tr != NULL && resp.state == LM_HTTP_BODY) tr->head = lm_now_ns();
                 leftover_off = used;
                 leftover_len = (size_t)n - used;
             }
@@ -461,6 +502,9 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
         return false;
     }
 
+    /* No body: the slot stays free, and the request reads no clock of its own. */
+    if (resp.state != LM_HTTP_BODY) tr = NULL;
+
     bool ok_status = resp.status >= 200 && resp.status < 300;
     SHA256_CTX sha;
     if (ok_status) SHA256_Init(&sha);
@@ -478,6 +522,7 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
                 if (ok_status) SHA256_Update(&sha, w->buf + leftover_off, leftover_len);
                 body_len += leftover_len;
                 remaining -= leftover_len;
+                lm_progress_note(pg, body_len);
             }
         }
         while (fail_kind < 0 && remaining > 0) {
@@ -487,6 +532,7 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
                 if (ok_status) SHA256_Update(&sha, w->buf, (size_t)n);
                 body_len += (uint64_t)n;
                 remaining -= (uint64_t)n;
+                lm_progress_note(pg, body_len);
             } else if (n == 0) {
                 fail_kind = LM_S3_F_EOF;
             } else {
@@ -503,6 +549,7 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
             size_t used = stream_chunked_feed(&sc, w->buf + leftover_off, leftover_len);
             if (sc.state < 0) fail_kind = LM_S3_F_PROTOCOL;
             else if (sc.state == 4 && used < leftover_len) fail_kind = LM_S3_F_PROTOCOL;
+            lm_progress_note(pg, sc.body_len);
         }
         while (fail_kind < 0 && sc.state < 4) {
             long n = bounded_read(w, w->buf, sizeof(w->buf), &late);
@@ -510,6 +557,7 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
                 size_t used = stream_chunked_feed(&sc, w->buf, (size_t)n);
                 if (sc.state < 0) fail_kind = LM_S3_F_PROTOCOL;
                 else if (sc.state == 4 && used < (size_t)n) fail_kind = LM_S3_F_PROTOCOL;
+                lm_progress_note(pg, sc.body_len);
             } else if (n == 0) {
                 fail_kind = LM_S3_F_EOF;
             } else {
@@ -522,12 +570,14 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
         if (leftover_len > 0) {
             if (ok_status) SHA256_Update(&sha, w->buf + leftover_off, leftover_len);
             body_len += leftover_len;
+            lm_progress_note(pg, body_len);
         }
         while (fail_kind < 0) {
             long n = bounded_read(w, w->buf, sizeof(w->buf), &late);
             if (n > 0) {
                 if (ok_status) SHA256_Update(&sha, w->buf, (size_t)n);
                 body_len += (uint64_t)n;
+                lm_progress_note(pg, body_len);
             } else if (n == 0) {
                 break;
             } else {
@@ -538,6 +588,14 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
 
     uint64_t t1 = lm_now_ns();
     w->conn.requests++;
+    if (tr != NULL) {
+        tr->t0 = t0;
+        tr->t1 = t1;
+        tr->bytes = body_len;
+        tr->status = resp.status;
+        tr->outcome = fail_kind < 0 ? "complete" : late ? "cut" : LM_S3_FAILURE_NAMES[fail_kind];
+        w->traces++;
+    }
 
     if (fail_kind >= 0) {
         w->sample_failed++;
@@ -557,6 +615,7 @@ static bool worker_one_request(worker_t *w, bool *server_answered) {
         size_t csum_len = 0;
         const unsigned char *csum = lm_http_get(&resp, "x-amz-checksum-sha256", &csum_len);
         bool csum_ok = (csum == NULL) || lm_s3_checksum_matches(csum, csum_len, digest);
+        if (tr != NULL) tr->outcome = fixture_ok && csum_ok ? "verified" : "mismatch";
         if (fixture_ok && csum_ok) {
             w->sample_ok++;
             w->sample_bytes += body_len;
@@ -614,6 +673,7 @@ static void *worker_main(void *arg) {
         w->sample_conns_opened = 0;
         memset(w->sample_statuses, 0, sizeof(w->sample_statuses));
         memset(w->sample_failures, 0, sizeof(w->sample_failures));
+        w->traces = 0;
 
         arm_deadline_timer(w, g_sample_hard_deadline_ns);
         unsigned consec_fail = 0;
@@ -640,6 +700,44 @@ static void *worker_main(void *arg) {
     worker_close_conn(w, true);
     timer_delete(w->deadline_timer);
     return NULL;
+}
+
+/* The sample's traced requests, in the order they started, as transfer_progress events. */
+static void progress_lines(const worker_t *workers, unsigned tracers, unsigned sample) {
+    struct {
+        const trace_t *tr;
+        unsigned worker;
+    } all[PROGRESS_TRACES];
+    unsigned n = 0;
+    for (unsigned i = 0; i < tracers; i++) {
+        for (unsigned k = 0; k < workers[i].traces && n < PROGRESS_TRACES; k++) {
+            all[n].tr = &workers[i].trace[k];
+            all[n].worker = i;
+            n++;
+        }
+    }
+    for (unsigned i = 1; i < n; i++) { /* insertion sort by start; at most 16 */
+        for (unsigned j = i; j > 0 && all[j].tr->t0 < all[j - 1].tr->t0; j--) {
+            const trace_t *tr = all[j].tr;
+            unsigned w = all[j].worker;
+            all[j] = all[j - 1];
+            all[j - 1].tr = tr;
+            all[j - 1].worker = w;
+        }
+    }
+    for (unsigned i = 0; i < n; i++) {
+        const trace_t *tr = all[i].tr;
+        lm_lines_begin(&g_out, "transfer_progress", tr->t0);
+        lm_lines_u64(&g_out, "sample", sample);
+        lm_lines_u64(&g_out, "worker", all[i].worker);
+        lm_lines_u64(&g_out, "status", tr->status);
+        lm_lines_str(&g_out, "outcome", tr->outcome);
+        lm_lines_u64(&g_out, "bytes", tr->bytes);
+        lm_lines_u64(&g_out, "head_ns", tr->head - tr->t0);
+        lm_lines_u64(&g_out, "end_ns", tr->t1 - tr->t0);
+        lm_progress_lines(&g_out, NULL, &tr->progress, "request_start", tr->t0);
+        lm_lines_end(&g_out);
+    }
 }
 
 int main(int argc, char **argv) {
@@ -692,6 +790,15 @@ int main(int argc, char **argv) {
     if (pthread_barrier_init(&g_start_barrier, NULL, P.concurrency + 1) != 0 ||
         pthread_barrier_init(&g_end_barrier, NULL, P.concurrency + 1) != 0) {
         lm_die("pthread_barrier_init failed");
+    }
+
+    /* Progress traces: PROGRESS_TRACES per sample at most, shared by the first
+     * min(concurrency, PROGRESS_TRACES) workers; their slots are touched now, so
+     * no page of them is first touched inside a sample. */
+    unsigned tracers = P.object_bytes >= LM_PROGRESS_MIN_BYTES ? (P.concurrency < PROGRESS_TRACES ? P.concurrency : PROGRESS_TRACES) : 0;
+    for (unsigned i = 0; i < tracers; i++) {
+        workers[i].trace_quota = PROGRESS_TRACES / tracers;
+        memset(workers[i].trace, 0, sizeof(workers[i].trace));
     }
 
     for (unsigned i = 0; i < P.concurrency; i++) {
@@ -749,6 +856,7 @@ int main(int argc, char **argv) {
         lm_lines_bool(&g_out, "warmup", warmup);
         lm_lines_u64(&g_out, "repetitions", reps);
         lm_lines_end(&g_out);
+        progress_lines(workers, tracers, s);
 
         lm_lines_begin(&g_out, "throughput_sample", t_end);
         lm_lines_u64(&g_out, "sample", s);
