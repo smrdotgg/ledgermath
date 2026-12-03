@@ -80,14 +80,25 @@ function shortDateTime(iso: string): string {
 	return `${shortDay(iso)}, ${at.minute}`;
 }
 
+/** Stable colour for a machine's index when the Over time chart compares all machines at once. */
+const machineColor = (index: number) => `var(--mc-${index % 8})`;
+
 /** The row's cell on every machine type, and which one the drawer inspects: a runs v1 drawer compares them. */
 export type Across = { machines: readonly PageMachine[]; cells: () => (TimetableCell | null)[]; active: () => number; onPick: (index: number) => void };
 
 export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell; host: () => PageMachine; loader: Loader; docs: string; across?: Across }) {
 	const row = props.row;
+	const [allMachines, setAllMachines] = createSignal(false);
+	const hasAcross = () => !!props.across && props.cell().method === "runs_v1" && props.across.cells().filter(Boolean).length >= 2;
 	createEffect(
 		() => props.cell().url,
 		(url) => props.loader.ensure(url),
+	);
+	createEffect(
+		() => (allMachines() && hasAcross() ? props.across!.cells().flatMap((c) => (c ? [c.url] : [])) : []),
+		(urls) => {
+			for (const url of urls) props.loader.ensure(url);
+		},
 	);
 	const load = (): Load => props.loader.files()[props.cell().url] ?? { state: "loading" };
 	const file = (): Loose | null => {
@@ -97,8 +108,8 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 
 	return (
 		<div class="inspector">
-			<Show when={props.across && props.cell().method === "runs_v1" && props.across.cells().filter(Boolean).length >= 2}>
-				<AcrossMachines row={row} across={props.across!} />
+			<Show when={hasAcross()}>
+				<AcrossMachines row={row} across={props.across!} colored={allMachines} />
 			</Show>
 			<Show when={load().state !== "ok"}>
 				<div class="ins-wait" role="status">
@@ -124,7 +135,15 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 					<>
 						<div class="ins-body">
 							<div class="ins-main">
-								<Distribution row={row} cell={props.cell} file={f} />
+								<Distribution
+									row={row}
+									cell={props.cell}
+									file={f}
+									across={hasAcross() ? props.across : undefined}
+									loader={props.loader}
+									allMachines={allMachines}
+									setAllMachines={setAllMachines}
+								/>
 							</div>
 							<div class="ins-side">
 								<Show when={props.cell().method === "requests_v1" || props.cell().method === "requests_v2"}>
@@ -148,7 +167,15 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 
 type Mark = { name: string; ns: number };
 
-function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; file: () => Loose }) {
+function Distribution(props: {
+	row: TimetableRow;
+	cell: () => TimetableCell;
+	file: () => Loose;
+	across?: Across;
+	loader?: Loader;
+	allMachines?: () => boolean;
+	setAllMachines?: (v: boolean) => void;
+}) {
 	const tallies = (): { name: string; t: Loose }[] => {
 		const c = props.cell();
 		const d = props.file().derivations?.[c.method] as Loose | undefined;
@@ -173,7 +200,20 @@ function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; fil
 	const current = () => tallies().find((x) => x.name === chosen()) ?? tallies()[0] ?? null;
 
 	return (
-		<Show when={props.cell().method !== "runs_v1"} fallback={<OverTime row={props.row} cell={props.cell} file={props.file} />}>
+		<Show
+			when={props.cell().method !== "runs_v1"}
+			fallback={
+				<OverTime
+					row={props.row}
+					cell={props.cell}
+					file={props.file}
+					across={props.across}
+					loader={props.loader}
+					allMachines={props.allMachines}
+					setAllMachines={props.setAllMachines}
+				/>
+			}
+		>
 			<Show
 					when={current()}
 					fallback={
@@ -376,7 +416,7 @@ type Bar = { index: number; machine: PageMachine; cell: TimetableCell; value: nu
  * fastest; or the median time, shortest fastest) or by unit cost (shortest cheapest). A bar's
  * length is drawing only. A bar picks the machine the drawer inspects.
  */
-function AcrossMachines(props: { row: TimetableRow; across: Across }) {
+function AcrossMachines(props: { row: TimetableRow; across: Across; colored?: () => boolean }) {
 	const [by, setBy] = createSignal<"speed" | "cost">("speed");
 	const all = () => props.across.machines.flatMap((machine, index) => (props.across.cells()[index] ? [{ machine, index, cell: props.across.cells()[index]! }] : []));
 	const costed = () => !!props.row.cost && all().filter((x) => x.cell.cost != null).length >= 2;
@@ -423,15 +463,30 @@ function AcrossMachines(props: { row: TimetableRow; across: Across }) {
 			</div>
 			<div class="bars" role="group" aria-label="Machine to inspect">
 				<For each={bars()}>
-					{(b) => (
-						<button type="button" class="dest" aria-pressed={props.across.active() === b.index ? "true" : "false"} title={title(b)} onClick={() => props.across.onPick(b.index)}>
-							<span class="dest-name">{b.machine.instanceType}</span>
-							<span class="dest-track" aria-hidden="true">
-								<span class="dest-bar" style={{ width: `${b.value !== null && most() > 0 ? ((b.value / most()) * 100).toFixed(2) : 0}%` }} />
-							</span>
-							<span class="dest-val">{b.text}</span>
-						</button>
-					)}
+					{(b) => {
+						const active = () => props.across.active() === b.index;
+						const colored = () => !!props.colored?.();
+						return (
+							<button type="button" class="dest" aria-pressed={active() ? "true" : "false"} title={title(b)} onClick={() => props.across.onPick(b.index)}>
+								<span class="dest-name">
+									<Show when={colored()}>
+										<span class="sw" style={{ background: machineColor(b.index) }} aria-hidden="true" />
+									</Show>
+									<span>{b.machine.instanceType}</span>
+								</span>
+								<span class="dest-track" aria-hidden="true">
+									<span
+										class="dest-bar"
+										style={{
+											width: `${b.value !== null && most() > 0 ? ((b.value / most()) * 100).toFixed(2) : 0}%`,
+											...(colored() ? { background: machineColor(b.index), opacity: active() ? "1" : "0.7" } : {}),
+										}}
+									/>
+								</span>
+								<span class="dest-val">{b.text}</span>
+							</button>
+						);
+					}}
 				</For>
 			</div>
 		</section>
@@ -443,44 +498,123 @@ function AcrossMachines(props: { row: TimetableRow; across: Across }) {
 const SW = 1000;
 const SH = 100;
 
+type RunPoint = { at: number; started: string; v: number; group: string | null };
+
+function extractPoints(file: Loose): RunPoint[] {
+	return ((file.derivations?.runs_v1?.newest_points ?? []) as Loose[])
+		.filter((p) => p.counted && typeof p.time_per_repetition_ns === "number")
+		.map((p) => ({ at: Date.parse(p.started_at), started: p.started_at as string, v: p.time_per_repetition_ns as number, group: (p.group as string | undefined) ?? null }))
+		.sort((a, b) => a.at - b.at);
+}
+
 /**
- * The inspected machine's newest counted Runs, oldest left, by when they started, with the median
- * dashed across. The y-axis spans at least 15% either side of the median, so that a steady
- * benchmark draws flat; a change of group (a new build or kernel) is marked where it happens.
+ * The inspected machine's newest counted Runs (or every machine's, colour-coded, when toggled),
+ * oldest left, by when they started. Single-machine mode draws the median dashed across with at
+ * least 15% either side so steady benchmarks look flat, and marks group changes (new build/kernel).
+ * All-machines mode shares the time and y-axes and defaults to a log y-axis when machines span 3×+.
  */
-function OverTime(props: { row: TimetableRow; cell: () => TimetableCell; file: () => Loose }) {
+function OverTime(props: {
+	row: TimetableRow;
+	cell: () => TimetableCell;
+	file: () => Loose;
+	across?: Across;
+	loader?: Loader;
+	allMachines?: () => boolean;
+	setAllMachines?: (v: boolean) => void;
+}) {
 	const r = () => props.cell().runs;
-	const points = () =>
-		((props.file().derivations?.runs_v1?.newest_points ?? []) as Loose[])
-			.filter((p) => p.counted && typeof p.time_per_repetition_ns === "number")
-			.map((p) => ({ at: Date.parse(p.started_at), started: p.started_at as string, v: p.time_per_repetition_ns as number, group: (p.group as string | undefined) ?? null }))
-			.sort((a, b) => a.at - b.at);
+	const points = () => extractPoints(props.file());
+	const canAll = () => !!props.across && !!props.loader && !!props.allMachines && !!props.setAllMachines;
+	const showAll = () => canAll() && props.allMachines!();
+	const [scalePref, setScalePref] = createSignal<"auto" | "log" | "linear">("auto");
+
+	type LineSeries = { index: number; machine: PageMachine; color: string; selected: boolean; points: RunPoint[] };
+	const allSeries = (): LineSeries[] => {
+		if (!showAll() || !props.across || !props.loader) return [];
+		const files = props.loader.files();
+		const active = props.across.active();
+		const out: LineSeries[] = [];
+		props.across.cells().forEach((c, index) => {
+			if (!c) return;
+			const l = files[c.url];
+			if (!l || l.state !== "ok") return;
+			const pts = extractPoints(l.file);
+			if (pts.length === 0) return;
+			out.push({ index, machine: props.across!.machines[index]!, color: machineColor(index), selected: index === active, points: pts });
+		});
+		// Paint the selected machine last so its line and dots sit on top.
+		return out.sort((a, b) => Number(a.selected) - Number(b.selected));
+	};
+	const loadingCount = () => {
+		if (!showAll() || !props.across || !props.loader) return 0;
+		const files = props.loader.files();
+		return props.across.cells().filter((c) => c && (!files[c.url] || files[c.url]!.state === "loading")).length;
+	};
+
 	const median = () => r()?.p50 ?? null;
+	const rawBounds = () => {
+		const vs = showAll() ? allSeries().flatMap((s) => s.points.map((p) => p.v)) : points().map((p) => p.v);
+		if (vs.length === 0) return null;
+		return { lo: Math.min(...vs), hi: Math.max(...vs) };
+	};
+	const useLog = () => {
+		if (!showAll()) return false;
+		const b = rawBounds();
+		if (!b || b.lo <= 0) return false;
+		if (scalePref() === "log") return true;
+		if (scalePref() === "linear") return false;
+		return b.hi / b.lo >= 3;
+	};
 	const yDomain = () => {
+		if (showAll()) {
+			const b = rawBounds();
+			if (!b) return null;
+			if (useLog()) {
+				const l0 = Math.log10(Math.max(b.lo, 1e-6));
+				const l1 = Math.log10(Math.max(b.hi, 1e-6));
+				const pad = Math.max((l1 - l0) * 0.1, 0.06);
+				return { lo: 10 ** (l0 - pad), hi: 10 ** (l1 + pad) };
+			}
+			const span = b.hi - b.lo;
+			const mid = (b.lo + b.hi) / 2;
+			const pad = Math.max(span * 0.1, mid * 0.12);
+			return { lo: Math.max(0, b.lo - pad), hi: b.hi + pad };
+		}
 		const vs = points().map((p) => p.v);
 		const m = median() ?? (vs.length ? vs[Math.floor(vs.length / 2)]! : null);
 		if (m === null) return null;
 		return { lo: Math.min(m * 0.85, ...vs), hi: Math.max(m * 1.15, ...vs) };
 	};
+	const timeBounds = () => {
+		const ps = showAll() ? allSeries().flatMap((s) => s.points) : points();
+		if (ps.length === 0) return null;
+		let min = ps[0]!;
+		let max = ps[0]!;
+		for (const p of ps) {
+			if (p.at < min.at) min = p;
+			if (p.at > max.at) max = p;
+		}
+		return { min, max };
+	};
 	const x = (at: number) => {
-		const ps = points();
-		const t0 = ps[0]!.at;
-		const t1 = ps[ps.length - 1]!.at;
-		return t1 > t0 ? (at - t0) / (t1 - t0) : 0.5;
+		const tb = timeBounds();
+		if (!tb || tb.max.at <= tb.min.at) return 0.5;
+		return (at - tb.min.at) / (tb.max.at - tb.min.at);
 	};
 	const y = (v: number) => {
 		const d = yDomain()!;
+		if (useLog()) return 1 - logShare(v, Math.log10(d.lo), Math.log10(d.hi));
 		return 1 - (v - d.lo) / (d.hi - d.lo);
 	};
-	const line = () =>
-		points()
-			.map((p, i) => `${i ? "L" : "M"}${(x(p.at) * SW).toFixed(1)} ${(y(p.v) * SH).toFixed(1)}`)
-			.join("");
+	const pathOf = (pts: RunPoint[]) =>
+		pts.map((p, i) => `${i ? "L" : "M"}${(x(p.at) * SW).toFixed(1)} ${(y(p.v) * SH).toFixed(1)}`).join("");
 	const changes = () =>
-		points().flatMap((p, i, ps) => {
-			const prev = ps[i - 1];
-			return prev && p.group !== prev.group ? [{ at: (x(prev.at) + x(p.at)) / 2, group: p.group ?? "?" }] : [];
-		});
+		showAll()
+			? []
+			: points().flatMap((p, i, ps) => {
+					const prev = ps[i - 1];
+					return prev && p.group !== prev.group ? [{ at: (x(prev.at) + x(p.at)) / 2, group: p.group ?? "?" }] : [];
+				});
 	const quantiles = () =>
 		(
 			[
@@ -491,22 +625,66 @@ function OverTime(props: { row: TimetableRow; cell: () => TimetableCell; file: (
 		).flatMap(([name, v]) => (typeof v === "number" ? [{ name, v }] : []));
 	const unit = () => (props.row.perCount ? props.row.perCount.of : (props.row.per ?? "repetition"));
 	const pct = (share: number) => `${(share * 100).toFixed(3)}%`;
+	const hasPlot = () => (showAll() ? allSeries().length > 0 : points().length > 0) && !!yDomain() && !!timeBounds();
+	const activeMachine = () => (props.across ? props.across.machines[props.across.active()] : undefined);
+
 	return (
 		<>
 			<div class="ins-title">
 				<h3>Over time</h3>
-				<span class="muted small">
-					{formatCount(points().length).full} runs · per {unit()}
-				</span>
+				<div class="ins-controls">
+					<Show when={loadingCount() > 0}>
+						<span class="muted small">loading…</span>
+					</Show>
+					<Show when={!showAll()}>
+						<span class="muted small">
+							{formatCount(points().length).full} runs · per {unit()}
+						</span>
+					</Show>
+					<Show when={showAll() && rawBounds() && rawBounds()!.lo > 0}>
+						<div class="seg" role="group" aria-label="Y axis scale">
+							<button type="button" aria-pressed={useLog() ? "true" : "false"} onClick={() => setScalePref("log")}>
+								Log
+							</button>
+							<button type="button" aria-pressed={useLog() ? "false" : "true"} onClick={() => setScalePref("linear")}>
+								Linear
+							</button>
+						</div>
+					</Show>
+					<Show when={canAll()}>
+						<div class="seg" role="group" aria-label="Machines shown">
+							<button type="button" aria-pressed={showAll() ? "false" : "true"} onClick={() => props.setAllMachines!(false)}>
+								Selected
+							</button>
+							<button type="button" aria-pressed={showAll() ? "true" : "false"} onClick={() => props.setAllMachines!(true)}>
+								All machines
+							</button>
+						</div>
+					</Show>
+				</div>
 			</div>
-			<Show when={points().length > 0 && yDomain()} fallback={<p class="muted">No runs recorded yet.</p>}>
+			<Show when={hasPlot()} fallback={<p class="muted">No runs recorded yet.</p>}>
 				<figure class="trend">
-					<div class="trend-plot">
+					<div class={{ "trend-plot": true, multi: showAll() }}>
 						<svg viewBox={`0 0 ${SW} ${SH}`} preserveAspectRatio="none" aria-hidden="true">
-							<Show when={median() !== null}>
+							<Show when={!showAll() && median() !== null}>
 								<line class="trend-median" x1="0" x2={SW} y1={y(median()!) * SH} y2={y(median()!) * SH} vector-effect="non-scaling-stroke" />
 							</Show>
-							<path class="trend-line" d={line()} vector-effect="non-scaling-stroke" />
+							<Show
+								when={showAll()}
+								fallback={<path class="trend-line" d={pathOf(points())} vector-effect="non-scaling-stroke" />}
+							>
+								<For each={allSeries()}>
+									{(s) => (
+										<path
+											class={s.selected ? "trend-line sel" : "trend-line other"}
+											d={pathOf(s.points)}
+											style={{ stroke: s.color }}
+											vector-effect="non-scaling-stroke"
+										/>
+									)}
+								</For>
+							</Show>
 						</svg>
 						<For each={changes()}>
 							{(c) => (
@@ -515,15 +693,42 @@ function OverTime(props: { row: TimetableRow; cell: () => TimetableCell; file: (
 								</span>
 							)}
 						</For>
-						<For each={points()}>
-							{(p) => (
-								<span
-									class="trend-dot"
-									style={{ left: pct(x(p.at)), top: `calc(.5rem + ${y(p.v).toFixed(4)} * (100% - 1rem))` }}
-									title={`${shortDateTime(p.started)} · ${said(duration(p.v, props.row))}${p.group ? ` · group ${p.group}` : ""}`}
-								/>
-							)}
-						</For>
+						<Show
+							when={showAll()}
+							fallback={
+								<For each={points()}>
+									{(p) => (
+										<span
+											class="trend-dot"
+											style={{ left: pct(x(p.at)), top: `calc(.5rem + ${y(p.v).toFixed(4)} * (100% - 1rem))` }}
+											title={`${shortDateTime(p.started)} · ${said(duration(p.v, props.row))}${p.group ? ` · group ${p.group}` : ""}`}
+										/>
+									)}
+								</For>
+							}
+						>
+							<For each={allSeries()}>
+								{(s) => (
+									<For each={s.points}>
+										{(p) => (
+											<button
+												type="button"
+												class={{ "trend-dot": true, can: true, sel: s.selected }}
+												style={{
+													left: pct(x(p.at)),
+													top: `calc(.5rem + ${y(p.v).toFixed(4)} * (100% - 1rem))`,
+													background: s.color,
+													opacity: s.selected ? "1" : "0.82",
+												}}
+												aria-label={`Inspect ${s.machine.instanceType}`}
+												title={`${s.machine.instanceType} · ${shortDateTime(p.started)} · ${said(duration(p.v, props.row))}${p.group ? ` · group ${p.group}` : ""}`}
+												onClick={() => props.across!.onPick(s.index)}
+											/>
+										)}
+									</For>
+								)}
+							</For>
+						</Show>
 						<span class="trend-y top" aria-hidden="true">
 							{said(duration(yDomain()!.hi, props.row, 3))}
 						</span>
@@ -532,15 +737,23 @@ function OverTime(props: { row: TimetableRow; cell: () => TimetableCell; file: (
 						</span>
 					</div>
 					<div class="trend-x" aria-hidden="true">
-						<span>{shortDateTime(points()[0]!.started)}</span>
-						<Show when={points().length > 1}>
-							<span>{shortDateTime(points()[points().length - 1]!.started)}</span>
+						<span>{shortDateTime(timeBounds()!.min.started)}</span>
+						<Show when={timeBounds()!.max.at > timeBounds()!.min.at}>
+							<span>{shortDateTime(timeBounds()!.max.started)}</span>
 						</Show>
 					</div>
 				</figure>
 			</Show>
 			<Show when={quantiles().length > 0}>
 				<p class="hist-legend">
+					<Show when={showAll() && activeMachine()}>
+						{(m) => (
+							<span class="trend-host">
+								<span class="sw" style={{ background: machineColor(props.across!.active()) }} aria-hidden="true" />
+								<span>{m().instanceType}</span>
+							</span>
+						)}
+					</Show>
 					<For each={quantiles()}>
 						{(q) => (
 							<span title={exactly(duration(q.v, props.row))}>

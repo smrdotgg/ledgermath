@@ -21,6 +21,14 @@
   --ph-first_byte: #60a5fa;
   --ph-headers: #fbbf24;
   --ph-body: #34d399;
+  --mc-0: #60a5fa;
+  --mc-1: #fb923c;
+  --mc-2: #34d399;
+  --mc-3: #a855f7;
+  --mc-4: #f472b6;
+  --mc-5: #fbbf24;
+  --mc-6: #22d3ee;
+  --mc-7: #f87171;
 }
 @media (prefers-color-scheme: light) {
   :root {
@@ -37,6 +45,14 @@
     --ph-first_byte: #2563eb;
     --ph-headers: #d97706;
     --ph-body: #059669;
+    --mc-0: #2563eb;
+    --mc-1: #ea580c;
+    --mc-2: #059669;
+    --mc-3: #9333ea;
+    --mc-4: #db2777;
+    --mc-5: #d97706;
+    --mc-6: #0891b2;
+    --mc-7: #dc2626;
   }
 }
 
@@ -220,13 +236,20 @@ tbody:first-of-type .section th { padding-top: 0; }
 /* A loop's Runs: across machines (bars, as a cross-region row's destinations), and over time. */
 .across { margin-bottom: 1.1rem; padding-bottom: 1rem; border-bottom: 1px solid var(--off); }
 .bars { display: grid; gap: .1rem; }
-.bars .dest { grid-template-columns: 8.5rem minmax(0, 1fr) 10rem; max-width: 52rem; }
+.bars .dest { grid-template-columns: 9.25rem minmax(0, 1fr) 10rem; max-width: 52rem; }
+.bars .dest-name { display: inline-flex; align-items: center; gap: .45rem; min-width: 0; }
+.bars .dest-name .sw { flex: none; }
 .trend { margin: 0; }
 .trend-plot { position: relative; height: 7.5rem; margin: .4rem 0 0 4.5rem; border-left: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+.trend-plot.multi { height: 9.5rem; }
 .trend-plot svg { position: absolute; inset: .5rem 0; width: 100%; height: calc(100% - 1rem); overflow: visible; }
 .trend-line { fill: none; stroke: var(--fg); stroke-width: 1.25; }
+.trend-line.sel { stroke-width: 2; }
+.trend-line.other { stroke-width: 1.35; opacity: .78; }
 .trend-median { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 4; }
-.trend-dot { position: absolute; width: .4rem; height: .4rem; margin: -.2rem 0 0 -.2rem; border-radius: 50%; background: var(--fg); }
+.trend-dot { position: absolute; width: .4rem; height: .4rem; margin: -.2rem 0 0 -.2rem; border-radius: 50%; background: var(--fg); border: 0; padding: 0; }
+.trend-dot.can { cursor: pointer; }
+.trend-dot.sel { width: .46rem; height: .46rem; margin: -.23rem 0 0 -.23rem; z-index: 2; }
 @media (prefers-color-scheme: light) { .trend-dot { border-radius: 0; } }
 .trend-group { position: absolute; top: 0; bottom: 0; border-left: 1px dashed var(--rule); pointer-events: none; }
 .trend-group span { position: absolute; top: -.1rem; left: .25rem; font-size: .625rem; line-height: 1; color: var(--muted); }
@@ -234,6 +257,7 @@ tbody:first-of-type .section th { padding-top: 0; }
 .trend-y.top { top: .1rem; }
 .trend-y.bottom { bottom: .1rem; }
 .trend-x { display: flex; justify-content: space-between; margin-left: 4.5rem; padding-top: .3rem; font-size: .6875rem; color: var(--muted); }
+.trend-host { display: inline-flex; align-items: center; gap: .35rem; color: var(--fg); }
 .ins-side section + section { margin-top: .95rem; padding-top: .85rem; border-top: 1px solid var(--off); }
 .phase-bar { display: flex; gap: 2px; height: .85rem; margin-bottom: .6rem; }
 .ph { min-width: 4px; border-radius: 1.5px; }
@@ -317,7 +341,7 @@ tbody:first-of-type .section th { padding-top: 0; }
   .rg-detail .inspector { position: static; width: auto; }
   .dests { position: sticky; left: 0; width: calc(100vw - 2rem); box-sizing: border-box; padding: .75rem .9rem; }
   .dest { grid-template-columns: 7rem minmax(0, 1fr) 5.5rem; gap: .5rem; }
-  .bars .dest { grid-template-columns: 7.25rem minmax(2rem, 1fr) auto; gap: .5rem; padding: .12rem .25rem; }
+  .bars .dest { grid-template-columns: 8.1rem minmax(2rem, 1fr) auto; gap: .5rem; padding: .12rem .25rem; }
   .trend-plot, .trend-x { margin-left: 3.75rem; }
   .trend-y { left: -3.75rem; width: 3.4rem; }
 }
