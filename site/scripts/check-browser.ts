@@ -35,6 +35,14 @@
  *     figure opens its drawer (from the pack, when DIR has one: nothing asked of the data API;
  *     else its file's request is refused without counting), the Same AZ vs cross AZ card is
  *     there, and at 390 px nothing scrolls sideways.
+ *     Then each of the other views (src/regions/said.ts's VIEWS: Reciprocity, Given vs received,
+ *     Same vs cross) for every one of those choices: its chart drawn (a mark for each pair or
+ *     Region with figures, or its word that there are none), within its box, no two of its labels
+ *     overlapping, and at 390 px nothing scrolling sideways; for each view and measure, a click on
+ *     its first mark of a cell with a Series opens that cell's drawer, and on Reciprocity the drawer's "Show B → A" turns it
+ *     round. At 1280 px wide, every view and every choice of the controls leaves the top of the
+ *     view (and of the heatmap's table) where it was: the controls keep three rows whatever is
+ *     chosen, so nothing below them moves.
  *  8. At desktop size, the showdowns change the page in place: / → the header's "Compare" →
  *     the first card's showdown → its first entry's operation page, with no new document, and no
  *     request to the data API before the operation page (where the pointer, resting on a row after
@@ -79,9 +87,22 @@ import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright";
 import { MATH_PATH, PRESETS } from "../src/math/math";
 import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../deploy/vercel-config";
-import { MEASURES, PCTS } from "../src/regions/said";
+import { MEASURES, PCTS, VIEWS } from "../src/regions/said";
 
 const PATHS = ["/", "/regions", "/docs/"];
+/** Every choice of the /regions controls: each measure, its option (the group and the pill) and its percentile. */
+const REGION_CHOICES = MEASURES.flatMap((m) => {
+	const options = m.id === "throughput" ? (["16", "64"] as const).map((o) => ["rg-conns", o] as const) : m.id === "warm" || m.id === "aged" ? (["reused", "new"] as const).map((o) => ["rg-connection", o] as const) : [null];
+	const pcts = m.id === "throughput" ? [null] : PCTS.map((p) => p.pill);
+	return options.flatMap((option) => pcts.map((pct) => ({ measure: m.pill, option, pct, where: [m.pill, option?.[1], pct].filter(Boolean).join(", ") })));
+});
+/** Presses the pills of CHOICE on PAGE. */
+async function choose(page: Page, choice: (typeof REGION_CHOICES)[number]) {
+	const pill = (group: string, name: string) => page.locator(`.pills[aria-labelledby="${group}"]`).getByRole("button", { name, exact: true });
+	await pill("rg-measure", choice.measure).click();
+	if (choice.option) await pill(choice.option[0], choice.option[1]).click();
+	if (choice.pct) await pill("rg-pct", choice.pct).click();
+}
 /** The operation pages loaded when DIR has them: one of each kind (sweep, Service, machine). */
 const OP_PATHS = ["/op/disk_read_io_uring", "/op/http_get", "/op/hash"];
 /** The showdowns loaded when DIR has them: the index, and every showdown (sweeps, a ladder, the most tables). */
@@ -461,7 +482,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 						const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
 						if (over > 0) seen.problems.push(`/regions, ${where}, with a drawer open, scrolls sideways by ${over} px at 390 px wide`);
 					}
-					await page.locator(".rg-detail-head button.link").click();
+					await page.locator(".rg-detail-head button.rg-close").click();
 				};
 				for (const m of MEASURES) {
 					await pill("rg-measure", m.pill).click();
@@ -480,6 +501,104 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				seen.problems.push(`/regions views failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			results.push({ name: `/regions: every measure, option and percentile, a drawer of each, at ${size.name} size`, problems: seen.problems });
+			await context.close();
+		}
+
+		// /regions: the other views of every matrix, and a drawer from each.
+		for (const size of SIZES) {
+			const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, pack ? undefined : API);
+			try {
+				await page.goto(`${origin}/regions`);
+				await hydrated(page);
+				if (pack) await packIn(page, seen);
+				for (const view of VIEWS.filter((v) => v.id !== "heatmap")) {
+					await page.locator('.pills[aria-labelledby="rg-view"]').getByRole("button", { name: view.pill, exact: true }).click();
+					const opened = new Set<string>();
+					for (const choice of REGION_CHOICES) {
+						await choose(page, choice);
+						const where = `/regions, ${view.pill}, ${choice.where}`;
+						const chart = page.locator(`.rg-chart[data-view="${view.id}"]`);
+						await chart.waitFor({ timeout: 5000 });
+						await page.waitForTimeout(30);
+						const drawn = await chart.evaluate((el) => {
+							const svg = el.querySelector("svg");
+							const box = (e: Element) => e.getBoundingClientRect();
+							const labels = [...el.querySelectorAll("svg text.lbl")].map(box);
+							let overlaps = 0;
+							for (let i = 0; i < labels.length; i++) for (let j = i + 1; j < labels.length; j++) if (labels[i]!.left < labels[j]!.right && labels[j]!.left < labels[i]!.right && labels[i]!.top < labels[j]!.bottom && labels[j]!.top < labels[i]!.bottom) overlaps++;
+							return { svg: !!svg, none: !!el.querySelector(".rg-none"), marks: el.querySelectorAll("svg .pt, svg .dumb").length, width: svg ? box(svg).width : 0, room: box(el).width, overlaps, table: el.querySelectorAll("table.rg-table tbody tr").length };
+						});
+						if (!drawn.svg && !drawn.none) seen.problems.push(`${where}: no chart and no word that there is nothing to draw`);
+						if (drawn.svg && drawn.marks === 0) seen.problems.push(`${where}: a chart with no marks`);
+						if (drawn.svg && (drawn.width <= 0 || drawn.width > drawn.room + 0.5)) seen.problems.push(`${where}: the chart is ${drawn.width} px wide in a box of ${drawn.room}`);
+						if (drawn.overlaps) seen.problems.push(`${where}: ${drawn.overlaps} pairs of labels overlap`);
+						if (view.id === "given" && drawn.table !== 7) seen.problems.push(`${where}: the summary table has ${drawn.table} rows, not 7`);
+						if (size.name === "phone") {
+							const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
+							if (over > 0) seen.problems.push(`${where}: the page scrolls sideways by ${over} px at 390 px wide`);
+						}
+						const mark = chart.locator("svg [data-open]").first();
+						if (opened.has(choice.measure) || (await mark.count()) === 0) continue;
+						opened.add(choice.measure);
+						const label = (await mark.getAttribute("aria-label")) ?? "";
+						await mark.click();
+						await page.locator(".rg-detail .inspector").waitFor({ timeout: 10000 });
+						if (pack) seen.problems.push(...(await stillLoading(page, where)));
+						const head = (await page.locator(".rg-detail-head h2").textContent())?.replace(/\s+/g, " ").trim() ?? "";
+						const [from, to] = head.split(" → ");
+						if (!from || !to || !label.startsWith(from)) seen.problems.push(`${where}: the first mark (${JSON.stringify(label)}) opened the drawer of ${JSON.stringify(head)}`);
+						if (view.id === "reciprocity" && from && to) {
+							const flip = page.locator(".rg-detail-head button.rg-flip");
+							if ((await flip.count()) !== 1) seen.problems.push(`${where}: the drawer of a pair offers no "Show ${to} → ${from}"`);
+							else {
+								await flip.click();
+								const back = (await page.locator(".rg-detail-head h2").textContent())?.replace(/\s+/g, " ").trim();
+								if (back !== `${to} → ${from}`) seen.problems.push(`${where}: "Show ${to} → ${from}" opened ${JSON.stringify(back)}`);
+							}
+						}
+						if (size.name === "phone") {
+							const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
+							if (over > 0) seen.problems.push(`${where}, with a drawer open, scrolls sideways by ${over} px at 390 px wide`);
+						}
+						await page.locator(".rg-detail-head button.rg-close").click();
+					}
+				}
+			} catch (error) {
+				seen.problems.push(`/regions views failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: `/regions: Reciprocity, Given vs received and Same vs cross for every choice, a drawer from each, at ${size.name} size`, problems: seen.problems });
+			await context.close();
+		}
+
+		// /regions at 1280 px: nothing below the controls moves, whatever is chosen.
+		{
+			const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, pack ? undefined : API);
+			try {
+				await page.goto(`${origin}/regions`);
+				await hydrated(page);
+				const top = (selector: string) => page.locator(selector).evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
+				const base = await top(".rg-view");
+				const table = await top("table.mx");
+				for (const view of VIEWS) {
+					await page.locator('.pills[aria-labelledby="rg-view"]').getByRole("button", { name: view.pill, exact: true }).click();
+					for (const choice of REGION_CHOICES) {
+						await choose(page, choice);
+						const at = await top(".rg-view");
+						if (Math.abs(at - base) >= 1) seen.problems.push(`/regions, ${view.pill}, ${choice.where}: the view's top moved by ${(at - base).toFixed(1)} px`);
+						if (view.id === "heatmap") {
+							const t = await top("table.mx");
+							if (Math.abs(t - table) >= 1) seen.problems.push(`/regions, ${choice.where}: the heatmap's top moved by ${(t - table).toFixed(1)} px`);
+						}
+					}
+				}
+			} catch (error) {
+				seen.problems.push(`/regions layout failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: "/regions at 1280 px: no view or choice of the controls moves what is below them", problems: seen.problems });
 			await context.close();
 		}
 
