@@ -15,6 +15,7 @@
 #include "lm_fixture.h"
 #include "lm_http.h"
 #include "lm_lines.h"
+#include "lm_progress.h"
 #include "lm_sigv4.h"
 #include "lm_tls.h"
 
@@ -942,6 +943,7 @@ typedef struct {
     lm_http_response resp;
     failure_record f;
     uint64_t surplus;        /* bytes received after the end of the response, in the same record */
+    lm_progress progress;    /* the body's progress points (lm_progress.h), when object_bytes is 1 MiB or more */
 } exchange;
 
 static unsigned char g_scratch[16384 + 512];
@@ -1020,6 +1022,8 @@ static outcome do_exchange(connection *c, const request *rq, exchange *x) {
                 }
                 unread = (size_t)n - used;
             }
+            /* One comparison; a clock read only when the body's count reached the next step. */
+            lm_progress_note(&x->progress, resp->body_len);
             if (resp->state == LM_HTTP_DONE) {
                 if (surplus_found(c, x, unread)) return DONE_FAILED;
                 x->end = now_mark();
@@ -1152,6 +1156,7 @@ static void exchange_events(connection *c, const request *rq, exchange *x, unsig
                 SHA256(g_body, resp->body_len, partial);
                 lm_lines_hex(&g_out, "body_sha256_received", partial, 32);
             }
+            if (lm_progress_on(&x->progress)) lm_progress_lines(&g_out, "progress", &x->progress, "response_headers", x->head.t);
         }
         /* Trailer lines already taken (each one checked) before the failure. */
         if (resp->trailers > 0) field_pairs(&g_out, "trailers", resp->trailer, resp->trailer_field, resp->trailers);
@@ -1172,6 +1177,7 @@ static void exchange_events(connection *c, const request *rq, exchange *x, unsig
     lm_lines_str(&g_out, "framing", FRAMING[resp->framing]);
     if (resp->trailers > 0) field_pairs(&g_out, "trailers", resp->trailer, resp->trailer_field, resp->trailers);
     lm_lines_u64(&g_out, "cpu_ns", x->end.cpu - x->head.cpu);
+    if (lm_progress_on(&x->progress)) lm_progress_lines(&g_out, "progress", &x->progress, "response_headers", x->head.t);
     tcp_info_fields(&g_out, c->fd);
     if (ok_status) {
         unsigned char digest[32];
@@ -1433,6 +1439,7 @@ int main(int argc, char **argv) {
         exchange x;
         memset(&x, 0, sizeof(x));
         lm_http_init(&x.resp, g_body, g_body_cap, MAX_HEAD);
+        lm_progress_init(&x.progress, P.object_bytes);
         bool warmup = sample == 0;
         bool reached = false, stop = false;
         if (P.connection == CONN_NEW) {

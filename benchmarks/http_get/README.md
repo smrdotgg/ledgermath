@@ -268,15 +268,16 @@ Over a new connection, in stream order. The request's lines are written once it 
 | `request_sent` | `request`, `connection`, `method`, `target`, `request_bytes`, `headers` (as sent, in order, with credential values withheld), `signing` (`algorithm`, `credential_scope`, `signed_headers`), `cpu_ns` |
 | `first_byte` | `request`, `cpu_ns` |
 | `response_headers` | `request`, `status_line`, `status`, `headers` (`[[name, value], …]`, in order; each value without the optional whitespace around it, as RFC 9110 defines a field value), `cpu_ns` |
-| `response_ended` | `request`, `bytes` (the body, de-chunked), `wire_bytes`, `framing`, `trailers` (as `headers`, when a chunked body has any), `cpu_ns`, `tcp_info`; for 2xx `body_sha256`, `fixture` and `s3_checksum`; otherwise `error_fields` and `error_elements` (see "What is recorded") |
-| `request_failed` | instead of the response's remaining events: `request`, `phase`, `error`, `detail`, and what had arrived (below) |
+| `response_ended` | `request`, `bytes` (the body, de-chunked), `wire_bytes`, `framing`, `trailers` (as `headers`, when a chunked body has any), `cpu_ns`, `progress` (when `object_bytes` is 1 MiB or more; see "Progress inside the body"), `tcp_info`; for 2xx `body_sha256`, `fixture` and `s3_checksum`; otherwise `error_fields` and `error_elements` (see "What is recorded") |
+| `request_failed` | instead of the response's remaining events: `request`, `phase`, `error`, `detail`, and what had arrived (below), `progress` among it |
 | `sample_ended` | `sample` |
 | `connection_closed` | `connection`, `reason`, `requests`, `sessions_received`, `session_tickets_received` |
 
 #### Where each clock is read
 
 The binary reads the clock (`CLOCK_MONOTONIC_RAW`, and the thread's CPU clock beside it) at
-these points and nowhere else inside a sample:
+these points and nowhere else inside a sample, but for the Body phase's progress points
+("Progress inside the body"), which read `CLOCK_MONOTONIC_RAW` alone:
 
 | Event | Its `t` is read | What that moment is |
 |---|---|---|
@@ -292,6 +293,7 @@ these points and nowhere else inside a sample:
 | `response_ended` | after the read that completed the body (`Content-Length` reached, the chunked terminator and any trailers, or close_notify for a body framed by the connection's end) has been handled, and after the look for bytes beyond it | the program has the whole body |
 | `request_failed` | just after the call that failed returns, or as soon as the parser stops at the byte that breaks the response, or the bytes beyond the response are found. The clock is read before anything is made of the failure: a failed TLS call keeps only what the library returned and `errno`, and is classified, with its words formatted, after the read | the failure is known. For a failed `send`, `recv`, `connect` or TLS call, the moment that call returned |
 | `sample_ended` | the same read as `response_ended` or `request_failed` | |
+| a point of `progress` | with `object_bytes` of 1 MiB or more, just after a read whose body bytes (de-chunked) reached the next whole step, once those bytes are handled and before the look for the body's end; `CLOCK_MONOTONIC_RAW` only, no CPU clock | the program has that many bytes of the body |
 | `connection_closed` | after `close` returns, outside the sample | |
 
 Over a reused connection, `name_resolved`, `connection_opened`, `connection_secured` and
@@ -375,6 +377,9 @@ What had arrived is kept:
 - `content_length`, `body_bytes_received`: when the headers had completed; and for a 2xx
   status `body_sha256_received`, the digest of what had arrived (an error body leaves no
   digest, see below).
+- `progress`, when the headers had completed and `object_bytes` is 1 MiB or more: the
+  points the body reached before the failure ("Progress inside the body"). A body that
+  stalls at 9 MiB of 16 has nine points, and the failure's `t` says when it was given up.
 - `trailers`, the trailer lines already read and checked when a chunked response fails
   after them (bytes after its end, or a later trailer line that breaks the rules).
 - `peer_chain_sha256`, after a failed handshake whose server had sent its certificates: the
@@ -384,6 +389,43 @@ What had arrived is kept:
 
 A DNS reply that cannot be used is still in `name_resolved`, its records included, before
 the failure.
+
+#### Progress inside the body
+
+With `object_bytes` of 1 MiB or more, `response_ended` and `request_failed` (once the
+headers have completed) carry `progress`, the times inside the Body phase at which the body
+reached each whole step of bytes:
+
+```json
+"progress": {"step_bytes": 1048576, "anchor": "response_headers",
+             "points": [[1830211, 1056768], [3412907, 2097152], ...]}
+```
+
+- `step_bytes` is 1 MiB for an object below 65 MiB, so a 16 MiB object has 16 points. A
+  larger object takes the least power of two times 1 MiB that keeps the points at 64 or
+  fewer (2 MiB below 130 MiB, 4 MiB below 260 MiB, and so on); bytes past the last whole
+  step take no point, as `response_ended` gives the end.
+- Each point is `[ns, bytes]`: `bytes` is the body's length (de-chunked) after the read that
+  reached the step, so it can be past the step by up to a record (16 KiB); `ns` is counted
+  from the same request's `response_headers.t` (`anchor`), so `response_headers.t + ns`
+  places the point on the stream's clock, the Body phase is `response_ended.t −
+  response_headers.t`, and no point is outside it. One read that crosses two steps takes one
+  point, and the next is due at the next step above its count.
+- A request whose body never reached 1 MiB has `points: []`. One that failed keeps the points
+  it reached.
+
+The points show the shape of the transfer that the Body phase sums up: a ramp at its start
+(TCP's slow start, on a new connection), a stall in its middle. They are what our side
+read: each is the moment the library handed us the decrypted bytes, not their arrival from
+the network.
+
+The cost inside the sample is one comparison per read and, at each step, one read of the
+clock (about 20 ns; `started.clock_read_ns` is its measured cost) and two stores into a fixed
+array of 64 points held in the request's own struct: nothing is allocated, and the CPU clock
+is not read. With `object_bytes` under 1 MiB there is no point and no clock read. The points
+are written with the request's other events, after its sample has ended. Methods `runs` v1
+and `requests` v1 read neither `progress` nor anything else of it: the phases are the same
+events as before.
 
 #### Bytes after a response
 
@@ -591,6 +633,11 @@ the build before the reviews' fixes were 616,036 B and 406,612 B. The difference
 `sessions_received` in every `connection_closed` (about 22 B per connection), less the
 error bodies no longer printed.
 
+With `object_bytes` of 1 MiB or more, each request that reached its body adds `progress`:
+about 75 B plus about 21 B a point, so about 410 B for a 16 MiB object (16 points) and at
+most 1.5 KB (64 points). For the schedule's 16 MiB sets, 40 counted requests and the warmup,
+that is about 17 KB more per Run. Smaller objects add nothing.
+
 Against S3 a signed request's events come to about 3.5 KB over a new connection. They are
 the real unsigned request's 3.1 KB, plus 365 B for the signed request's headers and
 `signing`, plus about 30 B for a SHA-256 checksum header. The largest pieces are
@@ -694,6 +741,10 @@ first label chooses its behaviour:
   and one byte per record, which must give the same events but for the clocks;
 - bytes after a response, in its last record and in a later one;
 - trailers, a header value with whitespace around it, a NUL in a header;
+- objects of 4 MiB over a kept connection and 3 MiB and 12,345 B chunked over new ones,
+  whose `progress` must have one point per whole MiB inside the Body phase; a 4 MiB body that
+  stalls half way, whose `request_failed` keeps its two points; and objects under 1 MiB,
+  which carry no `progress`;
 - the key ID, token and signature sent back in hex, base64, base64url and percent-encoded
   forms, S3's `SignatureDoesNotMatch` body with the canonical request in hex, and inputs where
   the bytes hold no secret but the text written for them would.

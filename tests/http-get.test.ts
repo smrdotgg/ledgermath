@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { readRequests } from "../methods/requests/v1/requests";
 import { streamProblems } from "../methods/runs/v1/stream";
 import { describeErrors, loadValidators } from "../scripts/check-runs";
 
@@ -1175,6 +1176,87 @@ describe.skipIf(!AVAILABLE)("the clocks: every boundary read where the README sa
 		const [first] = of(r, "sample_started") as [Event];
 		expect(of(r, "sample_started").every((event) => event.t - first.t < 1e9)).toBe(true);
 	});
+});
+
+const MiB = 1024 * 1024;
+type Progress = { step_bytes: number; anchor: string; points: Array<[number, number]> };
+
+/** A request's `progress` (benchmarks/harness/c/lm_progress.h): on the 1 MiB step, ns from its response_headers, in time order, inside the Body phase. */
+function expectProgress(r: Run, end: Event, bodyBytes: number): Progress {
+	const progress = end.progress as Progress;
+	expect(progress).toBeDefined();
+	expect(progress.step_bytes).toBe(MiB);
+	expect(progress.anchor).toBe("response_headers");
+	const headers = of(r, "response_headers").find((event) => event.request === end.request) as Event;
+	let previous = 0;
+	progress.points.forEach(([ns, bytes], i) => {
+		// The count the read reached: at or past the step's multiple, by less than one read (a record, 16 KiB).
+		expect(bytes).toBeGreaterThanOrEqual((i + 1) * MiB);
+		expect(bytes).toBeLessThan((i + 1) * MiB + 16384 + 512);
+		expect(bytes).toBeLessThanOrEqual(bodyBytes);
+		expect(ns).toBeGreaterThanOrEqual(previous);
+		previous = ns;
+	});
+	expect(headers.t + previous).toBeLessThanOrEqual(end.t);
+	return progress;
+}
+
+describe.skipIf(!AVAILABLE)("progress points inside a body of 1 MiB or more (benchmarks/harness/c/lm_progress.h)", () => {
+	test("4 MiB over a kept connection: every response_ended carries 4 points, the last at the body's end, and the Methods read the stream as before", () => {
+		const r = run("ok", { samples: 2, connection: "reused", objectBytes: 4 * MiB });
+		expectExit(r, 0);
+		checkStream(r, 2);
+		const ended = of(r, "response_ended");
+		expect(ended.length).toBe(3);
+		for (const end of ended) {
+			expect(end).toMatchObject({ bytes: 4 * MiB, fixture: "match" });
+			const progress = expectProgress(r, end, 4 * MiB);
+			expect(progress.points.map(([, bytes]) => bytes).at(-1)).toBe(4 * MiB);
+			expect(progress.points.length).toBe(4);
+		}
+		// Inside each sample the request's events are the same as before: progress is a field, not an event.
+		expect(sampleEvents(r, 1).map((event) => event.event)).toEqual(["sample_started", "request_sent", "first_byte", "response_headers", "response_ended", "sample_ended"]);
+		const read = readRequests(r.events);
+		expect(read.problems).toEqual([]);
+		expect(read.succeeded.length).toBe(2);
+	}, RUN_TIMEOUT_MS);
+
+	test("a chunked body that does not end on a step, over new connections: one point per whole MiB", () => {
+		const bytes = 3 * MiB + 12345;
+		const r = run("chunked", { samples: 1, objectBytes: bytes });
+		expectExit(r, 0);
+		checkStream(r, 1);
+		for (const end of of(r, "response_ended")) {
+			expect(end).toMatchObject({ bytes, framing: "chunked", fixture: "match" });
+			expect(expectProgress(r, end, bytes).points.length).toBe(3);
+		}
+		expect(readRequests(r.events).problems).toEqual([]);
+	}, RUN_TIMEOUT_MS);
+
+	test("a body that stalls half way: the request_failed keeps the points it reached", () => {
+		const r = run("stall", { samples: 1, objectBytes: 4 * MiB, timeoutMs: 1000 });
+		expectExit(r, 4);
+		checkStream(r, 1);
+		const failed = of(r, "request_failed");
+		expect(failed.length).toBe(2);
+		for (const end of failed) {
+			expect(end).toMatchObject({ phase: "body", error: "timeout", body_bytes_received: 2 * MiB });
+			const progress = expectProgress(r, end, 2 * MiB);
+			expect(progress.points.map(([, b]) => b)).toEqual([expect.any(Number), 2 * MiB]);
+		}
+		const read = readRequests(r.events);
+		expect(read.problems).toEqual([]);
+		expect(read.failed).toEqual([{ phase: "body", kind: "timeout" }]);
+	}, RUN_TIMEOUT_MS);
+
+	test("under 1 MiB nothing changes: no event carries progress", () => {
+		for (const objectBytes of [4096, MiB - 1]) {
+			const r = run("ok", { samples: 1, connection: "reused", objectBytes });
+			expectExit(r, 0);
+			checkStream(r, 1);
+			expect(r.events.filter((event) => "progress" in event)).toEqual([]);
+		}
+	}, RUN_TIMEOUT_MS);
 });
 
 describe.skipIf(!AVAILABLE)("everything the resolver and the server sent is recorded", () => {
