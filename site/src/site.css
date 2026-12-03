@@ -772,7 +772,7 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
 .mcprof .lead { width: 17rem; }
 /* An operation's name is underlined in the rule's grey, as the directory's names are. */
 .mcprof .lead a { color: var(--fg); text-decoration-color: var(--rule); text-underline-offset: .2em; }
-.mcprof .lead a:hover, .mcprof .lead a:focus-visible { text-decoration-color: currentColor; }
+.mcprof .row:hover .lead a, .mcprof .lead a:focus-visible { text-decoration-color: currentColor; }
 .mcprof .row:hover > * { background: color-mix(in srgb, var(--fg) 5%, var(--bg)); }
 .mcprof .row.dim .lead a { color: var(--muted); }
 .mcprof .row.dim .lead a:hover, .mcprof .row.dim .lead a:focus-visible { color: var(--fg); }
