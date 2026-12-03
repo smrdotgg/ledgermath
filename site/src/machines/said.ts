@@ -99,6 +99,15 @@ const leading = (words: string) => {
 	return Number.isFinite(n) ? n : null;
 };
 
+/** Memory size normalised to MiB ("512 MiB", "16 GiB", "1 TiB") so mixed units sort in order. */
+const MEM_MIB: Record<string, number> = { kib: 1 / 1024, kb: 1e3 / 1048576, mib: 1, mb: 1e6 / 1048576, gib: 1024, gb: 1e9 / 1048576, tib: 1048576, tb: 1e12 / 1048576 };
+const memoryMiB = (words: string) => {
+	const m = /^\s*([\d.,]+)\s*(kib|kb|mib|mb|gib|gb|tib|tb)\b/i.exec(words);
+	if (!m) return leading(words);
+	const n = Number.parseFloat(m[1]!.replace(/,/g, ""));
+	return Number.isFinite(n) ? n * MEM_MIB[m[2]!.toLowerCase()]! : null;
+};
+
 /** The value a directory column sorts by: a name, a fact's number, the price, a figure (a rate or a P50); null for a dash or no instance store, which sorts last either way. */
 export function sortValue(entry: DirectoryEntry, key: DirectorySort): number | string | null {
 	const f = entry.facts;
@@ -110,7 +119,7 @@ export function sortValue(entry: DirectoryEntry, key: DirectorySort): number | s
 		case "vcpu":
 			return leading(f.vcpu);
 		case "ram":
-			return leading(f.memory);
+			return memoryMiB(f.memory);
 		case "disk": {
 			// "2 x 1900 NVMe SSD": the instance store's total GB.
 			const m = f.localDisk ? /^\s*([\d.]+)\s*x\s*([\d.,]+)/i.exec(f.storage) : null;

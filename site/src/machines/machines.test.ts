@@ -99,4 +99,10 @@ describe("sortEntries", () => {
 		expect(az).toEqual([...names(entries)].sort((a, b) => a.localeCompare(b)));
 		expect(names(sorted("name", "descending"))).toEqual([...az].reverse());
 	});
+
+	test("RAM normalises MiB, GiB and TiB before comparing", () => {
+		const list = [like("small", { memory: "512 MiB" }), like("mid", { memory: "64 GiB" }), like("big", { memory: "1 TiB" })];
+		expect(names(sortEntries(list, { key: "ram", dir: "descending" }))).toEqual(["big", "mid", "small"]);
+		expect(names(sortEntries(list, { key: "ram", dir: "ascending" }))).toEqual(["small", "mid", "big"]);
+	});
 });

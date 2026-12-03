@@ -779,8 +779,11 @@ th[aria-sort] > .sorter .sorter-arrow { opacity: 1; }
 .mc-benchmarks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr)); gap: .3rem 2rem; margin-top: .9rem; font-size: .8125rem; }
 .mc-benchmarks li { display: flex; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--off); padding: .2rem 0; overflow-wrap: anywhere; }
 @media (max-width: 44rem) { .mc-facts div[data-fact="spot"] { grid-column: auto; } }
-/* On a narrow screen the directory scrolls in its box, its machine names staying at the left. */
-@media (max-width: 60rem) { .mctbl th:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); padding-right: .6rem; } }
+/* On a narrow screen the directory scrolls in its box, its machine names staying at the left, and focused headers scroll clear of the sticky column. */
+@media (max-width: 60rem) {
+  .mc-page .op-scroll { scroll-padding-inline: 8.5rem 1rem; }
+  .mctbl th:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); padding-right: .6rem; }
+}
 
 /* ---------------------------------------------------------------- the scratchpad (math/Page.tsx)
    One column of sections: the framing, presets, the workload's rows (inputs, then what each adds),
