@@ -940,8 +940,8 @@ describe("the requests a run of the publish job makes, as the README states them
 		}
 	});
 
-	test("the README states the same counts", () => {
-		const readme = readFileSync(join(ROOT, "README.md"), "utf8").replace(/\s+/g, " ");
-		expect(readme).toContain(`${HEADS_PER_FILE} \`HEAD\`s per file of the tree and ${LISTINGS_PER_RUN} listings of the whole bucket`);
+	test("docs/operations.md states the same counts", () => {
+		const ops = readFileSync(join(ROOT, "docs", "operations.md"), "utf8").replace(/\s+/g, " ");
+		expect(ops).toContain(`${HEADS_PER_FILE} \`HEAD\`s per file of the tree and ${LISTINGS_PER_RUN} listings of the whole bucket`);
 	});
 });

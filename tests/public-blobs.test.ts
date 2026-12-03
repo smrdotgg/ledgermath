@@ -80,8 +80,8 @@ setDefaultTimeout(120_000);
 const ROOT = join(import.meta.dir, "..");
 const STACK = readFileSync(join(ROOT, "infra", "runs", "stack.ts"), "utf8");
 const RESOURCES = readFileSync(join(ROOT, "infra", "runs", "public-blobs-stack.ts"), "utf8");
-const README = readFileSync(join(ROOT, "README.md"), "utf8");
-const SECTION = README.slice(README.indexOf("### The public data API"), README.indexOf("## The Runs repository"));
+const OPERATIONS = readFileSync(join(ROOT, "docs", "operations.md"), "utf8");
+const SECTION = OPERATIONS.slice(OPERATIONS.indexOf("### The public data API"), OPERATIONS.indexOf("## The Runs repository"));
 
 const STAGE = "production-runs";
 const RUNS_BUCKET_ARN = "arn:aws:s3:::ledgermath-production-runs-runsbucketbucket-abcdefgh";
