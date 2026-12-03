@@ -84,6 +84,17 @@
  *     the data API before the click; /runs/index.html, the page's own file, is the lookup too (no
  *     data-run, no Run named "index.html"), asking nothing of the data API; and leaving a Run whose
  *     stream is still loading gives the request up.
+ * 13. With a drawers pack, at desktop size, on /regions: the first drawer whose histogram has a
+ *     tail past P99 (its Range control offering P99, P99.9 and Max): in Log and in Linear, Max →
+ *     P99 → P99.9 → Max, each pressed when chosen, P99.9's mark on the plot but at P99, the legend
+ *     saying P99.9 throughout, a note of the ops left off at P99 and P99.9 when bins are and none
+ *     at Max, at least two tick labels, every tick and mark inside the axis; then P99 chosen
+ *     holds for the next cell's drawer, and P99.9 chosen shows Max on a cell without P99.9 and
+ *     P99.9 again back on the first. Then at 390 px wide, in Log and Linear at each range: at least
+ *     two tick labels, none clipped by the axis's edges and no two overlapping.
+ * 14. With a drawers pack, at desktop size: P99 chosen in a drawer on /regions holds on its
+ *     operation page, reached in place by "Explore all variants →": the overlay of the checked
+ *     rows' histograms (their files from the pack the tab holds) shows P99 pressed.
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
@@ -506,6 +517,134 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				seen.problems.push(`/regions views failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			results.push({ name: `/regions: every measure, option and percentile, a drawer of each, at ${size.name} size`, problems: seen.problems });
+			await context.close();
+		}
+
+		// A histogram's range: P99, P99.9 or Max, in a drawer on /regions.
+		if (pack) {
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin);
+			try {
+				await page.goto(`${origin}/regions`);
+				await hydrated(page);
+				await packIn(page, seen);
+				const drawer = page.locator(".rg-detail .inspector");
+				const range = drawer.locator('.seg[aria-label="Range"]');
+				const cells = page.locator("table.mx td button.mx-cell:not([disabled])").filter({ hasNot: page.locator(".dash") });
+				/** Opens cells from the Nth on until one's drawer has a Range control of LENGTH buttons; its index, or -1. */
+				const openWith = async (from: number, length: number) => {
+					for (let i = from; i < (await cells.count()); i++) {
+						await cells.nth(i).click();
+						await drawer.waitFor({ timeout: 10000 });
+						await drawer.locator(".hist-plot, .muted").first().waitFor({ timeout: 10000 });
+						if ((await range.locator("button").count()) === length) return i;
+					}
+					return -1;
+				};
+				const at = await openWith(0, 3);
+				if (at < 0) throw new Error("no drawer on /regions offers P99, P99.9 and Max");
+				const shares = async (selector: string) => drawer.locator(selector).evaluateAll((els) => els.map((e) => parseFloat((e as HTMLElement).style.left)));
+				for (const scale of ["Log", "Linear"]) {
+					await drawer.locator('.seg[aria-label="Scale"]').getByRole("button", { name: scale, exact: true }).click();
+					for (const r of ["Max", "P99", "P99.9", "Max"]) {
+						const where = `/regions, cell ${at + 1}, ${scale}, ${r}`;
+						await range.getByRole("button", { name: r, exact: true }).click();
+						const pressed = await range.locator('button[aria-pressed="true"]').allTextContents();
+						if (pressed.join() !== r) seen.problems.push(`${where}: ${JSON.stringify(pressed)} pressed, not ${r}`);
+						const marks = (await drawer.locator(".hist-mark > span").allTextContents()).map((t) => t.trim());
+						if (!marks.includes("P99")) seen.problems.push(`${where}: no P99 mark on the plot`);
+						if (marks.includes("P99.9") === (r === "P99")) seen.problems.push(`${where}: P99.9's mark ${r === "P99" ? "on" : "off"} the plot`);
+						if (!(await drawer.locator(".hist-legend").textContent())?.includes("P99.9")) seen.problems.push(`${where}: the legend does not say P99.9`);
+						const note = drawer.locator(".hist-hidden");
+						if (r === "Max" && (await note.count()) > 0) seen.problems.push(`${where}: a note of hidden ops at Max`);
+						if (r === "P99" && !/above P99 hidden$/.test(((await note.textContent({ timeout: 2000 }).catch(() => "")) ?? "").trim())) seen.problems.push(`${where}: no note of the ops above P99 hidden`);
+						const ticks = await shares(".hist-axis > span");
+						if (ticks.length < 2) seen.problems.push(`${where}: ${ticks.length} tick labels`);
+						for (const v of [...ticks, ...(await shares(".hist-mark"))]) if (!(v >= 0 && v <= 100)) seen.problems.push(`${where}: a tick or mark at ${v}%, outside the axis`);
+					}
+				}
+				const pressedIs = async (want: string, where: string) => {
+					const pressed = await range.locator('button[aria-pressed="true"]').allTextContents();
+					if (pressed.join() !== want) seen.problems.push(`${where}: ${JSON.stringify(pressed)} pressed, not ${want}`);
+				};
+				await range.getByRole("button", { name: "P99", exact: true }).click();
+				const next = await openWith(at + 1, 2);
+				if (next < 0) throw new Error("no second drawer on /regions offers P99 and Max");
+				await pressedIs("P99", `/regions, cell ${next + 1}, after P99 was chosen in cell ${at + 1}`);
+				await cells.nth(at).click();
+				await range.getByRole("button", { name: "P99.9", exact: true }).click();
+				await cells.nth(next).click();
+				const lacks = (await range.locator("button").count()) === 2;
+				await pressedIs(lacks ? "Max" : "P99.9", `/regions, cell ${next + 1}, after P99.9 was chosen in cell ${at + 1}`);
+				await cells.nth(at).click();
+				await pressedIs("P99.9", `/regions, cell ${at + 1}, chosen at P99.9 and opened again`);
+				// At 390 px wide: every tick label inside the axis, none overlapping another.
+				await page.setViewportSize(SIZES[1]!.viewport);
+				for (const scale of ["Log", "Linear"]) {
+					await drawer.locator('.seg[aria-label="Scale"]').getByRole("button", { name: scale, exact: true }).click();
+					for (const r of ["Max", "P99", "P99.9"]) {
+						const where = `/regions at 390 px, cell ${at + 1}, ${scale}, ${r}`;
+						await range.getByRole("button", { name: r, exact: true }).click();
+						const found = await drawer.locator(".hist-axis").evaluate((axis) => {
+							const edge = axis.getBoundingClientRect();
+							const boxes = [...axis.querySelectorAll<HTMLElement>(":scope > span")].map((t) => ({ text: t.textContent ?? "", box: t.getBoundingClientRect() })).sort((a, b) => a.box.left - b.box.left);
+							const out: string[] = [];
+							for (const t of boxes) if (t.box.left < edge.left - 0.5 || t.box.right > edge.right + 0.5) out.push(`tick "${t.text}" clipped by the axis's edge`);
+							for (let i = 1; i < boxes.length; i++) if (boxes[i]!.box.left < boxes[i - 1]!.box.right) out.push(`ticks "${boxes[i - 1]!.text}" and "${boxes[i]!.text}" overlap`);
+							return { count: boxes.length, out };
+						});
+						if (found.count < 2) seen.problems.push(`${where}: ${found.count} tick labels`);
+						for (const problem of found.out) seen.problems.push(`${where}: ${problem}`);
+					}
+				}
+			} catch (error) {
+				seen.problems.push(`the histogram's range failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: "/regions: a drawer's histogram at P99, P99.9 and Max, in Log and Linear, the choice kept; its ticks clear at 390 px", problems: seen.problems });
+			await context.close();
+		}
+
+		// The range is the tab's: P99 chosen in a drawer on /regions holds on the operation page's overlay.
+		if (pack) {
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			// The operation page may fetch a checked row the pack lacks: refused without counting, as in 5.
+			const seen = await watch(page, origin, API);
+			try {
+				await page.goto(`${origin}/regions`);
+				await hydrated(page);
+				await packIn(page, seen);
+				const drawer = page.locator(".rg-detail .inspector");
+				const cells = page.locator("table.mx td button.mx-cell:not([disabled])").filter({ hasNot: page.locator(".dash") });
+				let chosen = false;
+				for (let i = 0; i < (await cells.count()) && !chosen; i++) {
+					await cells.nth(i).click();
+					await drawer.locator(".hist-plot, .muted").first().waitFor({ timeout: 10000 });
+					const p99 = drawer.locator('.seg[aria-label="Range"]').getByRole("button", { name: "P99", exact: true });
+					if ((await p99.count()) === 0) continue;
+					await p99.click();
+					chosen = true;
+				}
+				if (!chosen) throw new Error("no drawer on /regions offers P99");
+				await page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
+				const explore = drawer.getByRole("link", { name: "Explore all variants →" }).first();
+				const href = await explore.getAttribute("href", { timeout: 10000 });
+				await explore.click();
+				await page.waitForURL((url) => url.pathname === href, { timeout: 10000 });
+				await page.locator("main.op-page h1").waitFor({ timeout: 10000 });
+				if (!(await page.evaluate(() => (window as unknown as { __smoke?: number }).__smoke === 1))) seen.problems.push(`${href} was loaded as a new document, not changed in place`);
+				const panel = page.locator('section.op-panel[aria-label="Histograms"]');
+				const ask = panel.locator(".op-ask button");
+				if ((await ask.count()) > 0) await ask.click();
+				const range = panel.locator('.seg[aria-label="Range"]');
+				await range.waitFor({ timeout: 10000 });
+				const pressed = await range.locator('button[aria-pressed="true"]').allTextContents();
+				if (pressed.join() !== "P99") seen.problems.push(`${href}: the overlay's range shows ${JSON.stringify(pressed)} pressed, not the P99 chosen on /regions`);
+			} catch (error) {
+				seen.problems.push(`the range across pages failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: "/regions → its operation page in place: the histogram's range chosen in a drawer holds on the overlay", problems: seen.problems });
 			await context.close();
 		}
 

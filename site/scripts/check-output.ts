@@ -118,9 +118,11 @@ export const CHUNK_BUDGET_BYTES = 40_000;
  * other pages, which grows with neither the Series nor time. 523,500 bytes the same day with the
  * Run inspector instead (/runs: its chunk and the newest Run of each benchmark, about 15,800
  * bytes): raised to 565,000. 534,100 bytes on 3 December 2026 with both merged (93 chunks):
- * raised to 575,000, about 40,000 bytes of room for the Series a day adds.
+ * raised to 575,000, about 40,000 bytes of room for the Series a day adds. 574,673 bytes on
+ * 3 December 2026 on the live tree once /regions' views (#148) and the histograms' range (#149)
+ * were merged: raised to 600,000.
  */
-export const AHEAD_BUDGET_BYTES = 575_000;
+export const AHEAD_BUDGET_BYTES = 600_000;
 /**
  * The most the drawers pack may weigh, compressed: what `/` and `/regions` fetch once they have
  * loaded, for every drawer at once. 237,700 bytes (1,446,000 raw) for 382 Series on 3 December
