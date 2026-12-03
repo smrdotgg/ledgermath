@@ -7,7 +7,10 @@
  *  - the same Markdown at the page's own address when the request's Accept names text/markdown
  *    at full weight (ACCEPTS_MARKDOWN: with any parameters but a q below 1), as an agent does; any
  *    other Accept (a browser's, any type at all, text/markdown at a lower weight) gets the HTML;
- *  - Vary: Accept on every answer at a page's address, so that a cache keeps the two apart.
+ *  - Vary: Accept on every answer at a page's address, so that a cache keeps the two apart;
+ *  - for a page written for agents alone, which has its Markdown and no HTML (docs/….md with no
+ *    docs/…/index.html: site/scripts/docs.ts), its Markdown at its own address, whatever the
+ *    request's Accept, so that the address without .md answers too.
  *
  * And, for every file of the site whose name carries its content's hash (HASHED_ASSET: the
  * scripts, styles and fonts the build writes to assets/, and the drawers pack,
@@ -86,10 +89,15 @@ function files(dir: string): string[] {
 	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? files(join(dir, entry.name)) : [join(dir, entry.name)]));
 }
 
-/** Each documentation page of the site in SITE: its address and its Markdown's; and each page that has no Markdown. */
-export function documentationPages(site: string): { pages: { address: string; markdown: string }[]; missing: string[] } {
+/**
+ * Each documentation page of the site in SITE: its address and its Markdown's; each page for agents
+ * alone, a Markdown file under docs/ with no page beside it (MARKDOWN_ONLY); and each page that has
+ * no Markdown.
+ */
+export function documentationPages(site: string): { pages: { address: string; markdown: string }[]; markdownOnly: { address: string; markdown: string }[]; missing: string[] } {
 	const all = new Set(files(site).map((file) => relative(site, file).split(sep).join("/")));
 	const pages: { address: string; markdown: string }[] = [];
+	const markdownOnly: { address: string; markdown: string }[] = [];
 	const missing: string[] = [];
 	for (const file of [...all].sort()) {
 		const match = /^(docs(?:\/.+)?)\/index\.html$/.exec(file);
@@ -100,7 +108,15 @@ export function documentationPages(site: string): { pages: { address: string; ma
 		else if (all.has(`${directory}.md`)) pages.push({ address: `/${directory}`, markdown: `/${directory}.md` });
 		else missing.push(file);
 	}
-	return { pages, missing };
+	for (const file of [...all].sort()) {
+		const match = /^(docs(?:\/.+)?)\.md$/.exec(file);
+		if (!match) continue;
+		// docs/api/index.md is /docs/api/'s, docs/glossary.md /docs/glossary's: whose page, if any, is docs/api/index.html, docs/glossary/index.html.
+		const page = match[1]!.endsWith("/index") ? match[1]!.slice(0, -"/index".length) : match[1]!;
+		const address = match[1]!.endsWith("/index") ? `/${page}/` : `/${page}`;
+		if (!all.has(`${page}/index.html`)) markdownOnly.push({ address, markdown: `/${file}` });
+	}
+	return { pages, markdownOnly, missing };
 }
 
 /** The address of a page in every form the host serves it at: /docs/api, /docs/api/ and /docs/api/index.html. */
@@ -109,12 +125,15 @@ const forms = (address: string) => {
 	return `${literal(bare)}(?:/|/index\\.html)?`;
 };
 
-/** The config.json for the documentation's PAGES, and, when RUN_PAGE says the site has it, the Run inspector's addresses. */
-export function vercelConfig(pages: readonly { address: string; markdown: string }[], runPage = false): { version: 3; routes: Route[] } {
+/**
+ * The config.json for the documentation's PAGES and its pages for agents alone (MARKDOWN_ONLY), and,
+ * when RUN_PAGE says the site has it, the Run inspector's addresses.
+ */
+export function vercelConfig(pages: readonly { address: string; markdown: string }[], runPage = false, markdownOnly: readonly { address: string; markdown: string }[] = []): { version: 3; routes: Route[] } {
 	const routes: Route[] = [];
-	if (pages.length > 0) {
+	if (pages.length > 0 || markdownOnly.length > 0) {
 		routes.push({ src: "^/docs/.+\\.md$", headers: { "Content-Type": MARKDOWN_TYPE }, continue: true });
-		routes.push({ src: `^(?:${pages.map((page) => forms(page.address)).join("|")})$`, headers: { Vary: "Accept" }, continue: true });
+		if (pages.length > 0) routes.push({ src: `^(?:${pages.map((page) => forms(page.address)).join("|")})$`, headers: { Vary: "Accept" }, continue: true });
 		for (const page of pages) {
 			routes.push({
 				src: `^${forms(page.address)}$`,
@@ -123,6 +142,8 @@ export function vercelConfig(pages: readonly { address: string; markdown: string
 				headers: { "Content-Type": MARKDOWN_TYPE, Vary: "Accept" },
 			});
 		}
+		// A page for agents alone has one answer, its Markdown, so nothing varies with Accept.
+		for (const page of markdownOnly) routes.push({ src: `^${forms(page.address)}$`, dest: page.markdown, headers: { "Content-Type": MARKDOWN_TYPE } });
 	}
 	routes.push({ src: HASHED_ASSET, headers: { "Cache-Control": IMMUTABLE }, continue: true });
 	if (runPage) routes.push({ src: RUN_PAGE_ADDRESS, dest: RUN_PAGE });
@@ -135,10 +156,10 @@ if (import.meta.main) {
 		console.error("usage: bun site/deploy/vercel-config.ts SITE_DIR (a built site, with its index.html)");
 		process.exit(2);
 	}
-	const { pages, missing } = documentationPages(site);
+	const { pages, markdownOnly, missing } = documentationPages(site);
 	if (missing.length > 0) {
 		console.error(`these documentation pages have no Markdown beside them, and would answer Accept: text/markdown with 404: ${missing.join(", ")}`);
 		process.exit(1);
 	}
-	console.log(JSON.stringify(vercelConfig(pages, existsSync(join(site, RUN_PAGE))), null, 2));
+	console.log(JSON.stringify(vercelConfig(pages, existsSync(join(site, RUN_PAGE)), markdownOnly), null, 2));
 }

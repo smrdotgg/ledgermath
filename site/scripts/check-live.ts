@@ -12,7 +12,9 @@
  *    description: the page is the one rendered from it;
  *  - /docs/ asked for with Accept: text/markdown: the same Markdown, with Vary: Accept, so that no
  *    cache gives a reader the one for the other (site/deploy/vercel-config.ts);
- *  - /llms.txt, the index for agents, starting with the site's name.
+ *  - /llms.txt, the index for agents, starting with the site's name;
+ *  - each page for agents alone that it lists (marked "(Markdown only)"): its Markdown, and its
+ *    address without .md, each text/markdown starting with its title (site/deploy/vercel-config.ts).
  *
  * .github/workflows/site.yml and the runs workflow's site job run it after each production deploy.
  *
@@ -26,7 +28,8 @@
 import { documentTitle } from "../src/docs/sections";
 import { HEADER_AND_FOOTER, HOME } from "../src/pages.text";
 import { missingText } from "./check-output";
-import { describeMarkdown } from "./docs";
+import { describeMarkdown, readLlmsTxt, SITE_ORIGIN } from "./docs";
+import { addressOfMarkdown } from "./site-pages";
 
 export const SITE_URL = "https://ledgermath.com/";
 
@@ -113,6 +116,23 @@ export function docsChecks(base: string, markdown: string): LiveCheck[] {
 	];
 }
 
+/**
+ * The checks of each page for agents alone that LLMS (llms.txt as served) lists, under BASE: its
+ * Markdown, and its address without .md, each Markdown starting with its title.
+ */
+export function markdownOnlyChecks(base: string, llms: string): LiveCheck[] {
+	return readLlmsTxt(llms)
+		.filter((page) => page.markdownOnly && page.url.startsWith(`${SITE_ORIGIN}/`))
+		.flatMap((page) => {
+			const markdown = page.url.slice(SITE_ORIGIN.length + 1);
+			const heading = [`# ${page.title}\n`];
+			return [
+				{ url: new URL(markdown, rooted(base)).href, type: "text/markdown", text: heading },
+				{ url: new URL(addressOfMarkdown(markdown).slice(1), rooted(base)).href, type: "text/markdown", text: heading },
+			] satisfies LiveCheck[];
+		});
+}
+
 if (import.meta.main) {
 	const base = process.argv[2] ?? SITE_URL;
 	let failed = false;
@@ -141,5 +161,10 @@ if (import.meta.main) {
 		for (const check of docsChecks(base, markdown)) await run(check);
 		console.log(`/docs/ is ${JSON.stringify(documentTitle(describeMarkdown(markdown).title))}`);
 	}
+	// The pages for agents alone, as llms.txt (checked above) lists them.
+	const llms = await fetch(new URL("llms.txt", rooted(base)).href, { cache: "no-store", signal: AbortSignal.timeout(20_000) })
+		.then((response) => (response.ok ? response.text() : null))
+		.catch(() => null);
+	if (llms !== null) for (const check of markdownOnlyChecks(base, llms)) await run(check);
 	if (failed) process.exit(1);
 }

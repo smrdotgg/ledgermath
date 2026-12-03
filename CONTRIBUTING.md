@@ -75,7 +75,9 @@ The directory holds the source, a `Makefile` and a `README.md`:
   page: no path of your own machine, and nothing only the project's history explains.
   `tests/benchmark-pages.test.ts` checks the headings and the link to the list, and the
   site's build checks every link, failing the `site` workflow on one with no target (README,
-  "The documentation", under "The website").
+  "The documentation", under "The website"). Every page says who wrote it: add the README to
+  [`site/src/docs/pages.ts`](site/src/docs/pages.ts) with how much of it AI wrote (from
+  `human`, written without AI, to `ai-written`), or the build fails.
 - The C benchmarks share a harness, [`benchmarks/harness/c/`](benchmarks/harness/c/), which
   prints the stream. A benchmark in another language prints the same lines without it.
 

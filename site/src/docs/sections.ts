@@ -13,6 +13,21 @@ export const SECTIONS: readonly { id: SectionId; title: string }[] = [
 	{ id: "reference", title: "Machines, Methods, prices and the glossary" },
 ];
 
+/**
+ * Who wrote a page, as the page says of itself, from least AI to most: a person alone; a person,
+ * with AI used for formatting and other small things; a person with AI used significantly; AI
+ * alone. Each page's is declared in ./pages.ts.
+ */
+export type Authorship = "human" | "ai-edited" | "ai-assisted" | "ai-written";
+
+/** What each page says of who wrote it: on the page, above its body, and at the end of its Markdown. */
+export const AUTHORSHIP: Readonly<Record<Authorship, string>> = {
+	human: "Written by a person, without AI",
+	"ai-edited": "Written by a person; AI helped with formatting and small edits",
+	"ai-assisted": "Written with significant help from AI",
+	"ai-written": "Written entirely by AI",
+};
+
 /** The documentation's first page. */
 export const DOCS_HOME = "/docs/";
 
@@ -31,6 +46,8 @@ export type DocMeta = {
 	description: string;
 	/** The address of its Markdown: /docs/glossary.md, /docs/index.md. */
 	markdown: string;
+	/** Who wrote it (AUTHORSHIP says it in words). */
+	authorship: Authorship;
 };
 
 /** A documentation page's <title>. */

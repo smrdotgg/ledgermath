@@ -3994,7 +3994,7 @@ every documentation page, of `/docs/`'s contents and of `llms.txt`:
 
 | Section | Pages | From |
 |---|---|---|
-| Start here | `/docs/` | `site/content/docs/index.md`, followed by "All pages", every other page with its description; without that file, the contents alone |
+| Start here | `/docs/`, then `/docs/what-is-ledgermath` and `/docs/from-a-question-to-a-number` (for agents alone) | `/docs/`: the contents, every page the site shows with its description, below `site/content/docs/index.md` when that file exists (it does not); the others: `site/content/docs/<name>.md`, the pages `START_ORDER` in `site/scripts/docs.ts` names |
 | API reference | `/docs/api/` and its eight pages | `scripts/api-reference.ts`, run by the build into a directory of its own and never kept ("The API reference" under "The data API") |
 | Benchmarks | `/docs/benchmarks/<name>`, each benchmark `schedule.json` runs, in the home table's order | `benchmarks/<name>/README.md` |
 | Machines, Methods, prices and the glossary | `/docs/machines`, `/docs/methods`, `/docs/prices`, `/docs/glossary`, then any other | `docs/machines.md` from the generator; every other `site/content/docs/**.md`, at the address its path gives |
@@ -4002,7 +4002,8 @@ every documentation page, of `/docs/`'s contents and of `llms.txt`:
 Each source keeps one contract, which the build holds and fails on, naming the file and why:
 GitHub-flavoured Markdown (rendered with `marked`, pinned in `site/package.json`, at build time
 only), no front matter, no image, no HTML but `<details>` and `<summary>`, the first line
-`# Title` and the first block after it a paragraph, the page's description (its `<meta>`, its
+`# Title` and the first block after it (after any headings, so a page may open on a
+`## Section`) a paragraph, the page's description (its `<meta>`, its
 line in `/docs/` and in `llms.txt`). `scripts/lib/docs-addresses.ts` lists the documentation's
 addresses (the list the generated pages' links are held to): an address it lists with no page
 there fails the build, and so does a page at an address it does not list, so a new page is
@@ -4022,6 +4023,27 @@ repeated one numbered `-1`, `-2`), a file the checkout does not have, or an addr
 the site that the site does not link to. A table scrolls in a box of its own, named for its
 headings; one whose header row starts empty takes its first column as its rows' headings.
 
+Every page says who wrote it, at one of four levels (`AUTHORSHIP`, `site/src/docs/sections.ts`):
+"Written by a person, without AI"; "Written by a person; AI helped with formatting and small
+edits"; "Written with significant help from AI"; "Written entirely by AI". `site/src/docs/pages.ts`
+declares each page's, by where its words come from (its Markdown file, or for a generated page
+the script that writes it), and the build fails on a page it does not name and on a name that is
+no page's. The page shows it as a quiet tag above its title, in the layout, so it is in the HTML
+the build writes, with no JavaScript and nothing that moves; the served Markdown ends with it,
+after a rule (`Authorship: …`), which `bun run check` holds every page's Markdown to. Every page
+written so far is "Written entirely by AI" but "What is LedgerMath", written by a person.
+
+A page `site/src/docs/pages.ts` marks `aiOnly` is written for agents alone: "From a question
+to a number you can cite", the how-to an agent reads first. The build serves its Markdown
+(`/docs/from-a-question-to-a-number.md`) and `llms.txt` lists it in its section, marked
+"(Markdown only)"; the host answers its address without `.md` with the same Markdown, whatever
+the request's `Accept` (`site/deploy/vercel-config.ts` finds such a page as Markdown under
+`docs/` with no HTML beside it). The site shows it nowhere: it has no HTML page, no route and no
+chunk, and neither the list of pages nor `/docs/`'s contents names it. A link to it from a page
+the site shows leads to its Markdown (`target="_self"`, a file the browser loads itself); `bun
+run check` fails on an HTML page at its address, and on any link to its address, as a link to a
+file the site lacks; the live check asks for its Markdown at both addresses.
+
 Each page's Markdown is at its address with `.md` added (`/docs/glossary.md`), or `index.md`
 in it for an address that ends in a slash (`/docs/index.md`, `/docs/api/index.md`), as the
 llms.txt convention has it, and at its own address when the request's `Accept` names
@@ -4036,7 +4058,8 @@ answer at a page's address and `Content-Type: text/markdown` on the Markdown, an
 a site with a documentation page that has no Markdown, which would answer an agent with 404.
 `/llms.txt` follows the convention (<https://llmstxt.org>, v2): the site's name, what
 LedgerMath is (the home page's description), where the numbers are, then each section's
-pages, each a link to its Markdown and its description. Every page of the site starts with a
+pages, each a link to its Markdown and its description, a page for agents alone marked
+"(Markdown only)". Every page of the site starts with a
 comment for agents saying where the Markdown is, and names `/llms.txt` in its `<head>`; each
 documentation page also names its Markdown there (`<link rel="alternate"
 type="text/markdown">`, which follows the page after a click).
@@ -4237,7 +4260,9 @@ the site's own packages.
   same test `bun run check` makes of the built files; https://ledgermath.com/docs/index.md,
   as `text/markdown`; https://ledgermath.com/docs/ with the header's and footer's words and
   that Markdown's title and description; the same address asked for with
-  `Accept: text/markdown`, which must give the Markdown, with `Vary: Accept`; and `/llms.txt`.
+  `Accept: text/markdown`, which must give the Markdown, with `Vary: Accept`; `/llms.txt`;
+  and each page for agents alone it lists, as `text/markdown` at its Markdown's address and
+  at its own.
   So the live pages are this site's, read with JavaScript off, and the host serves the
   Markdown. It looks for the fixed words, not the figures, which change with every tree.
 

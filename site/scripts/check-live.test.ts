@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { HEADER_AND_FOOTER, HOME } from "../src/pages.text";
-import { checkLive, checkLiveOnce, docsChecks, docsMarkdownUrl, homeCheck, type LiveCheck } from "./check-live";
+import { checkLive, checkLiveOnce, docsChecks, docsMarkdownUrl, homeCheck, type LiveCheck, markdownOnlyChecks } from "./check-live";
 
 describe("what is checked", () => {
 	test("the home page, with its own fixed words, under any base", () => {
@@ -20,6 +20,15 @@ describe("what is checked", () => {
 			{ url: "https://ledgermath.com/docs/", type: "text/markdown", text: ["# Documentation\n"], markdown: true },
 			{ url: "https://ledgermath.com/llms.txt", type: "text/plain", text: ["# LedgerMath\n", "https://ledgermath.com/docs/index.md"] },
 		]);
+	});
+
+	test("each page for agents alone that llms.txt lists: its Markdown, and its address without .md, as Markdown under any base", () => {
+		const llms = "# LedgerMath\n\n## Start here\n\n- [Documentation](https://ledgermath.com/docs/index.md): Every page.\n- [From a question](https://ledgermath.com/docs/from-a-question.md) (Markdown only): How to answer.\n";
+		expect(markdownOnlyChecks("https://preview.example.test", llms)).toEqual([
+			{ url: "https://preview.example.test/docs/from-a-question.md", type: "text/markdown", text: ["# From a question\n"] },
+			{ url: "https://preview.example.test/docs/from-a-question", type: "text/markdown", text: ["# From a question\n"] },
+		]);
+		expect(markdownOnlyChecks("https://ledgermath.com/", "# LedgerMath\n")).toEqual([]);
 	});
 });
 

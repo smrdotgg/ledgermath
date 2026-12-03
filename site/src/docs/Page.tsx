@@ -6,6 +6,9 @@
 // (data-hydrated on <html>, src/app.tsx; site.css), so the page as the build wrote it, or left
 // static when its script cannot be loaded, never offers a button that does nothing.
 //
+// Below the controls, who wrote the page (its authorship, declared in ./pages.ts), the same words
+// its Markdown ends with.
+//
 // The page's body comes first in the document and the list of pages after it, which on a wide
 // screen stands beside it (site.css): the keyboard and a screen reader meet the page before the
 // list, and a phone shows the page at once, the list below it. "Docs" in the breadcrumb leads to
@@ -18,7 +21,7 @@ import type { JSX } from "@solidjs/web";
 import { DOC_PAGES } from "virtual:ledgermath-docs";
 import { Footer, Header } from "../chrome";
 import type { PageData } from "../data";
-import { DOCS_HOME, SECTIONS } from "./sections";
+import { AUTHORSHIP, DOCS_HOME, SECTIONS } from "./sections";
 
 /** Copies the Markdown at ADDRESS: fetched when asked, the one request the documentation makes after its first load but a chunk's. */
 async function copyMarkdown(address: string): Promise<void> {
@@ -92,6 +95,7 @@ export default function DocsShell(props: { data: PageData; children?: JSX.Elemen
 							</span>
 						</p>
 					</div>
+					<p class="doc-authorship">{AUTHORSHIP[meta().authorship]}</p>
 					{props.children}
 				</main>
 

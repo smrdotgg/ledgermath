@@ -2,11 +2,11 @@
 // it holds the Markdown to, /docs/'s contents and llms.txt. Run with `bun test` inside site/.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DOCS_ADDRESSES } from "../../scripts/lib/docs-addresses";
-import { addressOf, buildDocs, CONTENTS_HEADING, chunkName, DocsError, headingSlug, llmsTxt, markdownFile, pageFile, readLlmsTxt, servedProblems, type DocsPage } from "./docs";
+import { addressOf, buildDocs, CONTENTS_HEADING, chunkName, DocsError, type Facts, headingSlug, llmsTxt, markdownFile, pageFile, readLlmsTxt, servedProblems, shownPages, type DocsPage, writeDocsModules } from "./docs";
 
 const made: string[] = [];
 afterEach(() => {
@@ -61,6 +61,8 @@ function repository(files: Record<string, string> = {}): string {
 		"site/content/docs/glossary.md": "# Glossary\n\nThe words.\n\n## Run\n\nOne execution. See [Methods](/docs/methods#which-runs) and [prices](/docs/prices).\n",
 		"site/content/docs/methods.md": "# Methods\n\nHow the numbers are made.\n\n## Which Runs\n\nThe [glossary](/docs/glossary).\n",
 		"site/content/docs/prices.md": "# Prices\n\nA day's prices.\n",
+		"site/content/docs/what-is-ledgermath.md": "# What is LedgerMath\n\n## How it came to be\n\nA person's words, with [a link](https://x.com/smrdotgg).\n",
+		"site/content/docs/from-a-question-to-a-number.md": "# From a question to a number\n\nFor agents. See [a price](#find-a-price).\n\n## Find a price\n\nIn [Prices](/docs/prices).\n",
 		...files,
 	};
 	for (const [file, text] of Object.entries(all)) {
@@ -70,10 +72,30 @@ function repository(files: Record<string, string> = {}): string {
 	return dir;
 }
 
+/** Who wrote each page of the repository above, as src/docs/pages.ts declares it for the real one. */
+const AI = { authorship: "ai-written" } as const;
+const FACTS: Facts = {
+	"site/content/docs/what-is-ledgermath.md": { authorship: "human" },
+	"site/content/docs/from-a-question-to-a-number.md": { authorship: "ai-written", aiOnly: true },
+	"site/scripts/docs.ts": AI,
+	"scripts/api-reference.ts": AI,
+	"benchmarks/sort/README.md": AI,
+	"site/content/docs/glossary.md": AI,
+	"site/content/docs/methods.md": AI,
+	"site/content/docs/prices.md": AI,
+};
+/** FACTS for a repository with site/content/docs/index.md, above /docs/'s contents, which this script then does not write alone. */
+const { "site/scripts/docs.ts": _contents, ...withoutContents } = FACTS;
+/** The end of the served Markdown of a page written entirely by AI. */
+const BY_AI = "\n---\n\nAuthorship: Written entirely by AI.\n";
+
+/** buildDocs on DIR, with the API reference above and FACTS. */
+const build = (dir: string, generated: ReadonlyMap<string, string> = GENERATED, facts: Facts = FACTS) => buildDocs(dir, generated, facts);
+
 const pageAt = (pages: readonly DocsPage[], address: string) => pages.find((page) => page.address === address)!;
-const problemsOf = (dir: string): string[] => {
+const problemsOf = (dir: string, facts: Facts = FACTS): string[] => {
 	try {
-		buildDocs(dir, GENERATED);
+		build(dir, GENERATED, facts);
 		return [];
 	} catch (error) {
 		if (error instanceof DocsError) return [...error.problems];
@@ -103,10 +125,12 @@ describe("addresses", () => {
 });
 
 describe("buildDocs", () => {
-	test("every page, in the navigation's order: /docs/'s contents, the API reference, the benchmarks, then machines, Methods, prices, the glossary", () => {
-		const pages = buildDocs(repository(), GENERATED);
+	test("every page, in the navigation's order: /docs/'s contents, the start-here pages, the API reference, the benchmarks, then machines, Methods, prices, the glossary", () => {
+		const pages = build(repository());
 		expect(pages.map((page) => page.address)).toEqual([
 			"/docs/",
+			"/docs/what-is-ledgermath",
+			"/docs/from-a-question-to-a-number",
 			...DOCS_ADDRESSES.filter((address) => address.startsWith("/docs/api/")),
 			"/docs/benchmarks/sort",
 			"/docs/machines",
@@ -118,7 +142,7 @@ describe("buildDocs", () => {
 	});
 
 	test("links become the site's own: the site's address dropped, a fragment on the page left to the browser, a file of the repository on GitHub, in the HTML and in the served Markdown", () => {
-		const pages = buildDocs(repository(), GENERATED);
+		const pages = build(repository());
 		const sort = pageAt(pages, "/docs/benchmarks/sort");
 		expect(sort.html).toContain('<a href="/docs/methods">Methods</a>');
 		expect(sort.html).toContain('<a href="https://github.com/smrdotgg/ledgermath/blob/main/benchmarks/sort/sort.c">the source</a>');
@@ -131,7 +155,7 @@ describe("buildDocs", () => {
 		expect(sort.markdown).toContain("[Methods](https://ledgermath.com/docs/methods)");
 		expect(pageAt(pages, "/docs/glossary").html).toContain('<a href="/docs/methods#which-runs">Methods</a>');
 		// A page with no relative link is served as it is written.
-		expect(pageAt(pages, "/docs/glossary").markdown).toBe("# Glossary\n\nThe words.\n\n## Run\n\nOne execution. See [Methods](/docs/methods#which-runs) and [prices](/docs/prices).\n");
+		expect(pageAt(pages, "/docs/glossary").markdown).toBe(`# Glossary\n\nThe words.\n\n## Run\n\nOne execution. See [Methods](/docs/methods#which-runs) and [prices](/docs/prices).\n${BY_AI}`);
 	});
 
 	test("a link is rewritten where it is a link, never where code shows one: in a code span, a fenced block, a fenced block in a list, an indented block", () => {
@@ -159,9 +183,9 @@ describe("buildDocs", () => {
 			"And [the source](sort.c) once more.",
 			"",
 		].join("\n");
-		const sort = pageAt(buildDocs(repository({ "benchmarks/sort/README.md": code }), GENERATED), "/docs/benchmarks/sort");
+		const sort = pageAt(build(repository({ "benchmarks/sort/README.md": code })), "/docs/benchmarks/sort");
 		const github = "https://github.com/smrdotgg/ledgermath/blob/main/benchmarks/sort/sort.c";
-		expect(sort.markdown).toBe(code.replace("from [the source](sort.c).", `from [the source](${github}).`).replace("And [the source](sort.c)", `And [the source](${github})`));
+		expect(sort.markdown).toBe(code.replace("from [the source](sort.c).", `from [the source](${github}).`).replace("And [the source](sort.c)", `And [the source](${github})`) + BY_AI);
 		expect(sort.html.match(/<a href="https:\/\/github\.com[^"]*sort\.c">the source<\/a>/g)).toHaveLength(2);
 		expect(sort.html.match(/\[the source\]\(sort\.c\)/g)).toHaveLength(4);
 	});
@@ -184,17 +208,17 @@ describe("buildDocs", () => {
 	const GITHUB_SORT = "https://github.com/smrdotgg/ledgermath/blob/main/benchmarks/sort/sort.c";
 
 	test("those forms are rewritten where they are links: after a fenced example in a block quote, in angle brackets, in a definition with spaces after its colon", () => {
-		const sort = pageAt(buildDocs(repository({ "benchmarks/sort/README.md": FORMS }), GENERATED), "/docs/benchmarks/sort");
+		const sort = pageAt(build(repository({ "benchmarks/sort/README.md": FORMS })), "/docs/benchmarks/sort");
 		expect(sort.markdown).toBe(
 			FORMS.replace("Then [the source](sort.c)", `Then [the source](${GITHUB_SORT})`)
 				.replace("(<sort.c>)", `(<${GITHUB_SORT}>)`)
-				.replace("[spaced]:    sort.c", `[spaced]:    ${GITHUB_SORT}`),
+				.replace("[spaced]:    sort.c", `[spaced]:    ${GITHUB_SORT}`) + BY_AI,
 		);
 		expect(sort.html.match(/<a href="https:\/\/github\.com[^"]*sort\.c">/g)).toHaveLength(3);
 	});
 
 	test("the build holds a page's served Markdown to its HTML: a link the rewriting missed, or an example it rewrote, is named", () => {
-		const pages = buildDocs(repository({ "benchmarks/sort/README.md": FORMS }), GENERATED);
+		const pages = build(repository({ "benchmarks/sort/README.md": FORMS }));
 		const sort = pageAt(pages, "/docs/benchmarks/sort");
 		const served = (markdown: string) => servedProblems({ ...sort, markdown }, FORMS, pages);
 		expect(served(sort.markdown)).toEqual([]);
@@ -219,7 +243,7 @@ describe("buildDocs", () => {
 	});
 
 	test("headings get GitHub's anchors, a repeated one numbered; tables scroll in a box named for them, a first column with no heading its rows' headings", () => {
-		const sort = pageAt(buildDocs(repository(), GENERATED), "/docs/benchmarks/sort");
+		const sort = pageAt(build(repository()), "/docs/benchmarks/sort");
 		expect(sort.ids).toEqual(["sort", "what-a-figure-means", "notes", "notes-1"]);
 		expect(sort.html).toContain('<h2 id="notes-1">Notes</h2>');
 		expect(sort.html).toContain('<div class="table" role="region" tabindex="0" aria-label="Table: Per request">');
@@ -229,27 +253,79 @@ describe("buildDocs", () => {
 	});
 
 	test("/docs/ lists every other page by section until the start-here page exists, and follows that page once it does", () => {
-		const contents = pageAt(buildDocs(repository(), GENERATED), "/docs/");
+		const contents = pageAt(build(repository()), "/docs/");
 		expect(contents.title).toBe("Documentation");
 		expect(contents.markdown).toContain("## Benchmarks\n\n- [sort](/docs/benchmarks/sort): How fast one thread sorts keys.");
 		expect(contents.markdown).toContain("- [Glossary](/docs/glossary): The words.");
 		// A description's links are left as their words there: a relative one would lead nowhere from /docs/.
-		const linked = pageAt(buildDocs(repository({ "site/content/docs/prices.md": "# Prices\n\nA day's [prices](../../../benchmarks/sort/sort.c), `cut` by [rules](/docs/methods).\n" }), GENERATED), "/docs/");
+		const linked = pageAt(build(repository({ "site/content/docs/prices.md": "# Prices\n\nA day's [prices](../../../benchmarks/sort/sort.c), `cut` by [rules](/docs/methods).\n" })), "/docs/");
 		expect(linked.markdown).toContain("- [Prices](/docs/prices): A day's prices, `cut` by rules.");
-		const start = pageAt(buildDocs(repository({ "site/content/docs/index.md": "# Start here\n\nWhat LedgerMath is.\n" }), GENERATED), "/docs/");
+		const start = pageAt(build(repository({ "site/content/docs/index.md": "# Start here\n\nWhat LedgerMath is.\n" }), GENERATED, { ...withoutContents, "site/content/docs/index.md": AI }), "/docs/");
 		expect(start).toMatchObject({ title: "Start here", description: "What LedgerMath is.", section: "start", source: "site/content/docs/index.md" });
-		expect(start.markdown).toStartWith(`# Start here\n\nWhat LedgerMath is.\n\n## ${CONTENTS_HEADING}\n\n### API reference\n`);
+		expect(start.markdown).toStartWith(`# Start here\n\nWhat LedgerMath is.\n\n## ${CONTENTS_HEADING}\n\n### Start here\n\n- [What is LedgerMath](/docs/what-is-ledgermath)`);
+		expect(start.markdown).toContain("\n### API reference\n");
 	});
 
 	test("llms.txt: the site's name, what LedgerMath is, then each section's pages, each its Markdown and its description", () => {
-		const pages = buildDocs(repository(), GENERATED);
+		const pages = build(repository());
 		const text = llmsTxt(pages);
 		expect(text).toStartWith("# LedgerMath\n\n> Open-source benchmarks, run on real cloud machines every day.");
 		expect(text).toContain("\n## Benchmarks\n\n- [sort](https://ledgermath.com/docs/benchmarks/sort.md): How fast one thread sorts keys.\n");
 		expect(text).toContain("- [Documentation](https://ledgermath.com/docs/index.md): Every page");
 		expect(readLlmsTxt(text).map((link) => link.url)).toEqual(pages.map((page) => `https://ledgermath.com${page.markdownAddress}`));
+		// A page for agents alone among them, marked so.
+		expect(text).toContain("\n- [From a question to a number](https://ledgermath.com/docs/from-a-question-to-a-number.md) (Markdown only): For agents. See a price.\n");
+		expect(readLlmsTxt(text).filter((link) => link.markdownOnly).map((link) => link.url)).toEqual(["https://ledgermath.com/docs/from-a-question-to-a-number.md"]);
 		// No heading but the title and the sections', as the convention has it.
 		expect(text.split("\n").filter((line) => line.startsWith("#"))).toEqual(["# LedgerMath", "## Start here", "## API reference", "## Benchmarks", "## Machines, Methods, prices and the glossary"]);
+	});
+});
+
+describe("who wrote each page, and the pages for agents alone", () => {
+	test("each page carries who wrote it, as src/docs/pages.ts declares, and its served Markdown ends with it, after a rule", () => {
+		const pages = build(repository());
+		expect(pageAt(pages, "/docs/what-is-ledgermath")).toMatchObject({ authorship: "human", aiOnly: false });
+		expect(pageAt(pages, "/docs/what-is-ledgermath").markdown).toEndWith("with [a link](https://x.com/smrdotgg).\n\n---\n\nAuthorship: Written by a person, without AI.\n");
+		for (const page of pages.filter((page) => page.address !== "/docs/what-is-ledgermath")) {
+			expect({ address: page.address, authorship: page.authorship, end: page.markdown.endsWith(BY_AI) }).toEqual({ address: page.address, authorship: "ai-written", end: true });
+		}
+		// Who wrote it is not part of the page's body: the shell around it shows it (src/docs/Page.tsx).
+		expect(pageAt(pages, "/docs/glossary").html).not.toContain("Authorship");
+	});
+
+	test("a page may open on a section heading: its description is the first paragraph after the title and the headings", () => {
+		const page = pageAt(build(repository()), "/docs/what-is-ledgermath");
+		expect(page).toMatchObject({ title: "What is LedgerMath", description: "A person's words, with a link.", summary: "A person's words, with a link.", section: "start" });
+		expect(page.html).toContain('<a href="https://x.com/smrdotgg">a link</a>');
+	});
+
+	test("a page for agents alone: in llms.txt, served as Markdown, and nowhere on the site, its links from a page the site shows leading to its Markdown", () => {
+		const pages = build(
+			repository({ "site/content/docs/prices.md": "# Prices\n\nA day's prices. [How to use them](/docs/from-a-question-to-a-number#find-a-price), [from the start](https://ledgermath.com/docs/from-a-question-to-a-number).\n" }),
+		);
+		const agents = pageAt(pages, "/docs/from-a-question-to-a-number");
+		expect(agents).toMatchObject({ aiOnly: true, section: "start", markdownAddress: "/docs/from-a-question-to-a-number.md" });
+		// Its own links are as on any page.
+		expect(agents.html).toContain('<a href="#find-a-price" target="_self">a price</a>');
+		expect(agents.html).toContain('<a href="/docs/prices">Prices</a>');
+		// From a page the site shows, a link to it goes to its Markdown, a file the browser loads itself.
+		const prices = pageAt(pages, "/docs/prices");
+		expect(prices.html).toContain('<a href="/docs/from-a-question-to-a-number.md#find-a-price" target="_self">How to use them</a>');
+		expect(prices.html).toContain('<a href="/docs/from-a-question-to-a-number.md" target="_self">from the start</a>');
+		// Not in /docs/'s contents, nor among the pages the application has a route and a chunk for.
+		const contents = pageAt(pages, "/docs/");
+		expect(contents.markdown).not.toContain("from-a-question-to-a-number");
+		expect(contents.markdown).toContain("## Start here\n\n- [What is LedgerMath](/docs/what-is-ledgermath): A person's words, with a link.\n");
+		expect(shownPages(pages).map((page) => page.address)).toEqual(pages.map((page) => page.address).filter((address) => address !== "/docs/from-a-question-to-a-number"));
+		const dir = mkdtempSync(join(tmpdir(), "docs-modules-"));
+		made.push(dir);
+		const module = readFileSync(writeDocsModules(pages, dir, dir), "utf8");
+		expect(module).not.toContain("from-a-question-to-a-number");
+		expect(module).toContain('"authorship": "human"');
+		expect(existsSync(join(dir, "pages", "docs-from-a-question-to-a-number.tsx"))).toBe(false);
+		// But llms.txt lists it, marked, in its section.
+		expect(llmsTxt(pages)).toContain("## Start here\n\n- [Documentation](https://ledgermath.com/docs/index.md)");
+		expect(llmsTxt(pages)).toContain("but for a page marked (Markdown only), which is written for agents and has no HTML.");
 	});
 });
 
@@ -264,7 +340,7 @@ describe("buildDocs fails, naming the file and why", () => {
 			"site/content/docs/prices.md: a link with no target, /docs/nothing: no page of the site is at /docs/nothing",
 			"site/content/docs/prices.md: a link with no target, /docs/methods#nowhere: /docs/methods has no heading #nowhere",
 			"site/content/docs/prices.md: a link with no target, missing.md: the repository has no site/content/docs/missing.md",
-			"site/content/docs/prices.md: a link with no target, https://example.com/: the site links outside itself only to https://api.ledgermath.com/ and to the repository's files (https://github.com/smrdotgg/ledgermath/blob/main/, https://github.com/smrdotgg/ledgermath/tree/main/)",
+			"site/content/docs/prices.md: a link with no target, https://example.com/: the site links outside itself only to https://api.ledgermath.com/, to the repository's files (https://github.com/smrdotgg/ledgermath/blob/main/, https://github.com/smrdotgg/ledgermath/tree/main/) and to the addresses src/pages.text.ts names in OUTSIDE_LINKS (https://github.com/sirupsen/napkin-math, https://youtu.be/ucmZRn_Q6ks?t=425, https://github.com/smrdotgg/ledgermath-runs, https://x.com/smrdotgg)",
 			"site/content/docs/prices.md: a link with no target, #nope: this page has no heading #nope",
 		]);
 	});
@@ -273,12 +349,12 @@ describe("buildDocs fails, naming the file and why", () => {
 		const problems = problemsOf(
 			repository({
 				"site/content/docs/prices.md": "---\ntitle: x\n---\n# Prices\n",
-				"site/content/docs/methods.md": "# Methods\n\n## Straight to a heading\n\n![a chart](chart.png)\n\n<div>no</div>\n\n<details open>\n<summary>Fine</summary>\n\nFolded.\n\n</details>\n",
+				"site/content/docs/methods.md": "# Methods\n\n## Straight to a heading\n\n- a list, not a paragraph\n\n![a chart](chart.png)\n\n<div>no</div>\n\n<details open>\n<summary>Fine</summary>\n\nFolded.\n\n</details>\n",
 			}),
 		);
 		expect(problems).toContain("site/content/docs/prices.md: starts with front matter, which the documentation has none of");
 		expect(problems).toContain("site/content/docs/prices.md: its first line is not a title (`# Title`)");
-		expect(problems).toContain("site/content/docs/methods.md: the block after the title is not a paragraph, the page's description");
+		expect(problems).toContain("site/content/docs/methods.md: the first block after the title and its headings is not a paragraph, the page's description");
 		expect(problems).toContain('site/content/docs/methods.md: has an image ("chart.png"): the documentation has none');
 		expect(problems).toContain('site/content/docs/methods.md: holds HTML other than <details> and <summary>: "<div>"');
 		expect(problems.filter((problem) => /: "<\/?(details|summary)[^"]*"$/.test(problem))).toEqual([]);
@@ -291,7 +367,7 @@ describe("buildDocs fails, naming the file and why", () => {
 		const dir = repository({ "site/content/docs/machines.md": "# Machines\n\nBy hand.\n" });
 		let problems: string[] = [];
 		try {
-			buildDocs(dir, generated);
+			build(dir, generated, { ...FACTS, "site/content/docs/machines.md": AI });
 		} catch (error) {
 			problems = [...(error as DocsError).problems];
 		}
@@ -301,6 +377,19 @@ describe("buildDocs fails, naming the file and why", () => {
 	});
 
 	test("a hand-written page at an address the list does not know", () => {
-		expect(problemsOf(repository({ "site/content/docs/guides.md": "# Guides\n\nHow to.\n" }))).toEqual(["site/content/docs/guides.md is at /docs/guides, which scripts/lib/docs-addresses.ts does not list: add it there"]);
+		expect(problemsOf(repository({ "site/content/docs/guides.md": "# Guides\n\nHow to.\n" }), { ...FACTS, "site/content/docs/guides.md": AI })).toEqual([
+			"site/content/docs/guides.md is at /docs/guides, which scripts/lib/docs-addresses.ts does not list: add it there",
+		]);
+	});
+
+	test("a page src/docs/pages.ts does not say who wrote, a source it names that is no page's, and /docs/ for agents alone", () => {
+		const { "benchmarks/sort/README.md": _sort, ...facts } = FACTS;
+		expect(problemsOf(repository(), { ...facts, "benchmarks/gone/README.md": AI })).toEqual([
+			"benchmarks/sort/README.md (/docs/benchmarks/sort) is not in src/docs/pages.ts: say there who wrote it",
+			"src/docs/pages.ts names benchmarks/gone/README.md, which is no documentation page's source",
+		]);
+		expect(problemsOf(repository({ "site/content/docs/index.md": "# Start here\n\nFor agents.\n" }), { ...withoutContents, "site/content/docs/index.md": { authorship: "ai-written", aiOnly: true } })).toEqual([
+			"site/content/docs/index.md: /docs/ is the documentation's first page, which the site shows: it cannot be for agents alone",
+		]);
 	});
 });

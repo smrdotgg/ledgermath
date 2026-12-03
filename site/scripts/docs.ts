@@ -5,21 +5,29 @@
  *
  * The pages, by section (SECTIONS):
  *
- *  - /docs/: site/content/docs/index.md, followed by the contents of every section; until that
- *    file exists, the contents alone (contentsMarkdown).
+ *  - /docs/: the contents of every section (contentsMarkdown), below site/content/docs/index.md
+ *    when that file exists; then the hand-written pages START_ORDER names, in its order;
  *  - the API reference: the Markdown scripts/api-reference.ts writes from the schemas, built
  *    afresh at every build and never kept in the repository (docs/api/*.md), and the machines
  *    page it writes from schedule.json (docs/machines.md);
  *  - each benchmark the schedule runs: benchmarks/<name>/README.md, at /docs/benchmarks/<name>;
  *  - every other site/content/docs/**.md, at the address its path gives.
  *
+ * Every page says who wrote it (src/docs/sections.ts, AUTHORSHIP), as src/docs/pages.ts declares
+ * for its source: the page shows it above its body (src/docs/Page.tsx), and its served Markdown
+ * ends with it, after a rule. A page src/docs/pages.ts marks aiOnly is written for agents alone:
+ * the build serves its Markdown and llms.txt lists it, marked "Markdown only", but it has no HTML
+ * page, no route and no chunk, and neither the list of pages nor /docs/'s contents names it. A link
+ * to it from a page the site shows leads to its Markdown.
+ *
  * Each source keeps one contract (CONTRIBUTING.md; the tests of the generator and of the
  * benchmark pages hold theirs): GitHub-flavoured Markdown with no front matter and no image, no
- * HTML but <details> and <summary>, the first line `# Title` and the first block after it a
- * paragraph, the page's description. A source that breaks it fails the build, with the file and
+ * HTML but <details> and <summary>, the first line `# Title` and the first block after it (after
+ * any headings, `## Section`) a paragraph, the page's description. A source that breaks it fails the build, with the file and
  * the reason, as does every link with no target (checkLinks): a /docs/… address that is no page,
  * a #fragment that is no heading of its page, a file of the repository that is not there, or an
- * address outside the site the site does not link to.
+ * address outside the site the site does not link to (the API, the repository's files, and the
+ * addresses src/pages.text.ts names in OUTSIDE_LINKS).
  *
  * Links are made into the site's own: /docs/… and https://ledgermath.com/docs/… become /docs/…
  * (the router's), a #fragment on the same page carries target="_self" (the browser's own jump), a
@@ -36,21 +44,40 @@ import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { Marked, type Token, type Tokens } from "marked";
 import { DOCS_ADDRESSES, isDocsAddress } from "../../scripts/lib/docs-addresses";
 import { HEADLINE_CHOICES } from "../src/data/headline";
-import { type DocMeta, DOCS_HOME, documentTitle, SECTIONS, type SectionId } from "../src/docs/sections";
-import { API_ORIGIN, HOME, REPOSITORY_FILES } from "../src/pages.text";
+import { PAGE_FACTS, type PageFacts } from "../src/docs/pages";
+import { AUTHORSHIP, type Authorship, type DocMeta, DOCS_HOME, documentTitle, SECTIONS, type SectionId } from "../src/docs/sections";
+import { API_ORIGIN, HOME, OUTSIDE_LINKS, REPOSITORY_FILES } from "../src/pages.text";
 
 export { DOCS_HOME, SECTIONS, type SectionId };
 
 /** The site's address: absolute links in the served Markdown and llms.txt are under it. */
 export const SITE_ORIGIN = "https://ledgermath.com";
 
+/** The hand-written pages of the first section, after /docs/, in this order. */
+const START_ORDER = ["/docs/what-is-ledgermath", "/docs/from-a-question-to-a-number"];
+
 /** The order of the last section's pages that are known; any other hand-written page follows them, by address. */
 const REFERENCE_ORDER = ["/docs/machines", "/docs/methods", "/docs/prices", "/docs/glossary"];
 
-/** The title and description of /docs/ until site/content/docs/index.md exists. */
+/** Where /docs/'s contents come from when no site/content/docs/index.md stands above them: this script, which writes them. */
+const CONTENTS_ORIGIN = "site/scripts/docs.ts";
+/** Where the generated pages come from. */
+const GENERATOR = "scripts/api-reference.ts";
+
+/** The title and description of /docs/ while site/content/docs/index.md does not exist. */
 export const CONTENTS_TITLE = "Documentation";
 export const CONTENTS_DESCRIPTION =
-	"Every page of LedgerMath's documentation, by section. Each is also served as plain Markdown, and `/llms.txt` lists them for agents.";
+	"Every page of LedgerMath's documentation, by section. Each is also served as plain Markdown, and `/llms.txt` lists them for agents, with the pages written for agents alone.";
+
+/** What a page's served Markdown ends with, after a rule: who wrote it. */
+export const authorshipLine = (authorship: Authorship): string => `Authorship: ${AUTHORSHIP[authorship]}.`;
+/** What a page's served Markdown ends with: a rule, then who wrote it. */
+export const authorshipTrailer = (authorship: Authorship): string => `\n---\n\n${authorshipLine(authorship)}\n`;
+/** MARKDOWN, ending with who wrote it. */
+export const withAuthorship = (markdown: string, authorship: Authorship): string => `${markdown.replace(/\n*$/, "\n")}${authorshipTrailer(authorship)}`;
+
+/** What llms.txt says after the link to a page written for agents alone, which the site serves as Markdown only. */
+export const MARKDOWN_ONLY = "(Markdown only)";
 /** The heading the contents take on /docs/ below site/content/docs/index.md, once it exists. */
 export const CONTENTS_HEADING = "All pages";
 
@@ -63,6 +90,9 @@ export type DocsSource = {
 	/** The directory of the repository its relative links are read from, or null for a generated page. */
 	directory: string | null;
 	markdown: string;
+	/** Who wrote it, and whether it is for agents alone (src/docs/pages.ts). */
+	authorship: Authorship;
+	aiOnly: boolean;
 };
 
 /** One page, rendered. */
@@ -87,6 +117,10 @@ export type DocsPage = {
 	html: string;
 	/** The ids of its headings, in order. */
 	ids: string[];
+	/** Who wrote it (src/docs/pages.ts). */
+	authorship: Authorship;
+	/** Written for agents alone: its Markdown is served and llms.txt lists it, and the site shows it nowhere. */
+	aiOnly: boolean;
 };
 
 /** The error the documentation's build fails with: every problem, one a line. */
@@ -209,7 +243,8 @@ function lex(source: DocsSource): Lexed {
 	const blocks = tokens.filter((token) => token.type !== "space");
 	const first = blocks[0];
 	const title = first?.type === "heading" && (first as Tokens.Heading).depth === 1 ? plain((first as Tokens.Heading).tokens).trim() : "";
-	const opening = blocks[1];
+	// The first block after the title and any headings that follow it (a page may open on a `## Section`).
+	const opening = blocks.slice(1).find((token) => token.type !== "heading" || (token as Tokens.Heading).depth === 1);
 	let description = "";
 	let summary = "";
 	if (opening?.type === "paragraph") {
@@ -220,7 +255,7 @@ function lex(source: DocsSource): Lexed {
 		let text = paragraph.text;
 		for (const token of allTokens(paragraph.tokens)) if (token.type === "link") text = text.split(token.raw).join((token as Tokens.Link).text);
 		summary = text.replace(/\s+/g, " ").trim();
-	} else say("the block after the title is not a paragraph, the page's description");
+	} else say("the first block after the title and its headings is not a paragraph, the page's description");
 	if (blocks.filter((token) => token.type === "heading" && (token as Tokens.Heading).depth === 1).length > 1) say("has more than one title (`# …`)");
 
 	const ids = new Map<Token, string>();
@@ -248,15 +283,15 @@ function lex(source: DocsSource): Lexed {
 
 /** A page's title and description, read from its Markdown as the build reads them; and what breaks the contract, if anything. */
 export function describeMarkdown(markdown: string, source = "the page"): { title: string; description: string; problems: string[] } {
-	const { title, description, problems } = lex({ address: "", section: "reference", source, directory: null, markdown });
+	const { title, description, problems } = lex({ address: "", section: "reference", source, directory: null, markdown, authorship: "ai-written", aiOnly: false });
 	return { title, description, problems };
 }
 
 // ---------------------------------------------------------------- links
 
-/** What the site may link to outside itself: the API, and the repository's files on GitHub. */
+/** What the site may link to outside itself: the API, the repository's files on GitHub, and each address OUTSIDE_LINKS names, whole. */
 export function linkOutAllowed(href: string): boolean {
-	return href.startsWith(API_ORIGIN) || REPOSITORY_FILES.some((prefix) => href.startsWith(prefix) && href.length > prefix.length);
+	return href.startsWith(API_ORIGIN) || REPOSITORY_FILES.some((prefix) => href.startsWith(prefix) && href.length > prefix.length) || OUTSIDE_LINKS.includes(href);
 }
 
 /** The page an address inside the site names, with its fragment, or null: /docs/api, /docs/api/ and /docs/api/index.html all name /docs/api/. */
@@ -300,11 +335,15 @@ function rewrite(href: string, page: Lexed, pages: ReadonlyMap<string, Lexed>, r
 		if (address === "/") return fragment === null ? { href: "/" } : `${href}: a link to a place on the home page`;
 		const problem = named(address);
 		if (problem) return problem;
+		// A page for agents alone has no page of the site to go to: from a page the site shows, the
+		// link leads to its Markdown, a file the browser loads itself.
+		const there = pages.get(address)!.source;
+		if (there.aiOnly && !page.source.aiOnly) return { href: `/${markdownFile(address)}${fragment === null ? "" : `#${fragment}`}`, target: "_self" };
 		const to = `${address}${fragment === null ? "" : `#${fragment}`}`;
 		return address === page.source.address && fragment !== null ? { href: to, target: "_self" } : { href: to };
 	}
 	if (/^[a-z][a-z0-9+.-]*:/i.test(before) || before.startsWith("//")) {
-		return linkOutAllowed(href) ? { href } : `${href}: the site links outside itself only to ${API_ORIGIN} and to the repository's files (${REPOSITORY_FILES.join(", ")})`;
+		return linkOutAllowed(href) ? { href } : `${href}: the site links outside itself only to ${API_ORIGIN}, to the repository's files (${REPOSITORY_FILES.join(", ")}) and to the addresses src/pages.text.ts names in OUTSIDE_LINKS (${OUTSIDE_LINKS.join(", ")})`;
 	}
 	// A relative link: a file or directory of the repository, from the source's own directory.
 	if (page.source.directory === null) return `${href}: a relative link in a generated page`;
@@ -471,7 +510,8 @@ function fencedBlocks(source: string): [number, number][] {
  * the links of the served Markdown, parsed again, must lead where the HTML's links lead, one for
  * one and in order, each read from the address it is served at (a page's forms, /docs/api,
  * /docs/api/, /docs/api/index.html and its Markdown, all name the page); and its code spans and
- * blocks must be those of SOURCE, the page's Markdown as written, byte for byte. PAGES are every
+ * blocks must be those of SOURCE, the page's Markdown as written, byte for byte. Read without the
+ * line it ends with, who wrote the page (withAuthorship), which it must end with. PAGES are every
  * page of the documentation.
  */
 export function servedProblems(page: DocsPage, source: string, pages: readonly DocsPage[]): string[] {
@@ -489,9 +529,11 @@ export function servedProblems(page: DocsPage, source: string, pages: readonly D
 		}
 		return url.origin === SITE_ORIGIN ? `${forms.get(url.pathname) ?? url.pathname}${url.search}${url.hash}` : url.href;
 	};
-	const reread = lexer.lexer(page.markdown) as Token[];
 	const problems: string[] = [];
 	const say = (what: string) => problems.push(`${page.source}: ${what}`);
+	const trailer = authorshipTrailer(page.authorship);
+	if (!page.markdown.endsWith(trailer)) say(`its served Markdown does not end with who wrote it, ${JSON.stringify(trailer)}`);
+	const reread = lexer.lexer(page.markdown.endsWith(trailer) ? page.markdown.slice(0, -trailer.length) : page.markdown) as Token[];
 	const inMarkdown = [...allTokens(reread)].filter((token) => token.type === "link").map((token) => leadsTo((token as Tokens.Link).href, page.markdownAddress));
 	const inHtml = [...page.html.matchAll(/<a href="([^"]*)"/g)].map((match) => leadsTo(decode(match[1]!), page.address));
 	const nth = (i: number) => `link ${i + 1}`;
@@ -553,12 +595,34 @@ export function scheduledBenchmarks(repository: string): string[] {
 	return names.sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
 }
 
+/** Every page's facts, by where its words come from (src/docs/pages.ts). */
+export type Facts = Readonly<Record<string, PageFacts>>;
+
+/** The facts FACTS declare for ORIGIN, the file a page's words come from or the script that writes it; or the problem. */
+function factsOf(origin: string, address: string, facts: Facts): { authorship: Authorship; aiOnly: boolean } | string {
+	const found = facts[origin];
+	if (!found) return `${origin} (${address}) is not in src/docs/pages.ts: say there who wrote it`;
+	return { authorship: found.authorship, aiOnly: found.aiOnly === true };
+}
+
 /**
  * Every page's source but /docs/'s contents, in the order of the navigation: REPOSITORY the
- * checkout, GENERATED the API reference's files (generateApiReference).
+ * checkout, GENERATED the API reference's files (generateApiReference). Each with the facts
+ * FACTS (src/docs/pages.ts) declare for where it comes from.
  */
-export function docsSources(repository: string, generated: ReadonlyMap<string, string>): { sources: DocsSource[]; start: DocsSource | null; problems: string[] } {
+export function docsSources(repository: string, generated: ReadonlyMap<string, string>, facts: Facts = PAGE_FACTS): { sources: DocsSource[]; start: DocsSource | null; problems: string[] } {
 	const problems: string[] = [];
+	const used = new Set<string>();
+	/** SOURCE with the facts of ORIGIN, or null, said, when it has none. */
+	const withFacts = (origin: string, source: Omit<DocsSource, "authorship" | "aiOnly">): DocsSource | null => {
+		used.add(origin);
+		const found = factsOf(origin, source.address, facts);
+		if (typeof found === "string") {
+			problems.push(found);
+			return null;
+		}
+		return { ...source, ...found };
+	};
 	const api: DocsSource[] = [];
 	const reference: DocsSource[] = [];
 	const known = new Set<string>(DOCS_ADDRESSES);
@@ -566,34 +630,47 @@ export function docsSources(repository: string, generated: ReadonlyMap<string, s
 		const match = /^docs\/(.+)\.md$/.exec(file);
 		const address = match ? addressOf(match[1]!) : null;
 		if (!address || !known.has(address)) {
-			problems.push(`scripts/api-reference.ts wrote ${file}, whose address scripts/lib/docs-addresses.ts does not list`);
+			problems.push(`${GENERATOR} wrote ${file}, whose address scripts/lib/docs-addresses.ts does not list`);
 			continue;
 		}
-		const source = { address, section: address.startsWith("/docs/api/") ? "api" : "reference", source: `${file}, written by scripts/api-reference.ts`, directory: null, markdown } as const;
-		(source.section === "api" ? api : reference).push(source);
+		const section = address.startsWith("/docs/api/") ? "api" : "reference";
+		const source = withFacts(GENERATOR, { address, section, source: `${file}, written by ${GENERATOR}`, directory: null, markdown });
+		if (source) (section === "api" ? api : reference).push(source);
 	}
 	api.sort((a, b) => DOCS_ADDRESSES.indexOf(a.address as never) - DOCS_ADDRESSES.indexOf(b.address as never));
 
-	const benchmarks: DocsSource[] = scheduledBenchmarks(repository).map((name) => {
+	const benchmarks: DocsSource[] = scheduledBenchmarks(repository).flatMap((name) => {
 		const file = join("benchmarks", name, "README.md");
 		const path = join(repository, file);
 		if (!existsSync(path)) problems.push(`${file} is missing: every benchmark the schedule runs has a page`);
-		return { address: `${DOCS_HOME}benchmarks/${name}`, section: "benchmarks", source: file.split(sep).join("/"), directory: dirname(file), markdown: existsSync(path) ? readFileSync(path, "utf8") : `# ${name}\n` };
+		const origin = file.split(sep).join("/");
+		const source = withFacts(origin, { address: `${DOCS_HOME}benchmarks/${name}`, section: "benchmarks", source: origin, directory: dirname(file), markdown: existsSync(path) ? readFileSync(path, "utf8") : `# ${name}\n` });
+		return source ? [source] : [];
 	});
 
 	const content = join(repository, "site", "content", "docs");
 	let start: DocsSource | null = null;
+	const starting: DocsSource[] = [];
 	for (const path of markdownFiles(content)) {
 		const address = addressOf(path);
 		const file = posix.join("site/content/docs", path);
-		const source: DocsSource = { address, section: address === DOCS_HOME ? "start" : "reference", source: file, directory: dirname(file), markdown: readFileSync(join(content, path), "utf8") };
-		if (address === DOCS_HOME) start = source;
-		else reference.push(source);
+		const section = address === DOCS_HOME || START_ORDER.includes(address) ? "start" : "reference";
+		const source = withFacts(file, { address, section, source: file, directory: dirname(file), markdown: readFileSync(join(content, path), "utf8") });
+		if (!source) continue;
+		if (address === DOCS_HOME) {
+			if (source.aiOnly) problems.push(`${file}: /docs/ is the documentation's first page, which the site shows: it cannot be for agents alone`);
+			start = source;
+		} else (section === "start" ? starting : reference).push(source);
 	}
+	starting.sort((a, b) => START_ORDER.indexOf(a.address) - START_ORDER.indexOf(b.address));
 	const rank = (address: string) => (REFERENCE_ORDER.includes(address) ? REFERENCE_ORDER.indexOf(address) : REFERENCE_ORDER.length);
 	reference.sort((a, b) => rank(a.address) - rank(b.address) || (a.address < b.address ? -1 : a.address > b.address ? 1 : 0));
 
-	const sources = [...api, ...benchmarks, ...reference];
+	// /docs/'s contents are written here when no site/content/docs/index.md stands above them.
+	if (!start) used.add(CONTENTS_ORIGIN);
+	for (const origin of Object.keys(facts)) if (!used.has(origin)) problems.push(`src/docs/pages.ts names ${origin}, which is no documentation page's source`);
+
+	const sources = [...starting, ...api, ...benchmarks, ...reference];
 	const at = new Map<string, string>();
 	for (const source of start ? [start, ...sources] : sources) {
 		const there = at.get(source.address);
@@ -603,20 +680,20 @@ export function docsSources(repository: string, generated: ReadonlyMap<string, s
 	return { sources, start, problems };
 }
 
-/** One line of a list of pages: its title, linking to HREF, and its description. */
-const listLine = (title: string, href: string, description: string) => `- [${title.replace(/([\\[\]])/g, "\\$1")}](${href}): ${description}`;
+/** One line of a list of pages: its title, linking to HREF, a NOTE if any, and its description. */
+const listLine = (title: string, href: string, description: string, note: string | null = null) => `- [${title.replace(/([\\[\]])/g, "\\$1")}](${href})${note ? ` ${note}` : ""}: ${description}`;
 
 /**
- * /docs/'s contents, as Markdown: every page but /docs/ itself, by section, each its title linking
- * to its page and its description (the first paragraph, as written). Under START (the start-here
- * page, site/content/docs/index.md) when there is one, under the heading CONTENTS_HEADING;
- * otherwise a page of its own, with CONTENTS_TITLE and CONTENTS_DESCRIPTION.
+ * /docs/'s contents, as Markdown: every page the site shows but /docs/ itself, by section, each its
+ * title linking to its page and its description (the first paragraph, as written); not a page for
+ * agents alone. Under START (site/content/docs/index.md) when there is one, under the heading
+ * CONTENTS_HEADING; otherwise a page of its own, with CONTENTS_TITLE and CONTENTS_DESCRIPTION.
  */
-export function contentsMarkdown(pages: readonly { address: string; section: SectionId; title: string; summary: string }[], start: string | null): string {
+export function contentsMarkdown(pages: readonly { address: string; section: SectionId; title: string; summary: string; aiOnly?: boolean }[], start: string | null): string {
 	const level = start === null ? "##" : "###";
 	const blocks: string[] = start === null ? [`# ${CONTENTS_TITLE}`, CONTENTS_DESCRIPTION] : [start.trimEnd(), `## ${CONTENTS_HEADING}`];
 	for (const section of SECTIONS) {
-		const these = pages.filter((page) => page.section === section.id && page.address !== DOCS_HOME);
+		const these = pages.filter((page) => page.section === section.id && page.address !== DOCS_HOME && !page.aiOnly);
 		if (these.length === 0) continue;
 		blocks.push(`${level} ${section.title}`, these.map((page) => listLine(page.title, page.address, page.summary)).join("\n"));
 	}
@@ -626,26 +703,29 @@ export function contentsMarkdown(pages: readonly { address: string; section: Sec
 /**
  * llms.txt, as its convention has it (https://llmstxt.org): the site's name as the title, what
  * LedgerMath is as a quote (the home page's description), a line on where the numbers are, then
- * each section's pages, each a link to its Markdown with its description. An index of the pages,
- * nothing of its own.
+ * each section's pages, each a link to its Markdown with its description, a page for agents alone
+ * among them, MARKDOWN_ONLY after its link. An index of the pages, nothing of its own.
  */
 export function llmsTxt(pages: readonly DocsPage[]): string {
 	const blocks = [
 		"# LedgerMath",
 		`> ${HOME.description}`,
-		`The numbers are a data API of static JSON files, starting at ${API_ORIGIN}v1/index.json. Each page below is plain Markdown; the same page as HTML is at its address without \`.md\` (without \`index.md\` for an address that ends in a slash).`,
+		`The numbers are a data API of static JSON files, starting at ${API_ORIGIN}v1/index.json. Each page below is plain Markdown; the same page as HTML is at its address without \`.md\` (without \`index.md\` for an address that ends in a slash), but for a page marked ${MARKDOWN_ONLY}, which is written for agents and has no HTML.`,
 	];
 	for (const section of SECTIONS) {
 		const these = pages.filter((page) => page.section === section.id);
 		if (these.length === 0) continue;
-		blocks.push(`## ${section.title}`, these.map((page) => listLine(page.title, `${SITE_ORIGIN}${page.markdownAddress}`, page.description)).join("\n"));
+		blocks.push(
+			`## ${section.title}`,
+			these.map((page) => listLine(page.title, `${SITE_ORIGIN}${page.markdownAddress}`, page.description, page.aiOnly ? MARKDOWN_ONLY : null)).join("\n"),
+		);
 	}
 	return `${blocks.join("\n\n")}\n`;
 }
 
-/** The pages llms.txt lists, as the checks read them back: each link's address and its title. */
-export function readLlmsTxt(text: string): { title: string; url: string }[] {
-	return [...text.matchAll(/^- \[((?:\\.|[^\]\\])*)\]\(([^)\s]+)\)/gm)].map((match) => ({ title: match[1]!.replace(/\\(.)/g, "$1"), url: match[2]! }));
+/** The pages llms.txt lists, as the checks read them back: each link's address and its title, and whether it is marked MARKDOWN_ONLY. */
+export function readLlmsTxt(text: string): { title: string; url: string; markdownOnly: boolean }[] {
+	return [...text.matchAll(/^- \[((?:\\.|[^\]\\])*)\]\(([^)\s]+)\)( \(Markdown only\))?/gm)].map((match) => ({ title: match[1]!.replace(/\\(.)/g, "$1"), url: match[2]!, markdownOnly: match[3] !== undefined }));
 }
 
 // ---------------------------------------------------------------- the application's modules
@@ -659,14 +739,19 @@ export const docMeta = (page: DocsPage): DocMeta => ({
 	documentTitle: documentTitle(page.title),
 	description: page.description,
 	markdown: page.markdownAddress,
+	authorship: page.authorship,
 });
+
+/** The pages the site shows, each an HTML page with a route and a chunk: every page but those for agents alone. */
+export const shownPages = (pages: readonly DocsPage[]): DocsPage[] => pages.filter((page) => !page.aiOnly);
 
 /** The name of a page's module and of its chunk: docs-api-series for /docs/api/series, docs for /docs/. */
 export const chunkName = (address: string): string => address.replace(/^\/|\/$/g, "").replaceAll("/", "-");
 
 /**
  * Writes the module the application imports as virtual:ledgermath-docs into DIR, and one module per
- * page beside it: DOC_PAGES, every page's meta, in the navigation's order; DOC_BODIES, each page's
+ * page beside it, of the pages the site shows (not those for agents alone, which it has no route
+ * for): DOC_PAGES, every such page's meta, in the navigation's order; DOC_BODIES, each page's
  * body, a lazy() component whose module holds the page's HTML, so that each is a chunk of its own,
  * loaded when the router preloads a link to it or navigates there (src/app.tsx); and LOADED, the
  * pages whose body has loaded in this tab. Each lazy() is given its module's address under ROOT
@@ -674,7 +759,8 @@ export const chunkName = (address: string): string => address.replace(/^\/|\/$/g
  * by, as Solid's Vite plugin would write it for a plain `lazy(() => import(…))`. Returns the
  * module's path.
  */
-export function writeDocsModules(pages: readonly DocsPage[], dir: string, root: string): string {
+export function writeDocsModules(all: readonly DocsPage[], dir: string, root: string): string {
+	const pages = shownPages(all);
 	mkdirSync(join(dir, "pages"), { recursive: true });
 	const modules = new Map<string, string>();
 	for (const page of pages) {
@@ -715,19 +801,29 @@ export function writeDocsModules(pages: readonly DocsPage[], dir: string, root: 
 
 /**
  * Every documentation page, rendered, in the navigation's order; or a DocsError naming every
- * problem. REPOSITORY is the checkout; GENERATED the API reference's files.
+ * problem. REPOSITORY is the checkout; GENERATED the API reference's files; FACTS who wrote each
+ * page and which are for agents alone (src/docs/pages.ts).
  */
-export function buildDocs(repository: string, generated: ReadonlyMap<string, string>): DocsPage[] {
-	const { sources, start, problems } = docsSources(repository, generated);
+export function buildDocs(repository: string, generated: ReadonlyMap<string, string>, facts: Facts = PAGE_FACTS): DocsPage[] {
+	const { sources, start, problems } = docsSources(repository, generated, facts);
 	// /docs/'s contents are made from the other pages' titles and descriptions, so those come first.
 	const lexedOthers = sources.map(lex);
 	const contents = contentsMarkdown(
-		lexedOthers.map((page) => ({ address: page.source.address, section: page.source.section, title: page.title, summary: page.summary })),
+		lexedOthers.map((page) => ({ address: page.source.address, section: page.source.section, title: page.title, summary: page.summary, aiOnly: page.source.aiOnly })),
 		start?.markdown ?? null,
 	);
+	const contentsFacts = factsOf(CONTENTS_ORIGIN, DOCS_HOME, facts);
 	const home: DocsSource = start
 		? { ...start, markdown: contents }
-		: { address: DOCS_HOME, section: "start", source: "/docs/'s contents, generated from the pages (scripts/docs.ts)", directory: null, markdown: contents };
+		: {
+				address: DOCS_HOME,
+				section: "start",
+				source: "/docs/'s contents, generated from the pages (scripts/docs.ts)",
+				directory: null,
+				markdown: contents,
+				...(typeof contentsFacts === "string" ? { authorship: "ai-written" as const, aiOnly: false } : contentsFacts),
+			};
+	if (!start && typeof contentsFacts === "string") problems.push(contentsFacts);
 	const lexed = [lex(home), ...lexedOthers];
 	for (const page of lexed) problems.push(...page.problems);
 	const byAddress = new Map(lexed.map((page) => [page.source.address, page]));
@@ -754,9 +850,11 @@ export function buildDocs(repository: string, generated: ReadonlyMap<string, str
 			title: page.title,
 			description: page.description,
 			summary: page.summary,
-			markdown: servedMarkdown(page, links),
+			markdown: withAuthorship(servedMarkdown(page, links), page.source.authorship),
 			html: render(page, links),
 			ids: [...page.ids.values()],
+			authorship: page.source.authorship,
+			aiOnly: page.source.aiOnly,
 		});
 	}
 	for (const [i, page] of pages.entries()) problems.push(...servedProblems(page, lexed[i]!.source.markdown, pages));

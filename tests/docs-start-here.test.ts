@@ -1,7 +1,9 @@
 /**
- * The documentation's start-here page, site/content/docs/index.md, served at
- * https://ledgermath.com/docs/: the how-to an agent reads first, and may be all it reads besides
- * the reference it links to. So its worked examples are held to the data, its links to pages that
+ * The documentation's start-here page for agents, site/content/docs/from-a-question-to-a-number.md,
+ * a page for agents alone (site/src/docs/pages.ts): served as Markdown at
+ * https://ledgermath.com/docs/from-a-question-to-a-number.md and listed in /llms.txt, but shown
+ * nowhere on the site. The how-to an agent reads first, and may be all it reads besides the
+ * reference it links to. So its worked examples are held to the data, its links to pages that
  * exist, and its words to the rules every published word keeps.
  *
  * Each worked example is a <details> block whose summary begins "Example:".
@@ -31,9 +33,12 @@ import { join } from "node:path";
 
 import { DOCS_BENCHMARK_ADDRESS, isDocsAddress } from "../scripts/lib/docs-addresses";
 import { wordRules } from "../scripts/lib/published-words";
+import { PAGE_FACTS } from "../site/src/docs/pages";
 
 const ROOT = join(import.meta.dir, "..");
-const PAGE = "site/content/docs/index.md";
+const PAGE = "site/content/docs/from-a-question-to-a-number.md";
+/** The page's address on the site. */
+const ADDRESS = "/docs/from-a-question-to-a-number";
 const TEXT = readFileSync(join(ROOT, PAGE), "utf8");
 const SAMPLE = join(ROOT, "docs/api-sample");
 
@@ -614,6 +619,11 @@ describe("the start-here page", () => {
 	const prose = lines.filter((entry) => !entry.fenced).map((entry) => entry.line);
 	const withoutCode = (line: string): string => line.replace(/(`+)[\s\S]*?\1/g, "");
 
+	test("is a page for agents alone, at an address of the documentation", () => {
+		expect(PAGE_FACTS[PAGE]).toEqual({ authorship: "ai-written", aiOnly: true });
+		expect(isDocsAddress(ADDRESS)).toBe(true);
+	});
+
 	test("is plain Markdown: a title, an opening paragraph that stands alone, no front matter, no image, no HTML but <details> and <summary>", () => {
 		expect(TEXT.startsWith("# ")).toBe(true);
 		expect(TEXT.startsWith("---")).toBe(false);
@@ -648,7 +658,7 @@ describe("the start-here page", () => {
 				if (!isDocsAddress(target)) problems.push(`${target} is no documentation page's address`);
 				const benchmark = DOCS_BENCHMARK_ADDRESS.test(target) ? target.slice("/docs/benchmarks/".length) : undefined;
 				if (benchmark !== undefined && !existsSync(join(ROOT, "benchmarks", benchmark, "README.md"))) problems.push(`${target}: there is no benchmark ${benchmark}`);
-				if (target === "/docs/") problems.push("the page links to itself");
+				if (target.split("#")[0] === ADDRESS) problems.push("the page links to itself, not to a heading of its own");
 			} else if (file !== undefined) {
 				if (!existsSync(join(ROOT, target.slice(file.length)))) problems.push(`${target}: the repository has no such file or directory`);
 			} else if (!target.startsWith("https://api.ledgermath.com/")) {
