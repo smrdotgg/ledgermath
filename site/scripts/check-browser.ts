@@ -6,15 +6,15 @@
  * It serves DIR as a static host would, on 127.0.0.1 at a free port, and loads /, /regions,
  * /docs/, up to three operation pages (/op/<benchmark>, those OP_PATHS names that DIR has, else
  * the first it has), the showdowns (COMPARE_PATHS) and the machine pages (MACHINE_PATHS), those DIR has, and
- * /findings (when DIR has it) in
+ * /findings and /math (when DIR has them) in
  * Playwright's Chromium (PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, when set, names the
  * browser) at desktop size (1440×900) and phone size (390×844):
  *
  *  1. No console error, no uncaught error, no request that fails or answers 400 or more, and no
  *     request to another origin, the data API's included (each is refused, and counted): a page
  *     fetches a Series file only when the reader points at or opens a row. When DIR has a drawers
- *     pack (assets/drawers-<hash>.json, scripts/drawers-pack.ts), / and /regions fetch it once,
- *     same-origin, after they load, and no other page does.
+ *     pack (assets/drawers-<hash>.json, scripts/drawers-pack.ts), /, /regions and /math fetch it
+ *     once, same-origin, after they load, and no other page does.
  *  2. The application takes the page over: the performance mark "hydrated" (src/app.tsx).
  *  3. At 390 px wide, no horizontal scroll of the page (a wide table may scroll in its own box),
  *     and no two tick labels of a chart's x axis overlapping.
@@ -49,12 +49,21 @@
  *     cards to that benchmark's, with no request to the data API or any other
  *     origin, and at 390 px nothing scrolling sideways; then at desktop size, / → the header's
  *     "Findings" → the first card's operation page in place, with no new document.
+ * 11. On /math, at desktop size in the dark scheme and at phone size in the light: the framing is
+ *     shown, the address says nothing until the reader changes something, and (with a drawers pack)
+ *     the first preset's fan-out reads its histogram from the pack; each preset makes its rows,
+ *     is pressed, and puts the workload in the address; a row added and two removed; a quantity
+ *     changed moves its row's figure and the address; a shared address opens its workload, and a
+ *     hostile one the default workload with nothing run or put on the page; no request to any other
+ *     origin, and at 390 px nothing scrolling sideways. Then, at desktop size, /docs/ → the footer's
+ *     "Math" → /math in place, with no new document.
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright";
+import { MATH_PATH, PRESETS } from "../src/math/math";
 import { MEASURES, PCTS } from "../src/regions/said";
 
 const PATHS = ["/", "/regions", "/docs/"];
@@ -69,10 +78,14 @@ const FINDINGS_PATH = "/findings";
 /** Its kind filters, as their data-kind gives them: every kind, then each of the four. */
 const FINDING_KINDS = ["all", "cloud_drift", "code_or_kernel_shift", "multimodal_levels", "best_value"];
 const SEVERITIES = ["all", "high", "medium", "info"];
+/** The scratchpad's presets: each one's id, how many rows it makes, and the first's operations (the default workload). */
+const PRESET_IDS = PRESETS.map((p) => p.id);
+const PRESET_ROWS: Record<string, number> = Object.fromEntries(PRESETS.map((p) => [p.id, p.workload.rows.length]));
+const PRESET_FIRST = PRESETS[0]!.workload.rows.map((r) => r.op).join();
 const API = "https://api.ledgermath.com";
-/** The drawers pack's address, and the pages that fetch it. */
+/** The drawers pack's address, and the pages that fetch it once they have loaded (the scratchpad for its fan-outs' histograms). */
 const PACK = /^\/assets\/drawers-[0-9a-f]{12}\.json$/;
-const PACK_PAGES = ["/", "/regions"];
+const PACK_PAGES = ["/", "/regions", MATH_PATH];
 
 /** Whether ROOT has a drawers pack. */
 const hasPack = (root: string) => existsSync(join(root, "assets")) && readdirSync(join(root, "assets")).some((name) => PACK.test(`/assets/${name}`));
@@ -173,7 +186,8 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 	const pack = hasPack(root);
 	try {
 		const hasFindings = existsSync(join(root, FINDINGS_PATH.slice(1), "index.html"));
-		const paths = [...PATHS, ...opPaths(root), ...[...COMPARE_PATHS, ...MACHINE_PATHS].filter((path) => existsSync(join(root, path.slice(1), "index.html"))), ...(hasFindings ? [FINDINGS_PATH] : [])];
+		const hasMath = existsSync(join(root, MATH_PATH.slice(1), "index.html"));
+		const paths = [...PATHS, ...opPaths(root), ...[...COMPARE_PATHS, ...MACHINE_PATHS].filter((path) => existsSync(join(root, path.slice(1), "index.html"))), ...(hasFindings ? [FINDINGS_PATH] : []), ...(hasMath ? [MATH_PATH] : [])];
 		for (const size of SIZES) {
 			for (const path of paths) {
 				const name = `${path} at ${size.name} size`;
@@ -511,6 +525,109 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			results.push({ name: "/ → /findings → a card's operation page in place", problems: seen.problems });
+			await context.close();
+		}
+
+		// /math: presets, adding and removing a row, a quantity changed, a shared address and a hostile one, at both sizes (one dark, one light), nothing fetched but the pack.
+		if (hasMath) {
+			for (const size of SIZES) {
+				const colorScheme = size.name === "desktop" ? "dark" : "light";
+				const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce", colorScheme });
+				const page = await context.newPage();
+				const seen = await watch(page, origin);
+				let dialogs = 0;
+				page.on("dialog", (d) => {
+					dialogs++;
+					void d.dismiss();
+				});
+				const sideways = async (what: string) => {
+					if (size.name !== "phone") return;
+					const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
+					if (over > 0) seen.problems.push(`/math, ${what}, scrolls sideways by ${over} px at 390 px wide`);
+				};
+				const rows = page.locator("li.nm-row");
+				const est = (name: string) => page.locator(`[data-est="${name}"]`).textContent().then((t) => t?.trim() ?? "");
+				const hash = () => page.evaluate(() => window.location.hash);
+				try {
+					await page.goto(origin + MATH_PATH);
+					await hydrated(page);
+					if (pack) await packIn(page, seen);
+					if (!(await page.locator(".nm-frame").isVisible())) seen.problems.push("/math: the scratchpad's framing is not shown");
+					if ((await hash()) !== "") seen.problems.push(`/math: the address says ${await hash()} before the reader changed anything`);
+					// With the pack in, the first preset's fan-out of S3 GETs reads its histogram.
+					if (pack) {
+						await page.waitForFunction(() => /^F\(t\)\^16/.test(document.querySelector('[data-est="r0-how"]')?.textContent ?? ""), undefined, { timeout: 5000 }).catch(async () => seen.problems.push(`/math: the fan-out did not read its histogram from the drawers pack: ${JSON.stringify(await est("r0-how"))}`));
+					}
+					await sideways("on load");
+					for (const id of PRESET_IDS) {
+						const button = page.locator(`button[data-preset="${id}"]`);
+						await button.click();
+						if ((await button.getAttribute("aria-pressed")) !== "true") seen.problems.push(`/math: the preset ${id} is not pressed once clicked`);
+						const want = PRESET_ROWS[id]!;
+						if ((await rows.count()) !== want) seen.problems.push(`/math, preset ${id}: ${await rows.count()} rows, not ${want}`);
+						if (!(await hash()).startsWith("#rows=")) seen.problems.push(`/math, preset ${id}: the address does not say the workload (${await hash()})`);
+						const p50 = await est("p50");
+						if (!/\d/.test(p50)) seen.problems.push(`/math, preset ${id}: its physics floor says ${JSON.stringify(p50)}`);
+						await sideways(`preset ${id}`);
+					}
+					await page.locator(`button[data-preset="${PRESET_IDS[0]}"]`).click();
+					const before = await rows.count();
+					await page.locator("button.nm-add").click();
+					if ((await rows.count()) !== before + 1) seen.problems.push(`/math: adding a row left ${await rows.count()} rows, not ${before + 1}`);
+					if ((await page.locator("button[data-preset][aria-pressed=true]").count()) !== 0) seen.problems.push("/math: a preset is still pressed after the workload changed");
+					await sideways("a row added");
+					await rows.last().locator("button.nm-remove").click();
+					await rows.first().locator("button.nm-remove").click();
+					if ((await rows.count()) !== before - 1) seen.problems.push(`/math: removing two rows left ${await rows.count()} rows, not ${before - 1}`);
+					// A quantity changed: the row's figures and the address follow it.
+					const first = rows.first();
+					const was = await est("r0-p50");
+					await first.locator("input").fill("40");
+					await page.waitForFunction((w) => document.querySelector('[data-est="r0-p50"]')?.textContent?.trim() !== w, was, { timeout: 5000 }).catch(() => seen.problems.push(`/math: the first row's P50 stayed ${JSON.stringify(was)} when its quantity changed`));
+					if (!(await hash()).includes(".40")) seen.problems.push(`/math: the address does not say the changed quantity (${await hash()})`);
+					// A shared address opens its workload; a hostile one opens the default, and runs nothing.
+					// (Each reload once the chunks loaded ahead are in, so that none is cut off on its way.)
+					await page.waitForLoadState("networkidle");
+					await page.goto(`${origin}${MATH_PATH}#rows=s.s3-get.3~p.ebs-read.8&rate=10&per=month`);
+					await page.reload();
+					await hydrated(page);
+					await page.waitForFunction(() => document.querySelectorAll("li.nm-row").length === 2, undefined, { timeout: 5000 }).catch(() => {});
+					const shared = await rows.evaluateAll((els) => els.map((el) => `${el.getAttribute("data-row")}|${el.getAttribute("data-mode")}|${(el.querySelector("input") as HTMLInputElement).value}`));
+					if (shared.join() !== "s3-get|serial|3,ebs-read|parallel|8") seen.problems.push(`/math: a shared address opened ${JSON.stringify(shared)}, not its workload`);
+					await page.waitForLoadState("networkidle");
+					await page.goto(`${origin}${MATH_PATH}#rows=s.%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E.1~s.__proto__.1&rate=1e999&per=x`);
+					await page.reload();
+					await hydrated(page);
+					await page.waitForTimeout(300);
+					const hostile = await rows.evaluateAll((els) => els.map((el) => el.getAttribute("data-row")));
+					if (hostile.join() !== PRESET_FIRST) seen.problems.push(`/math: a hostile address opened ${JSON.stringify(hostile)}, not the default workload`);
+					if ((await page.locator("main img").count()) > 0 || dialogs > 0) seen.problems.push("/math: a hostile address put markup on the page or ran a script");
+					await sideways("after a shared address");
+				} catch (error) {
+					seen.problems.push(`/math failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				results.push({ name: `/math: presets, a row added and removed, a quantity, shared and hostile addresses, at ${size.name} size (${colorScheme})`, problems: seen.problems });
+				await context.close();
+			}
+
+			// In-app navigation, from the footer.
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin);
+			try {
+				await page.goto(`${origin}/docs/`);
+				await hydrated(page);
+				await page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
+				await page.locator("footer").getByRole("link", { name: "Math", exact: true }).click();
+				await page.waitForURL(/\/math$/, { timeout: 10000 });
+				await page.locator("main.nm-page h1").waitFor({ timeout: 10000 });
+				const kept = await page.evaluate(() => (window as unknown as { __smoke?: number }).__smoke === 1);
+				if (!kept) seen.problems.push(`${page.url()} was loaded as a new document, not changed in place`);
+				if (seen.documents !== 1) seen.problems.push(`${seen.documents} documents were loaded; only the first should be`);
+			} catch (error) {
+				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: "/docs/ → the footer's Math → /math in place", problems: seen.problems });
 			await context.close();
 		}
 	} finally {

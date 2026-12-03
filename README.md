@@ -3679,6 +3679,21 @@ its Run file when a Series file the tree holds gives its address. A tree without
 test fixture, an older tree) builds the page from the table of contents' own `findings.list`, or
 with its empty state.
 
+**The scratchpad.** `/math`, linked from every page's footer, is a reader's napkin math on live
+figures (`site/src/math/`): a catalog of 16 operations, each one row of the home timetable on its
+Reference-stack machine with that cell's P50, P99, rate and economics v1 unit cost, and a
+workload the reader composes from them (serial operations, parallel fan-outs of k, data volumes)
+with a request rate, which it adds up per request and per month (730 hours). A fan-out's P50 and
+P99 come from the operation's pooled histogram in the drawers pack: the slowest of k has CDF
+F(t)^k, so its q-quantile is the single operation's at q^(1/k), read from the tally by Method
+requests v1's own rule (k = 1 gives the published P50 and P99 to the bit); until the pack is in,
+or for an operation with no histogram, the page says the bound and 1 − 0.99^k instead. The page
+says first that every total is the reader's arithmetic, not a Derivation of any Method, and lists
+what the totals assume and leave out. The workload lives in the address's fragment
+(`#rows=p.s3-get.16~…&rate=100&per=s`), read back strictly: a row naming an operation, mode or
+count it does not know is dropped. `bun run check` holds the catalog to the tree and the
+prerendered estimates (the first preset) to the scratchpad's arithmetic.
+
 **The drawers pack.** Once the three files agree, both readers also fetch the Series files
 (`v1/series/<id>.json`) that a drawer of `/` or `/regions` opens, by the addresses the
 Series list's rows give: every cell of the timetable, every destination of a cross-region
@@ -3691,8 +3706,8 @@ cannot be had, or is not, is left out and said, and does not stop the tree. The 
 trims each to what the drawers read (`trimSeries`: no samples, no words, no split facts)
 and writes them as one static file, `assets/drawers-<hash>.json`, keyed by Series id
 (`site/scripts/drawers-pack.ts`; about 1.45 MB, 238 KB compressed, in December 2026). No
-page's HTML or first-load script holds or preloads it: `/` and `/regions` fetch it once,
-same-origin, after they load (`site/src/home/loader.ts`; not for a reader who asks to save
+page's HTML or first-load script holds or preloads it: `/`, `/regions` and `/math` (for its
+fan-outs' histograms) fetch it once, same-origin, after they load (`site/src/home/loader.ts`; not for a reader who asks to save
 data), so every drawer, and every switch of machine or destination, opens at once and asks
 the data API for nothing; an operation page uses it only when the tab already holds it.
 A drawer whose file the pack lacks, or every drawer if the pack cannot be had, fetches its

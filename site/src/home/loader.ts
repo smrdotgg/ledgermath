@@ -1,5 +1,5 @@
 // The Series files a page's drawers read, held for the tab: from the site's drawers pack when the
-// page has one (`/` and `/regions`: assets/drawers-<hash>.json, scripts/build.ts), else from the
+// page has one (`/`, `/regions` and `/math`: assets/drawers-<hash>.json, scripts/build.ts), else from the
 // data API, each once.
 import { createSignal } from "solid-js";
 

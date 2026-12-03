@@ -10,7 +10,7 @@ import { instanceTypeOf, readTree, regionOf, type Tree } from "../src/data/tree"
 import { cellOf, matchesRow, TIMETABLE_ROWS } from "../src/data/timetable";
 import { profileCells } from "../src/machines/said";
 import { NO_TREE, REPOSITORY } from "./build";
-import { checkCompareFigures, checkFigures, checkFindingsFigures, checkMachineFigures, checkOpFigures, rawCellProblems } from "./check-figures";
+import { checkCompareFigures, checkFigures, checkFindingsFigures, checkMachineFigures, checkMathFigures, checkOpFigures, rawCellProblems } from "./check-figures";
 import { fixtureFindings } from "../fixtures/findings";
 import { fixtureSeriesFiles } from "../fixtures/series-files";
 import { SHOWDOWN_META } from "../src/data/showdowns";
@@ -382,6 +382,40 @@ describe("the findings page", () => {
 		expect(say(html.replace("</main>", "<p>Drift is up 40% this week.</p></main>"))).toEqual(['findings/index.html: a figure this check does not know, in <p>: "Drift is up 40% this week."']);
 		// A benchmark option whose label is right but whose value would filter for another benchmark.
 		expect(say(html.replace(/(<option value=")sort(")/, "$1hash$2")).some((p) => p.includes("the benchmark filter's options have the values"))).toBe(true);
+	});
+});
+
+describe("the scratchpad", () => {
+	const mathHtml = (built: Built) => readFileSync(join(built.out, "math", "index.html"), "utf8");
+	const problems = (html: string, built = fixture) => checkMathFigures(html, built.tree).problems;
+
+	test("passes from every tree, as the build wrote it and without hydration markers", () => {
+		for (const built of [fixture, lacking, nulls, requestsOnly, failing, withFindings]) {
+			const raw = mathHtml(built);
+			expect(problems(raw, built)).toEqual([]);
+			expect(problems(withoutHydration(raw), built)).toEqual([]);
+		}
+		const full = checkMathFigures(mathHtml(fixture), fixture.tree);
+		expect(full.figures).toBeGreaterThan(5);
+		expect(full.estimates).toBe(24);
+		// The drawers pack is the page's script's to name, never its HTML's.
+		expect(mathHtml(fixture)).not.toMatch(/drawers-[0-9a-f]{12}\.json/);
+	});
+
+	test("refuses a catalog figure or title changed, an estimate changed or missing, another workload, and a figure it does not know", () => {
+		const html = withoutHydration(mathHtml(fixture));
+		const say = (changed: string) => {
+			expect(changed).not.toBe(html);
+			return problems(changed);
+		};
+		expect(say(html.replace(/(<tr data-op="s3-get">[\s\S]*?data-label="P50"[^>]*>)22\.94 ms/, "$122.95 ms")).some((p) => p.includes("catalog row s3-get's P50 says \"22.95 ms\""))).toBe(true);
+		expect(say(html.replace('title="22.9376 ms (the data: 22937600 ns)"', 'title="22.9377 ms (the data: 22937700 ns)"')).some((p) => p.includes("catalog row s3-get's P50"))).toBe(true);
+		expect(say(html.replace('href="/op/http_get"', 'href="/op/http_head"')).some((p) => p.includes("catalog row s3-get links"))).toBe(true);
+		expect(say(html.replace(/data-est="p50">[^<]*/, 'data-est="p50">≥ 81.5 ms')).some((p) => p.includes("its estimate p50 says \"≥ 81.5 ms\""))).toBe(true);
+		expect(say(html.replace(/<dd data-est="r0-p99">[^<]*<\/dd>/, "<dd>≥ 33.8 ms</dd>")).some((p) => p.includes("its estimates are"))).toBe(true);
+		expect(say(html.replace('data-row="s3-get" data-mode="parallel"', 'data-row="s3-get" data-mode="serial"')).some((p) => p.includes("its workload's rows are"))).toBe(true);
+		expect(say(html.replace('data-preset="search" aria-pressed="true"', 'data-preset="search" aria-pressed="false"'))).toEqual(["math/index.html: its presets are not PRESETS, in order, with the first pressed"]);
+		expect(say(html.replace("</main>", "<p>Fan-out of 32 costs $9.</p></main>"))).toEqual(['math/index.html: a figure this check does not know, in <p>: "Fan-out of 32 costs $9."']);
 	});
 });
 

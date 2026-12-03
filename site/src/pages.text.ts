@@ -64,7 +64,7 @@ export const NAPKIN_MATH = "https://github.com/sirupsen/napkin-math";
 export const OUTSIDE_LINKS: readonly string[] = [NAPKIN_MATH];
 
 /** The words of the header and footer every page has. */
-export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Compare", "Regions", "Machines", "Findings", "Docs", "API", "Prices", "Licences"];
+export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Compare", "Regions", "Machines", "Findings", "Docs", "Math", "API", "Prices", "Licences"];
 
 export const HOME: SitePage = {
 	path: "/",
@@ -186,4 +186,17 @@ export const FINDINGS: SitePage = {
 	title: "Findings: LedgerMath",
 	description: "Cloud drift, code and kernel shifts, multimodal hosts and best value: every finding Method findings v1 reads from the data, each by a fixed rule, with its figures and its Series.",
 	text: [...HEADER_AND_FOOTER, "Findings", "How the rules work", "Kind", "Severity", "All", ...KIND_TABS.map((t) => t.tab), "high", "medium", "info"],
+};
+
+/**
+ * The scratchpad (src/math/Page.tsx): a reader's napkin math on live figures, linked from the
+ * footer. Its catalog's figures are held to the tree, and its prerendered estimates to the
+ * scratchpad's own arithmetic, by `bun run check` (scripts/check-figures.ts, checkMathFigures).
+ */
+export const MATH: SitePage = {
+	path: "/math",
+	file: "math/index.html",
+	title: "Math: LedgerMath",
+	description: "A napkin-math scratchpad: compose a request from live LedgerMath operations and see its rough latency and monthly AWS cost.",
+	text: [...HEADER_AND_FOOTER, "Your scratchpad, not a published figure.", "Workload", "Physics floor (P50)", "Monthly AWS cost", "Operations"],
 };

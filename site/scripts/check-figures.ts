@@ -50,6 +50,11 @@
  *    contents' list when the tree has no v1/findings.json); one card per finding, in the API's rank
  *    order, each with its kind, severity, id, Series, summary (verbatim), figures, cited Runs and
  *    links as the tree gives them; and its notes and empty state.
+ *  - The scratchpad (`math/index.html`, checkMathFigures): one catalog row per operation of
+ *    src/math/catalog.ts, each its timetable row's Reference-stack cell, held to the tree's own row
+ *    of its Series, with its link, machine, figures and titles (or dashes and their reasons); every
+ *    estimate (data-est) exactly what src/math/math.ts computes for the default workload from that
+ *    catalog, and nothing else computed; its inputs and presets that workload's.
  *  - Anything else on a page that holds a digit, in its text or in a `title`, must be one of the
  *    page's fixed words (row labels, badges, subsystem titles, region names): otherwise it is a
  *    figure this check does not know, and fails.
@@ -79,7 +84,9 @@ import { matchesRow } from "../src/data/timetable";
 import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
 import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
 import { costSaid, duration, exactly, rate, said, tail } from "../src/home/format";
-import { COMPARE, FINDINGS, HOME, MACHINES, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
+import { COMPARE, FINDINGS, HOME, MACHINES, MATH, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
+import { MATH_OPS, mathCatalog } from "../src/math/catalog";
+import { ASSUMPTIONS, DEFAULT_WORKLOAD, estimates, EXCLUDED, FRAME_LEAD, FRAME_TEXT, MATH_GROUPS, PRESETS, workloadResult } from "../src/math/math";
 import { cardBenchmarks, contextLine, emptyNote, FINDINGS_DOCS, filterCards, KIND_TABS, runLabel, SEVERITY_ORDER } from "../src/data/findings";
 import { treeFindings } from "./findings-page";
 import { DIRECTORY_FIGURES, isMachineCell, machinePath, machinesData, PROFILE_GROUPS, type ProfileRow, type SpotProbe, tierOf } from "../src/data/machines";
@@ -1477,6 +1484,152 @@ export function checkFindingsFigures(html: string, tree: Tree, dir?: string): Fi
 
 const text0 = (el: Element | undefined) => (el ? normalizeSpace(textOf(el)) : "");
 
+/**
+ * Checks the scratchpad (`math/index.html`) against TREE. Its catalog: one row per MATH_OPS
+ * operation, in order, each the Reference-stack cell of its timetable row, held to the tree's own
+ * row of its Series (rawCellProblems), with its link, machine, and each figure and title as the home
+ * timetable says it (src/home/format.ts), or a dash with its reason. Its estimates: every element
+ * that carries data-est, which is everything the page computes, must be exactly what the
+ * scratchpad's arithmetic (src/math/math.ts) gives for the default workload from that catalog,
+ * before any histogram is held, and nothing else; and the inputs must say that workload. Every
+ * other digit on the page must be one of its fixed words.
+ */
+export function checkMathFigures(html: string, tree: Tree): FiguresResult & { estimates: number } {
+	const page = MATH.file;
+	const problems: string[] = [];
+	const say = (what: string) => problems.push(`${page}: ${what}`);
+	const doc = parseHtml(html);
+	const body = elements(doc, (e) => e.tag === "body")[0];
+	if (!body) return { problems: [`${page}: has no <body>`], figures: 0, prices: 0, rounds: 0, dashes: 0, estimates: 0 };
+	const data = siteData(tree);
+	const catalog = mathCatalog(data);
+	const claimed = new Set<Node>();
+	const claimedTitles = new Set<Element>();
+	const claim = (node: Node) => claimed.add(node);
+	let figures = 0;
+	let dashes = 0;
+	let prices = 0;
+
+	// The catalog: each row the timetable's Reference-stack cell, and that cell the tree's.
+	const trs = elements(body, (e) => e.tag === "tr" && e.attributes.has("data-op"));
+	if (trs.map((tr) => tr.attributes.get("data-op")).join() !== MATH_OPS.map((o) => o.key).join()) say(`its catalog lists ${JSON.stringify(trs.map((tr) => tr.attributes.get("data-op")))}; expected ${JSON.stringify(MATH_OPS.map((o) => o.key))}`);
+	catalog.forEach((op, i) => {
+		const where = `catalog row ${op.key}`;
+		const def = TIMETABLE_ROWS.find((r) => r.key === op.key)!;
+		const row = data.timetable.find((r) => r.key === op.key)!;
+		const cell = row.refIndex === null ? undefined : row.cells[row.refIndex];
+		const type = row.refIndex === null ? null : (data.machines[row.refIndex]?.instanceType ?? null);
+		if (op.machine !== type) say(`${where} names the machine ${op.machine}; the timetable's Reference stack names ${type}`);
+		if (isCell(cell)) {
+			const copied = { id: op.seriesId, url: op.url, p50: op.p50, p99: op.p99, rate: op.rate, cost: op.cost, usdPerHour: op.usdPerHour };
+			const want = { id: cell.id, url: cell.url, p50: cell.p50, p99: cell.p99, rate: cell.rate, cost: cell.cost, usdPerHour: cell.totalUsdPerHour };
+			if (JSON.stringify(copied) !== JSON.stringify(want)) say(`${where}'s figures ${JSON.stringify(copied)} are not its timetable cell's ${JSON.stringify(want)}`);
+			for (const p of rawCellProblems(cell, def, tree, type!, data.region)) say(`${where}: ${p}`);
+			const series = tree.seriesList.series.find((s) => s.id === cell.id);
+			const e = (series?.derivations as Record<string, any> | undefined)?.economics_v1;
+			const total = e?.covered ? (e.figures?.total_usd_per_hour ?? null) : null;
+			if (total !== op.usdPerHour) say(`${where}'s price per hour is ${op.usdPerHour}; the tree's economics v1 total_usd_per_hour is ${total}`);
+		} else if (op.p50 !== null || op.seriesId !== null) say(`${where} has figures, though its timetable row has no Reference-stack cell`);
+		const tr = trs[i];
+		if (!tr || tr.attributes.get("data-op") !== op.key) return;
+		const th = children(tr, "th")[0];
+		const wantName = `${op.label}${op.per ? ` per ${op.per}` : ""}`;
+		const link = th ? elements(th, (e) => e.tag === "a")[0] : undefined;
+		if (!th || normalizeSpace(textOf(th)) !== wantName) say(`${where} is called ${JSON.stringify(th ? normalizeSpace(textOf(th)) : "")}; expected ${JSON.stringify(wantName)}`);
+		else if (op.seriesId ? link?.attributes.get("href") !== `/op/${op.benchmark}` : !!link) say(`${where} links ${JSON.stringify(link?.attributes.get("href") ?? null)}; expected ${op.seriesId ? `/op/${op.benchmark}` : "nothing"}`);
+		else claim(th);
+		const tds = children(tr, "td");
+		const machineTd = tds[0];
+		if (text0(machineTd) !== (op.machine ?? "—")) say(`${where}'s machine says ${JSON.stringify(text0(machineTd))}; expected ${JSON.stringify(op.machine ?? "—")}`);
+		else if (machineTd) claim(machineTd);
+		// Each figure as the home timetable says it, independently of the page's own helpers.
+		const time = (ns: number | null) => (ns === null ? null : { text: said(duration(ns, {})), title: exactly(duration(ns, {})) });
+		const costShown = op.costKey && op.cost !== null ? costSaid(op.costKey, op.cost) : null;
+		const want = [
+			{ name: "P50", fig: time(op.p50), dash: op.absent ?? "the Method publishes none" },
+			{ name: "P99", fig: time(op.p99), dash: op.absent ?? "runs v1 publishes no P99: it times a loop, not single operations" },
+			{ name: "Rate", fig: op.rate === null ? null : { text: said(rate(op.rate)), title: exactly(rate(op.rate)) }, dash: "no rate: the operation moves no bytes at a measured rate" },
+			{ name: "Unit cost", fig: costShown ? { text: `${costShown.short} ${costShown.unit}`, title: costShown.title } : null, dash: "economics v1 gives this operation no price" },
+		];
+		want.forEach((w, j) => {
+			const td = tds[j + 1];
+			const text = text0(td);
+			const title = td?.attributes.get("title") ?? null;
+			const wantText = w.fig?.text ?? "—";
+			const wantTitle = w.fig?.title ?? w.dash;
+			if (!td || td.attributes.get("data-label") !== w.name) say(`${where} has no ${w.name} cell where expected`);
+			else if (text !== wantText || title !== wantTitle) say(`${where}'s ${w.name} says ${JSON.stringify(text)} (${JSON.stringify(title)}); expected ${JSON.stringify(wantText)} (${JSON.stringify(wantTitle)})`);
+			else {
+				claim(td);
+				claimedTitles.add(td);
+				if (!w.fig) dashes += 1;
+				else if (w.name === "Unit cost") prices += 1;
+				else figures += 1;
+			}
+		});
+	});
+
+	// The estimates: the default workload, from that catalog, before any histogram is held.
+	const wantEst = estimates(DEFAULT_WORKLOAD, workloadResult(DEFAULT_WORKLOAD, catalog));
+	const ests = elements(body, (e) => e.attributes.has("data-est"));
+	const haveNames = ests.map((e) => e.attributes.get("data-est")!).sort();
+	const wantNames = Object.keys(wantEst).sort();
+	if (haveNames.join() !== wantNames.join()) say(`its estimates are ${JSON.stringify(haveNames)}; expected ${JSON.stringify(wantNames)}`);
+	for (const e of ests) {
+		const name = e.attributes.get("data-est")!;
+		const text = normalizeSpace(textOf(e));
+		if (!(name in wantEst)) continue;
+		if (text !== normalizeSpace(wantEst[name]!)) say(`its estimate ${name} says ${JSON.stringify(text)}; the scratchpad's arithmetic gives ${JSON.stringify(wantEst[name])} for the default workload`);
+		else claim(e);
+	}
+	// The inputs say the default workload.
+	const rows = elements(body, (e) => e.tag === "li" && hasClass(e, "nm-row"));
+	const rowsHave = rows.map((li) => {
+		const input = elements(li, (e) => e.tag === "input")[0];
+		const selected = elements(li, (e) => e.tag === "option" && e.attributes.has("selected")).map((o) => o.attributes.get("value"));
+		return `${li.attributes.get("data-row")}|${li.attributes.get("data-mode")}|${input?.attributes.get("value")}|${selected.join("+")}`;
+	});
+	const rowsWant = DEFAULT_WORKLOAD.rows.map((r) => `${r.op}|${r.mode}|${r.n}|${[r.op, r.mode, ...(r.mode === "volume" ? [r.unit] : [])].join("+")}`);
+	if (rowsHave.join() !== rowsWant.join()) say(`its workload's rows are ${JSON.stringify(rowsHave)}; expected the default workload, ${JSON.stringify(rowsWant)}`);
+	const presets = elements(body, (e) => e.tag === "button" && e.attributes.has("data-preset"));
+	if (presets.map((b) => `${b.attributes.get("data-preset")}|${text0(b)}|${b.attributes.get("aria-pressed")}`).join() !== PRESETS.map((p, i) => `${p.id}|${p.title}|${i === 0}`).join()) say("its presets are not PRESETS, in order, with the first pressed");
+	for (const b of presets) {
+		const p = PRESETS.find((x) => x.id === b.attributes.get("data-preset"));
+		if (p && b.attributes.get("title") === p.note) claimedTitles.add(b);
+	}
+
+	// Every other digit: one of the page's fixed words.
+	const known = new Set<string>([
+		...MATH_OPS.map((o) => o.label),
+		...MATH_GROUPS,
+		...PRESETS.map((p) => p.title),
+		...ASSUMPTIONS,
+		...EXCLUDED,
+		`${FRAME_LEAD} ${FRAME_TEXT}`,
+		"P50",
+		"P99",
+		"Physics floor (P50)",
+		"Tail budget (P99)",
+	]);
+	for (const node of walk(body)) {
+		if (isElement(node)) {
+			if (node.tag === "script" || node.tag === "style") continue;
+			if (!claimed.has(node) && known.has(normalizeSpace(textOf(node)))) claim(node);
+			const title = node.attributes.get("title");
+			if (title && /\d/.test(title) && !claimedTitles.has(node)) say(`a title this check does not know holds a digit, on ${describe(node)}: ${JSON.stringify(title)}`);
+		}
+	}
+	for (const node of walk(body)) {
+		if (isElement(node)) continue;
+		const t = normalizeSpace(node.text);
+		if (!/\d/.test(t)) continue;
+		let at: Node | null = node;
+		while (at && !claimed.has(at)) at = at.parent;
+		if (!at) say(`a figure this check does not know, in ${describe(node)}: ${JSON.stringify(t)}`);
+	}
+	return { problems, figures, prices, rounds: 0, dashes, estimates: ests.length };
+}
+
 if (import.meta.main) {
 	const argv = process.argv.slice(2);
 	const treeDir = treeArgument(argv);
@@ -1554,6 +1707,16 @@ if (import.meta.main) {
 			const result = checkFindingsFigures(readFileSync(path, "utf8"), tree, dir);
 			problems.push(...result.problems);
 			lines.push(`${FINDINGS.file}: ${result.cards} findings, ${result.figures} figures and counts`);
+		}
+	}
+	// The scratchpad.
+	{
+		const path = join(dir, MATH.file);
+		if (!existsSync(path)) problems.push(`${MATH.file} is missing (run \`bun run build\` first)`);
+		else {
+			const result = checkMathFigures(readFileSync(path, "utf8"), tree);
+			problems.push(...result.problems);
+			lines.push(`${MATH.file}: ${result.figures} catalog figures, ${result.prices} unit costs, ${result.dashes} dashes, ${result.estimates} estimates of the default workload`);
 		}
 	}
 	if (problems.length > 0) {

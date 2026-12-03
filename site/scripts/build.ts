@@ -31,6 +31,7 @@
  *   compare/index.html            the showdowns' index (src/compare/Index.tsx, scripts/compare-pages.ts)
  *   compare/<slug>/index.html     each showdown (src/compare/Page.tsx)
  *   findings/index.html           the findings (src/findings/Page.tsx, scripts/findings-page.ts)
+ *   math/index.html               the scratchpad (src/math/Page.tsx, scripts/math-page.ts)
  *   machines/index.html           the machine directory (src/machines/Index.tsx, scripts/machine-pages.ts)
  *   machines/<type>/index.html    each machine type's profile (src/machines/Page.tsx)
  *   docs/…/index.html, docs/….md  each documentation page, and its Markdown (scripts/docs.ts)
@@ -66,6 +67,7 @@ import { writeExcerptsModule } from "./excerpts";
 import { writeCompareModules } from "./compare-pages";
 import { writeFindingsModule } from "./findings-page";
 import { writeMachineModules } from "./machine-pages";
+import { writeMathModule } from "./math-page";
 import { writeOpModules } from "./op-pages";
 
 // Real paths: Vite loads modules by their real path.
@@ -189,7 +191,7 @@ function writePageModules(tree: Tree, data: ReturnType<typeof siteData>, dir: st
 		REPOSITORY,
 		drawers,
 	);
-	const compare = [...writeCompareModules(data.series, data.region, data.machines.map((m) => m.instanceType), pagesDir, root), writeFindingsModule(tree, pagesDir, root)];
+	const compare = [...writeCompareModules(data.series, data.region, data.machines.map((m) => m.instanceType), pagesDir, root), writeFindingsModule(tree, pagesDir, root), writeMathModule(data, pagesDir, root, drawers)];
 	const machines = writeMachineModules(data, pagesDir, root);
 	const entry = join(dir, "pages.tsx");
 	writeFileSync(
@@ -310,7 +312,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		const stray = scripts.filter((file) => file !== app && !imported.has(file) && !pageChunks.includes(file) && !chunkImported.has(file));
 		const expected = docs.length + 2 + benchmarks.length + compare.length + machines.length;
 		if (stray.length > 0 || pageChunks.length !== expected) {
-			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${docs.length} documentation pages, home, regions, the ${benchmarks.length} operation pages, the ${compare.length} showdown and findings pages and the ${machines.length} machine pages (${pageChunks.length} found, ${expected} expected)${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
+			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${docs.length} documentation pages, home, regions, the ${benchmarks.length} operation pages, the ${compare.length} showdown, findings and scratchpad pages and the ${machines.length} machine pages (${pageChunks.length} found, ${expected} expected)${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
 		}
 
 		await build({
