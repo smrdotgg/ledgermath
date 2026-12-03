@@ -23,22 +23,34 @@ import { Footer, Header } from "../chrome";
 import type { PageData } from "../data";
 import { COPY_LABELS, COPY_SHOWN_FOR, COPY_STATES, type CopyState, DOCS_HOME, SECTIONS } from "./sections";
 
-/** Copies the Markdown at ADDRESS: fetched when asked, the one request the documentation makes after its first load but a chunk's. */
-async function copyMarkdown(address: string): Promise<void> {
-	const text = () =>
-		fetch(address).then((response) => {
-			if (!response.ok) throw new Error(`${address} answered ${response.status}`);
-			return response.text();
-		});
+/**
+ * Copies the Markdown at ADDRESS: fetched when asked, the one request the documentation makes after
+ * its first load but a chunk's. Once SIGNAL is aborted (the reader has gone to another page, or the
+ * documentation), its fetch is dropped and nothing is written: a slow copy of one page never
+ * overwrites what the reader has copied since.
+ */
+async function copyMarkdown(address: string, signal: AbortSignal): Promise<void> {
+	const text = async () => {
+		const response = await fetch(address, { signal });
+		if (!response.ok) throw new Error(`${address} answered ${response.status}`);
+		const markdown = await response.text();
+		signal.throwIfAborted();
+		return markdown;
+	};
 	// A ClipboardItem may hold a promise, which keeps the click's permission to write while the
-	// Markdown is fetched (Safari requires that); where it cannot, the text once it has come.
+	// Markdown is fetched (Safari requires that); where it cannot, the text once it has come. Aborted,
+	// the promise is rejected, and the ClipboardItem writes nothing.
 	if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
 		try {
 			await navigator.clipboard.write([new ClipboardItem({ "text/plain": text().then((markdown) => new Blob([markdown], { type: "text/plain" })) })]);
 			return;
-		} catch {}
+		} catch {
+			signal.throwIfAborted();
+		}
 	}
-	await navigator.clipboard.writeText(await text());
+	const markdown = await text();
+	signal.throwIfAborted();
+	await navigator.clipboard.writeText(markdown);
 }
 
 /** What a screen reader is told the copy came to. */
@@ -55,20 +67,24 @@ export default function DocsShell(props: { data: PageData; children?: JSX.Elemen
 	const section = () => SECTIONS.find((s) => s.id === meta().section)!;
 	// "Copy page" can be clicked only while it is offered: clicked, it says "Copying", then what the
 	// copy came to for COPY_SHOWN_FOR, then offers itself again. Going to another page (the shell
-	// stays) or leaving the documentation drops a copy under way and its timer, so that neither says
-	// anything on the next page.
+	// stays) or leaving the documentation drops a copy under way (its fetch aborted, so that it writes
+	// nothing to the clipboard) and its timer, so that neither says anything on the next page.
 	const [state, setState] = createSignal<CopyState>("offered");
 	// The state as last set, which a click reads: a signal's write may not be applied yet.
 	let now: CopyState = "offered";
 	// The current copy: what an earlier one came to, or its timer, says nothing.
 	let run = 0;
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	// The current copy's fetch and writing, aborted when it is dropped.
+	let under: AbortController | undefined;
 	const to = (next: CopyState) => {
 		now = next;
 		setState(next);
 	};
 	const drop = () => {
 		run++;
+		under?.abort();
+		under = undefined;
 		clearTimeout(timer);
 		timer = undefined;
 	};
@@ -91,7 +107,8 @@ export default function DocsShell(props: { data: PageData; children?: JSX.Elemen
 			to(outcome);
 			timer = setTimeout(() => mine === run && to("offered"), COPY_SHOWN_FOR);
 		};
-		copyMarkdown(meta().markdown).then(
+		under = new AbortController();
+		copyMarkdown(meta().markdown, under.signal).then(
 			() => came("copied"),
 			() => came("failed"),
 		);

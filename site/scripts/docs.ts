@@ -406,11 +406,15 @@ function render(page: Lexed, links: ReadonlyMap<Token, Rewritten>): string {
 		named.set(words, count);
 		return `Table: ${words}${count > 1 ? ` (${count})` : ""}`;
 	};
+	// The page's title: its first block, a `# Title` (lex). Only it is followed by who wrote the page,
+	// never a heading inside another block (a `> # Quoted heading`).
+	const first = page.tokens.find((token) => token.type !== "space");
+	const title = first?.type === "heading" && (first as Tokens.Heading).depth === 1 ? first : undefined;
 	marked.use({
 		renderer: {
 			heading(token) {
 				const id = page.ids.get(token as Token);
-				const authorship = token.depth === 1 ? `<p class="doc-authorship">${escapeHtml(AUTHORSHIP[page.source.authorship])}</p>\n` : "";
+				const authorship = token === title ? `<p class="doc-authorship">${escapeHtml(AUTHORSHIP[page.source.authorship])}</p>\n` : "";
 				return `<h${token.depth}${id ? ` id="${escapeHtml(id)}"` : ""}>${this.parser.parseInline(token.tokens)}</h${token.depth}>\n${authorship}`;
 			},
 			link(token) {

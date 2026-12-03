@@ -300,6 +300,13 @@ describe("who wrote each page, and the pages for agents alone", () => {
 		expect(pageAt(pages, "/docs/glossary").html).not.toContain("Authorship");
 	});
 
+	test("only the page's title is followed by who wrote it, not a heading quoted in its body", () => {
+		const prices = pageAt(build(repository({ "site/content/docs/prices.md": "# Prices\n\nA day's prices.\n\n> # Quoted heading\n>\n> Quoted words.\n" })), "/docs/prices");
+		expect(prices.html).toMatch(/^<h1[^>]*>Prices<\/h1>\n<p class="doc-authorship">Written entirely by AI<\/p>\n/);
+		expect(prices.html).toMatch(/<blockquote>\n<h1[^>]*>Quoted heading<\/h1>\n<p>Quoted words.<\/p>/);
+		expect(prices.html.split('class="doc-authorship"').length - 1).toBe(1);
+	});
+
 	test("a page may open on a section heading: its description is the first paragraph after the title and the headings", () => {
 		const page = pageAt(build(repository()), "/docs/what-is-ledgermath");
 		expect(page).toMatchObject({ title: "What is LedgerMath", description: "A person's words, with a link.", summary: "A person's words, with a link.", section: "start" });
