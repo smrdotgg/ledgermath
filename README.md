@@ -935,16 +935,25 @@ at the host's root, exactly as the tree's links already give them, and nothing e
 
 Every response from a bucket also carries its `ETag` (weak, `W/"…"`, when CloudFront
 compressed it: CloudFront turns a strong ETag weak when it compresses), `Last-Modified`
-and, when it is not compressed, `Content-Length`. The AWS managed response-headers policy
+and, when it is not compressed, `Content-Length`. Every response below 400 gets
+`Access-Control-Allow-Origin: *`, `Access-Control-Expose-Headers: ETag` and
+`X-Content-Type-Options: nosniff` from its behaviour's viewer-response function, whatever
+the request carried: the tree's function sets those three and nothing else, and the
+evidence's sets them with its `Cache-Control`, its type and `Content-Security-Policy:
+default-src 'none'; sandbox`. The AWS managed response-headers policy
 `CORS-and-SecurityHeadersPolicy` adds `X-Content-Type-Options: nosniff` (with
 `Referrer-Policy`, `Strict-Transport-Security`, `X-Frame-Options: SAMEORIGIN` and
-`X-XSS-Protection`) to every response, errors included. It adds
-`Access-Control-Allow-Origin: *` only to a request that carries an `Origin` header, which
-is what a browser sends when a page of another site calls `fetch()`; then every response
-gets it, errors included. A request without `Origin`, such as a plain `curl`, does not get
-it from the policy (seen on 2026-11-24). The evidence's function adds it anyway, `Origin`
-or not, to every evidence response below 400, with `Content-Security-Policy: default-src
-'none'; sandbox`. "Compressed": CloudFront compresses JSON with gzip or Brotli for a `GET`
+`X-XSS-Protection`) to every response, errors included. Its own
+`Access-Control-Allow-Origin: *` cannot be relied on, which is why the functions set it:
+it comes only to a request that carries an `Origin` header (a plain `curl` does not get it,
+seen on 2026-11-24) and no header outside CloudFront's small CORS-safelisted set. The
+policy allows no request header (`AccessControlAllowHeaders` is empty, as in every AWS
+managed CORS policy), and Chromium sends RFC 9218's `Priority: u=1, i` with every
+`fetch()`: until 2026-12-03, when the tree had no function, every `fetch()` of `/v1/…`
+from `https://ledgermath.com` in Chrome was refused for want of the header, while
+`curl -H 'Origin: …'` got it. The policy's `OriginOverride` is false, so it never replaces
+the functions' header. It still gives the errors, which no viewer-response function sees,
+their `Access-Control-Allow-Origin` when it can. "Compressed": CloudFront compresses JSON with gzip or Brotli for a `GET`
 that sends `Accept-Encoding`, and says so with `Content-Encoding` and `Vary:
 Accept-Encoding`; a `HEAD` shows them only once a compressed copy is already in the edge's
 cache. The bytes a reader decodes are the stored ones, whose sha256 the tree gives. Blobs
@@ -1003,12 +1012,10 @@ there and moved into `TREE_KINDS` and `API_SCHEMAS` when the build began writing
   fetched again at all.
 - **`GET` and `HEAD` only.** `OPTIONS` gets 403, so a browser's CORS preflight fails: a
   plain `fetch()`, with no custom request header, needs none and works from any origin. A
-  script on another origin can read the `ETag` of a Run file, boot summary or blob: the
-  evidence's function gives each `Access-Control-Expose-Headers: ETag`. It should not count
-  on reading a file of the tree's: the managed policy does not put it in
-  `Access-Control-Expose-Headers`, though the browser's own cache still uses it. Both are
-  the managed response-headers policy's: on the Free plan no custom one can be used, and the
-  managed ones that answer preflights or expose headers are not this one.
+  script on another origin can read the `ETag` of every file served: the tree's and the
+  evidence's functions give each success `Access-Control-Expose-Headers: ETag`. The 403 to
+  `OPTIONS` is the managed response-headers policy's: on the Free plan no custom one can be
+  used, and the managed ones that answer preflights are not this one.
 
 **Why these cache times**, held to ADR-0030's contract:
 
@@ -1069,23 +1076,28 @@ function for every other key under a served prefix, the bucket never asked.
 | any method but `GET` and `HEAD`, `OPTIONS` included (no CORS preflight is answered; a plain `fetch()` needs none) | 403 |
 | over the per-address limit or the total limit (as WAF estimates them), or from an address on AWS's IP reputation list | 403 from WAF (a custom status such as 429 needs Pro) |
 
-**Three functions, and why.** The Free plan allows only AWS managed cache and
+**Four functions, and why.** The Free plan allows only AWS managed cache and
 response-headers policies (custom ones are Business), so no policy can add a header the
 object does not carry, and nothing but a function can look at a request's path or host.
 The request function, `ledgermath-production-runs-request`, is the shapes and the one
-host above, on every served behaviour in `on`. The tree's objects carry their own headers,
-set by the upload, so `/v1/` needs nothing more. The boxes upload Run files, boot summaries
+host above, on every served behaviour in `on`. The tree's objects carry their own
+`Cache-Control` and `Content-Type`, set by the upload, but the managed policy's
+`Access-Control-Allow-Origin` does not reach a browser that sends `Priority`, as Chromium
+does with every `fetch()` (above); so a viewer-response function,
+`ledgermath-production-runs-tree-response`, gives every success of `/v1/`
+`Access-Control-Allow-Origin: *`, `Access-Control-Expose-Headers: ETag` and `nosniff`,
+and leaves the object's own headers as they are. The boxes upload Run files, boot summaries
 and blobs with no `Cache-Control`, the box is not changed for this, and the workflow may
 not write to the Runs bucket; so a viewer-response function,
-`ledgermath-production-runs-evidence-response`, gives the evidence its `Cache-Control`,
-`nosniff`, the CSP sandbox and, for `.json`, `Content-Type: application/json` (which the
+`ledgermath-production-runs-evidence-response`, gives the evidence the same three headers,
+its `Cache-Control`, the CSP sandbox and, for `.json`, `Content-Type: application/json` (which the
 boxes' upload already guesses from the name, `application/json` on the objects read on
-2026-11-19, but no longer depends on). CloudFront runs it only below status 400. The third,
+2026-11-19, but no longer depends on). CloudFront runs both only below status 400. The fourth,
 `ledgermath-production-runs-no-route`, answers 404 for the default behaviour, which must
 name an origin and would otherwise send every address of no served prefix to a bucket; in
 `dark` and `closed` every behaviour has it. Each is far under CloudFront Functions' 10 KB,
 and the Free plan's feature table sets no number of functions; a behaviour takes one
-viewer-request and one viewer-response function, which is what the evidence's have.
+viewer-request and one viewer-response function, which is what each served behaviour has.
 
 **Every blob the boxes upload is served as `binary/octet-stream`**, because the upload
 sets no content type: `aws s3 sync` in `runner/box.sh` guesses one from a file's name, a
@@ -1410,7 +1422,8 @@ step each time.
    - the Origin Access Control `ledgermath-production-runs-public-api` (S3, always sign,
      SigV4), for both origins;
    - the CloudFront Functions `ledgermath-production-runs-request`,
-     `ledgermath-production-runs-evidence-response` and `ledgermath-production-runs-no-route`
+     `ledgermath-production-runs-tree-response`, `ledgermath-production-runs-evidence-response`
+     and `ledgermath-production-runs-no-route`
      (`cloudfront-js-2.0`, published);
    - the certificate for `api.ledgermath.com` in ACM, us-east-1, and the CNAME record that
      validates it, in the hosted zone `Z03039811C7UWLHZE7CZQ` (whose `CAA 0 issue
@@ -1451,11 +1464,13 @@ step each time.
    is made as a browser makes it, so two of the commands ask that way:
    - `curl -sSI https://api.ledgermath.com/v1/index.json`: 200, `content-type:
      application/json`, `cache-control: public, max-age=300`, an `etag`,
-     `x-content-type-options: nosniff`;
-   - `curl -sSI -H 'Origin: https://example.com' https://api.ledgermath.com/v1/index.json`:
-     the same, and `access-control-allow-origin: *`. The managed policy sends that header
-     only to a request that carries `Origin`, as a browser's `fetch()` from another site
-     does; without one it is absent, and that is not a fault;
+     `x-content-type-options: nosniff`, `access-control-allow-origin: *` and
+     `access-control-expose-headers: ETag` (the tree's function adds them, `Origin` or not);
+   - `curl -sSI -H 'Origin: https://ledgermath.com' -H 'Priority: u=1, i'
+     https://api.ledgermath.com/v1/index.json`, as Chromium's `fetch()` asks: the same,
+     `access-control-allow-origin: *` included. Before the tree had its function the managed
+     policy left that header off this request, and Chrome refused every `fetch()` of the
+     tree;
    - `curl -sS -o /dev/null -D - -H 'accept-encoding: gzip'
      https://api.ledgermath.com/v1/index.json`: `content-encoding: gzip`, a weak `etag`
      (`W/"…"`) and `vary: Accept-Encoding`. This is a `GET` that throws the body away and
@@ -1588,6 +1603,19 @@ showed why and what the plan takes. Seen:
   *`. `scripts/check-api-edge.ts` sends `Origin: https://ledgermath.com` with its probes
   and fails a publish when a `/v1/…`, `/runs/…`, `/boots/…` or `/blobs/sha256/…` answer
   lacks `Access-Control-Allow-Origin`.
+- **Chrome could not read the tree (seen on 2026-12-03).** Every `fetch()` of
+  `https://api.ledgermath.com/v1/…` from `https://ledgermath.com` failed in Chrome: "No
+  'Access-Control-Allow-Origin' header is present", on a 200. Chromium sends `Priority: u=1,
+  i` (RFC 9218) with every `fetch()`; `curl` with `Origin` and that header got no
+  `access-control-allow-origin` from `/v1/index.json`, and the same without `Priority` got
+  `*`. Every AWS managed CORS policy, this one included, has an empty
+  `AccessControlAllowHeaders` (`aws cloudfront get-response-headers-policy --id
+  e61eb60c-9c35-4d20-a928-2b84e02af89c`). `/runs/…`, `/boots/…` and `/blobs/sha256/…`
+  were read in Chrome all along: their function set the header itself. So `/v1/` got a
+  function of its own, `ledgermath-production-runs-tree-response` (it takes effect at the
+  next deploy of production-runs), and `scripts/check-api-edge.ts` now asks with
+  `Priority: u=1, i` too, so that a publish fails while the edge answers a browser without
+  the header.
 
 **Not verified yet.** That CloudFront runs the viewer-response function for a `304` too,
 so a revalidated Run file keeps its `cache-control` (AWS documents only that it does not

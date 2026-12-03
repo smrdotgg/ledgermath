@@ -443,7 +443,8 @@ jobs:
 
       # Before anything is uploaded: one file of each kind the tree holds, and
       # one Run file, boot summary and blob it links, asked for at its public
-      # address (the tree's own) with Origin: https://ledgermath.com. The
+      # address (the tree's own) with Origin: https://ledgermath.com and
+      # Priority: u=1, i, as Chromium's fetch() asks. The
       # edge's own 404, which it answers to an address of no served shape,
       # stops the job: the deployed edge does not serve that kind yet, and
       # production-runs is to be deployed first; so does a file served without

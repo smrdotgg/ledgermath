@@ -61,6 +61,7 @@ import {
 	TLS_POLICY,
 	TOTAL_RATE_LIMIT,
 	TOTAL_RULE,
+	TREE_RESPONSE_FUNCTION_CODE,
 	WEB_ACL_DESCRIPTION,
 	WEB_ACL_DESCRIPTION_PATTERN,
 	webAclRules,
@@ -124,6 +125,7 @@ const REFS = {
 	originAccessControlId: "E2QWRUHEXAMPLE",
 	webAclArn: WEB_ACL_ARN,
 	requestFunctionArn: "arn:aws:cloudfront::123456789012:function/ledgermath-production-runs-request",
+	treeResponseFunctionArn: "arn:aws:cloudfront::123456789012:function/ledgermath-production-runs-tree-response",
 	evidenceResponseFunctionArn: "arn:aws:cloudfront::123456789012:function/ledgermath-production-runs-evidence-response",
 	noRouteFunctionArn: "arn:aws:cloudfront::123456789012:function/ledgermath-production-runs-no-route",
 	certificateArn: "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000",
@@ -289,11 +291,12 @@ describe("the switch", () => {
 		expect(plan("dark", "console").subscribeInCode).toBe(false);
 	});
 
-	test("on: the stack declares exactly the distribution, its certificate and validation record, the api.ledgermath.com records, the web ACL, the access control, three functions, the plan and the watch (tests/public-api-graph.test.ts builds them)", () => {
+	test("on: the stack declares exactly the distribution, its certificate and validation record, the api.ledgermath.com records, the web ACL, the access control, four functions, the plan and the watch (tests/public-api-graph.test.ts builds them)", () => {
 		expect(declaredResources(plan("on"))).toEqual([
 			"PublicApiWebAcl",
 			"PublicApiOac",
 			"PublicApiRequestFunction",
+			"PublicApiTreeResponseFunction",
 			"PublicApiEvidenceResponseFunction",
 			"PublicApiNoRouteFunction",
 			"PublicApiCertificate",
@@ -408,6 +411,7 @@ function grants(policyJson: string, bucketArn: string, key: string, distribution
 const FUNCTIONS: Record<string, Handler> = {
 	[REFS.requestFunctionArn]: load(REQUEST_FUNCTION_CODE),
 	[REFS.noRouteFunctionArn]: load(NO_ROUTE_FUNCTION_CODE),
+	[REFS.treeResponseFunctionArn]: load(TREE_RESPONSE_FUNCTION_CODE),
 	[REFS.evidenceResponseFunctionArn]: load(EVIDENCE_RESPONSE_FUNCTION_CODE),
 };
 
@@ -792,7 +796,7 @@ describe("the distribution", () => {
 		expect(CREATE).toContain('signingProtocol: "sigv4",');
 	});
 
-	test("in on: one behaviour per served prefix, to its bucket, behind the request function; the evidence also with the headers function; the default answers every request itself; the Free plan's five", () => {
+	test("in on: one behaviour per served prefix, to its bucket, behind the request function, with a response function for its CORS (the tree's, or the evidence's, which also sets its other headers); the default answers every request itself; the Free plan's five", () => {
 		expect(spec.orderedCacheBehaviors.map((behaviour) => [behaviour.pathPattern, behaviour.targetOriginId])).toEqual([
 			["v1/*", "api-bucket"],
 			["runs/*", "runs-bucket"],
@@ -800,7 +804,7 @@ describe("the distribution", () => {
 			["blobs/sha256/*", "runs-bucket"],
 		]);
 		const requestFunction = { eventType: "viewer-request" as const, functionArn: REFS.requestFunctionArn };
-		expect(byPattern("v1/*")?.functionAssociations).toEqual([requestFunction]);
+		expect(byPattern("v1/*")?.functionAssociations).toEqual([requestFunction, { eventType: "viewer-response" as const, functionArn: REFS.treeResponseFunctionArn }]);
 		for (const pattern of ["runs/*", "boots/*", "blobs/sha256/*"]) {
 			expect(byPattern(pattern)?.functionAssociations).toEqual([requestFunction, { eventType: "viewer-response" as const, functionArn: REFS.evidenceResponseFunctionArn }]);
 		}
@@ -867,6 +871,7 @@ describe("the distribution", () => {
 	});
 
 	test("has names that fit AWS's limits", () => {
+		expect(NAMES.treeResponseFunction).toMatch(/^[a-zA-Z0-9-_]{1,64}$/);
 		expect(NAMES.evidenceResponseFunction).toMatch(/^[a-zA-Z0-9-_]{1,64}$/);
 		expect(NAMES.noRouteFunction).toMatch(/^[a-zA-Z0-9-_]{1,64}$/);
 		expect(NAMES.webAcl).toMatch(/^[\w-]{1,128}$/);
@@ -948,6 +953,69 @@ describe("the headers", () => {
 		expect(EVIDENCE_CACHE_CONTROL).toBe("public, max-age=31536000, immutable");
 		expect(EVIDENCE_CONTENT_SECURITY_POLICY).toBe("default-src 'none'; sandbox");
 		expect(servedHeaders(SAMPLES["blobs/sha256/"] as string)).toMatchObject({ contentType: null, contentTypeFrom: "the bucket", compressed: false });
+	});
+
+	test("every success, of every served behaviour, gets Access-Control-Allow-Origin: * from its own response function, whatever the browser sent (Chromium's Priority: u=1, i); the tree's keeps its object's Cache-Control and Content-Type, and gets no sandbox", () => {
+		// The managed policy's CORS has no allowed headers, so CloudFront leaves its
+		// Access-Control-Allow-Origin off a request carrying Priority, as every
+		// Chromium fetch() does (seen on 2026-12-03): the function must set it.
+		const browser = { origin: { value: "https://ledgermath.com" }, priority: { value: "u=1, i" }, "sec-fetch-mode": { value: "cors" }, "x-anything": { value: "1" } };
+		const paths = [
+			"/v1/index.json",
+			"/v1/series.json",
+			"/v1/series/0cacb5fd6fae.json",
+			"/v1/series/0cacb5fd6fae/2026-11.json",
+			"/v1/prices/2026-11-19.json",
+			SAMPLES["runs/"] as string,
+			SAMPLES["boots/"] as string,
+			SAMPLES["blobs/sha256/"] as string,
+		];
+		for (const state of ["dark", "closed", "on"] as const) {
+			const spec = distributionArgs(REFS, plan(state));
+			for (const path of paths) {
+				const expected = servedHeaders(path);
+				if (expected === null) throw new Error(`nothing served at ${path}`);
+				const behaviour = behaviourFor(spec, path);
+				const association = behaviour.functionAssociations.find((entry) => entry.eventType === "viewer-response");
+				if (association === undefined) throw new Error(`no viewer-response function for ${path} in ${state}`);
+				const handler = FUNCTIONS[association.functionArn];
+				if (handler === undefined) throw new Error(`no function ${association.functionArn}`);
+				const run = (statusCode: number, headers: CfHeaders): CfResponse =>
+					handler({ context: { eventType: "viewer-response" }, request: { ...request(path), headers: { ...request(path).headers, ...browser } }, response: { statusCode, headers: { ...headers } } }) as CfResponse;
+				// What the bucket answers with: the tree's objects carry their own headers; the boxes' uploads carry none but their type.
+				const stored: CfHeaders = path.startsWith("/v1/")
+					? { "content-type": { value: TREE_CONTENT_TYPE }, "cache-control": { value: TREE_CACHE_CONTROL }, etag: { value: '"abc"' } }
+					: { "content-type": { value: "binary/octet-stream" }, etag: { value: '"abc"' } };
+				for (const statusCode of [200, 206, 304]) {
+					const got = run(statusCode, stored);
+					expect(got.headers["access-control-allow-origin"]?.value).toBe(expected.accessControlAllowOrigin);
+					expect(got.headers["access-control-expose-headers"]?.value).toBe(expected.accessControlExposeHeaders);
+					expect(got.headers["x-content-type-options"]?.value).toBe("nosniff");
+					expect(got.headers["cache-control"]?.value).toBe(expected.cacheControl);
+					expect(got.headers["content-type"]?.value).toBe(expected.contentType ?? "binary/octet-stream");
+					expect(got.headers["content-security-policy"]?.value).toBe(expected.contentSecurityPolicy ?? undefined);
+					expect(got.headers.etag?.value).toBe('"abc"');
+				}
+				// An error is left as it came: the managed policy gives it its headers, CORS included.
+				for (const statusCode of [400, 403, 404, 412, 416, 500, 503]) {
+					expect(run(statusCode, { "content-type": { value: "application/xml" } }).headers).toEqual({ "content-type": { value: "application/xml" } });
+				}
+			}
+		}
+	});
+
+	test("the tree's response function sets CORS and nosniff on success, and nothing else", () => {
+		const treeResponse = load(TREE_RESPONSE_FUNCTION_CODE);
+		const stored = { "content-type": { value: TREE_CONTENT_TYPE }, "cache-control": { value: TREE_CACHE_CONTROL }, etag: { value: '"abc"' }, "last-modified": { value: "Tue, 01 Dec 2026 00:00:00 GMT" } };
+		const got = treeResponse({ context: { eventType: "viewer-response" }, request: request("/v1/index.json"), response: { statusCode: 200, headers: { ...stored } } }) as CfResponse;
+		expect(got.headers).toEqual({
+			...stored,
+			"access-control-allow-origin": { value: "*" },
+			"access-control-expose-headers": { value: "ETag" },
+			"x-content-type-options": { value: "nosniff" },
+		});
+		const notFound = treeResponse({ context: { eventType: "viewer-response" }, request: request("/v1/series/nothing.json"), response: { statusCode: 403, headers: {} } }) as CfResponse;
+		expect(notFound.headers).toEqual({});
 	});
 
 	test("nothing is served outside the served shapes, under a served prefix or not", () => {
@@ -1139,9 +1207,9 @@ describe("the functions", () => {
 	const noRoute = load(NO_ROUTE_FUNCTION_CODE);
 	const requestFunction = load(REQUEST_FUNCTION_CODE);
 
-	test("fit CloudFront Functions' size limit, and there are three", () => {
-		for (const code of [REQUEST_FUNCTION_CODE, EVIDENCE_RESPONSE_FUNCTION_CODE, NO_ROUTE_FUNCTION_CODE]) expect(Buffer.byteLength(code)).toBeLessThan(FUNCTION_CODE_LIMIT_BYTES);
-		expect(CREATE.match(/new aws\.cloudfront\.Function\(/g)?.length).toBe(3);
+	test("fit CloudFront Functions' size limit, and there are four", () => {
+		for (const code of [REQUEST_FUNCTION_CODE, TREE_RESPONSE_FUNCTION_CODE, EVIDENCE_RESPONSE_FUNCTION_CODE, NO_ROUTE_FUNCTION_CODE]) expect(Buffer.byteLength(code)).toBeLessThan(FUNCTION_CODE_LIMIT_BYTES);
+		expect(CREATE.match(/new aws\.cloudfront\.Function\(/g)?.length).toBe(4);
 	});
 
 	test("the request function lets through, unchanged, a request for a key of a served shape under api.ledgermath.com", () => {

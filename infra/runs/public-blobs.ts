@@ -60,12 +60,13 @@
  * ForwardedValues. Because the policies are managed, each header a reader
  * gets comes from one of three places: the object itself (the tree's
  * Content-Type and Cache-Control, set by the upload: api-bucket.ts), the
- * managed response-headers policy (CORS), or the one viewer-response function
- * (the evidence's Cache-Control, which the boxes upload without; servedHeaders
- * says which, path by path). Three functions in all, each under CloudFront
- * Functions' 10 KB: the request function, the evidence's response function,
- * and the 404 of the default behaviour (and of every behaviour in "dark" and
- * "closed").
+ * managed response-headers policy (the security headers, and every header of
+ * an error), or a viewer-response function (CORS on every success, and the
+ * evidence's Cache-Control, which the boxes upload without; servedHeaders
+ * says which, path by path). Four functions in all, each under CloudFront
+ * Functions' 10 KB: the request function, the tree's response function, the
+ * evidence's response function, and the 404 of the default behaviour (and of
+ * every behaviour in "dark" and "closed").
  *
  * Plain data: no SST global is used, so tests can import it.
  * infra/runs/public-blobs-stack.ts makes the resources from it, and
@@ -241,10 +242,26 @@ export interface ManagedPolicy {
  * CachingOptimizedForUncompressedObjects: the same, without compression, for
  * blobs, so the bytes served are the bytes stored, whose hash is the address.
  *
- * CORS-and-SecurityHeadersPolicy: Access-Control-Allow-Origin: * and
- * X-Content-Type-Options: nosniff (plus Referrer-Policy, Strict-Transport-
- * Security, X-Frame-Options: SAMEORIGIN, X-XSS-Protection) on every response,
- * errors included, which the viewer-response function does not see.
+ * CORS-and-SecurityHeadersPolicy: X-Content-Type-Options: nosniff (plus
+ * Referrer-Policy, Strict-Transport-Security, X-Frame-Options: SAMEORIGIN,
+ * X-XSS-Protection) on every response, errors included, which the
+ * viewer-response functions do not see; and Access-Control-Allow-Origin: *,
+ * but not to every request that carries an Origin. Its CORS configuration
+ * allows no request header (AccessControlAllowHeaders is empty, as in every
+ * AWS managed CORS policy, read on 2026-12-03), and CloudFront then leaves
+ * Access-Control-Allow-Origin off a response whose request carried any header
+ * outside its small set of CORS-safelisted ones. Chromium sends RFC 9218's
+ * `Priority: u=1, i` with every fetch(), so on 2026-12-03 every fetch() of the
+ * tree from https://ledgermath.com was refused by the browser while the same
+ * request without Priority got the header. The policy's OriginOverride is
+ * false, so it never replaces a header the response already carries: the
+ * evidence's function set its own Access-Control-Allow-Origin, and that
+ * reached the same requests, Priority and all. So each served
+ * behaviour has a viewer-response function that sets
+ * Access-Control-Allow-Origin: * on every success itself, whatever the request
+ * carried (TREE_RESPONSE_FUNCTION_CODE, EVIDENCE_RESPONSE_FUNCTION_CODE), and
+ * the policy's own CORS is left to the errors, which those functions do not
+ * see.
  */
 export const CACHING_OPTIMIZED: ManagedPolicy = { name: "CachingOptimized", id: "658327ea-f89d-4fab-a63d-7e88639e58f6" };
 export const CACHING_UNCOMPRESSED: ManagedPolicy = { name: "CachingOptimizedForUncompressedObjects", id: "b2884449-e4de-46a7-ac36-70bc7f1ddd6d" };
@@ -265,8 +282,12 @@ export interface ServedRule {
 	cachePolicy: ManagedPolicy;
 	/** CloudFront compresses JSON for a reader that asks; never blobs, whose bytes are their address. */
 	compress: boolean;
-	/** The viewer-response function sets the evidence's headers. */
-	evidenceHeaders: boolean;
+	/**
+	 * Which viewer-response function its successes get: the tree's (CORS
+	 * alone: TREE_RESPONSE_FUNCTION_CODE) or the evidence's (CORS and the
+	 * headers of bytes that never change: EVIDENCE_RESPONSE_FUNCTION_CODE).
+	 */
+	responseFunction: "tree" | "evidence";
 }
 
 export function servedRule(served: Served): ServedRule {
@@ -275,7 +296,7 @@ export function servedRule(served: Served): ServedRule {
 		served,
 		cachePolicy: blobs ? CACHING_UNCOMPRESSED : CACHING_OPTIMIZED,
 		compress: !blobs,
-		evidenceHeaders: served.origin === "runs",
+		responseFunction: served.origin === "runs" ? "evidence" : "tree",
 	};
 }
 
@@ -286,7 +307,10 @@ export interface ServedHeaders {
 	/** null: the object's own (the boxes upload blobs as binary/octet-stream). */
 	contentType: string | null;
 	contentTypeFrom: "the object" | "the function" | "the bucket";
+	/** From the behaviour's viewer-response function, whatever the request carried (see CORS-and-SecurityHeadersPolicy above). */
 	accessControlAllowOrigin: "*";
+	/** From the same function, so that a page of another origin can read the ETag too. */
+	accessControlExposeHeaders: "ETag";
 	/** CloudFront's own time at the edges: the object's max-age, or the managed policy's default. */
 	edgeSeconds: number;
 	compressed: boolean;
@@ -310,6 +334,7 @@ export function servedHeaders(path: string): ServedHeaders | null {
 			contentType: TREE_CONTENT_TYPE,
 			contentTypeFrom: "the object",
 			accessControlAllowOrigin: "*",
+			accessControlExposeHeaders: "ETag",
 			edgeSeconds: 300,
 			compressed: rule.compress,
 			contentSecurityPolicy: null,
@@ -322,6 +347,7 @@ export function servedHeaders(path: string): ServedHeaders | null {
 		contentType: json ? "application/json" : null,
 		contentTypeFrom: json ? "the function" : "the bucket",
 		accessControlAllowOrigin: "*",
+		accessControlExposeHeaders: "ETag",
 		edgeSeconds: 86_400,
 		compressed: rule.compress,
 		contentSecurityPolicy: EVIDENCE_CONTENT_SECURITY_POLICY,
@@ -390,6 +416,7 @@ export interface PublicApiNames {
 	webAcl: string;
 	originAccessControl: string;
 	requestFunction: string;
+	treeResponseFunction: string;
 	evidenceResponseFunction: string;
 	noRouteFunction: string;
 }
@@ -400,6 +427,7 @@ export function publicApiNames(app: string, stage: string): PublicApiNames {
 		webAcl: `${prefix}-public-api`,
 		originAccessControl: `${prefix}-public-api`,
 		requestFunction: `${prefix}-request`,
+		treeResponseFunction: `${prefix}-tree-response`,
 		evidenceResponseFunction: `${prefix}-evidence-response`,
 		noRouteFunction: `${prefix}-no-route`,
 	};
@@ -494,6 +522,7 @@ export function declaredResources(plan: PublicApiPlan | null): string[] {
 		"PublicApiWebAcl",
 		"PublicApiOac",
 		"PublicApiRequestFunction",
+		"PublicApiTreeResponseFunction",
 		"PublicApiEvidenceResponseFunction",
 		"PublicApiNoRouteFunction",
 		"PublicApiCertificate",
@@ -516,7 +545,8 @@ export function declaredResources(plan: PublicApiPlan | null): string[] {
  * No CORS configuration, as the API bucket has none (api-bucket.ts,
  * apiBucketArgs): nothing reads the Runs bucket from a browser but through
  * the distribution, whose evidence function gives every success its own
- * Access-Control-Allow-Origin: * (EVIDENCE_RESPONSE_FUNCTION_CODE). SST's
+ * Access-Control-Allow-Origin: * and Access-Control-Expose-Headers: ETag
+ * (EVIDENCE_RESPONSE_FUNCTION_CODE). SST's
  * default would add one allowing every origin to DELETE, POST and PUT, which
  * S3 then answered to a request through the distribution that missed its
  * cache and carried an Origin: a write the bucket never allows anyway, but
@@ -604,6 +634,7 @@ export interface DistributionRefs<T> {
 	originAccessControlId: T;
 	webAclArn: T;
 	requestFunctionArn: T;
+	treeResponseFunctionArn: T;
 	evidenceResponseFunctionArn: T;
 	noRouteFunctionArn: T;
 	/** The validated certificate for API_DOMAIN.name, in us-east-1. */
@@ -617,8 +648,9 @@ export const TLS_POLICY = "TLSv1.2_2025";
  * The distribution: five cache behaviours, the Free plan's most. One per
  * served prefix, each reaching its bucket in "on" behind the request
  * function, which refuses another host than api.ledgermath.com and answers
- * 404 to a key of no served shape (the evidence also has the viewer-response
- * function that sets its headers), and the default behaviour, which reaches
+ * 404 to a key of no served shape, and a viewer-response function that gives
+ * every success its CORS (the tree's, or the evidence's, which also sets the
+ * evidence's other headers), and the default behaviour, which reaches
  * nothing: its function answers 404 to every request, before the cache or a
  * bucket sees it. In "dark" and "closed" every behaviour has that function,
  * so nothing reaches a bucket. GET and HEAD only, HTTPS only (plain HTTP gets
@@ -628,6 +660,7 @@ export const TLS_POLICY = "TLSv1.2_2025";
 export function distributionArgs<T>(refs: DistributionRefs<T>, plan: PublicApiPlan): DistributionSpec<T> {
 	const noRoute: FunctionAssociation<T> = { eventType: "viewer-request", functionArn: refs.noRouteFunctionArn };
 	const request: FunctionAssociation<T> = { eventType: "viewer-request", functionArn: refs.requestFunctionArn };
+	const responseFunctionArns: Record<ServedRule["responseFunction"], T> = { tree: refs.treeResponseFunctionArn, evidence: refs.evidenceResponseFunctionArn };
 	const behaviour = (origin: Origin, cachePolicy: ManagedPolicy, compress: boolean, associations: Array<FunctionAssociation<T>>): CacheBehaviour<T> => ({
 		targetOriginId: ORIGIN_IDS[origin],
 		viewerProtocolPolicy: "https-only",
@@ -656,7 +689,7 @@ export function distributionArgs<T>(refs: DistributionRefs<T>, plan: PublicApiPl
 			const rule = servedRule(served);
 			const associations: Array<FunctionAssociation<T>> = [
 				plan.serve ? request : noRoute,
-				...(rule.evidenceHeaders ? [{ eventType: "viewer-response" as const, functionArn: refs.evidenceResponseFunctionArn }] : []),
+				{ eventType: "viewer-response", functionArn: responseFunctionArns[rule.responseFunction] },
 			];
 			return { pathPattern: pathPattern(served.prefix), ...behaviour(served.origin, rule.cachePolicy, rule.compress, associations) };
 		}),
@@ -786,28 +819,61 @@ export const REQUEST_FUNCTION_CODE = [
 ].join("\n");
 
 /**
- * The evidence behaviours' viewer-response function: the headers of bytes
- * that never change. Needed because the boxes upload Run files, boot
- * summaries and blobs with no Cache-Control (and the box is not changed for
- * this), the workflow may not write to the Runs bucket, and the Free plan
- * allows no custom response-headers policy, which would otherwise add it.
- * A Run file or boot summary (.json) is also given Content-Type:
- * application/json, which the boxes' upload guesses from the name today,
- * so that it does not depend on that guess. Access-Control-Allow-Origin: *
- * lets any page read the evidence, and Access-Control-Expose-Headers: ETag
- * lets it read the ETag too, which a browser hides from a cross-origin
- * reader otherwise (the Runs bucket has no CORS configuration of its own,
- * runsBucketArgs). CloudFront runs it only for status codes below 400
- * (edge-function-restrictions-all.html); it checks anyway.
+ * What both viewer-response functions set on every success, whatever the
+ * request carried: Access-Control-Allow-Origin: *, which lets any page read
+ * the file (the managed policy leaves it off whenever the request carries a
+ * header outside CloudFront's CORS-safelisted set, Chromium's Priority on
+ * every fetch() included: RESPONSE_HEADERS_POLICY);
+ * Access-Control-Expose-Headers: ETag, which lets it read the ETag too, which
+ * a browser hides from a cross-origin reader otherwise; and
+ * X-Content-Type-Options: nosniff, which the managed policy also sets.
+ */
+const CROSS_ORIGIN_SOURCE = [
+	"    response.headers['access-control-allow-origin'] = { value: '*' };",
+	"    response.headers['access-control-expose-headers'] = { value: 'ETag' };",
+	"    response.headers['x-content-type-options'] = { value: 'nosniff' };",
+];
+
+/**
+ * The tree's viewer-response function (v1/): CROSS_ORIGIN_SOURCE alone. The
+ * tree's objects carry their own Cache-Control and Content-Type (api-bucket.ts),
+ * which it leaves as they are, and no Content-Security-Policy. Needed only
+ * because the managed policy's Access-Control-Allow-Origin does not reach
+ * every browser's fetch() (RESPONSE_HEADERS_POLICY), and the Free plan allows
+ * no custom response-headers policy that would. CloudFront runs it only for
+ * status codes below 400 (edge-function-restrictions-all.html); it checks
+ * anyway.
+ */
+export const TREE_RESPONSE_FUNCTION_CODE = [
+	"function handler(event) {",
+	"  var response = event.response;",
+	"  if (response.statusCode < 400) {",
+	...CROSS_ORIGIN_SOURCE,
+	"  }",
+	"  return response;",
+	"}",
+	"",
+].join("\n");
+
+/**
+ * The evidence behaviours' viewer-response function: CROSS_ORIGIN_SOURCE,
+ * and the headers of bytes that never change. Needed because the boxes
+ * upload Run files, boot summaries and blobs with no Cache-Control (and the
+ * box is not changed for this), the workflow may not write to the Runs
+ * bucket, and the Free plan allows no custom response-headers policy, which
+ * would otherwise add it. A Run file or boot summary (.json) is also given
+ * Content-Type: application/json, which the boxes' upload guesses from the
+ * name today, so that it does not depend on that guess. The Runs bucket has
+ * no CORS configuration of its own (runsBucketArgs). CloudFront runs it only
+ * for status codes below 400 (edge-function-restrictions-all.html); it checks
+ * anyway.
  */
 export const EVIDENCE_RESPONSE_FUNCTION_CODE = [
 	"function handler(event) {",
 	"  var response = event.response;",
 	"  if (response.statusCode < 400) {",
 	`    response.headers['cache-control'] = { value: '${EVIDENCE_CACHE_CONTROL}' };`,
-	"    response.headers['access-control-allow-origin'] = { value: '*' };",
-	"    response.headers['access-control-expose-headers'] = { value: 'ETag' };",
-	"    response.headers['x-content-type-options'] = { value: 'nosniff' };",
+	...CROSS_ORIGIN_SOURCE,
 	`    response.headers['content-security-policy'] = { value: ${JSON.stringify(EVIDENCE_CONTENT_SECURITY_POLICY)} };`,
 	"    if (event.request.uri.slice(-5) === '.json') {",
 	"      response.headers['content-type'] = { value: 'application/json' };",

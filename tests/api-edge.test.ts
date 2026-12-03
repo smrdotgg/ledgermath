@@ -3,13 +3,13 @@
  * (scripts/lib/api-edge.ts, scripts/check-api-edge.ts): one file of each kind
  * the tree holds, every schema, and one Run file, boot summary and blob the
  * tree links, asked for at the tree's own address with Origin:
- * https://ledgermath.com; the edge's own 404 stops the upload, and so does a
+ * https://ledgermath.com and Chromium's Priority: u=1, i; the edge's own 404 stops the upload, and so does a
  * file served without Access-Control-Allow-Origin, and the edge being down,
  * slow or unreachable never does. The stand-ins for the edge run the request
  * function's own code (infra/runs/public-blobs.ts) and, behind it, answer as
  * S3 does: the file, or a 403 for a key it does not hold; a file served to a
  * question with an Origin carries Access-Control-Allow-Origin: *, as the
- * deployed edge's response-headers policy and evidence function give it.
+ * deployed edge's response functions give it.
  */
 
 import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -21,7 +21,7 @@ import { TREE_KINDS } from "../infra/runs/api-bucket";
 import { API_DOMAIN, EDGE_NOT_FOUND_OPENING, REQUEST_FUNCTION_CODE } from "../infra/runs/public-blobs";
 import { derive as deriveFindings } from "../methods/findings/v1";
 import { buildApi, DEFAULT_BASE, readApiSchemas, readBootFiles, readBootSummaries, readPriceFiles } from "../scripts/lib/api";
-import { CORS_PREFIXES, evidenceLinked, isEdgeRefusal, PROBE_ORIGIN, probeEdge } from "../scripts/lib/api-edge";
+import { CORS_PREFIXES, evidenceLinked, isEdgeRefusal, PROBE_HEADERS, PROBE_ORIGIN, probeEdge } from "../scripts/lib/api-edge";
 import { makeApiFixture } from "./api-fixtures";
 
 setDefaultTimeout(60_000);
@@ -54,11 +54,13 @@ const accessDenied = (): Response => new Response('<?xml version="1.0" encoding=
 function edge(held: ReadonlySet<string>, refuses: (path: string) => boolean = () => false, noCors: (path: string) => boolean = () => false) {
 	const asked: string[] = [];
 	const origins: Array<string | null> = [];
+	const priorities: Array<string | null> = [];
 	const get = async (url: string, init?: RequestInit): Promise<Response> => {
 		const path = new URL(url).pathname;
 		const origin = new Headers(init?.headers).get("origin");
 		asked.push(path.slice(1));
 		origins.push(origin);
+		priorities.push(new Headers(init?.headers).get("priority"));
 		if (refuses(path.slice(1))) return refusal();
 		const own = functionAnswer(path);
 		if (own !== null) return own;
@@ -66,7 +68,7 @@ function edge(held: ReadonlySet<string>, refuses: (path: string) => boolean = ()
 		const cors = origin !== null && !noCors(path.slice(1)) ? { "access-control-allow-origin": "*" } : {};
 		return new Response("{}", { status: 200, headers: { "content-type": "application/json", ...cors } });
 	};
-	return { get, asked, origins };
+	return { get, asked, origins, priorities };
 }
 
 let tree: Map<string, Uint8Array>;
@@ -132,8 +134,10 @@ describe("asking the edge before an upload", () => {
 		// The evidence asked for is what the tree links: a point's Run file and boot summary, a group's binary.
 		expect(evidence.map((path) => CORS_PREFIXES.find((prefix) => path.startsWith(prefix)))).toEqual(["runs/", "boots/", "blobs/sha256/"]);
 		expect([probe.corsMissing, probe.corsSeen]).toEqual([[], [...CORS_PREFIXES]]);
-		// Every question says it comes from the site.
+		// Every question says it comes from the site, as Chromium's fetch() asks: Priority included.
 		expect(new Set(stand.origins)).toEqual(new Set([PROBE_ORIGIN]));
+		expect(new Set(stand.priorities)).toEqual(new Set(["u=1, i"]));
+		expect(PROBE_HEADERS).toEqual({ accept: "application/json", origin: PROBE_ORIGIN, priority: "u=1, i" });
 		// The first publish of a kind: the bucket does not hold its files yet, and S3's 403 is no refusal, and serves nothing to hold to CORS.
 		const empty = await probeEdge(directory, { fetch: edge(new Set()).get });
 		expect([empty.refused, empty.corsMissing, empty.corsSeen]).toEqual([[], [], []]);
@@ -159,6 +163,22 @@ describe("asking the edge before an upload", () => {
 		};
 		expect((await probeEdge(directory, { fetch: echo(PROBE_ORIGIN) })).corsMissing).toEqual([]);
 		expect((await probeEdge(directory, { fetch: echo("https://example.test") })).corsMissing.length).toBe(TREE_KINDS.length - 1 + schemas().length + 3);
+	});
+
+	test("an edge whose tree gets CORS from the managed policy alone, as before 2026-12-03, stops the upload: the policy left Access-Control-Allow-Origin off any request carrying Priority", async () => {
+		// CORS-and-SecurityHeadersPolicy allows no request header: a request carrying Priority (every Chromium fetch()) got no
+		// Access-Control-Allow-Origin, and one with Origin alone did. The evidence had its own function and kept it.
+		const policyOnly = async (url: string, init?: RequestInit): Promise<Response> => {
+			const response = await edge(served()).get(url, init);
+			if (!new URL(url).pathname.startsWith("/v1/") || !new Headers(init?.headers).has("priority")) return response;
+			const headers = new Headers(response.headers);
+			headers.delete("access-control-allow-origin");
+			return new Response(await response.text(), { status: response.status, headers });
+		};
+		const probe = await probeEdge(directory, { fetch: policyOnly });
+		expect(probe.corsMissing.length).toBe(TREE_KINDS.length - 1 + schemas().length);
+		expect(probe.corsMissing.every((answer) => answer.path.startsWith("v1/"))).toBe(true);
+		expect(probe.corsSeen).toEqual(["runs/", "boots/", "blobs/sha256/"]);
 	});
 
 	test("asks only for evidence of a shape the edge serves: a Run file of an id it was never to serve is not asked for, and stops nothing", async () => {
@@ -283,7 +303,7 @@ describe("the command", () => {
 		expect(served.stdout).toContain(
 			`Asked the public edge for ${TREE_KINDS.length - 1 + schemas().length + 3} addresses (one file of each kind in the tree, every schema, and one Run file, boot summary and blob the tree links): the edge itself refused none of them, and each it served carried Access-Control-Allow-Origin`,
 		);
-		expect(served.stdout).toContain(`Every question said Origin: ${PROBE_ORIGIN}; Access-Control-Allow-Origin was seen on a file served under v1/, runs/, boots/, blobs/sha256/.`);
+		expect(served.stdout).toContain(`Every question said Origin: ${PROBE_ORIGIN} and Priority: u=1, i, as Chromium's fetch() does; Access-Control-Allow-Origin was seen on a file served under v1/, runs/, boots/, blobs/sha256/.`);
 		expect(served.stdout).toContain("it does not show that every address is served, nor that every edge location has the deploy");
 		expect(served.stdout).not.toContain("serves every kind");
 

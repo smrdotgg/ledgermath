@@ -2,7 +2,8 @@
  * Before the publish job uploads the data API's tree: asks the public edge
  * for one file of each kind the tree holds, and one Run file, boot summary
  * and blob it links, at the tree's own address, each with Origin:
- * https://ledgermath.com, and stops when the edge refuses a kind, or serves a
+ * https://ledgermath.com and Priority: u=1, i, as Chromium's fetch() asks
+ * (PROBE_HEADERS), and stops when the edge refuses a kind, or serves a
  * file without Access-Control-Allow-Origin (scripts/lib/api-edge.ts):
  *
  *     bun scripts/check-api-edge.ts --tree DIR [--edge URL]
@@ -25,7 +26,7 @@
 import { appendFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-import { CORS_PREFIXES, PROBE_ORIGIN, probeEdge } from "./lib/api-edge";
+import { CORS_PREFIXES, PROBE_HEADERS, PROBE_ORIGIN, probeEdge } from "./lib/api-edge";
 
 const USAGE = "usage: bun scripts/check-api-edge.ts --tree DIR [--edge URL]";
 
@@ -42,9 +43,9 @@ async function main(): Promise<void> {
 		(answer) => `- ${answer.kind}: ${answer.url} answered ${answer.detail}${corsWords(answer)}${answer.verdict === "unknown" ? " (the upload goes on: an edge that is down or slow never stops a publish)" : ""}`,
 	);
 	const unseen = CORS_PREFIXES.filter((prefix) => !probe.corsSeen.includes(prefix));
-	const cors = `Every question said Origin: ${PROBE_ORIGIN}; Access-Control-Allow-Origin was seen on a file served under ${probe.corsSeen.length === 0 ? "no prefix" : probe.corsSeen.join(", ")}${unseen.length === 0 ? "" : ` (not under ${unseen.join(", ")}: no file of it was served, or the tree links none)`}.`;
+	const cors = `Every question said Origin: ${PROBE_ORIGIN} and Priority: ${PROBE_HEADERS.priority}, as Chromium's fetch() does; Access-Control-Allow-Origin was seen on a file served under ${probe.corsSeen.length === 0 ? "no prefix" : probe.corsSeen.join(", ")}${unseen.length === 0 ? "" : ` (not under ${unseen.join(", ")}: no file of it was served, or the tree links none)`}.`;
 	const refusedWords = `the public edge refuses ${probe.refused.map((answer) => answer.kind).join(", ")} with its own 404, so a reader would find no such file where the tree links it. Deploy production-runs from main first, so that the edge serves every kind of file the build writes (README, "Deploy", "A new kind of file in the data API"); then run this job again.`;
-	const corsMissingWords = `the public edge served ${probe.corsMissing.map((answer) => answer.url).join(", ")} without Access-Control-Allow-Origin, so a page of another origin could not read it. Find why (the distribution's response-headers policy for v1/, the evidence's viewer-response function for runs/, boots/ and blobs/sha256/) and deploy production-runs again; then run this job again.`;
+	const corsMissingWords = `the public edge served ${probe.corsMissing.map((answer) => answer.url).join(", ")} without Access-Control-Allow-Origin, so a page of another origin could not read it. Find why (the tree's viewer-response function for v1/, the evidence's for runs/, boots/ and blobs/sha256/; the managed response-headers policy alone does not give it to a request carrying Priority) and deploy production-runs again; then run this job again.`;
 	const outcome = !probe.asked
 		? `The edge was not asked: ${probe.why}.`
 		: probe.refused.length === 0 && probe.corsMissing.length === 0
