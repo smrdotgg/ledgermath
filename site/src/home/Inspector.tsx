@@ -20,8 +20,9 @@ const HIGH_LIMIT = 10;
  * The Series files this tab has fetched, each once. `ensure` is what a drawer asks for: fetched at
  * once, whatever is queued, its failure shown (and fetched again when asked again). `prefetch`
  * queues files a drawer may soon ask for, so that it finds them held: "high" ones (a row the
- * pointer or focus is on) ahead of "low" ones (rows near the viewport), never more than a few in
- * flight. A prefetch that fails is forgotten quietly, so that `ensure` fetches it again.
+ * pointer or focus is on) ahead of "low" ones, never more than a few in flight. Nothing is fetched
+ * on load or scroll: the data API limits requests per reader. A prefetch that fails is forgotten
+ * quietly, so that `ensure` fetches it again.
  */
 export function createLoader() {
 	const [files, setFiles] = createSignal<Record<string, Load>>({});
@@ -91,27 +92,6 @@ export function createLoader() {
 	return { files, ensure, prefetch };
 }
 export type Loader = ReturnType<typeof createLoader>;
-
-/** Calls an element's callback once, when it first comes within 300 px of the viewport. Does nothing on the server. */
-export function createNearby() {
-	const callbacks = new WeakMap<Element, () => void>();
-	let observer: IntersectionObserver | null = null;
-	return (element: Element, near: () => void) => {
-		if (typeof IntersectionObserver === "undefined") return;
-		observer ??= new IntersectionObserver(
-			(entries) => {
-				for (const entry of entries) {
-					if (!entry.isIntersecting) continue;
-					observer!.unobserve(entry.target);
-					callbacks.get(entry.target)?.();
-				}
-			},
-			{ rootMargin: "300px 0px" },
-		);
-		callbacks.set(element, near);
-		observer.observe(element);
-	};
-}
 
 const METHOD_NAMES: Record<string, string> = { ops_v1: "ops v1", requests_v1: "requests v1", requests_v2: "requests v2", runs_v1: "runs v1" };
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
