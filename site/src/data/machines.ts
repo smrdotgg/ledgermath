@@ -1,0 +1,233 @@
+/**
+ * The machine pages: the directory (/machines), one row per instance type the newest price file
+ * names, and each type's profile (/machines/<instance type>), every operation of the home timetable
+ * on that one box.
+ *
+ * Nothing here is measured or computed anew. A type's facts are AWS's own words in the newest price
+ * file (vCPU, memory, instance store, processor, clock speed, network performance, the On-Demand
+ * hourly price and its description); its architecture is read off AWS's name for its processor
+ * (an AWS Graviton is arm64; an Intel or AMD processor x86_64). Each figure is a cell of the home
+ * timetable (./timetable.ts, selectCells: the Series its row's rule picks on the type, its figures
+ * copied from the Series list), so a profile's row and the timetable's cell for the same machine
+ * are the same Series, figure for figure. The Availability Zones are the ones the type's Series ran
+ * in, as the Series list gives them.
+ *
+ * The Spot price: ec2_launch_probe in mode spot_price reads a type's Spot price in one zone, and the
+ * Series list gives such a Series only the time of the probe's calls (ops v1's ec2_probe_latency).
+ * The price each call read is in the Runs' events, which the Series list does not carry, so no page
+ * shows a Spot price: a type that is probed says so, with the calls' time, and its price is a dash.
+ *
+ * Plain TypeScript with no file system: the build (scripts/machine-pages.ts), the checks
+ * (scripts/check-figures.ts) and the pages (src/machines/) all import it.
+ */
+import type { Machine, SiteData } from "./index";
+import { opBenchmarks } from "./ops";
+import { SUBSYSTEMS, type Subsystem, type TimetableCell, type TimetableRow, TIMETABLE_ROWS } from "./timetable";
+import { instanceTypeOf, regionOf, type SeriesRow } from "./tree";
+
+/** The address of the directory, and of a type's profile. */
+export const MACHINES_PATH = "/machines";
+export const machinePath = (type: string) => `${MACHINES_PATH}/${type}`;
+/** The name of a profile's chunk (its module's file, without .tsx): no dots, which a chunk's name would keep. */
+export const machineChunk = (type: string) => `machine-${type.replace(/[^a-z0-9]+/gi, "-")}`;
+
+export type Arch = "x86_64" | "arm64";
+
+/** A type's architecture, from AWS's name for its processor: arm64 for an AWS Graviton, x86_64 for an Intel or AMD one; null for any other. */
+export function archOf(processor: string): Arch | null {
+	if (/\bgraviton/i.test(processor)) return "arm64";
+	if (/\b(intel|amd)\b/i.test(processor)) return "x86_64";
+	return null;
+}
+
+/** AWS's word for a type with no instance store. */
+export const EBS_ONLY = "EBS only";
+
+export type MachineFacts = {
+	instanceType: string;
+	arch: Arch | null;
+	/** AWS's words, as the price file holds them. */
+	vcpu: string;
+	memory: string;
+	storage: string;
+	processor: string;
+	clockSpeed: string;
+	network: string;
+	price: { usdPerHour: string; description: string };
+	/** Whether the price file gives the type an instance store (its storage is not "EBS only"). */
+	localDisk: boolean;
+	/** The Availability Zone IDs the type's Series ran in, by Region: the price file's Region first, then the others by name. */
+	zones: { region: string; azs: string[] }[];
+	/** How many Series ran on the type, from any Region. */
+	series: number;
+};
+
+/** One ec2_launch_probe Series that reads the type's Spot price: where, from what, and the time of its calls (ops v1's ec2_probe_latency). */
+export type SpotProbe = {
+	id: string;
+	url: string;
+	/** The zone it reads the price in (its target_zone), as the Series' params give it. */
+	zone: string | null;
+	/** The instance type the probe ran on. */
+	from: string | null;
+	/** The calls' median time, in nanoseconds, and how many probe samples (each times both EC2 calls) it rests on; null when the Series has none. */
+	p50: number | null;
+	calls: number | null;
+	counted: number;
+};
+
+export type Spot = { probes: SpotProbe[] };
+
+/** A cell: the Series the timetable's row picks on the type, or why there is none. */
+export type MachineCell = TimetableCell | { absent: string };
+export const isMachineCell = (cell: MachineCell): cell is TimetableCell => "id" in cell;
+
+/** A timetable row on one machine type. */
+export type ProfileRow = Pick<TimetableRow, "key" | "subsystem" | "label" | "benchmark" | "per" | "perCount" | "rate" | "cost" | "badges"> & {
+	cell: MachineCell;
+	/** Whether the site has the benchmark's operation page (/op/<benchmark>): one for each benchmark the tree has Series of. */
+	linked: boolean;
+};
+
+export type ProfileGroup = {
+	key: string;
+	title: string;
+	/** The rows with a Series on the type, or whose usual hosts (the row's `ref`) include it, in the timetable's order. */
+	rows: ProfileRow[];
+	/** The group's other rows: not measured on the type, and not usually. */
+	elsewhere: string[];
+};
+
+/** The profile's groups: the timetable's subsystems, gathered. */
+export const PROFILE_GROUPS: readonly { key: string; title: string; subsystems: readonly Subsystem[] }[] = [
+	{ key: "cpu", title: "CPU & Memory", subsystems: ["cpu", "os"] },
+	{ key: "storage", title: "Storage", subsystems: ["nvme", "ebs"] },
+	{ key: "net", title: "Network", subsystems: ["net"] },
+	{ key: "s3", title: "Object storage (S3)", subsystems: ["s3"] },
+];
+
+/** The tier a row's badge names in a group of more than one subsystem ("OS", "NVMe", "EBS"); null for CPU & memory, network and S3. */
+export const tierOf = (subsystem: Subsystem): string | null => (subsystem === "os" || subsystem === "nvme" || subsystem === "ebs" ? SUBSYSTEMS.find((s) => s.id === subsystem)!.pill : null);
+
+/** The directory's three figures, each a timetable row: its key, and the column's name. */
+export const DIRECTORY_FIGURES = [
+	{ key: "memory", row: "memory-read-all", head: "Memory", what: "sequential read, all cores, median rate" },
+	{ key: "nvme", row: "nvme-read", head: "NVMe", what: "random read, idle, 8 KiB, P50" },
+	{ key: "s3", row: "s3-get", head: "S3", what: "Standard GET 4 KiB, repeated key, P50" },
+] as const;
+export type DirectoryFigure = (typeof DIRECTORY_FIGURES)[number]["key"];
+
+export type DirectoryEntry = { facts: MachineFacts; spot: Spot; figures: Record<DirectoryFigure, ProfileRow> };
+
+export type MachineProfile = {
+	facts: MachineFacts;
+	spot: Spot;
+	groups: ProfileGroup[];
+	/** Every benchmark with a Series on the type, in the operation pages' order, with how many Series. */
+	benchmarks: { benchmark: string; series: number; linked: boolean }[];
+};
+
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+function factsOf(machine: Machine, series: readonly SeriesRow[], home: string): MachineFacts {
+	const mine = series.filter((row) => instanceTypeOf(row) === machine.instanceType);
+	const byRegion = new Map<string, Set<string>>();
+	for (const row of mine) {
+		const az = row.target.availability_zone_id;
+		const region = regionOf(row);
+		if (typeof az !== "string" || !region) continue;
+		byRegion.set(region, (byRegion.get(region) ?? new Set()).add(az));
+	}
+	const zones = [...byRegion.entries()]
+		.map(([region, azs]) => ({ region, azs: [...azs].sort() }))
+		.sort((a, b) => (a.region === home ? -1 : b.region === home ? 1 : a.region.localeCompare(b.region)));
+	return {
+		instanceType: machine.instanceType,
+		arch: archOf(machine.processor),
+		vcpu: machine.vcpu,
+		memory: machine.memory,
+		storage: machine.storage,
+		processor: machine.processor,
+		clockSpeed: machine.clockSpeed,
+		network: machine.network,
+		price: { usdPerHour: machine.price.usdPerHour, description: machine.price.description },
+		localDisk: machine.storage !== "" && machine.storage !== EBS_ONLY,
+		zones,
+		series: mine.length,
+	};
+}
+
+/** The ec2_launch_probe Series that read TYPE's Spot price, by id. */
+export function spotOf(type: string, series: readonly SeriesRow[]): Spot {
+	const probes = series
+		.filter((row) => row.benchmark === "ec2_launch_probe" && row.params.mode === "spot_price" && row.params.target_instance_type === type)
+		.sort((a, b) => a.id.localeCompare(b.id))
+		.map((row): SpotProbe => {
+			const ops = (row.derivations as Record<string, any>).ops_v1;
+			const m = ops?.pool?.metrics?.ec2_probe_latency;
+			return {
+				id: row.id,
+				url: row.url,
+				zone: typeof row.params.target_zone === "string" ? row.params.target_zone : null,
+				from: instanceTypeOf(row),
+				p50: num(m?.p50_ns),
+				calls: num(m?.count),
+				counted: num(ops?.counted_runs) ?? 0,
+			};
+		});
+	return { probes };
+}
+
+const profileRow = (row: TimetableRow, index: number, linked: ReadonlySet<string>): ProfileRow => ({
+	key: row.key,
+	subsystem: row.subsystem,
+	label: row.label,
+	benchmark: row.benchmark,
+	...(row.per ? { per: row.per } : {}),
+	...(row.perCount ? { perCount: row.perCount } : {}),
+	...(row.rate ? { rate: row.rate } : {}),
+	cost: row.cost,
+	badges: row.badges,
+	cell: row.cells[index] ?? { absent: "the data give none" },
+	linked: linked.has(row.benchmark),
+});
+
+/** The directory and every profile, from DATA (siteData's): one entry and one profile per machine type, in DATA's order. */
+export function machinesData(data: Pick<SiteData, "machines" | "series" | "timetable" | "region">): { entries: DirectoryEntry[]; profiles: MachineProfile[] } {
+	const linked = new Set(opBenchmarks(data.series));
+	const refOf = new Map(TIMETABLE_ROWS.map((def) => [def.key, def.ref]));
+	const entries: DirectoryEntry[] = [];
+	const profiles: MachineProfile[] = [];
+	data.machines.forEach((machine, index) => {
+		const type = machine.instanceType;
+		const facts = factsOf(machine, data.series, data.region);
+		const spot = spotOf(type, data.series);
+		const rowOf = (key: string) => {
+			const row = data.timetable.find((r) => r.key === key);
+			if (!row) throw new Error(`src/data/machines.ts names the timetable row ${key}, which src/data/timetable.ts no longer has`);
+			return profileRow(row, index, linked);
+		};
+		const figures = Object.fromEntries(DIRECTORY_FIGURES.map((f) => [f.key, rowOf(f.row)])) as Record<DirectoryFigure, ProfileRow>;
+		entries.push({ facts, spot, figures });
+		const groups = PROFILE_GROUPS.map((group): ProfileGroup => {
+			const rows: ProfileRow[] = [];
+			const elsewhere: string[] = [];
+			for (const row of data.timetable) {
+				if (!group.subsystems.includes(row.subsystem)) continue;
+				const shown = profileRow(row, index, linked);
+				const tier = tierOf(row.subsystem);
+				if (isMachineCell(shown.cell) || (refOf.get(row.key) ?? []).includes(type)) rows.push(shown);
+				else elsewhere.push(tier ? `${row.label} (${tier})` : row.label);
+			}
+			return { key: group.key, title: group.title, rows, elsewhere };
+		});
+		const counts = new Map<string, number>();
+		for (const row of data.series) if (instanceTypeOf(row) === type) counts.set(row.benchmark, (counts.get(row.benchmark) ?? 0) + 1);
+		const order = opBenchmarks(data.series);
+		const benchmarks = [...counts.entries()]
+			.sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]))
+			.map(([benchmark, series]) => ({ benchmark, series, linked: linked.has(benchmark) }));
+		profiles.push({ facts, spot, groups, benchmarks });
+	});
+	return { entries, profiles };
+}

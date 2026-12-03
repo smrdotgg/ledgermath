@@ -24,8 +24,8 @@ declare module "virtual:ledgermath-docs" {
 }
 
 /**
- * The data-bearing non-documentation pages (`/`, `/regions` and each operation page,
- * /op/<benchmark>), each a lazy() component whose module holds its own figures (the timetable, the
+ * The data-bearing non-documentation pages (`/`, `/regions`, each operation page,
+ * /op/<benchmark>, the showdowns and the machine pages), each a lazy() component whose module holds its own figures (the timetable, the
  * region matrices, one benchmark's Series) so no other page loads them. Written by scripts/build.ts
  * at build time.
  */
@@ -36,6 +36,8 @@ declare module "virtual:ledgermath-pages" {
 	export const PAGE_LOADED: Set<string>;
 	/** The benchmarks with an operation page: every one the tree holds (scripts/op-pages.ts). */
 	export const OP_BENCHMARKS: readonly string[];
+	/** The machine types with a profile (/machines/<instance type>): every one the newest price file names (scripts/machine-pages.ts). */
+	export const MACHINE_TYPES: readonly string[];
 }
 
 /**

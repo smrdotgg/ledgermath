@@ -652,6 +652,8 @@ export type TimetableCell = {
 	 * same Runs (as the operation pages, src/data/ops.ts); runs v1's otherwise.
 	 */
 	rate: number | null;
+	/** The Method the rate is of: ops v1 or runs v1; null where the cell has no rate. */
+	rateMethod: "ops_v1" | "runs_v1" | null;
 	/** The row's economics v1 figure, and the total price per hour it is made from. */
 	cost: number | null;
 	totalUsdPerHour: number | null;
@@ -731,6 +733,7 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 			p50 = null;
 		}
 	}
+	const rate: number | null = !def.rate ? null : opsRate != null ? (opsRate.p50 ?? null) : bps && bps.p50 !== null ? bps.p50 : null;
 	const e = d.economics_v1 as Loose | undefined;
 	const figures = e?.covered ? (e.figures as Loose) : null;
 	return {
@@ -745,7 +748,8 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 		p99,
 		p99_9,
 		runs,
-		rate: !def.rate ? null : opsRate != null ? (opsRate.p50 ?? null) : bps && bps.p50 !== null ? bps.p50 : null,
+		rate,
+		rateMethod: rate === null ? null : opsRate != null ? "ops_v1" : "runs_v1",
 		cost: def.cost && figures ? (figures[def.cost] ?? null) : null,
 		totalUsdPerHour: figures?.total_usd_per_hour ?? null,
 		newestRunStartedAt: (row.newest_run_started_at as string | undefined) ?? null,
