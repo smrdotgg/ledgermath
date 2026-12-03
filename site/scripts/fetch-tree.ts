@@ -5,17 +5,18 @@
  *     bun run fetch-tree DIR [--index URL] [--no-drawers]     (URL defaults to https://api.ledgermath.com/v1/index.json)
  *
  * It fetches the table of contents at URL, the one address it is given, and after that only the
- * addresses the table of contents gives for the files the site reads (treeFiles in
- * src/data/tree.ts): the Series list and the newest price file. It never builds an address,
+ * addresses the table of contents gives for the files the site reads (treeFiles and findingsFile
+ * in src/data/tree.ts): the Series list, the newest price file and, when the table of contents
+ * links it, the list of findings (v1/findings.json, what /findings shows). It never builds an address,
  * and refuses a link that is not under the table of contents' own base. Every request has a
  * time limit (TIMEOUT_MS) and a size limit (LIMITS, by file), and follows no redirect. A file
  * that does not parse as JSON, does not say it is what it should be (the table of contents of
  * the API's version 1, `ledgermath.api.index/1`; the Series list, `ledgermath.api.series-list/1`;
- * a price file, `ledgermath.prices/1`), or lacks a part the site reads, is refused. Whatever is
- * refused, nothing is written.
+ * a price file, `ledgermath.prices/1`; the list of findings, `ledgermath.api.findings/1`), or
+ * lacks a part the site reads, is refused. Whatever is refused, nothing is written.
  *
  * The three files must be of one publication of the API (publicationMismatches in
- * src/data/tree.ts): a fetch that overlaps an upload, or meets a cache that holds one file from
+ * src/data/tree.ts), and so must the list of findings (findingsMismatches): a fetch that overlaps an upload, or meets a cache that holds one file from
  * before another changed, can get a table of contents and a Series list of two publications,
  * and the page would show one's figures under the other's date. Then it fetches the whole set
  * again, up to ATTEMPTS times in all, RETRY_WAIT_MS apart, and fails, writing nothing, if the
@@ -50,7 +51,7 @@
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { drawerFiles, publicationOf, seriesFileProblem } from "../src/data/drawers";
-import { baseOf, INDEX_PATH, parseIndex, parsePrices, parseSeriesList, publicationMismatches, TreeError, treeFiles, TwoPublications } from "../src/data/tree";
+import { baseOf, findingsFile, findingsMismatches, INDEX_PATH, parseFindings, parseIndex, parsePrices, parseSeriesList, publicationMismatches, TreeError, treeFiles, TwoPublications } from "../src/data/tree";
 
 export const INDEX_URL = "https://api.ledgermath.com/v1/index.json";
 /** How long one request may take, answer and body together. */
@@ -60,9 +61,9 @@ export const TIMEOUT_MS = 30_000;
  * own check holds its files to (scripts/lib/api-check.ts), so the API's check, not this, is
  * what a growing file meets first.
  */
-export const LIMITS = { index: 1_000_000, seriesList: 10_000_000, prices: 10_000_000, series: 15_000_000 } as const;
-/** The size limits a reader is given; a Series file's is LIMITS.series when it gives none. */
-export type Limits = { index: number; seriesList: number; prices: number; series?: number };
+export const LIMITS = { index: 1_000_000, seriesList: 10_000_000, prices: 10_000_000, series: 15_000_000, findings: 10_000_000 } as const;
+/** The size limits a reader is given; a Series file's is LIMITS.series when it gives none, the list of findings' LIMITS.findings. */
+export type Limits = { index: number; seriesList: number; prices: number; series?: number; findings?: number };
 /** How many of the drawers' Series files are fetched at a time over HTTPS. */
 export const DRAWER_CONCURRENCY = 4;
 /** How many times a file answered 403 or 429 is asked for again, and the first wait before it (doubled each time). */
@@ -259,7 +260,16 @@ export async function fetchTree(dir: string, options: FetchOptions = {}): Promis
 			else prices = parsePrices(json, file.url);
 			files.push({ path: file.path, url: file.url, bytes });
 		}
-		return { index, files, list: list!, prices: prices!, mismatches: publicationMismatches(index, list!, prices!) };
+		// The list of findings, when the table of contents links it: of the same publication too.
+		const linked = findingsFile(index, indexUrl);
+		let findings: ReturnType<typeof parseFindings> | null = null;
+		if (linked) {
+			const bytes = await readFile(linked, limits.findings ?? LIMITS.findings);
+			findings = parseFindings(parseJson(bytes, linked.url), linked.url);
+			files.push({ path: linked.path, url: linked.url, bytes });
+		}
+		const mismatches = [...publicationMismatches(index, list!, prices!), ...(findings ? findingsMismatches(index, findings) : [])];
+		return { index, files, list: list!, prices: prices!, mismatches };
 	};
 
 	let set = await fetchSet();

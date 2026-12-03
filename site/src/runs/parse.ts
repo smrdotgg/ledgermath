@@ -73,11 +73,20 @@ export function bytesSaid(n: number): string {
 
 // ---------------------------------------------------------------- events: the stdout blob
 
+/** How many of a stream's lines the page keeps to show, and how many of its flagged lines: a stream of millions is counted whole, but only its start is held. */
+export const LINES_KEPT = 2000;
+export const FLAGGED_KEPT = 2000;
+/** The most of one line the page keeps, in characters (the whole line is in the blob). */
+export const LINE_CHARS = 1200;
+
 /** One line of the stream, read. */
 export type EventLine = {
 	/** Its number, counting from 1. */
 	n: number;
+	/** Its text, no longer than LINE_CHARS. */
 	text: string;
+	/** The whole line's length, in characters. */
+	chars: number;
 	/** Its event's name, when the line is a JSON object with one. */
 	event: string | null;
 	/** Why the line stands out (a failure, a withheld line, a line that is not an event), or null. */
@@ -85,6 +94,7 @@ export type EventLine = {
 };
 
 export type EventsRead = {
+	/** The first LINES_KEPT lines. */
 	lines: EventLine[];
 	/** How many lines were read, and whether the stream went on past what was read. */
 	count: number;
@@ -94,8 +104,9 @@ export type EventsRead = {
 	/** The samples the stream closed (sample_ended), and of them how many were warmups. */
 	samples: number;
 	warmups: number;
-	/** The lines that stand out (flag set). */
+	/** The first FLAGGED_KEPT lines that stand out (flag set), and how many there are in all. */
 	flagged: EventLine[];
+	flaggedCount: number;
 	checksum: string | null;
 	clock: string | null;
 	quick: boolean;
@@ -144,62 +155,86 @@ function flagOf(value: Record<string, unknown>): string | null {
 /**
  * Reads a stream's text: each line as an event, as a Method reads them (one JSON object per line,
  * a last line without a newline counted too). CUT says the text is the start of a longer stream:
- * its last piece, which may be half a line, is dropped.
+ * its last piece, which may be half a line, is dropped. Every line is counted, but only the first
+ * LINES_KEPT lines and FLAGGED_KEPT flagged lines are kept, each cut to LINE_CHARS.
  */
 export function readEvents(text: string, cut = false): EventsRead {
-	const pieces = text.split("\n");
-	if (pieces.at(-1) === "" && !cut) pieces.pop();
-	if (cut) pieces.pop();
 	const kinds = new Map<string, number>();
 	const lines: EventLine[] = [];
+	const flagged: EventLine[] = [];
+	let count = 0;
+	let flaggedCount = 0;
+	let first: string | null = null;
+	let last: string | null = null;
 	let samples = 0;
 	let warmups = 0;
 	let checksum: string | null = null;
 	let clock: string | null = null;
 	let quick = false;
 	const warm = new Map<number, boolean>();
-	pieces.forEach((piece, i) => {
-		const n = i + 1;
+	const take = (piece: string) => {
+		const n = ++count;
+		let event: string | null = null;
+		let flag: string | null;
 		let value: unknown;
 		try {
 			value = JSON.parse(piece);
+			if (!value || typeof value !== "object" || Array.isArray(value)) flag = "not a JSON object";
+			else {
+				const v = value as Record<string, unknown>;
+				event = typeof v.event === "string" ? v.event : null;
+				if (event) kinds.set(event, (kinds.get(event) ?? 0) + 1);
+				if (event === "sample_started" && typeof v.sample === "number") warm.set(v.sample, v.warmup === true);
+				if (event === "sample_ended") {
+					samples++;
+					if (typeof v.sample === "number" && warm.get(v.sample)) warmups++;
+				}
+				if (event === "verified" && typeof v.checksum === "string") checksum = v.checksum;
+				if (event === "started") {
+					if (typeof v.clock === "string") clock = v.clock;
+					if (v.quick === true) quick = true;
+				}
+				flag = flagOf(v);
+			}
 		} catch (error) {
-			lines.push({ n, text: piece, event: null, flag: `not JSON${error instanceof Error ? `: ${error.message}` : ""}` });
-			return;
+			flag = `not JSON${error instanceof Error ? `: ${error.message}` : ""}`;
 		}
-		if (!value || typeof value !== "object" || Array.isArray(value)) {
-			lines.push({ n, text: piece, event: null, flag: "not a JSON object" });
-			return;
+		if (n === 1) first = event;
+		last = event;
+		const keep = n <= LINES_KEPT;
+		const keepFlagged = flag !== null && flagged.length < FLAGGED_KEPT;
+		if (flag !== null) flaggedCount++;
+		if (!keep && !keepFlagged) return;
+		const line: EventLine = { n, text: piece.length > LINE_CHARS ? piece.slice(0, LINE_CHARS) : piece, chars: piece.length, event, flag };
+		if (keep) lines.push(line);
+		if (keepFlagged) flagged.push(line);
+	};
+	let start = 0;
+	for (;;) {
+		const end = text.indexOf("\n", start);
+		if (end === -1) {
+			// The last piece: half a line at a cut, else a last line with no newline (none when the text ends with one).
+			if (!cut && start < text.length) take(text.slice(start));
+			break;
 		}
-		const v = value as Record<string, unknown>;
-		const event = typeof v.event === "string" ? v.event : null;
-		if (event) kinds.set(event, (kinds.get(event) ?? 0) + 1);
-		if (event === "sample_started" && typeof v.sample === "number") warm.set(v.sample, v.warmup === true);
-		if (event === "sample_ended") {
-			samples++;
-			if (typeof v.sample === "number" && warm.get(v.sample)) warmups++;
-		}
-		if (event === "verified" && typeof v.checksum === "string") checksum = v.checksum;
-		if (event === "started") {
-			if (typeof v.clock === "string") clock = v.clock;
-			if (v.quick === true) quick = true;
-		}
-		lines.push({ n, text: piece, event, flag: flagOf(v) });
-	});
+		take(text.slice(start, end));
+		start = end + 1;
+	}
 	const order: string[] = [];
-	if (lines.length === 0) order.push("the stream is empty");
+	if (count === 0) order.push("the stream is empty");
 	else {
-		if (lines[0]!.event !== "started") order.push("the first line is not started");
-		if (!cut && lines.at(-1)!.event !== "finished") order.push("the last line is not finished");
+		if (first !== "started") order.push("the first line is not started");
+		if (!cut && last !== "finished") order.push("the last line is not finished");
 	}
 	return {
 		lines,
-		count: lines.length,
+		count,
 		cut,
 		kinds: [...kinds].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
 		samples,
 		warmups,
-		flagged: lines.filter((l) => l.flag !== null),
+		flagged,
+		flaggedCount,
 		checksum,
 		clock,
 		quick,
@@ -212,12 +247,21 @@ export function readEvents(text: string, cut = false): EventsRead {
 /** A dump's index blob: when it was taken, and each section's blob by name. */
 export type DumpIndex = { takenAt: string | null; sections: [string, string][] };
 
-/** Reads a dump's index blob (schema ledgermath.dump/1), or throws saying why it is not one. */
+/** A section's blob as the index names it: sha256: and the SHA-256 of its bytes, 64 lower-case hex digits. */
+const SECTION_BLOB = /^sha256:[0-9a-f]{64}$/;
+
+/**
+ * Reads a dump's index blob (schema ledgermath.dump/1), or throws saying why it is not one: not a
+ * JSON object, no sections, or a section not named by its blob (sha256: and 64 hex digits).
+ */
 export function readDumpIndex(json: unknown): DumpIndex {
-	if (!json || typeof json !== "object") throw new Error("the dump's index is not a JSON object");
+	if (!json || typeof json !== "object" || Array.isArray(json)) throw new Error("the dump's index is not a JSON object");
 	const j = json as Record<string, unknown>;
 	if (!j.sections || typeof j.sections !== "object" || Array.isArray(j.sections)) throw new Error("the dump's index has no sections");
-	const sections = Object.entries(j.sections as Record<string, unknown>).flatMap(([k, v]) => (typeof v === "string" ? [[k, v] as [string, string]] : []));
+	const sections = Object.entries(j.sections as Record<string, unknown>).map(([k, v]): [string, string] => {
+		if (typeof v !== "string" || !SECTION_BLOB.test(v)) throw new Error(`the dump's index names section ${JSON.stringify(k)} by ${JSON.stringify(v)}, not by its blob (sha256: and 64 hex digits)`);
+		return [k, v];
+	});
 	return { takenAt: typeof j.taken_at === "string" ? j.taken_at : null, sections };
 }
 

@@ -64,7 +64,8 @@ const setFlags = (flags: readonly string[]) =>
 // The Run inspector's page (src/runs/Page.tsx), which the host also serves at every Run's address:
 // there, data-run on <html> before the body is read, so that site.css shows "Loading the Run…" in
 // place of the lookup from the first frame on, until the application has taken the page over.
-const RUN_ADDRESS = `if(/^\\/runs\\/[^/]+\\/?$/.test(location.pathname))document.documentElement.dataset.run="";`;
+// /runs/index.html, the page's own file, is the lookup's address too, not a Run's.
+const RUN_ADDRESS = `if(/^\\/runs\\/(?!index\\.html\\/?$)[^/]+\\/?$/.test(location.pathname))document.documentElement.dataset.run="";`;
 
 // The whole <html> document around a page (design v9's). It is the build's, the same on every page
 // but for the flags: Solid renders it once into the page's HTML and the browser never hydrates it

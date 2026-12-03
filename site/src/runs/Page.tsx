@@ -15,9 +15,9 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from "so
 import { Footer, Header } from "../chrome";
 import type { PageData } from "../data";
 import type { RecentRun } from "../data/runs";
-import { API, blobUrl, bootDays, bootUrl, candidateDays, dayOfMoment, EMPTY_BLOB, readLookup, RUN_ID, runFileUrl, runPath, RUNS_PATH } from "./address";
+import { API, blobUrl, bootDays, bootUrl, candidateDays, dayOfMoment, EMPTY_BLOB, idDay, idOfPath, readLookup, RUN_ID, runFileUrl, runPath, RUNS_PATH } from "./address";
 import { fetchCapped, fetchJson, FetchProblem, firstFound } from "./fetch";
-import { bytesSaid, type DumpEntry, type DumpIndex, durationSaid, type EventLine, type EventsRead, exitSaid, momentSaid, readDumpIndex, readDumpSection, readEvents, sectionMentions } from "./parse";
+import { bytesSaid, type DumpEntry, type DumpIndex, durationSaid, type EventLine, type EventsRead, exitSaid, LINES_KEPT, momentSaid, readDumpIndex, readDumpSection, readEvents, sectionMentions } from "./parse";
 
 /** The page's <title> when it shows no Run (src/pages.text.ts's RUNS). */
 const TITLE = "Run inspector: LedgerMath";
@@ -26,8 +26,12 @@ const TITLE = "Run inspector: LedgerMath";
 export const CAPS = { run: 2 << 20, index: 1 << 20, section: 2 << 20, events: 8 << 20, text: 1 << 20 } as const;
 /** How many lines of a stream are shown at first, and how many more each "Show more" adds. */
 export const LINES_SHOWN = 200;
-/** The longest a shown line is, in characters, before it is cut (the whole line is in the blob). */
-const LINE_CHARS = 1200;
+/**
+ * "Expand all" of a dump: at most this many sections fetched at once, and no more started once the
+ * sections held, with a whole section's cap for each still in flight, would pass BYTES. The
+ * sections past it stay closed, each loaded when the reader opens it.
+ */
+export const EXPAND_ALL = { concurrent: 4, bytes: 8 << 20 } as const;
 
 type Loose = Record<string, any>;
 type Got<T> = { state: "idle" } | { state: "loading" } | { state: "ok"; value: T } | { state: "error"; message: string };
@@ -40,10 +44,7 @@ export default function RunsPage(props: { data: PageData; recent: readonly Recen
 	// taken the page over (mounted), so that hydration finds the page the build rendered.
 	const [mounted, setMounted] = createSignal(false);
 	onSettled(() => void setMounted(true));
-	const id = createMemo(() => {
-		const m = /^\/runs\/([^/]+)\/?$/.exec(location.pathname);
-		return m ? decodeURIComponent(m[1]!).toLowerCase() : null;
-	});
+	const id = createMemo(() => idOfPath(location.pathname));
 	const day = createMemo(() => new URLSearchParams(location.search).get("date"));
 
 	return (
@@ -174,7 +175,23 @@ function Recent(props: { recent: readonly RecentRun[] }) {
 function Receipt(props: { id: string; day: string | null; benchmarks: readonly string[]; machines: readonly string[] }) {
 	const [attempt, setAttempt] = createSignal(0);
 	const [got, setGot] = createSignal<Got<{ run: Loose; url: string }>>({ state: "loading" });
-	const valid = () => RUN_ID.test(props.id);
+	// A Run ID names its day (address.ts), but a version 7 UUID's timestamp can pass the year 9999,
+	// which no key of the evidence can write: such an ID names no Run file either.
+	const datable = () => idDay(props.id) !== null;
+	const valid = () => RUN_ID.test(props.id) && datable();
+	// What this Run's page asks of the data API once it shows the Run (its stream, its dumps, its
+	// blobs): aborted when the address names another Run, or the page goes, so that nothing of the
+	// Run left keeps loading.
+	// An effect, not a memo, so that the abort comes as the address changes, not once the next Run
+	// is shown.
+	let scope = new AbortController();
+	createEffect(
+		() => props.id,
+		() => () => {
+			scope.abort();
+			scope = new AbortController();
+		},
+	);
 	createEffect(
 		() => (valid() ? ([props.id, props.day, attempt()] as const) : null),
 		(key) => {
@@ -219,9 +236,18 @@ function Receipt(props: { id: string; day: string | null; benchmarks: readonly s
 			fallback={
 				<div class="rn-error" role="alert">
 					<h1>Not a Run ID</h1>
-					<p>
-						<code>{props.id}</code> is not a version 7 UUID, which every Run's ID is.
-					</p>
+					<Show
+						when={RUN_ID.test(props.id)}
+						fallback={
+							<p>
+								<code>{props.id}</code> is not a version 7 UUID, which every Run's ID is.
+							</p>
+						}
+					>
+						<p>
+							<code>{props.id}</code> is a version 7 UUID, but its timestamp falls after the year 9999, which no Run file's address can name.
+						</p>
+					</Show>
 					<p>
 						<a href={RUNS_PATH}>Find a Run →</a>
 					</p>
@@ -230,7 +256,7 @@ function Receipt(props: { id: string; day: string | null; benchmarks: readonly s
 		>
 			{(() => {
 				const g = got();
-				if (g.state === "ok") return <RunView run={g.value.run} url={g.value.url} benchmarks={props.benchmarks} machines={props.machines} />;
+				if (g.state === "ok") return <RunView run={g.value.run} url={g.value.url} benchmarks={props.benchmarks} machines={props.machines} signal={scope.signal} />;
 				if (g.state === "error")
 					return (
 						<div class="rn-error" role="alert">
@@ -273,13 +299,13 @@ function BlobLink(props: { name: unknown; label?: string }) {
 
 const scalar = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
 
-function RunView(props: { run: Loose; url: string; benchmarks: readonly string[]; machines: readonly string[] }) {
+function RunView(props: { run: Loose; url: string; benchmarks: readonly string[]; machines: readonly string[]; signal: AbortSignal }) {
 	const run = props.run;
 	const provider = (run.provider ?? {}) as Loose;
 	const binary = (run.binary ?? {}) as Loose;
 	const exit = exitSaid(run.exit);
 	const took = durationSaid(run.started_at, run.ended_at);
-	const runDay = dayOfMoment(String(run.started_at ?? "")) ?? candidateDays(String(run.id))[0]!;
+	const runDay = dayOfMoment(String(run.started_at ?? "")) ?? candidateDays(String(run.id))[0] ?? null;
 	const instanceType = typeof provider.instance_type === "string" ? provider.instance_type : null;
 	const hasOp = props.benchmarks.includes(String(run.benchmark));
 	const hasMachine = instanceType !== null && props.machines.includes(instanceType);
@@ -369,7 +395,7 @@ function RunView(props: { run: Loose; url: string; benchmarks: readonly string[]
 					<dt>Boot</dt>
 					<dd>
 						<code class="rn-wrap">{String(run.boot ?? "—")}</code>
-						<BootSummary boot={run.boot} day={runDay} />
+						<Show when={runDay}>{(d) => <BootSummary boot={run.boot} day={d()} />}</Show>
 					</dd>
 				</div>
 				<div>
@@ -455,9 +481,9 @@ function RunView(props: { run: Loose; url: string; benchmarks: readonly string[]
 				</ul>
 				<h3>What the build printed</h3>
 				<pre class="rn-pre rn-command">{String(binary.command ?? "")}</pre>
-				<BlobText name={binary.resolved_flags} summary="Resolved compiler flags" />
+				<BlobText name={binary.resolved_flags} summary="Resolved compiler flags" signal={props.signal} />
 				<Show when={typeof run.stderr === "string" && run.stderr !== EMPTY_BLOB} fallback={<p class="muted small rn-note">Stderr: empty.</p>}>
-					<BlobText name={run.stderr} summary="Stderr" />
+					<BlobText name={run.stderr} summary="Stderr" signal={props.signal} />
 				</Show>
 			</section>
 
@@ -512,8 +538,8 @@ function RunView(props: { run: Loose; url: string; benchmarks: readonly string[]
 				</ul>
 			</section>
 
-			<Events run={run} />
-			<Environment run={run} />
+			<Events run={run} signal={props.signal} />
+			<Environment run={run} signal={props.signal} />
 		</article>
 	);
 }
@@ -561,15 +587,15 @@ function BootSummary(props: { boot: unknown; day: string }) {
 }
 
 /** A blob shown as text, fetched when the reader first opens it. */
-function BlobText(props: { name: unknown; summary: string }) {
+function BlobText(props: { name: unknown; summary: string; signal: AbortSignal }) {
 	const url = blobUrl(props.name);
 	const [got, setGot] = createSignal<Got<{ text: string; bytes: number; cut: boolean }>>({ state: "idle" });
 	const load = () => {
-		if (!url) return;
+		if (!url || props.signal.aborted) return;
 		setGot({ state: "loading" });
-		fetchCapped(url, CAPS.text).then(
+		fetchCapped(url, CAPS.text, props.signal).then(
 			(value) => setGot({ state: "ok", value }),
-			(error: unknown) => setGot({ state: "error", message: problemText(error) }),
+			(error: unknown) => !props.signal.aborted && setGot({ state: "error", message: problemText(error) }),
 		);
 	};
 	return (
@@ -619,17 +645,17 @@ function Fetched<T>(props: { got: Got<T>; retry: () => void; what: string; child
 
 // ---------------------------------------------------------------- events: the stdout blob
 
-function Events(props: { run: Loose }) {
+function Events(props: { run: Loose; signal: AbortSignal }) {
 	const url = blobUrl(props.run.stdout);
 	const [got, setGot] = createSignal<Got<EventsRead & { bytes: number }>>({ state: "idle" });
 	const [only, setOnly] = createSignal(false);
 	const [shown, setShown] = createSignal(LINES_SHOWN);
 	const load = () => {
-		if (!url) return;
+		if (!url || props.signal.aborted) return;
 		setGot({ state: "loading" });
-		fetchCapped(url, CAPS.events).then(
+		fetchCapped(url, CAPS.events, props.signal).then(
 			(body) => setGot({ state: "ok", value: { ...readEvents(body.text, body.cut), bytes: body.bytes } }),
-			(error: unknown) => setGot({ state: "error", message: problemText(error) }),
+			(error: unknown) => !props.signal.aborted && setGot({ state: "error", message: problemText(error) }),
 		);
 	};
 	const size = typeof props.run.stdout_bytes === "number" ? bytesSaid(props.run.stdout_bytes) : null;
@@ -659,6 +685,8 @@ function Events(props: { run: Loose }) {
 						{(ev) => {
 							const counted = ev.samples - ev.warmups;
 							const list = () => (only() ? ev.flagged : ev.lines);
+							/** How many lines the list stands for: all of them, or every flagged one, of which the page keeps the first. */
+							const total = () => (only() ? ev.flaggedCount : ev.count);
 							return (
 								<>
 									<ul class="rn-summary">
@@ -671,8 +699,8 @@ function Events(props: { run: Loose }) {
 											{asked !== null ? <span class="muted"> of {asked.toLocaleString("en")} asked</span> : null}
 											{ev.warmups > 0 ? <span class="muted">, and {ev.warmups.toLocaleString("en")} warmup</span> : null}
 										</li>
-										<li class={ev.flagged.length > 0 ? "rn-bad" : undefined}>
-											<span class="muted">flagged</span> {ev.flagged.length.toLocaleString("en")}
+										<li class={ev.flaggedCount > 0 ? "rn-bad" : undefined}>
+											<span class="muted">flagged</span> {ev.flaggedCount.toLocaleString("en")}
 										</li>
 										<Show when={ev.checksum}>
 											<li>
@@ -700,7 +728,7 @@ function Events(props: { run: Loose }) {
 									<Show when={ev.order.length > 0}>
 										<p class="rn-flag-note">The stream's order: {ev.order.join("; ")}.</p>
 									</Show>
-									<Show when={ev.flagged.length > 0}>
+									<Show when={ev.flaggedCount > 0}>
 										<div class="rn-flagged" role="region" aria-label="Flagged lines">
 											<h3>Flagged lines</h3>
 											<ul>
@@ -712,8 +740,8 @@ function Events(props: { run: Loose }) {
 													)}
 												</For>
 											</ul>
-											<Show when={ev.flagged.length > 50}>
-												<p class="muted small">and {(ev.flagged.length - 50).toLocaleString("en")} more, under "Flagged only" below.</p>
+											<Show when={ev.flaggedCount > 50}>
+												<p class="muted small">and {(ev.flaggedCount - 50).toLocaleString("en")} more, under "Flagged only" below.</p>
 											</Show>
 										</div>
 									</Show>
@@ -722,12 +750,12 @@ function Events(props: { run: Loose }) {
 											<button type="button" class="pill" aria-pressed={only() ? "false" : "true"} onClick={() => (setOnly(false), setShown(LINES_SHOWN))}>
 												All lines
 											</button>
-											<button type="button" class="pill" aria-pressed={only() ? "true" : "false"} onClick={() => (setOnly(true), setShown(LINES_SHOWN))} disabled={ev.flagged.length === 0}>
+											<button type="button" class="pill" aria-pressed={only() ? "true" : "false"} onClick={() => (setOnly(true), setShown(LINES_SHOWN))} disabled={ev.flaggedCount === 0}>
 												Flagged only
 											</button>
 										</div>
 										<span class="muted small">
-											{Math.min(shown(), list().length).toLocaleString("en")} of {list().length.toLocaleString("en")} shown
+											{Math.min(shown(), list().length).toLocaleString("en")} of {total().toLocaleString("en")} shown
 										</span>
 									</div>
 									<ol class="rn-lines" tabindex="0" aria-label="Stdout lines">
@@ -737,6 +765,12 @@ function Events(props: { run: Loose }) {
 										<button type="button" class="pill rn-more" onClick={() => setShown((n) => n + LINES_SHOWN)}>
 											Show {Math.min(LINES_SHOWN, list().length - shown()).toLocaleString("en")} more
 										</button>
+									</Show>
+									<Show when={list().length <= shown() && total() > list().length}>
+										<p class="muted small rn-note">
+											The page holds the first {list().length.toLocaleString("en")} {only() ? "flagged lines" : "lines"} of {total().toLocaleString("en")}
+											{only() ? "" : ` (at most ${LINES_KEPT.toLocaleString("en")})`}; the rest are in the <a href={url!}>raw stdout</a>.
+										</p>
 									</Show>
 								</>
 							);
@@ -750,13 +784,13 @@ function Events(props: { run: Loose }) {
 
 function Line(props: { line: EventLine }) {
 	const l = props.line;
-	const long = l.text.length > LINE_CHARS;
+	const more = l.chars - l.text.length;
 	return (
 		<li class={{ flagged: l.flag !== null }} title={l.flag ?? undefined}>
 			<span class="rn-ln">{l.n}</span>
 			<code>
-				{long ? l.text.slice(0, LINE_CHARS) : l.text}
-				{long ? <span class="muted"> … {(l.text.length - LINE_CHARS).toLocaleString("en")} more characters</span> : null}
+				{l.text}
+				{more > 0 ? <span class="muted"> … {more.toLocaleString("en")} more characters</span> : null}
 			</code>
 		</li>
 	);
@@ -766,7 +800,7 @@ function Line(props: { line: EventLine }) {
 
 type Section = { entries: DumpEntry[]; bytes: number; cut: boolean; raw: string | null };
 
-function Environment(props: { run: Loose }) {
+function Environment(props: { run: Loose; signal: AbortSignal }) {
 	const before = blobUrl(props.run.environment?.before);
 	const after = blobUrl(props.run.environment?.after);
 	const [got, setGot] = createSignal<Got<{ before: DumpIndex; after: DumpIndex }>>({ state: "idle" });
@@ -774,10 +808,13 @@ function Environment(props: { run: Loose }) {
 	const [filter, setFilter] = createSignal("");
 	const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set());
 	const [sections, setSections] = createSignal<Record<string, Got<Section>>>({});
+	/** The sections "Expand all" left closed, past EXPAND_ALL.bytes. */
+	const [left, setLeft] = createSignal<ReadonlySet<string>>(new Set());
+	const aborted = () => props.signal.aborted;
 	const load = () => {
-		if (!before || !after) return;
+		if (!before || !after || aborted()) return;
 		setGot({ state: "loading" });
-		Promise.all([fetchJson(before, CAPS.index), fetchJson(after, CAPS.index)]).then(
+		Promise.all([fetchJson(before, CAPS.index, props.signal), fetchJson(after, CAPS.index, props.signal)]).then(
 			([b, a]) => {
 				try {
 					setGot({ state: "ok", value: { before: readDumpIndex(b), after: readDumpIndex(a) } });
@@ -785,16 +822,18 @@ function Environment(props: { run: Loose }) {
 					setGot({ state: "error", message: problemText(error) });
 				}
 			},
-			(error: unknown) => setGot({ state: "error", message: problemText(error) }),
+			(error: unknown) => !aborted() && setGot({ state: "error", message: problemText(error) }),
 		);
 	};
+	/** The bytes of the sections held. */
+	const held = () => Object.values(sections()).reduce((n, g) => n + (g.state === "ok" ? g.value.bytes : 0), 0);
 	/** Fetches a section's blob, once: a section of the same hash is the same bytes, before or after. */
-	const ensure = (hash: string) => {
+	const ensure = (hash: string): Promise<void> => {
 		const url = blobUrl(hash);
 		const now = sections()[hash];
-		if (!url || (now && now.state !== "error")) return;
+		if (!url || aborted() || (now && now.state !== "error")) return Promise.resolve();
 		setSections((s) => ({ ...s, [hash]: { state: "loading" } }));
-		fetchCapped(url, CAPS.section).then(
+		return fetchCapped(url, CAPS.section, props.signal).then(
 			(body) => {
 				let value: Section;
 				if (body.cut) value = { entries: [], bytes: body.bytes, cut: true, raw: body.text };
@@ -807,11 +846,68 @@ function Environment(props: { run: Loose }) {
 				}
 				setSections((s) => ({ ...s, [hash]: { state: "ok", value } }));
 			},
-			(error: unknown) => setSections((s) => ({ ...s, [hash]: { state: "error", message: problemText(error) } })),
+			(error: unknown) => {
+				if (!aborted()) setSections((s) => ({ ...s, [hash]: { state: "error", message: problemText(error) } }));
+			},
 		);
 	};
+	// "Expand all": its sections fetched in turn, EXPAND_ALL.concurrent at a time, while the bytes
+	// held and a section's cap for each in flight stay within EXPAND_ALL.bytes.
+	let queue: [string, string][] = [];
+	let queued = new Set<string>();
+	let active = 0;
+	const pump = () => {
+		while (queue.length > 0 && active < EXPAND_ALL.concurrent && !aborted()) {
+			const [, hash] = queue[0]!;
+			const now = sections()[hash];
+			if (now && now.state !== "error") {
+				queue.shift();
+				queued.delete(hash);
+				continue;
+			}
+			if (held() + (active + 1) * CAPS.section > EXPAND_ALL.bytes) break;
+			queue.shift();
+			queued.delete(hash);
+			active++;
+			void ensure(hash).finally(() => {
+				active--;
+				pump();
+			});
+		}
+		if (queue.length > 0 && active === 0) {
+			// The budget is spent: what is left stays closed, each section loaded when it is opened.
+			const names = queue.map(([name]) => name);
+			queue = [];
+			queued = new Set();
+			setLeft(new Set(names));
+			setOpen((now) => {
+				const next = new Set(now);
+				for (const name of names) next.delete(name);
+				return next;
+			});
+		}
+	};
+	const expandAll = (list: readonly [string, string][]) => {
+		queue = list.filter(([, hash]) => sections()[hash]?.state !== "ok");
+		queued = new Set(queue.map(([, hash]) => hash));
+		setLeft(new Set<string>());
+		setOpen(new Set(list.map(([name]) => name)));
+		pump();
+	};
+	const collapseAll = () => {
+		queue = [];
+		queued = new Set();
+		setOpen(new Set<string>());
+	};
 	const toggle = (name: string, hash: string, isOpen: boolean) => {
-		if (isOpen) ensure(hash);
+		// A section "Expand all" queued loads in its turn; one the reader opens, at once.
+		if (isOpen && !queued.has(hash)) void ensure(hash);
+		if (isOpen && left().has(name))
+			setLeft((now) => {
+				const next = new Set(now);
+				next.delete(name);
+				return next;
+			});
 		setOpen((now) => {
 			if (now.has(name) === isOpen) return now;
 			const next = new Set(now);
@@ -870,14 +966,11 @@ function Environment(props: { run: Loose }) {
 											<button
 												type="button"
 												class="pill"
-												onClick={() => {
-													for (const [, hash] of visible()) ensure(hash);
-													setOpen(new Set(index().sections.map(([n]) => n)));
-												}}
+												onClick={() => expandAll(visible())}
 											>
 												Expand all
 											</button>
-											<button type="button" class="pill" onClick={() => setOpen(new Set<string>())}>
+											<button type="button" class="pill" onClick={collapseAll}>
 												Collapse all
 											</button>
 										</span>
@@ -885,6 +978,11 @@ function Environment(props: { run: Loose }) {
 									<p class="muted small">
 										Taken {momentSaid(index().takenAt)} · {index().sections.length} sections · <span class="rn-tag code">changed</span> marks a section whose bytes differ between the two dumps.
 									</p>
+									<Show when={left().size > 0}>
+										<p class="rn-flag-note rn-left">
+											"Expand all" stopped at {bytesSaid(EXPAND_ALL.bytes)} of sections: {left().size.toLocaleString("en")} {left().size === 1 ? "section is" : "sections are"} left closed. Click one to load it, or download its blob.
+										</p>
+									</Show>
 									<div class="rn-dump">
 										<For each={visible()} fallback={<p class="muted">No section matches “{filter()}” (a section's text is searched once it is open).</p>}>
 											{([name, hash]) => (
@@ -895,9 +993,14 @@ function Environment(props: { run: Loose }) {
 															<span class="rn-tag code">changed</span>
 														</Show>
 														<Show when={sections()[hash]?.state === "ok" ? (sections()[hash] as { value: Section }).value : null}>{(s) => <span class="muted small">{bytesSaid(s().bytes)}</span>}</Show>
+														<Show when={left().has(name) && sections()[hash]?.state !== "ok"}>
+															<span class="muted small rn-unloaded">
+																click to load · <a href={blobUrl(hash)!}>download</a>
+															</span>
+														</Show>
 													</summary>
 													<div class="rn-details-body">
-														<Fetched got={sections()[hash] ?? { state: "idle" }} retry={() => ensure(hash)} what={`section ${name}`}>
+														<Fetched got={sections()[hash] ?? { state: "loading" }} retry={() => void ensure(hash)} what={`section ${name}`}>
 															{(s) => <SectionBody section={s} url={blobUrl(hash)!} />}
 														</Fetched>
 													</div>

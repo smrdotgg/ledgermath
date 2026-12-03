@@ -11,12 +11,13 @@
  * read (README, "Where it is deployed").
  *
  * It starts at v1/index.json and reads only the keys the table of contents' links give for the
- * files the site reads (the Series list and the newest price file): each link must be under the
+ * files the site reads (the Series list, the newest price file and, when it links one, the list
+ * of findings, v1/findings.json): each link must be under the
  * table of contents' own address and a plain path to a JSON file under v1/, and that path is the
  * key (treePath in site/src/data/tree.ts). It never builds a key. Each read is one signed GET
  * (S3ApiStore.read, scripts/lib/api-upload.ts) with a time limit (TIMEOUT_MS) and a size limit
  * by file (LIMITS), with the credentials in the environment (the job's role, which it only
- * reads with). The three files must be of one publication: an upload by another run can be
+ * reads with). The files must be of one publication: an upload by another run can be
  * under way, so a set that disagrees is read again, up to ATTEMPTS times in all, RETRY_WAIT_MS
  * apart, and nothing is written if it still disagrees (site/scripts/fetch-tree.ts, which this
  * reuses whole). The files are written all or none, into a directory beside DIR that then takes
@@ -70,7 +71,7 @@ export const mismatchNames = (mismatches: readonly string[]): string[] => mismat
 /** What a failure of the read says: see ReadFailed. */
 export function failureWords(error: unknown): string {
 	if (error instanceof ReadFailed) return error.message;
-	if (error instanceof TwoPublications) return `the three files were of two publications each time they were read; they differ in ${mismatchNames(error.mismatches).join("; ")}`;
+	if (error instanceof TwoPublications) return `the files were of two publications each time they were read; they differ in ${mismatchNames(error.mismatches).join("; ")}`;
 	if (error instanceof TreeError) return `${keyOf(error.file)}: ${error.path === "" ? "the file" : `the field ${error.path}`} was refused by the site's checks (its value is not printed)`;
 	if (error instanceof Error && error.message.endsWith("exists and is not an empty directory: a tree is written into a new one")) return error.message;
 	const name = error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : "an error";

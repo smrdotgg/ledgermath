@@ -26,6 +26,20 @@ export const EMPTY_BLOB = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b93
 export const RUNS_PATH = "/runs";
 export const runPath = (id: string): string => `${RUNS_PATH}/${id}`;
 
+/**
+ * The Run an address of the inspector names: /runs/<id> (decoded, lower case), or null on /runs and
+ * on /runs/index.html, the page's own file, which the host serves as the lookup too.
+ */
+export function idOfPath(pathname: string): string | null {
+	const m = /^\/runs\/([^/]+)\/?$/.exec(pathname);
+	if (!m || m[1] === "index.html") return null;
+	try {
+		return decodeURIComponent(m[1]!).toLowerCase();
+	} catch {
+		return m[1]!.toLowerCase();
+	}
+}
+
 /** A day of the calendar as the evidence's keys write it: yyyy/mm/dd. */
 export type Day = string;
 const DAY = /^(\d{4})\/(\d{2})\/(\d{2})$/;
@@ -56,14 +70,28 @@ export function uuidMilliseconds(id: string): number {
 	return parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
 }
 
+/** The last moment the evidence's keys can date: their years have four digits, so the end of 9999, UTC. */
+const LAST_DATABLE_MS = Date.UTC(10000, 0, 1) - 1;
+
+/**
+ * The UTC day a version 7 UUID names, or null when its timestamp falls outside the years the
+ * evidence's keys can write (1970 to 9999): 48 bits of milliseconds reach the year 10889.
+ */
+export function idDay(id: string): Day | null {
+	const ms = uuidMilliseconds(id);
+	return Number.isFinite(ms) && ms >= 0 && ms <= LAST_DATABLE_MS ? dayOf(ms) : null;
+}
+
 /**
  * The days to ask for a Run file on, in order: GIVEN alone when the address names one (?date=), else
- * the id's own day, then the day after and the day before.
+ * the id's own day, then the day after and the day before (each a day the keys can write); none
+ * when the id names no such day (idDay).
  */
 export function candidateDays(id: string, given?: string | null): Day[] {
 	if (given && isDay(given)) return [given];
-	const day = dayOf(uuidMilliseconds(id));
-	return [day, shiftDay(day, 1), shiftDay(day, -1)];
+	const day = idDay(id);
+	if (day === null) return [];
+	return [day, shiftDay(day, 1), shiftDay(day, -1)].filter(isDay);
 }
 
 /** The days to ask for a boot summary on: the Run's day, then the two before (a boot outlasts midnight). */

@@ -5,7 +5,8 @@
  *
  * It serves DIR as a static host would, on 127.0.0.1 at a free port, and loads /, /regions,
  * /docs/, up to three operation pages (/op/<benchmark>, those OP_PATHS names that DIR has, else
- * the first it has), the showdowns (COMPARE_PATHS) and the machine pages (MACHINE_PATHS), those DIR has, in
+ * the first it has), the showdowns (COMPARE_PATHS) and the machine pages (MACHINE_PATHS), those DIR has, and
+ * /findings (when DIR has it) in
  * Playwright's Chromium (PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, when set, names the
  * browser) at desktop size (1440×900) and phone size (390×844):
  *
@@ -38,7 +39,17 @@
  *     the first card's showdown → its first entry's operation page, with no new document, and no
  *     request to the data API before the operation page (where the pointer, resting on a row after
  *     the click, may prefetch its Series file: refused without counting, as in 5).
- *  9. When DIR has the Run inspector (runs/index.html), at both sizes, against a data API played
+ *  9. At desktop size, the machine pages change the page in place: / → the header's "Machines" →
+ *     a click on c8i.2xlarge's row (not its link: the row itself leads there) → its profile's first
+ *     operation's page, with no new document and no request to the data API before the operation
+ *     page. The machine pages (MACHINE_PATHS, those DIR has) are among the pages of 1 to 3.
+ * 10. At both sizes, on /findings: the kind filters All and each of the four kinds, and the
+ *     severity filters, each showing as many cards as its count says, every card of its kind and
+ *     severity (or the empty state, when it says 0), and a benchmark of its filter narrowing the
+ *     cards to that benchmark's, with no request to the data API or any other
+ *     origin, and at 390 px nothing scrolling sideways; then at desktop size, / → the header's
+ *     "Findings" → the first card's operation page in place, with no new document.
+ * 11. When DIR has the Run inspector (runs/index.html), at both sizes, against a data API played
  *     by the check (every request to it answered here, from FIXTURE_RUN and its blobs; nothing
  *     reaches the network): /runs/<id> of a Run whose file is on the day after its ID's (as for a
  *     Run launched a moment before midnight) finds it there, shows its facts, its compiler and its
@@ -49,11 +60,9 @@
  *     API has on no day says so, with Retry, which finds it once the API has it; a network failure
  *     says so too, with Retry. At desktop size, from /runs: the lookup takes a pasted Run ID to its
  *     page, and a recent Run's link changes the page in place (no new document), asking nothing of
- *     the data API before the click.
- *  8. At desktop size, the machine pages change the page in place: / → the header's "Machines" →
- *     a click on c8i.2xlarge's row (not its link: the row itself leads there) → its profile's first
- *     operation's page, with no new document and no request to the data API before the operation
- *     page. The machine pages (MACHINE_PATHS, those DIR has) are among the pages of 1 to 3.
+ *     the data API before the click; /runs/index.html, the page's own file, is the lookup too (no
+ *     data-run, no Run named "index.html"), asking nothing of the data API; and leaving a Run whose
+ *     stream is still loading gives the request up.
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
@@ -70,6 +79,11 @@ const OP_PATHS = ["/op/disk_read_io_uring", "/op/http_get", "/op/hash"];
 const COMPARE_PATHS = ["/compare", "/compare/nvme-vs-ebs", "/compare/s3", "/compare/network", "/compare/x86-vs-arm"];
 /** The machine pages loaded when DIR has them: the directory, a profile with every group measured, and one with no Series yet. */
 const MACHINE_PATHS = ["/machines", "/machines/c8i.2xlarge", "/machines/m6id.2xlarge"];
+/** The findings page, loaded when DIR has it. */
+const FINDINGS_PATH = "/findings";
+/** Its kind filters, as their data-kind gives them: every kind, then each of the four. */
+const FINDING_KINDS = ["all", "cloud_drift", "code_or_kernel_shift", "multimodal_levels", "best_value"];
+const SEVERITIES = ["all", "high", "medium", "info"];
 /** The Run inspector's page, loaded when DIR has it: with no Run, it asks the data API for nothing. */
 const RUNS_PATHS = ["/runs"];
 const API = "https://api.ledgermath.com";
@@ -220,11 +234,12 @@ const FIXTURE_BLOBS: Record<string, string> = {
 
 /**
  * Plays the data API on PAGE: FIXTURE_RUN's file on the day after its ID's (under any ID ALIAS maps
- * to it, and MISSING_ID's unless MISSING holds it), its blobs, and 403 for anything else, as the
- * private bucket answers; or a network failure for everything while DOWN. Records what was asked.
+ * to it, and MISSING_ID's unless MISSING holds it), its blobs (but those HELD, never answered), and
+ * 403 for anything else, as the private bucket answers; or a network failure for everything while
+ * DOWN. Records what was asked.
  */
 function playApi(page: Page) {
-	const state = { asked: [] as string[], missing: new Set<string>(), alias: new Map<string, string>(), down: false };
+	const state = { asked: [] as string[], missing: new Set<string>(), alias: new Map<string, string>(), down: false, held: new Set<string>() };
 	void page.route(`${API}/**`, (route) => {
 		const url = route.request().url();
 		state.asked.push(url);
@@ -238,6 +253,8 @@ function playApi(page: Page) {
 			if (known && run[1] === "2026/12/02") return route.fulfill({ status: 404, headers: cors, body: "" });
 		}
 		const blob = /\/blobs\/sha256\/([0-9a-f]{64})$/.exec(url);
+		// A held blob is never answered: the page must give up the request itself.
+		if (blob && state.held.has(blob[1]!)) return;
 		if (blob && FIXTURE_BLOBS[blob[1]!] !== undefined) return route.fulfill({ status: 200, headers: { ...cors, "content-type": "binary/octet-stream" }, body: FIXTURE_BLOBS[blob[1]!]! });
 		return route.fulfill({ status: 403, headers: { ...cors, "content-type": "application/xml" }, body: "<Error><Code>AccessDenied</Code></Error>" });
 	});
@@ -264,7 +281,8 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 	const results: { name: string; problems: string[] }[] = [];
 	const pack = hasPack(root);
 	try {
-		const paths = [...PATHS, ...opPaths(root), ...[...COMPARE_PATHS, ...MACHINE_PATHS, ...RUNS_PATHS].filter((path) => existsSync(join(root, path.slice(1), "index.html")))];
+		const hasFindings = existsSync(join(root, FINDINGS_PATH.slice(1), "index.html"));
+		const paths = [...PATHS, ...opPaths(root), ...[...COMPARE_PATHS, ...MACHINE_PATHS].filter((path) => existsSync(join(root, path.slice(1), "index.html"))), ...(hasFindings ? [FINDINGS_PATH] : []), ...RUNS_PATHS.filter((path) => existsSync(join(root, path.slice(1), "index.html")))];
 		for (const size of SIZES) {
 			for (const path of paths) {
 				const name = `${path} at ${size.name} size`;
@@ -594,6 +612,54 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				results.push({ name: "/runs → the lookup → a Run → /runs → a recent Run, in place", problems });
 				await context.close();
 			}
+
+			// Leaving a Run gives up what it was still loading: its stream, held by the played API.
+			{
+				const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+				const page = await context.newPage();
+				const api = playApi(page);
+				const problems = watchRuns(page, origin);
+				const stdout = `${API}/blobs/sha256/${FIXTURE_RUN.stdout.slice("sha256:".length)}`;
+				api.held.add(FIXTURE_RUN.stdout.slice("sha256:".length));
+				const failed: string[] = [];
+				page.on("requestfailed", (r) => r.url() === stdout && failed.push(r.failure()?.errorText ?? "failed"));
+				try {
+					await page.goto(`${origin}/runs/${FIXTURE_ID}`);
+					await hydrated(page);
+					await page.locator("article.rn-run").waitFor({ timeout: 10000 });
+					await page.getByRole("button", { name: "Show events" }).click();
+					await page.waitForRequest(stdout, { timeout: 10000 }).catch(() => null);
+					if (!api.asked.includes(stdout)) throw new Error("Show events did not ask for the stream");
+					await page.locator(".rn-kicker a").click();
+					await page.waitForURL((url) => url.pathname === "/runs", { timeout: 10000 });
+					for (let i = 0; i < 50 && failed.length === 0; i++) await page.waitForTimeout(100);
+					if (failed.length === 0) problems.push("leaving the Run left its stream's request running");
+				} catch (error) {
+					problems.push(`leaving a Run failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				results.push({ name: "/runs/<id> → /runs gives up the Run's stream, still loading", problems });
+				await context.close();
+			}
+
+			// /runs/index.html, the page's own file: the lookup, not a Run named "index.html".
+			{
+				const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+				const page = await context.newPage();
+				const api = playApi(page);
+				const problems = watchRuns(page, origin);
+				try {
+					await page.goto(`${origin}/runs/index.html`);
+					if ((await page.evaluate(() => document.documentElement.dataset.run)) !== undefined) problems.push("/runs/index.html set data-run on <html>, as for a Run's address");
+					await hydrated(page);
+					await page.getByLabel("Paste a Run ID or Run JSON URL").waitFor({ timeout: 10000 });
+					if ((await page.locator(".rn-error").count()) > 0) problems.push(`/runs/index.html shows an error: ${await page.locator(".rn-error").first().textContent()}`);
+					if (api.asked.length > 0) problems.push(`/runs/index.html asked the data API for ${api.asked.join(", ")}`);
+				} catch (error) {
+					problems.push(`/runs/index.html failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				results.push({ name: "/runs/index.html is the lookup, asking the data API nothing", problems });
+				await context.close();
+			}
 		}
 
 		// In-app navigation, through the machine pages.
@@ -627,6 +693,90 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			results.push({ name: "/ → /machines → c8i.2xlarge's row → its profile → an operation page in place", problems: seen.problems });
+			await context.close();
+		}
+
+		// /findings: every kind and severity filter, at both sizes, nothing fetched.
+		if (hasFindings) {
+			for (const size of SIZES) {
+				const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
+				const page = await context.newPage();
+				const seen = await watch(page, origin);
+				try {
+					await page.goto(origin + FINDINGS_PATH);
+					await hydrated(page);
+					const look = async (attribute: "data-kind" | "data-severity", value: string) => {
+						const pill = page.locator(`button.pill[${attribute}="${value}"]`);
+						await pill.click();
+						if ((await pill.getAttribute("aria-pressed")) !== "true") seen.problems.push(`/findings: the filter ${value} is not pressed once clicked`);
+						const said = Number((await pill.locator(".n").textContent())?.trim());
+						const cards = page.locator("li.fd-card");
+						const shown = await cards.count();
+						if (shown !== said) seen.problems.push(`/findings, ${attribute.slice(5)} ${value}: ${shown} cards, though its filter says ${said}`);
+						if (value !== "all") {
+							const others = await cards.evaluateAll((els, [a, v]) => els.filter((el) => el.getAttribute(a!) !== v).length, [attribute, value]);
+							if (others > 0) seen.problems.push(`/findings, ${attribute.slice(5)} ${value}: ${others} cards of another ${attribute.slice(5)}`);
+						}
+						if (shown === 0 && (await page.locator(".fd-empty").count()) !== 1) seen.problems.push(`/findings, ${attribute.slice(5)} ${value}: no card and no empty state`);
+						if (size.name === "phone") {
+							const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
+							if (over > 0) seen.problems.push(`/findings, ${attribute.slice(5)} ${value}, scrolls sideways by ${over} px at 390 px wide`);
+						}
+					};
+					for (const kind of FINDING_KINDS) await look("data-kind", kind);
+					await look("data-kind", "all");
+					for (const severity of SEVERITIES) await look("data-severity", severity);
+					await look("data-severity", "all");
+					// The benchmark filter, when there is one: its last benchmark narrows the cards to that benchmark's, then All shows every card again.
+					const select = page.locator("select#fd-benchmark");
+					if ((await select.count()) > 0) {
+						const cards = page.locator("li.fd-card");
+						const every = await cards.count();
+						const values = await select.locator("option").evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
+						const benchmark = values[values.length - 1]!;
+						await select.selectOption(benchmark);
+						const shown = await cards.count();
+						const theirs = await page.locator("li.fd-card .fd-bench").evaluateAll((els, b) => els.filter((el) => el.textContent?.trim() === b).length, benchmark);
+						if (!(shown > 0 && shown < every)) seen.problems.push(`/findings, benchmark ${benchmark}: ${shown} cards of ${every}; the filter does not narrow them`);
+						if (theirs !== shown) seen.problems.push(`/findings, benchmark ${benchmark}: ${shown} cards, ${theirs} of them of ${benchmark}`);
+						await select.selectOption("all");
+						if ((await cards.count()) !== every) seen.problems.push(`/findings, benchmark all: ${await cards.count()} cards, not the ${every} before`);
+					}
+				} catch (error) {
+					seen.problems.push(`/findings filters failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				results.push({ name: `/findings: every kind and severity filter, nothing fetched, at ${size.name} size`, problems: seen.problems });
+				await context.close();
+			}
+
+			// In-app navigation, through the findings, when a card links an operation page.
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, API);
+			let api = 0;
+			page.on("request", (r) => r.url().startsWith(`${API}/`) && api++);
+			try {
+				await page.goto(`${origin}/`);
+				await hydrated(page);
+				await page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
+				await page.getByRole("navigation", { name: "Site" }).getByRole("link", { name: "Findings", exact: true }).click();
+				await page.waitForURL(/\/findings$/, { timeout: 10000 });
+				await page.locator("main.fd-page h1").waitFor({ timeout: 10000 });
+				const op = page.locator('li.fd-card .fd-links a[href^="/op/"]').first();
+				if ((await op.count()) > 0) {
+					const to = await op.getAttribute("href");
+					if (api > 0) seen.problems.push(`${api} requests to the data API before any was asked for`);
+					await op.click();
+					await page.waitForURL((url) => url.pathname === to, { timeout: 10000 });
+					await page.locator("main.op-page h1").waitFor({ timeout: 10000 });
+				}
+				const kept = await page.evaluate(() => (window as unknown as { __smoke?: number }).__smoke === 1);
+				if (!kept) seen.problems.push(`${page.url()} was loaded as a new document, not changed in place`);
+				if (seen.documents !== 1) seen.problems.push(`${seen.documents} documents were loaded; only the first should be`);
+			} catch (error) {
+				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: "/ → /findings → a card's operation page in place", problems: seen.problems });
 			await context.close();
 		}
 	} finally {

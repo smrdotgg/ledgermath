@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { DRAWER_CONCURRENCY, readApiTree } from "../scripts/read-api-tree";
+import { fixtureFindings } from "../site/fixtures/findings";
 import { fixtureSeriesFiles } from "../site/fixtures/series-files";
 import { S3Standin } from "./s3-standin";
 
@@ -89,6 +90,30 @@ describe("reading the tree from the API bucket", () => {
 		expect(existsSync(join(dir, DRAWERS[2]!.path))).toBe(true);
 	});
 
+	test("reads the list of findings at the key the table of contents' findings.url gives, after the three files, and writes it byte for byte", async () => {
+		const { file, entry } = fixtureFindings();
+		const findings = JSON.stringify(file);
+		standin.put(BUCKET, "v1/index.json", JSON.stringify({ ...json("v1/index.json"), findings: entry }), "application/json");
+		standin.put(BUCKET, "v1/findings.json", findings, "application/json");
+		const dir = out();
+		const read: string[] = [];
+		const tree = await readApiTree(BUCKET, dir, options({ drawers: false, onRead: (key) => read.push(key) }));
+		expect(read).toEqual([...KEYS, "v1/findings.json"]);
+		expect(tree.files.map((f) => f.path)).toEqual([...KEYS, "v1/findings.json"]);
+		expect(readFileSync(join(dir, "v1/findings.json"), "utf8")).toBe(findings);
+	});
+
+	test("a list of findings of another publication is read again with the set, and refused, in words that hold no value, when it stays", async () => {
+		const { file, entry } = fixtureFindings();
+		standin.put(BUCKET, "v1/index.json", JSON.stringify({ ...json("v1/index.json"), findings: { ...entry, count: 6 } }), "application/json");
+		standin.put(BUCKET, "v1/findings.json", JSON.stringify(file), "application/json");
+		const dir = out();
+		await expect(readApiTree(BUCKET, dir, options({ drawers: false, attempts: 2 }))).rejects.toThrow(
+			"the files were of two publications each time they were read; they differ in the count of findings, in the table of contents and in the list of findings (listed and left out)",
+		);
+		expect(existsSync(dir)).toBe(false);
+	});
+
 	test("drawers: false reads only the three files", async () => {
 		const tree = await readApiTree(BUCKET, out(), options({ drawers: false }));
 		expect(standin.requests.map((r) => r.key)).toEqual([...KEYS]);
@@ -122,7 +147,7 @@ describe("reading the tree from the API bucket", () => {
 		standin.put(BUCKET, "v1/index.json", JSON.stringify({ ...json("v1/index.json"), newest_run_started_at: "2026-11-19T22:59:59.000000000Z" }), "application/json");
 		const dir = out();
 		await expect(readApiTree(BUCKET, dir, options({ attempts: 3 }))).rejects.toThrow(
-			"the three files were of two publications each time they were read; they differ in the newest Run's start, in the table of contents and in the Series list",
+			"the files were of two publications each time they were read; they differ in the newest Run's start, in the table of contents and in the Series list",
 		);
 		expect(existsSync(dir)).toBe(false);
 		expect(standin.requests.length).toBe(9);
@@ -328,7 +353,7 @@ describe("files of two publications, one of them naming another address", () => 
 			}).catch((caught: Error) => caught);
 			expect(error).toBeInstanceOf(Error);
 			expect((error as Error).message).not.toContain("MARKER-PAIR");
-			expect((error as Error).message).toMatch(/^(the three files were of two publications each time they were read; they differ in the table of contents' address|v1\/series\.json: the field index was refused)/);
+			expect((error as Error).message).toMatch(/^(the files were of two publications each time they were read; they differ in the table of contents' address|v1\/series\.json: the field index was refused)/);
 		} finally {
 			standin.stop();
 		}

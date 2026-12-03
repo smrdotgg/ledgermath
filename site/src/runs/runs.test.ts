@@ -6,9 +6,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../../deploy/vercel-config";
 import { RUN_ID as SERVED_RUN_ID } from "../../../infra/runs/public-blobs";
 import { recentRuns } from "../data/runs";
-import { blobUrl, bootDays, candidateDays, dayOf, isDay, readLookup, RUN_ID, RUN_ID_SOURCE, runFileUrl, runPath, uuidMilliseconds } from "./address";
+import { blobUrl, bootDays, candidateDays, dayOf, idDay, idOfPath, isDay, readLookup, RUN_ID, RUN_ID_SOURCE, runFileUrl, runPath, uuidMilliseconds } from "./address";
 import { fetchCapped, FetchProblem, firstFound } from "./fetch";
-import { bytesSaid, durationSaid, exitSaid, readDumpIndex, readDumpSection, readEvents, sectionMentions } from "./parse";
+import { bytesSaid, durationSaid, exitSaid, FLAGGED_KEPT, LINE_CHARS, LINES_KEPT, readDumpIndex, readDumpSection, readEvents, sectionMentions } from "./parse";
 
 // A real Run's: started 2026-12-02T20:53:26.290818584Z.
 const ID = "01a23888-9a92-7b99-89f3-1daeb662c2e5";
@@ -44,6 +44,36 @@ describe("address", () => {
 		expect(isDay("2024/02/29")).toBe(true);
 		expect(isDay("2025/02/29")).toBe(false);
 		expect(dayOf(0)).toBe("1970/01/01");
+	});
+
+	test("refuses a UUIDv7 whose timestamp falls after the year 9999, which no key can date", () => {
+		const idAt = (ms: number) => `${ms.toString(16).padStart(12, "0").replace(/^(.{8})(.{4})$/, "$1-$2")}-7000-8000-000000000000`;
+		const last = Date.UTC(10000, 0, 1) - 1;
+		expect(idDay(idAt(last))).toBe("9999/12/31");
+		// The day after 9999/12/31 has five digits: not asked for.
+		expect(candidateDays(idAt(last))).toEqual(["9999/12/31", "9999/12/30"]);
+		expect(idDay(idAt(last + 1))).toBeNull();
+		expect(candidateDays(idAt(last + 1))).toEqual([]);
+		const max = "ffffffff-ffff-7fff-bfff-ffffffffffff";
+		expect(RUN_ID.test(max)).toBe(true);
+		expect(idDay(max)).toBeNull();
+		expect(() => candidateDays(max)).not.toThrow();
+		expect(candidateDays(max)).toEqual([]);
+		// A day the address names is still asked, whatever the ID's timestamp.
+		expect(candidateDays(max, "2026/12/03")).toEqual(["2026/12/03"]);
+		expect(idDay(idAt(0))).toBe("1970/01/01");
+		expect(candidateDays(idAt(0))).toEqual(["1970/01/01", "1970/01/02", "1969/12/31"]);
+	});
+
+	test("reads a Run from the inspector's address, and none from /runs or its own file", () => {
+		expect(idOfPath(`/runs/${ID}`)).toBe(ID);
+		expect(idOfPath(`/runs/${ID.toUpperCase()}/`)).toBe(ID);
+		expect(idOfPath("/runs")).toBeNull();
+		expect(idOfPath("/runs/")).toBeNull();
+		expect(idOfPath("/runs/index.html")).toBeNull();
+		expect(idOfPath("/runs/index.html/")).toBeNull();
+		expect(idOfPath("/runs/nonsense")).toBe("nonsense");
+		expect(idOfPath("/runs/%E0%A4%A")).toBe("%e0%a4%a");
 	});
 
 	test("names a blob's address only for a blob's name", () => {
@@ -129,8 +159,10 @@ describe("parse", () => {
 	});
 
 	test("reads a dump's index and its sections as the runner writes them", () => {
-		const index = readDumpIndex({ schema: "ledgermath.dump/1", taken_at: "2026-12-02T20:53:25.299609830Z", sections: { lscpu: "sha256:a", kernel: "sha256:b", odd: 3 } });
-		expect(index).toEqual({ takenAt: "2026-12-02T20:53:25.299609830Z", sections: [["lscpu", "sha256:a"], ["kernel", "sha256:b"]] });
+		const a = `sha256:${"a".repeat(64)}`;
+		const b = `sha256:${"0123456789abcdef".repeat(4)}`;
+		const index = readDumpIndex({ schema: "ledgermath.dump/1", taken_at: "2026-12-02T20:53:25.299609830Z", sections: { lscpu: a, kernel: b } });
+		expect(index).toEqual({ takenAt: "2026-12-02T20:53:25.299609830Z", sections: [["lscpu", a], ["kernel", b]] });
 		expect(() => readDumpIndex({ schema: "x" })).toThrow("no sections");
 		const entries = readDumpSection({
 			"/proc/loadavg": "0.16 0.10\n",
@@ -144,6 +176,44 @@ describe("parse", () => {
 		expect(sectionMentions(entries, "such file")).toBe(true);
 		expect(sectionMentions(entries, "zzz")).toBe(false);
 		expect(readDumpSection([1])[0]!.kind).toBe("json");
+	});
+
+	test("refuses a dump's index that is not an object, or names a section by anything but its blob", () => {
+		const good = `sha256:${"a".repeat(64)}`;
+		for (const bad of [null, "x", 7, [], [good]]) expect(() => readDumpIndex(bad)).toThrow("not a JSON object");
+		for (const [hash, why] of [
+			["sha256:a", '"sha256:a"'],
+			[`sha256:${"A".repeat(64)}`, "sha256:AAAA"],
+			[`sha256:${"a".repeat(63)}`, "not by its blob"],
+			[`sha256:${"a".repeat(65)}`, "not by its blob"],
+			["a".repeat(64), "not by its blob"],
+			[`sha1:${"a".repeat(64)}`, "not by its blob"],
+			[`sha256:${"g".repeat(64)}`, "not by its blob"],
+			[3, "by 3"],
+			[null, "by null"],
+			[{ hash: good }, "not by its blob"],
+		] as [unknown, string][])
+			expect(() => readDumpIndex({ schema: "ledgermath.dump/1", sections: { lscpu: good, odd: hash } })).toThrow(why);
+		expect(() => readDumpIndex({ sections: { odd: 3 } })).toThrow('section "odd"');
+	});
+
+	test("counts a huge stream whole but keeps only its first lines and flagged lines, each cut short", () => {
+		const total = LINES_KEPT * 3;
+		const lines = [line({ event: "started", t: 0 })];
+		for (let i = 1; i < total - 1; i++) lines.push(i % 2 ? line({ event: "x", t: i }) : "not json");
+		lines.push(line({ event: "finished", t: total, pad: "z".repeat(LINE_CHARS * 2) }));
+		const read = readEvents(`${lines.join("\n")}\n`);
+		expect(read.count).toBe(total);
+		expect(read.lines.length).toBe(LINES_KEPT);
+		expect(read.lines.at(-1)!.n).toBe(LINES_KEPT);
+		expect(read.flaggedCount).toBe(total / 2 - 1);
+		expect(read.flagged.length).toBe(FLAGGED_KEPT);
+		expect(read.kinds).toEqual([["x", total / 2 - 1], ["finished", 1], ["started", 1]]);
+		expect(read.order).toEqual([]);
+		const long = readEvents(lines.at(-1)!);
+		expect(long.lines[0]!.text.length).toBe(LINE_CHARS);
+		expect(long.lines[0]!.chars).toBe(lines.at(-1)!.length);
+		expect(long.lines[0]!.event).toBe("finished");
 	});
 });
 

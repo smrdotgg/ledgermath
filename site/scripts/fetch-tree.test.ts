@@ -5,6 +5,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FINDINGS_URL, fixtureFindings } from "../fixtures/findings";
 import { fixtureSeriesFiles } from "../fixtures/series-files";
 import { readTree } from "../src/data/tree";
 import { drawerLines, fetchTree, INDEX_URL, retryAfterMs, THROTTLE_RETRIES } from "./fetch-tree";
@@ -163,6 +164,67 @@ describe("files of two publications", () => {
 		const started = performance.now();
 		await expect(fetchTree(fresh(), { get: api(files), attempts: 2, retryWaitMs: 200 })).rejects.toThrow("two publications");
 		expect(performance.now() - started).toBeGreaterThanOrEqual(190);
+	});
+});
+
+describe("the list of findings", () => {
+	/** The files served with a table of contents that links v1/findings.json, and the list itself, each as CHANGE leaves it. */
+	const withFindings = (change: (index: Record<string, any>, file: Record<string, any>) => void = () => {}): Files => {
+		const files = served();
+		const { file, entry } = fixtureFindings();
+		const list = structuredClone(file) as unknown as Record<string, any>;
+		let json: Record<string, any> = {};
+		files.set(INDEX_URL, index((j) => ((j.findings = entry), (json = j))));
+		change(json, list);
+		files.set(INDEX_URL, JSON.stringify(json));
+		files.set(FINDINGS_URL, JSON.stringify(list));
+		return files;
+	};
+
+	test("is fetched, after the Series list and the price file, from the address the table of contents gives, and written byte for byte", async () => {
+		const asked: string[] = [];
+		const files = withFindings();
+		const dir = fresh();
+		const tree = await fetchTree(dir, { get: api(files, asked) });
+		expect(asked.slice(0, 4)).toEqual([INDEX_URL, `${BASE}v1/series.json`, `${BASE}v1/prices/2026-11-19.json`, FINDINGS_URL]);
+		expect(tree.files.map((f) => f.path).slice(0, 4)).toEqual([...PATHS, "v1/findings.json"]);
+		expect(readFileSync(join(dir, "v1", "findings.json"), "utf8")).toBe(files.get(FINDINGS_URL) as string);
+		const read = readTree(dir);
+		expect(read.findingsPath).toBe("v1/findings.json");
+		expect(read.findings?.count).toBe(5);
+	});
+
+	test("is not asked for when the table of contents links none", async () => {
+		const asked: string[] = [];
+		await fetchTree(fresh(), { get: api(served(), asked), drawers: false });
+		expect(asked.some((url) => url.endsWith("/findings.json"))).toBe(false);
+	});
+
+	test("of another publication is fetched again with the set, and the set is written once they agree", async () => {
+		let round = 0;
+		const mismatches: string[][] = [];
+		const get = async (url: string, init: RequestInit) => {
+			if (url === INDEX_URL) round += 1;
+			const files = withFindings(round === 1 ? (_, file) => ((file.count = 4), file.findings.pop(), (file.by_kind.code_or_kernel_shift = 1), (file.by_severity.info = 1)) : undefined);
+			return api(files)(url, init);
+		};
+		const dir = fresh();
+		await fetchTree(dir, { get, retryWaitMs: 0, drawers: false, onMismatch: (_, m) => mismatches.push(m) });
+		expect(mismatches).toEqual([["the count of findings, in the table of contents and in the list of findings (listed and left out): 5 and 4"]]);
+		expect(readTree(dir).findings?.count).toBe(5);
+	});
+
+	test("that cannot be had, or is not a list of findings, writes nothing", async () => {
+		const gone = withFindings();
+		gone.delete(FINDINGS_URL);
+		const dir = fresh();
+		await expect(fetchTree(dir, { get: api(gone), drawers: false })).rejects.toThrow(`${FINDINGS_URL} answered 404`);
+		expect(existsSync(dir)).toBe(false);
+		await expect(fetchTree(dir, { get: api(withFindings((_, file) => (file.schema = "ledgermath.api.findings/2"))), drawers: false })).rejects.toThrow(`${FINDINGS_URL}: schema is "ledgermath.api.findings/2"`);
+		expect(existsSync(dir)).toBe(false);
+		const outside = withFindings((index) => (index.findings.url = "https://elsewhere.example/v1/findings.json"));
+		await expect(fetchTree(dir, { get: api(outside), drawers: false })).rejects.toThrow("findings.url");
+		expect(existsSync(dir)).toBe(false);
 	});
 });
 
