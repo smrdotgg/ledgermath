@@ -38,10 +38,12 @@
  *           Vercel's. The distribution can be tried at its own addresses
  *           (curl --resolve ledgermath.com:443:<an address of it>).
  *   live    the deploy writes the zone's records for both names, over what is
- *           there (allowOverwrite): ledgermath.com, A and AAAA, an alias of
- *           the distribution; www.ledgermath.com a CNAME to the
- *           distribution's name, over Vercel's CNAME (an A record cannot be
- *           put beside a CNAME, and a CNAME replaces a CNAME in one change).
+ *           there (allowOverwrite): ledgermath.com and www.ledgermath.com,
+ *           each A and AAAA, an alias of the distribution, over Vercel's A
+ *           records. www is A records, not Vercel's CNAME, since that CNAME's
+ *           target's CAA record kept ACM from validating the certificate
+ *           (#119); were it a CNAME again, the A alias could not be put
+ *           beside it.
  *           Only with the state "on" (checkSiteSetting). The records are kept
  *           when taken out of the stack (retainOnDelete): going back to "hold"
  *           leaves them pointing at the distribution, never at nothing, and
@@ -120,23 +122,24 @@ export interface PreviewHostingSetting {
  * every branch. Each commit that changes it also changes the test that pins
  * it (tests/site-hosting.test.ts, RELEASED_SITE).
  *
- * "dark" with dns "hold": the first deploy of production-site makes the
- * bucket, the certificate (validated in the zone), the distribution,
- * disabled, its Free plan, the web ACL, the functions, the watch and the
- * deploy role, and serves nothing and changes no record Vercel answers with.
+ * "on" with dns "live": the distribution, deployed "on" with dns "hold", its
+ * Free plan ACTIVE and the build uploaded and checked through its own
+ * cloudfront.net name (judgeSiteDns), now answers for ledgermath.com and
+ * www.ledgermath.com: the zone's records for both are its aliases, over
+ * Vercel's.
  */
 export const SITE_HOSTING: SiteHostingSetting = {
 	stage: "production-site",
-	state: "dark",
+	state: "on",
 	plan: "code",
-	dns: "hold",
+	dns: "live",
 	errorPage: true,
 };
 
 /** The previews' switch, as SITE_HOSTING (RELEASED_PREVIEWS in the same test). */
 export const PREVIEW_HOSTING: PreviewHostingSetting = {
 	stage: "preview-site",
-	state: "dark",
+	state: "on",
 	plan: "code",
 	errorPage: true,
 };
@@ -572,7 +575,7 @@ export function declaredHostingResources(kind: HostingKindSpec, plan: HostingPla
 /** The names of the records that point the kind's names at the distribution. */
 export function aliasRecordNames(kind: HostingKindSpec): string[] {
 	const p = kind.resourcePrefix;
-	return kind.kind === "website" ? [`${p}AliasA`, `${p}AliasAAAA`, `${p}WwwCname`] : [`${p}AliasA`, `${p}AliasAAAA`];
+	return kind.kind === "website" ? [`${p}AliasA`, `${p}AliasAAAA`, `${p}WwwAliasA`, `${p}WwwAliasAAAA`] : [`${p}AliasA`, `${p}AliasAAAA`];
 }
 
 /** The bucket's arguments: no CORS configuration (nothing reads it from a browser but through the distribution), and in "on" the policy transform that adds the grant. */
@@ -711,12 +714,19 @@ export function siteAliasRecordArgs<T>(kind: HostingKindSpec, type: "A" | "AAAA"
 	};
 }
 
-/** The TTL of www.ledgermath.com's CNAME, as Vercel's had it. */
-export const WWW_CNAME_TTL = 60;
-
-/** www.ledgermath.com, a CNAME to the distribution's name, over Vercel's CNAME. */
-export function wwwCnameArgs<T>(distributionDomain: T) {
-	return { zoneId: SITE_ZONE_ID, name: WWW_HOST, type: "CNAME", records: [distributionDomain], ttl: WWW_CNAME_TTL, allowOverwrite: true };
+/**
+ * www.ledgermath.com, an alias of the distribution over IPv4 or IPv6, as the
+ * apex's: over Vercel's A records (www is not a CNAME, which an A record could
+ * not be put beside).
+ */
+export function wwwAliasRecordArgs<T>(type: "A" | "AAAA", distributionDomain: T, distributionZoneId: T) {
+	return {
+		zoneId: SITE_ZONE_ID,
+		name: WWW_HOST,
+		type,
+		aliases: [{ name: distributionDomain, zoneId: distributionZoneId, evaluateTargetHealth: false }],
+		allowOverwrite: true,
+	};
 }
 
 /** The web ACL: the API's rules (two AWS managed groups, a per-address limit, a limit on the total), with the site's limits. */

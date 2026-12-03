@@ -71,7 +71,7 @@ import {
 	readSitePointing,
 	WEBSITE,
 	withSiteGrant,
-	wwwCnameArgs,
+	wwwAliasRecordArgs,
 } from "./site-hosting";
 
 type PolicyTransform = (args: aws.s3.BucketPolicyArgs) => undefined;
@@ -339,7 +339,10 @@ function createHosting(
 			const keep = { retainOnDelete: kind.kind === "website", dependsOn: [made, ...(bucket instanceof $util.Resource ? [bucket] : [])] };
 			resources[`${p}AliasA`] = new aws.route53.Record(`${p}AliasA`, siteAliasRecordArgs(kind, "A", made.domainName, made.hostedZoneId), keep);
 			resources[`${p}AliasAAAA`] = new aws.route53.Record(`${p}AliasAAAA`, siteAliasRecordArgs(kind, "AAAA", made.domainName, made.hostedZoneId), keep);
-			if (kind.kind === "website") resources[`${p}WwwCname`] = new aws.route53.Record(`${p}WwwCname`, wwwCnameArgs(made.domainName), keep);
+			if (kind.kind === "website") {
+				resources[`${p}WwwAliasA`] = new aws.route53.Record(`${p}WwwAliasA`, wwwAliasRecordArgs("A", made.domainName, made.hostedZoneId), keep);
+				resources[`${p}WwwAliasAAAA`] = new aws.route53.Record(`${p}WwwAliasAAAA`, wwwAliasRecordArgs("AAAA", made.domainName, made.hostedZoneId), keep);
+			}
 		}
 		// After the distribution and the web ACL it names, so deleted before them:
 		// AWS refuses to delete a distribution that is on a plan.
