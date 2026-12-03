@@ -29,6 +29,7 @@
   --mc-5: #fbbf24;
   --mc-6: #22d3ee;
   --mc-7: #f87171;
+  --mc-8: #a3e635;
 }
 @media (prefers-color-scheme: light) {
   :root {
@@ -53,6 +54,7 @@
     --mc-5: #d97706;
     --mc-6: #0891b2;
     --mc-7: #dc2626;
+    --mc-8: #4d7c0f;
   }
 }
 
@@ -462,9 +464,63 @@ tbody:first-of-type .section th { padding-top: 0; }
   .optbl { min-width: 40rem; }
   .optbl .lead { position: sticky; left: 0; z-index: 1; background: var(--bg); }
   .op-plot, .op-xaxis, .op-xends { margin-left: 3.5rem; }
+  .op-xaxis .tick.wide { display: none; }
   .op-xcats { margin-left: 3.5rem; }
   .op-yaxis { left: -3.5rem; width: 3.2rem; }
   .op-phase-row { grid-template-columns: minmax(0, 1fr); gap: .2rem; }
+}
+
+/* ---------------------------------------------------------------- the showdowns (compare/Index.tsx, compare/Page.tsx)
+   The operation page's type, tables and charts; grey but for the charts' lines, the phases and the
+   code. A card or a section is a block between rules. */
+.cmp-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2rem 2.5rem; margin-top: 2.25rem; }
+.cmp-card { display: flex; flex-direction: column; gap: .75rem; min-width: 0; border-top: 1px solid var(--rule); padding-top: 1rem; font-size: .875rem; }
+.cmp-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+.cmp-card h2 { margin: 0; font-size: 1.25rem; line-height: 1.25; letter-spacing: -.01em; }
+.cmp-lede { color: var(--muted); line-height: 1.5; }
+.cmp-badge { flex: none; font-size: .6875rem; line-height: 1.35; letter-spacing: .04em; text-transform: uppercase; padding: .05rem .4rem; border: 1px solid var(--rule); color: var(--muted); }
+.cmp-badge.live { color: var(--bg); background: var(--fg); border-color: var(--fg); }
+.cmp-heads { display: grid; gap: .35rem; margin: 0; }
+.cmp-head-fig { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; border-bottom: 1px solid var(--off); padding-bottom: .3rem; }
+.cmp-head-fig dt { display: flex; flex-wrap: wrap; gap: 0 .6rem; min-width: 0; }
+.cmp-head-fig dt .muted { font-size: .75rem; }
+.cmp-head-fig dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cmp-head-fig .u { color: var(--muted); font-size: .8125rem; }
+.cmp-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem .75rem; margin-top: .6rem; font-size: .8125rem; }
+.cmp-card .cmp-status { margin-top: 0; }
+.cmp-notes { display: grid; gap: .2rem; margin-top: .35rem; color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
+.cmp-ops { display: flex; flex-wrap: wrap; gap: .25rem .9rem; font-size: .8125rem; overflow-wrap: anywhere; }
+.cmp-open { margin-top: auto; padding-top: .25rem; }
+.cmp-section { margin-top: 2.75rem; }
+.cmp-section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem; border-bottom: 1px solid var(--rule); padding-bottom: .5rem; }
+.cmp-section-head h2 { margin: 0; font-size: 1.125rem; line-height: 1.3; }
+.cmp-section-head .muted { font-size: .8125rem; }
+.cmptbl { min-width: 50rem; }
+.cmptbl .lead a { white-space: nowrap; }
+.cmptbl .host { text-align: left; white-space: nowrap; }
+.cmptbl .ck .sw { display: inline-block; }
+.cmp-chart-note { margin: 0 0 .35rem; font-size: .75rem; }
+.cmp-sweep { min-width: 0; }
+.cmp-ladder { display: grid; gap: .45rem; margin-top: .6rem; }
+.cmp-ladder-note { margin: .6rem 0 0; }
+.cmp-rung { display: grid; grid-template-columns: minmax(0, 13rem) minmax(0, 1fr); gap: .75rem; align-items: center; font-size: .75rem; }
+.cmp-rung-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-rung-track { position: relative; height: .85rem; border-left: 1px solid var(--rule); }
+.cmp-rung-bar { position: absolute; left: 0; top: .15rem; bottom: .15rem; background: var(--fg); opacity: .75; min-width: 2px; }
+.cmp-rung-p99 { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--fg); }
+.cmp-rung-axis .cmp-rung-track { height: 1.1rem; border-left: 0; border-top: 1px solid var(--rule); }
+.cmp-rung-axis .tick { position: absolute; top: .2rem; transform: translateX(-50%); font-size: .625rem; color: var(--muted); white-space: nowrap; }
+.cmp-rung-axis .tick.start { transform: none; }
+.cmp-rung-axis .tick.end { transform: translateX(-100%); }
+.cmp-trade { margin-top: 3rem; }
+.cmp-more { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; margin-top: 1.5rem; font-size: .875rem; }
+.cmp-ops-list { display: grid; gap: .3rem; margin-top: 1rem; padding-top: .75rem; border-top: 1px dashed var(--off); font-size: .8125rem; }
+.cmp-ops-list li { display: flex; flex-wrap: wrap; gap: .2rem 1rem; overflow-wrap: anywhere; }
+@media (max-width: 60rem) { .cmp-cards { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 44rem) {
+  .cmptbl { min-width: 44rem; }
+  .cmp-rung { grid-template-columns: minmax(0, 1fr); gap: .15rem; }
+  .cmp-rung-axis > span:first-child { display: none; }
 }
 
 /* ---------------------------------------------------------------- the closing note
@@ -562,7 +618,7 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
   header.wrap { padding-top: 1.25rem; padding-bottom: 1.25rem; }
   header.wrap { gap: 1rem; }
   .mark { font-size: 1.125rem; }
-  nav { gap: .8rem; }
+  nav { gap: .35rem .8rem; flex-wrap: wrap; justify-content: flex-end; }
   .hero { padding: 2.5rem 0 3.5rem; }
   .sub { margin-top: 1rem; font-size: 1.25rem; line-height: 1.75rem; }
   [data-napkin] .closing { gap: 1.25rem; padding-top: 4.5rem; }

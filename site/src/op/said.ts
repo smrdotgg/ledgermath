@@ -34,7 +34,7 @@ export const perLabel = (op: Pick<OpData, "per" | "perCount">, row: OpRow) =>
 export const time = (op: Pick<OpData, "perCount">, ns: number, significant = 4): Shown => duration(ns, { perCount: op.perCount ?? undefined }, significant);
 
 /** The cells of a row: P50, P99, rate, unit cost, Runs. */
-export function rowCells(op: OpData, row: OpRow): { p50: Cell; p99: Cell; rate: Cell; cost: Cell; runs: Fig } {
+export function rowCells(op: Pick<OpData, "cost" | "per" | "perCount">, row: OpRow): { p50: Cell; p99: Cell; rate: Cell; cost: Cell; runs: Fig } {
 	const per = perLabel(op, row);
 	const p50ns = row.q?.[0] ?? (row.method === "runs_v1" ? (row.runs?.[1] ?? null) : null);
 	const noRun = row.counted === 0 ? "no Run of this Series counts yet" : null;
@@ -199,10 +199,10 @@ export function groupName(op: OpData, row: OpRow, filter: Record<string, Scalar 
 }
 
 /** A percentile point's title on the tail chart. */
-export const tailTitle = (op: OpData, label: string, name: string, ns: number) => `${label}: ${name} ${exactly(time(op, ns))}`;
+export const tailTitle = (op: Pick<OpData, "perCount">, label: string, name: string, ns: number) => `${label}: ${name} ${exactly(time(op, ns))}`;
 
 /** A run-to-run spread point's title, for a benchmark that times a loop. */
-export const spreadTitle = (op: OpData, label: string, name: string, ns: number) => `${label}: ${name} ${exactly(time(op, ns))} per ${repetitionLabel(op)}`;
+export const spreadTitle = (op: Pick<OpData, "per" | "perCount">, label: string, name: string, ns: number) => `${label}: ${name} ${exactly(time(op, ns))} per ${repetitionLabel(op)}`;
 
 /** A daily history point's title: the row's figure of one Run, per what the row times. */
 export const historyTitle = (op: OpData, row: OpRow, label: string, moment: string, ns: number) => `${label} · ${moment} · ${exactly(time(op, ns))} per ${perLabel(op, row)}`;
@@ -244,6 +244,13 @@ export function sweepCurves(op: OpData, rows: readonly OpRow[], checked: readonl
 
 /** What the saturation chart says when it leaves groups out. */
 export const omittedNote = (shown: number, total: number) => `Showing ${shown} of ${total} groups — filter above to narrow`;
+
+/** The sweep's points with a rate but no P99, which the chart cannot place: named, or null when there are none. */
+export function noP99Note(op: OpData, rows: readonly OpRow[], filter: Record<string, Scalar | null>): string | null {
+	const missing = rows.filter((row) => row.rate !== null && row.q?.[3] == null);
+	if (missing.length === 0) return null;
+	return `Not plotted, no P99: ${missing.map((row) => `${groupName(op, row, filter)}, ${leadLabel(op, row)}`).join("; ")}`;
+}
 
 /** A sweep point's title. */
 export function sweepTitle(op: OpData, row: OpRow, filter: Record<string, Scalar | null>): string {

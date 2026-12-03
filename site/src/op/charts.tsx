@@ -7,14 +7,14 @@ import { binLower, binWidth } from "../../../methods/requests/v1/numbers";
 import { formatDuration, formatMoment } from "../data";
 import { type OpData, type OpRow } from "../data/ops";
 import { logShare, rate, said } from "../home/format";
-import { groupName, historyTitle, leadLabel, omittedNote, PERCENTILES, phaseTitle, SPREAD, spreadSubtitle, historySubtitle, spreadTitle, sweepCurves, sweepTitle, tailTitle } from "./said";
+import { groupName, historyTitle, leadLabel, noP99Note, omittedNote, PERCENTILES, phaseTitle, SPREAD, spreadSubtitle, historySubtitle, spreadTitle, sweepCurves, sweepTitle, tailTitle } from "./said";
 
 type Scalar = string | number | boolean;
 
 type Loose = Record<string, any>;
 
-/** The colour of the Nth checked row: the timetable's machine palette, which only charts use. */
-export const colorOf = (n: number) => `var(--mc-${n % 8})`;
+/** The colour of the Nth checked row: the timetable's machine palette and a ninth, which only charts use. */
+export const colorOf = (n: number) => `var(--mc-${n % 9})`;
 
 /** 1, 2 and 5 times each power of ten between LO and HI. */
 function logTicks(lo: number, hi: number, steps: readonly number[] = [1, 2, 5]): number[] {
@@ -45,6 +45,46 @@ function logAxis(lo: number, hi: number) {
 const pct = (share: number) => `${(share * 100).toFixed(3)}%`;
 /** An x-axis label's anchor: centred on its tick, but kept inside the axis near either end (a narrow screen clips it otherwise). */
 const xTick = (share: number) => ({ tick: true, start: share < 0.12, end: share > 0.88 });
+
+/** The narrowest an x axis gets (a 390 px phone), and a tick label's width there: about 6 px a character, at .625rem. */
+const NARROW_AXIS_PX = 250;
+const labelShare = (label: string) => (label.length * 6 + 8) / NARROW_AXIS_PX;
+
+/**
+ * Which ticks of an x axis a phone shows: each whose label, anchored as xTick anchors it, clears the
+ * last one kept; the first and the last always, the last taking the place of a kept tick it would
+ * overlap. TICKS are ascending shares of the axis with their labels.
+ */
+export function narrowTicks(ticks: readonly { share: number; label: string }[]): boolean[] {
+	const extent = (i: number): [number, number] => {
+		const { share, label } = ticks[i]!;
+		const w = labelShare(label);
+		const anchor = xTick(share);
+		return anchor.start ? [share, share + w] : anchor.end ? [share - w, share] : [share - w / 2, share + w / 2];
+	};
+	const kept: number[] = [];
+	for (let i = 0; i < ticks.length; i++) if (kept.length === 0 || extent(i)[0] >= extent(kept.at(-1)!)[1]) kept.push(i);
+	const last = ticks.length - 1;
+	if (last > 0 && kept.at(-1) !== last) {
+		while (kept.length > 1 && extent(last)[0] < extent(kept.at(-1)!)[1]) kept.pop();
+		if (extent(last)[0] >= extent(kept.at(-1)!)[1]) kept.push(last);
+	}
+	return ticks.map((_, i) => kept.includes(i));
+}
+
+/** An x axis's tick labels, those a phone drops marked "wide" (hidden there by site.css). */
+function XTicks(props: { ticks: readonly number[]; at: (v: number) => number; label: (v: number) => string }) {
+	const shown = () => narrowTicks(props.ticks.map((t) => ({ share: props.at(t), label: props.label(t) })));
+	return (
+		<For each={props.ticks}>
+			{(t, i) => (
+				<span class={{ ...xTick(props.at(t)), wide: !shown()[i()] }} style={{ left: pct(props.at(t)) }}>
+					{props.label(t)}
+				</span>
+			)}
+		</For>
+	);
+}
 const tickDuration = (ns: number) => {
 	const d = formatDuration(ns, { significant: 3 });
 	return `${d.short} ${d.unit}`;
@@ -58,7 +98,7 @@ const tickRate = (bps: number) => said(rate(bps));
  * is a steady operation, a line that climbs at the right a long tail. A benchmark that times a loop
  * has no per-operation tail; its rows show runs v1's spread across Runs instead (P5, P50, P95).
  */
-export function TailPercentileCurve(props: { op: OpData; rows: () => OpRow[]; color: (row: OpRow) => string; label: (row: OpRow) => string }) {
+export function TailPercentileCurve(props: { op: OpData; rows: () => OpRow[]; color: (row: OpRow) => string; label: (row: OpRow) => string; opOf?: (row: OpRow) => OpData }) {
 	const spread = () => props.rows().every((row) => !row.q);
 	const names = () => (spread() ? SPREAD : PERCENTILES);
 	const pointsOf = (row: OpRow): { name: string; ns: number; i: number }[] => {
@@ -101,7 +141,7 @@ export function TailPercentileCurve(props: { op: OpData; rows: () => OpRow[]; co
 											<span
 												class="op-dot"
 												style={{ left: pct(x(p.i)), bottom: pct(ax().at(p.ns)), background: props.color(l.row) }}
-												title={(spread() ? spreadTitle : tailTitle)(props.op, props.label(l.row), p.name, p.ns)}
+												title={(spread() ? spreadTitle : tailTitle)(props.opOf?.(l.row) ?? props.op, props.label(l.row), p.name, p.ns)}
 											/>
 										)}
 									</For>
@@ -163,6 +203,7 @@ export function SaturationSweepChart(props: { op: OpData; rows: () => OpRow[]; f
 			<Show when={picked().total > picked().curves.length}>
 				<p class="muted small op-omitted">{omittedNote(picked().curves.length, picked().total)}</p>
 			</Show>
+			<Show when={noP99Note(props.op, props.rows(), props.filter())}>{(note) => <p class="muted small op-omitted">{note()}</p>}</Show>
 			<Show when={axes()} fallback={<p class="muted op-empty">No Series in this filter has both a rate and a P99.</p>}>
 				{(ax) => (
 					<figure class="op-fig">
@@ -213,13 +254,7 @@ export function SaturationSweepChart(props: { op: OpData; rows: () => OpRow[]; f
 							</div>
 						</div>
 						<div class="op-xaxis" aria-hidden="true">
-							<For each={ax().x.ticks}>
-								{(t) => (
-									<span class={xTick(ax().x.at(t))} style={{ left: pct(ax().x.at(t)) }}>
-										{tickRate(t)}
-									</span>
-								)}
-							</For>
+							<XTicks ticks={ax().x.ticks} at={ax().x.at} label={tickRate} />
 						</div>
 						<figcaption class="op-legend">
 							<For each={curves()}>
@@ -331,12 +366,13 @@ function LoadFailed(props: { held: () => Held[]; label: (row: OpRow) => string; 
 
 /**
  * The checked rows' pooled histograms, overlaid as outlines on one log time axis, each scaled to
- * its own tallest bin (so shapes compare, not counts). Each needs its Series' file.
+ * its own tallest bin (so shapes compare, not counts). Each needs its Series' file. OPOF gives a
+ * row's own benchmark where the rows are of several (a showdown, src/compare/Page.tsx).
  */
-export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[]; color: (row: OpRow) => string; label: (row: OpRow) => string; onLoad: () => void; onRetry: (url: string) => void }) {
+export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[]; color: (row: OpRow) => string; label: (row: OpRow) => string; onLoad: () => void; onRetry: (url: string) => void; opOf?: (row: OpRow) => OpData }) {
 	const lines = () =>
 		props.held().flatMap((h) => {
-			const bins = h.file ? histogramOf(props.op, h.row, h.file) : null;
+			const bins = h.file ? histogramOf(props.opOf?.(h.row) ?? props.op, h.row, h.file) : null;
 			return bins && bins.length ? [{ row: h.row, bins: bins.map(([bin, count]) => ({ lo: binLower(bin), hi: binLower(bin) + binWidth(bin), count })) }] : [];
 		});
 	const axis = () => {
@@ -387,13 +423,7 @@ export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[];
 							</svg>
 						</div>
 						<div class="op-xaxis" aria-hidden="true">
-							<For each={ax().ticks}>
-								{(t) => (
-									<span class={xTick(ax().at(t))} style={{ left: pct(ax().at(t)) }}>
-										{tickDuration(t)}
-									</span>
-								)}
-							</For>
+							<XTicks ticks={ax().ticks} at={ax().at} label={tickDuration} />
 						</div>
 					</figure>
 				)}
