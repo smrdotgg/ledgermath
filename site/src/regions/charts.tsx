@@ -5,7 +5,7 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { TimetableRow } from "../data";
 import { type Measure, shownOf } from "./said";
-import { diagonal, givenReceived, type Side, type Grid, type LabelWant, logDomain, logScale, logTicks, type Pair, pairs, placeLabels, ratioSaid, tier, times } from "./stats";
+import { diagonal, givenReceived, type Side, type Grid, type LabelWant, logDomain, logScale, logTicks, nearest, type Pair, pairAt, pairs, placeLabels, ratioSaid, tier, times } from "./stats";
 
 export type ViewProps = {
 	measure: Measure;
@@ -41,6 +41,25 @@ const said = (measure: Measure, row: TimetableRow, v: number) => {
 	const s = shownOf(measure, row, Math.round(v));
 	return `${s.short} ${s.unit}`;
 };
+
+/**
+ * The index of the mark a pointer event on an SVG means, of marks drawn at AT: the nearest within
+ * reach, not whichever is drawn on top, so that a mark half under another still opens; or -1. The
+ * mark is focused too, as a pressed button would be, so that Close can give the focus back to it.
+ */
+function hit(e: MouseEvent, at: readonly (readonly [number, number])[]) {
+	const i = nearest(at, ...svgAt(e));
+	if (i >= 0) ((e.currentTarget as SVGSVGElement).querySelectorAll(".pt")[i] as SVGElement | undefined)?.focus();
+	return i;
+}
+
+/** Where a pointer event is in its SVG's own units. */
+function svgAt(e: MouseEvent): [number, number] {
+	const svg = e.currentTarget as SVGSVGElement;
+	const b = svg.getBoundingClientRect();
+	const k = b.width ? svg.viewBox.baseVal.width / b.width : 1;
+	return [(e.clientX - b.left) * k, (e.clientY - b.top) * k];
+}
 
 /** Enter or Space on a focused mark: as a click. */
 const keys = (go: () => void) => (e: KeyboardEvent) => {
@@ -99,9 +118,12 @@ export function Reciprocity(props: ViewProps) {
 	const [ref, width] = boxWidth();
 	const found = createMemo(() => pairs(props.grid));
 	const name = (i: number) => props.short[props.regions[i]!] ?? props.regions[i]!;
-	const [hover, setHover] = createSignal<Pair | null>(null);
+	const narrow = () => width() < 520;
+	/** The pair pointed at or focused, by its Regions alone: found again in whichever matrix is shown, so that its figures are always that matrix's. */
+	const [hover, setHover] = createSignal<{ a: number; b: number } | null>(null);
 	const top = createMemo(() => [...found().pairs].sort((p, q) => q.ratio - p.ratio));
-	const shown = () => hover() ?? top()[0] ?? null;
+	const shown = () => pairAt(found().pairs, hover()) ?? top()[0] ?? null;
+	const at = (p: NonNullable<ReturnType<typeof plot>>) => found().pairs.map((q) => [p.x(q.ab), p.y(q.ba)] as const);
 	const plot = createMemo(() => {
 		const vs = found().pairs.flatMap((p) => [p.ab, p.ba]);
 		return vs.length ? squarePlot(width(), Math.min(...vs), Math.max(...vs)) : null;
@@ -125,22 +147,32 @@ export function Reciprocity(props: ViewProps) {
 		const [a, b] = [props.regions[q.a]!, props.regions[q.b]!];
 		return `${a} → ${b} ${said(props.measure, props.row, q.ab)} · ${b} → ${a} ${said(props.measure, props.row, q.ba)} · ${ratioSaid(q.ratio)}`;
 	};
+	const tableName = (i: number) => (narrow() ? name(i) : props.regions[i]!);
 	return (
 		<div class="rg-chart" data-view="reciprocity">
 			<p class="rg-explain">
 				Each dot is a pair of Regions, A → B against B → A. On the diagonal both ways match; off it, one way is slower: uneven routing, an instance bottleneck, or an S3 endpoint
 				asymmetry. Dashed lines: ×1.25 and ×1.5 apart.
-				<Show when={found().pairs.length < found().total}>
-					{" "}
-					<span class="rg-count">
-						{found().pairs.length} of {found().total} pairs
-					</span>
-				</Show>
 			</p>
+			<p class="rg-count">{found().pairs.length < found().total ? `${found().pairs.length} of ${found().total} pairs have a figure both ways` : ""}</p>
 			<div class="rg-plot" ref={ref}>
 				<Show when={plot()} fallback={<p class="rg-none">No pair has a figure both ways yet.</p>}>
 					{(p) => (
-						<svg width={width()} height={p().height} viewBox={`0 0 ${width()} ${p().height}`} role="group" aria-label="A to B against B to A, log–log">
+						<svg
+							width={width()}
+							height={p().height}
+							viewBox={`0 0 ${width()} ${p().height}`}
+							role="group"
+							aria-label="A to B against B to A, log–log"
+							onPointerMove={(e) => {
+								const q = found().pairs[nearest(at(p()), ...svgAt(e))];
+								if (q) setHover({ a: q.a, b: q.b });
+							}}
+							onClick={(e) => {
+								const q = found().pairs[hit(e, at(p()))];
+								if (q) props.pick(q.a, q.b);
+							}}
+						>
 							<Axes ticks={p().ticks} x={p().x} left={p().left} right={p().right} top={p().top} bottom={p().bottom} label={(v) => said(props.measure, props.row, v)} />
 							<Axes ticks={p().ticks} y={p().y} left={p().left} right={p().right} top={p().top} bottom={p().bottom} label={(v) => said(props.measure, props.row, v)} />
 							<rect class="frame" x={p().left} y={p().top} width={p().size} height={p().size} />
@@ -160,9 +192,7 @@ export function Reciprocity(props: ViewProps) {
 										role="button"
 										data-open=""
 										aria-label={readout(q)}
-										onPointerEnter={() => setHover(q)}
-										onFocus={() => setHover(q)}
-										onClick={() => props.pick(q.a, q.b)}
+										onFocus={() => setHover({ a: q.a, b: q.b })}
 										onKeyDown={keys(() => props.pick(q.a, q.b))}
 									>
 										<title>{readout(q)}</title>
@@ -181,7 +211,37 @@ export function Reciprocity(props: ViewProps) {
 					)}
 				</Show>
 			</div>
-			<Show when={shown()}>{(q) => <p class="rg-readout">{readout(q())}</p>}</Show>
+			<p class="rg-readout">{shown() ? readout(shown()!) : ""}</p>
+			<Show when={top().length}>
+				<div class="scroll">
+					<table class="rg-table rg-pairs">
+						<thead>
+							<tr>
+								<th scope="col">Pair</th>
+								<th scope="col">A → B</th>
+								<th scope="col">B → A</th>
+								<th scope="col" aria-sort="descending">Apart ↓</th>
+							</tr>
+						</thead>
+						<tbody>
+							<For each={top()}>
+								{(q) => (
+									<tr class={isPicked(q) ? "on" : undefined}>
+										<th scope="row">
+											<button type="button" class="link" aria-label={`Open ${props.regions[q.a]} → ${props.regions[q.b]}: ${readout(q)}`} onFocus={() => setHover({ a: q.a, b: q.b })} onClick={() => props.pick(q.a, q.b)}>
+												{tableName(q.a)} ↔ {tableName(q.b)}
+											</button>
+										</th>
+										<td>{said(props.measure, props.row, q.ab)}</td>
+										<td>{said(props.measure, props.row, q.ba)}</td>
+										<td class={tier(q.ratio)}>{ratioSaid(q.ratio)}</td>
+									</tr>
+								)}
+							</For>
+						</tbody>
+					</table>
+				</div>
+			</Show>
 		</div>
 	);
 }
@@ -230,6 +290,9 @@ export function GivenReceived(props: ViewProps) {
 		return `${props.regions[r]}: ${names().rowShort.toLowerCase()} ${v(s.row)}, ${names().colShort.toLowerCase()} ${v(s.col)}`;
 	};
 	const of = (n: number) => (n < remote() ? ` (${n} of ${remote()})` : "");
+	/** Whether REGION's same-Region cell has a figure, which its mark and its row open. */
+	const opens = (r: number) => !!props.grid[r]?.[r];
+	const action = (r: number) => `Open same-region details for ${props.regions[r]}`;
 	return (
 		<div class="rg-chart" data-view="given">
 			<p class="rg-explain">
@@ -239,7 +302,17 @@ export function GivenReceived(props: ViewProps) {
 			<div class="rg-plot" ref={ref}>
 				<Show when={plot()} fallback={<p class="rg-none">No Region has a cross-region figure both ways yet.</p>}>
 					{(p) => (
-						<svg width={width()} height={p().height} viewBox={`0 0 ${width()} ${p().height}`} role="group" aria-label={`${names().row} against ${names().col}, log–log`}>
+						<svg
+							width={width()}
+							height={p().height}
+							viewBox={`0 0 ${width()} ${p().height}`}
+							role="group"
+							aria-label={`${names().row} against ${names().col}, log–log`}
+							onClick={(e) => {
+								const s = both()[hit(e, both().map((s) => [p().x(s.row!), p().y(s.col!)] as const))];
+								if (s) props.pick(s.region, s.region);
+							}}
+						>
 							<Axes ticks={p().ticks} x={p().x} left={p().left} right={p().right} top={p().top} bottom={p().bottom} label={(v) => said(props.measure, props.row, v)} />
 							<Axes ticks={p().ticks} y={p().y} left={p().left} right={p().right} top={p().top} bottom={p().bottom} label={(v) => said(props.measure, props.row, v)} />
 							<rect class="frame" x={p().left} y={p().top} width={p().size} height={p().size} />
@@ -252,7 +325,14 @@ export function GivenReceived(props: ViewProps) {
 							</text>
 							<For each={both()}>
 								{(s) => (
-									<g class="pt lo" tabindex="0" role="button" data-open={props.grid[s.region]?.[s.region] ? "" : undefined} aria-label={title(s.region)} onClick={() => props.pick(s.region, s.region)} onKeyDown={keys(() => props.pick(s.region, s.region))}>
+									<g
+										class={`pt lo${props.picked?.from === s.region && props.picked?.to === s.region ? " on" : ""}`}
+										tabindex={opens(s.region) ? "0" : undefined}
+										role={opens(s.region) ? "button" : undefined}
+										data-open={opens(s.region) ? "" : undefined}
+										aria-label={opens(s.region) ? `${action(s.region)} (${title(s.region)})` : undefined}
+										onKeyDown={keys(() => props.pick(s.region, s.region))}
+									>
 										<title>{title(s.region)}</title>
 										<circle cx={p().x(s.row!)} cy={p().y(s.col!)} r={5} />
 									</g>
@@ -283,7 +363,15 @@ export function GivenReceived(props: ViewProps) {
 						<For each={sides()}>
 							{(s) => (
 								<tr>
-									<th scope="row">{props.regions[s.region]}</th>
+									<th scope="row">
+										{opens(s.region) ? (
+											<button type="button" class="link" aria-label={action(s.region)} onClick={() => props.pick(s.region, s.region)}>
+												{props.regions[s.region]}
+											</button>
+										) : (
+											props.regions[s.region]
+										)}
+									</th>
 									<td>
 										{s.row === null ? <span class="dash">—</span> : said(props.measure, props.row, s.row)}
 										<span class="rg-of">{of(s.rowN)}</span>
@@ -356,7 +444,15 @@ export function SameCross(props: ViewProps) {
 									const y = () => p().top + d.region * ROW + ROW / 2;
 									const on = () => props.picked?.from === d.region && props.picked?.to === d.region;
 									return (
-										<g class={on() ? "dumb on" : "dumb"} tabindex="0" role="button" data-open={d.same !== null ? "" : undefined} aria-label={title(d.region)} onClick={() => props.pick(d.region, d.region)} onKeyDown={keys(() => props.pick(d.region, d.region))}>
+										<g
+											class={on() ? "dumb on" : "dumb"}
+											tabindex={d.same !== null ? "0" : undefined}
+											role={d.same !== null ? "button" : undefined}
+											data-open={d.same !== null ? "" : undefined}
+											aria-label={d.same !== null ? title(d.region) : undefined}
+											onClick={() => props.pick(d.region, d.region)}
+											onKeyDown={keys(() => props.pick(d.region, d.region))}
+										>
 											<title>{title(d.region)}</title>
 											<rect class="hit" x={0} y={y() - ROW / 2} width={width()} height={ROW} />
 											<text class="name" x={p().left - 10} y={y() + 4} text-anchor="end">

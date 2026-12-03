@@ -64,9 +64,16 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 	const legend = createMemo(() => legendOf(measure(), matrix().row, grid().flat()));
 	/** Drawing only: the cell's colour in each theme, by its place between the fastest and slowest on a log scale. */
 	const colours = (v: number | null) => cellColours(scale()?.t(v) ?? null);
+	/** The control that opened the drawer, which Close gives the focus back to. */
+	let opener: Element | null = null;
 	const pick = (from: number, to: number) => {
 		const now = picked();
+		opener = document.activeElement;
 		setPicked(now && now.from === from && now.to === to ? null : { from, to });
+	};
+	const close = () => {
+		setPicked(null);
+		if (opener?.isConnected) (opener as HTMLElement).focus();
 	};
 	// A cell's Series file, held from the drawers pack; one the pack lacks is fetched from the API when
 	// the cell is pointed at or focused, so that it opens at once.
@@ -75,11 +82,15 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 		if (c) loader.prefetch([c.url], "high");
 	};
 	/** How the other views open a cell's drawer. */
-	const openAt = (from: number, to: number) => cellAt(from, to) && setPicked({ from, to });
+	const openAt = (from: number, to: number) => {
+		if (!cellAt(from, to)) return;
+		opener = document.activeElement;
+		setPicked({ from, to });
+	};
 	const detail = createMemo(() => {
 		const p = picked();
 		const c = p ? cellAt(p.from, p.to) : null;
-		return p && c ? [{ ...p, cell: c, row: matrix().row }] : [];
+		return p && c ? { ...p, cell: c, row: matrix().row } : null;
 	});
 
 	return (
@@ -182,6 +193,17 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 							<Show when={legend()} fallback={<span class="rg-nokey">No figure to colour yet</span>}>
 								{(l) => (
 									<div class="rg-legend">
+										<Show
+											when={!l().one}
+											fallback={
+												<>
+													<i class="rg-swatch" style={cellColours(0.5)} />
+													<span class="rg-end">
+														Every figure <b>{l().fast}</b>
+													</span>
+												</>
+											}
+										>
 										<span class="rg-end">
 											Faster <b>{l().fast}</b>
 										</span>
@@ -192,6 +214,7 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 											<b>{l().slow}</b> Slower
 										</span>
 										<span class="rg-log">· log scale</span>
+										</Show>
 									</div>
 								)}
 							</Show>
@@ -266,28 +289,31 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 					</Show>
 				</div>
 
-				<For each={detail()}>
+				{/* Not keyed: the head stays while the drawer flips direction, so the focus stays on the button that flipped it; the Inspector below remounts for each cell. */}
+				<Show when={detail()}>
 					{(d) => (
-						<section class="rg-detail" aria-label={`${regions[d.from]} → ${regions[d.to]}`}>
+						<section class="rg-detail" aria-label={`${regions[d().from]} → ${regions[d().to]}`}>
 							<div class="rg-detail-head">
 								<h2>
-									{regions[d.from]} → {regions[d.to]}
+									{regions[d().from]} → {regions[d().to]}
 								</h2>
 								<span class="rg-acts">
-									<Show when={d.from !== d.to && cellAt(d.to, d.from)}>
-										<button type="button" class="link rg-flip" onClick={() => setPicked({ from: d.to, to: d.from })}>
-											Show {regions[d.to]} → {regions[d.from]}
+									<Show when={d().from !== d().to && cellAt(d().to, d().from)}>
+										<button type="button" class="link rg-flip" onClick={() => setPicked({ from: d().to, to: d().from })}>
+											Show {regions[d().to]} → {regions[d().from]}
 										</button>
 									</Show>
-									<button type="button" class="link rg-close" onClick={() => setPicked(null)}>
+									<button type="button" class="link rg-close" onClick={close}>
 										Close
 									</button>
 								</span>
 							</div>
-							<Inspector row={d.row} cell={() => d.cell} host={() => host} loader={loader} docs={benchmarkDocsUrl(d.row.benchmark)} />
+							<Show when={d()} keyed>
+								{(k) => <Inspector row={k.row} cell={() => k.cell} host={() => host} loader={loader} docs={benchmarkDocsUrl(k.row.benchmark)} />}
+							</Show>
 						</section>
 					)}
-				</For>
+				</Show>
 
 				<section class="az" aria-labelledby="az-head">
 					<div class="az-head">

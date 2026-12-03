@@ -350,6 +350,9 @@ tbody:first-of-type .section th { padding-top: 0; }
 .rg-chart { margin-top: .75rem; }
 .rg-explain, .rg-readout, .rg-foot { max-width: 50rem; color: var(--muted); font-size: .75rem; line-height: 1.5; }
 .rg-readout { min-height: 3em; margin-top: .4rem; }
+/* One line, whatever it says, so that the plot below it never moves. */
+.rg-count { height: 1.5em; margin-top: .25rem; font-size: .75rem; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rg-swatch { flex: none; width: 1.3rem; height: 1.3rem; background: var(--cd); border: 1px solid var(--off); }
 .rg-foot { margin-top: .6rem; }
 .rg-plot { margin-top: .5rem; overflow: hidden; }
 .rg-plot svg { display: block; max-width: 100%; height: auto; font-size: 11px; }
@@ -360,13 +363,14 @@ tbody:first-of-type .section th { padding-top: 0; }
 .rg-plot .band { stroke: var(--rule); stroke-dasharray: 3 3; }
 .rg-plot .axis-name { fill: var(--muted); }
 .rg-plot .lbl, .dumb .name, .dumb .pen { fill: var(--fg); }
-.pt, .dumb { cursor: pointer; outline: none; }
+.pt, .dumb { outline: none; }
+.pt[data-open], .dumb[data-open] { cursor: pointer; }
 .pt circle { fill: var(--muted); stroke: var(--bg); stroke-width: 1.5; }
 .pt.mid circle, .dumb .cross { fill: var(--slow); }
 .pt.hi circle { fill: var(--asym); }
-.pt:hover circle, .pt:focus-visible circle, .pt.on circle { stroke: var(--fg); stroke-width: 2; }
+.pt[data-open]:hover circle, .pt:focus-visible circle, .pt.on circle { stroke: var(--fg); stroke-width: 2; }
 .dumb .hit { fill: transparent; }
-.dumb:hover .hit, .dumb:focus-visible .hit, .dumb.on .hit { fill: color-mix(in srgb, var(--fg) 7%, transparent); }
+.dumb[data-open]:hover .hit, .dumb:focus-visible .hit, .dumb.on .hit { fill: color-mix(in srgb, var(--fg) 7%, transparent); }
 .dumb .range { stroke: var(--rule); stroke-width: 4; stroke-linecap: round; }
 .dumb .same { fill: var(--fast); stroke: var(--bg); stroke-width: 1.5; }
 .key.same { color: var(--fast); } .key.cross { color: var(--slow); } .key.range { color: var(--rule); }
@@ -376,6 +380,9 @@ tbody:first-of-type .section th { padding-top: 0; }
 .rg-table th:first-child { padding-left: 0; text-align: left; font-weight: normal; }
 .rg-table thead th { border-top: 0; color: var(--muted); font-weight: normal; font-size: .75rem; }
 .rg-of { color: var(--muted); font-size: .6875rem; }
+.rg-table th .link { text-align: left; text-decoration-color: var(--rule); }
+.rg-table tr.on th .link { text-decoration-color: var(--fg); }
+.rg-pairs td.mid { color: var(--slow); } .rg-pairs td.hi { color: var(--asym); }
 .rg-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem 1rem; }
 .rg-scroll { margin-top: .75rem; }
 .mx { table-layout: fixed; min-width: 50rem; font-size: .8125rem; border-collapse: separate; border-spacing: 2px; }
@@ -392,7 +399,7 @@ tbody:first-of-type .section th { padding-top: 0; }
 .mx-cell:disabled { cursor: default; }
 .mx td.same .mx-cell { box-shadow: inset 0 0 0 1px var(--rule); }
 .mx td.same .mx-cell[aria-pressed="true"] { box-shadow: none; }
-@media (prefers-color-scheme: light) { .mx-cell { background: var(--cl, none); } .rg-bar { background: var(--gl); } }
+@media (prefers-color-scheme: light) { .mx-cell { background: var(--cl, none); } .rg-bar { background: var(--gl); } .rg-swatch { background: var(--cl); } }
 .rg-detail { margin-top: 1.5rem; }
 .az { margin-top: 2.5rem; max-width: 34rem; }
 .az-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .25rem 1.5rem; }
@@ -416,7 +423,15 @@ tbody:first-of-type .section th { padding-top: 0; }
   .mx tbody th { position: sticky; left: 0; z-index: 1; background: var(--bg); padding-right: .4rem; }
   .mx-cell { height: 2.4rem; padding: 0 .15rem; }
   .mx-cell .u { display: block; line-height: 1; }
-  .rg-what { white-space: normal; }
+  /* Two lines whatever the caption says, and the options side by side on one row (each name above
+     its pills), so that switching measure moves nothing below the controls on a phone either. */
+  .rg-what { white-space: normal; min-height: 3em; line-height: 1.5; }
+  .rg-key { min-height: 2.9rem; }
+  .rg-opts { flex-wrap: nowrap; gap: 1.5rem; overflow-x: auto; }
+  .rg-opts .control { flex: none; flex-direction: column; align-items: flex-start; gap: .5rem; }
+  .rg-opts .control-name { width: auto; }
+  .rg-opts .pills { flex-wrap: nowrap; }
+  .rg-table th, .rg-table td { padding-left: .75rem; }
   .rg-detail .inspector { position: static; width: auto; }
   .dests { position: sticky; left: 0; width: calc(100vw - 2rem); box-sizing: border-box; padding: .75rem .9rem; }
   .dest { grid-template-columns: 7rem minmax(0, 1fr) 5.5rem; gap: .5rem; }

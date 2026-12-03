@@ -73,8 +73,8 @@ export const gradient = () => {
 	return { "--gd": g("dark"), "--gl": g("light") };
 };
 
-/** The legend's three figures as the page says them: the fastest, the midpoint, the slowest. */
-export type Legend = { fast: string; mid: string; slow: string };
+/** The legend's three figures as the page says them: the fastest, the midpoint, the slowest; ONE when every figure is the same, which has no scale to draw. */
+export type Legend = { fast: string; mid: string; slow: string; one: boolean };
 
 export function legendOf(measure: Measure, row: Pick<TimetableRow, "perCount">, values: readonly (number | null)[]): Legend | null {
 	const s = speedScale(values, measure);
@@ -83,11 +83,11 @@ export function legendOf(measure: Measure, row: Pick<TimetableRow, "perCount">, 
 		const x = shownOf(measure, row, v);
 		return `${x.short} ${x.unit}`;
 	};
-	return { fast: say(s.fast), mid: say(Math.round(s.mid)), slow: say(s.slow) };
+	return { fast: say(s.fast), mid: say(Math.round(s.mid)), slow: say(s.slow), one: s.fast === s.slow };
 }
 
 /** The legend's text, its spaces collapsed: what the build's check of the figures holds the page to. */
-export const legendText = (l: Legend) => `Faster ${l.fast} ${l.mid} ${l.slow} Slower · log scale`;
+export const legendText = (l: Legend) => (l.one ? `Every figure ${l.fast}` : `Faster ${l.fast} ${l.mid} ${l.slow} Slower · log scale`);
 
 // ---------------------------------------------------------------- colour science, for the tests
 

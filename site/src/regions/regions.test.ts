@@ -4,7 +4,7 @@ import { AWS_REGIONS, cellOf, type TimetableCell } from "../data/timetable";
 import type { SeriesRow } from "../data/tree";
 import { azNote, azRows, caption, cellShown, cellTitle, matrixKey, MEASURES } from "./said";
 import { cellColours, contrast, COOL, css, gradient, legendOf, legendText, ramp, speedScale, TEXT, toSrgb, WARM } from "./scale";
-import { asymmetry, diagonal, givenReceived, logDomain, logScale, logTicks, pairs, penalty, placeLabels, ratioSaid, tier, times } from "./stats";
+import { asymmetry, diagonal, givenReceived, logDomain, logScale, logTicks, nearest, pairAt, pairs, penalty, placeLabels, ratioSaid, tier, times } from "./stats";
 
 const AZ: Record<string, string> = { "us-east-2": "use2-az1", "eu-west-1": "euw1-az1" };
 
@@ -217,10 +217,15 @@ describe("the heatmap's colour scale: by speed, on a log scale", () => {
 
 	test("the legend: the fastest, the geometric midpoint and the slowest, each said as a cell says it", () => {
 		const rateLegend = legendOf("throughput", {}, [1.581e9, 61.54e6, null, 500e6])!;
-		expect(rateLegend).toEqual({ fast: "1.581 GB/s", mid: "311.9 MB/s", slow: "61.54 MB/s" });
+		expect(rateLegend).toEqual({ fast: "1.581 GB/s", mid: "311.9 MB/s", slow: "61.54 MB/s", one: false });
 		expect(legendText(rateLegend)).toBe("Faster 1.581 GB/s 311.9 MB/s 61.54 MB/s Slower · log scale");
-		expect(legendOf("tcp", {}, [1e6, 100e6])).toEqual({ fast: "1 ms", mid: "10 ms", slow: "100 ms" });
+		expect(legendOf("tcp", {}, [1e6, 100e6])).toEqual({ fast: "1 ms", mid: "10 ms", slow: "100 ms", one: false });
 		expect(legendOf("tls", {}, [null])).toBeNull();
+		// One figure, however many cells: no scale, so no gradient; the figure alone, on the neutral midpoint.
+		const one = legendOf("tcp", {}, [12.6e6, null, 12.6e6])!;
+		expect(one.one).toBe(true);
+		expect(legendText(one)).toBe("Every figure 12.6 ms");
+		expect(speedScale([12.6e6, 12.6e6], "tcp")!.t(12.6e6)).toBe(0.5);
 		const g = gradient();
 		expect(g["--gd"]).toBe(`linear-gradient(90deg, ${css(ramp(0, "dark"))}, ${css(ramp(0.5, "dark"))}, ${css(ramp(1, "dark"))})`);
 		expect(g["--gl"]).toContain("oklch(0.97 0 ");
@@ -252,6 +257,32 @@ describe("Reciprocity: each pair of Regions, A → B against B → A", () => {
 		expect([ps.length, total]).toEqual([19, 21]);
 		expect(ps.some((p) => (p.a === 0 && p.b === 1) || (p.a === 2 && p.b === 3))).toBe(false);
 		expect(pairs([]).pairs).toEqual([]);
+	});
+
+	test("the pair pointed at is found again in the matrix shown, by its Regions alone: another measure's figures, or none", () => {
+		const tcp = full(1e6);
+		const held = { a: 0, b: 6 };
+		expect(pairAt(pairs(tcp).pairs, held)!.ab).toBe(1e6 + 60);
+		// Switched to throughput: the same pair, with throughput's figures, not TCP's.
+		const rate = full(50e6);
+		expect(pairAt(pairs(rate).pairs, held)!.ab).toBe(50e6 + 60);
+		// A matrix without that pair, or with none: nothing to say.
+		rate[6]![0] = null;
+		expect(pairAt(pairs(rate).pairs, held)).toBeNull();
+		expect(pairAt(pairs([]).pairs, held)).toBeNull();
+		expect(pairAt(pairs(tcp).pairs, null)).toBeNull();
+	});
+
+	test("where marks overlap, a pointer means the nearest within reach, or none", () => {
+		const pts = [
+			[100, 100],
+			[104, 101],
+			[200, 50],
+		] as const;
+		expect(nearest(pts, 103, 101)).toBe(1);
+		expect(nearest(pts, 101, 100)).toBe(0);
+		expect(nearest(pts, 150, 150)).toBe(-1);
+		expect(nearest(pts, 205, 55, 8)).toBe(2);
 	});
 
 	test("accents by the asymmetry as the page says it, and the ratio said to two places", () => {
@@ -317,6 +348,13 @@ describe("the charts' axes and labels", () => {
 		expect(many.length).toBeLessThanOrEqual(6);
 		// Within a factor of 2 (the narrowest domain logDomain gives), finer steps.
 		expect(logTicks(100, 200)).toEqual([100, 150, 200]);
+		// A narrow domain with no power of ten in it, thinned to 3: never no ticks.
+		const narrow = logTicks(3.39, 7.37, 3);
+		expect(narrow.length).toBeGreaterThanOrEqual(1);
+		expect(narrow.length).toBeLessThanOrEqual(3);
+		expect(narrow.every((t) => t >= 3.39 && t <= 7.37)).toBe(true);
+		expect(narrow).toEqual([4, 6]);
+		for (const [lo, hi] of [[3.39, 7.37], [8, 30], [0.9, 1.9], [47, 99]] as const) for (const max of [1, 2, 3, 4, 6]) expect(logTicks(lo, hi, max).length).toBeGreaterThanOrEqual(1);
 	});
 
 	test("a log domain pads both ends and widens to a factor of 2 at least", () => {

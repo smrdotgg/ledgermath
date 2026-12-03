@@ -40,9 +40,14 @@
  *     Region with figures, or its word that there are none), within its box, no two of its labels
  *     overlapping, and at 390 px nothing scrolling sideways; for each view and measure, a click on
  *     its first mark of a cell with a Series opens that cell's drawer, and on Reciprocity the drawer's "Show B → A" turns it
- *     round. At 1280 px wide, every view and every choice of the controls leaves the top of the
- *     view (and of the heatmap's table) where it was: the controls keep three rows whatever is
- *     chosen, so nothing below them moves.
+ *     round, the keyboard's focus staying on that button, and Close gives the focus back to the
+ *     mark that opened the drawer. No mark that opens nothing is a button or takes the focus; every
+ *     pair has a row of Reciprocity's table and every Region with a same-Region figure a button in
+ *     Given vs received's, which opens its drawer. Reciprocity's readout is always of the matrix
+ *     shown: a pair focused under TCP RTT, then Throughput chosen, says Throughput's figures. At
+ *     1280 and at 390 px wide, every view and every choice of the controls leaves the top of the
+ *     view, of its plot (and of the heatmap's table) where it was: the controls keep their rows
+ *     whatever is chosen, so nothing below them moves; and at 390 px nothing scrolls sideways.
  *  8. At desktop size, the showdowns change the page in place: / → the header's "Compare" →
  *     the first card's showdown → its first entry's operation page, with no new document, and no
  *     request to the data API before the operation page (where the pointer, resting on a row after
@@ -528,13 +533,28 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 							const labels = [...el.querySelectorAll("svg text.lbl")].map(box);
 							let overlaps = 0;
 							for (let i = 0; i < labels.length; i++) for (let j = i + 1; j < labels.length; j++) if (labels[i]!.left < labels[j]!.right && labels[j]!.left < labels[i]!.right && labels[i]!.top < labels[j]!.bottom && labels[j]!.top < labels[i]!.bottom) overlaps++;
-							return { svg: !!svg, none: !!el.querySelector(".rg-none"), marks: el.querySelectorAll("svg .pt, svg .dumb").length, width: svg ? box(svg).width : 0, room: box(el).width, overlaps, table: el.querySelectorAll("table.rg-table tbody tr").length };
+							const idle = [...el.querySelectorAll("svg [role=button], svg [tabindex]")].filter((m) => !m.hasAttribute("data-open")).length;
+							return {
+								svg: !!svg,
+								none: !!el.querySelector(".rg-none"),
+								marks: el.querySelectorAll("svg .pt, svg .dumb").length,
+								open: el.querySelectorAll("svg [data-open]").length,
+								width: svg ? box(svg).width : 0,
+								room: box(el).width,
+								overlaps,
+								idle,
+								table: el.querySelectorAll("table.rg-table tbody tr").length,
+								buttons: el.querySelectorAll("table.rg-table tbody th button").length,
+							};
 						});
 						if (!drawn.svg && !drawn.none) seen.problems.push(`${where}: no chart and no word that there is nothing to draw`);
 						if (drawn.svg && drawn.marks === 0) seen.problems.push(`${where}: a chart with no marks`);
 						if (drawn.svg && (drawn.width <= 0 || drawn.width > drawn.room + 0.5)) seen.problems.push(`${where}: the chart is ${drawn.width} px wide in a box of ${drawn.room}`);
 						if (drawn.overlaps) seen.problems.push(`${where}: ${drawn.overlaps} pairs of labels overlap`);
 						if (view.id === "given" && drawn.table !== 7) seen.problems.push(`${where}: the summary table has ${drawn.table} rows, not 7`);
+						if (drawn.idle) seen.problems.push(`${where}: ${drawn.idle} marks that open nothing are buttons or take the focus`);
+						if (view.id === "reciprocity" && (drawn.table !== drawn.marks || drawn.buttons !== drawn.marks)) seen.problems.push(`${where}: ${drawn.marks} pairs drawn, but the table has ${drawn.table} rows and ${drawn.buttons} buttons`);
+
 						if (size.name === "phone") {
 							const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
 							if (over > 0) seen.problems.push(`${where}: the page scrolls sideways by ${over} px at 390 px wide`);
@@ -546,23 +566,54 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 						await mark.click();
 						await page.locator(".rg-detail .inspector").waitFor({ timeout: 10000 });
 						if (pack) seen.problems.push(...(await stillLoading(page, where)));
-						const head = (await page.locator(".rg-detail-head h2").textContent())?.replace(/\s+/g, " ").trim() ?? "";
+						const heading = async () => (await page.locator(".rg-detail-head h2").textContent())?.replace(/\s+/g, " ").trim() ?? "";
+						const head = await heading();
 						const [from, to] = head.split(" → ");
-						if (!from || !to || !label.startsWith(from)) seen.problems.push(`${where}: the first mark (${JSON.stringify(label)}) opened the drawer of ${JSON.stringify(head)}`);
+						if (!from || !to || !label.includes(from)) seen.problems.push(`${where}: the first mark (${JSON.stringify(label)}) opened the drawer of ${JSON.stringify(head)}`);
+						if (view.id === "given" && !label.startsWith(`Open same-region details for ${from}`)) seen.problems.push(`${where}: the first mark's label ${JSON.stringify(label)} does not say what it opens`);
+						/** Whether the keyboard's focus is on the element LOCATOR finds. */
+						const focused = (locator: ReturnType<typeof page.locator>) => locator.evaluate((el) => el === document.activeElement);
 						if (view.id === "reciprocity" && from && to) {
 							const flip = page.locator(".rg-detail-head button.rg-flip");
 							if ((await flip.count()) !== 1) seen.problems.push(`${where}: the drawer of a pair offers no "Show ${to} → ${from}"`);
 							else {
-								await flip.click();
-								const back = (await page.locator(".rg-detail-head h2").textContent())?.replace(/\s+/g, " ").trim();
+								await flip.focus();
+								await page.keyboard.press("Enter");
+								const back = await heading();
 								if (back !== `${to} → ${from}`) seen.problems.push(`${where}: "Show ${to} → ${from}" opened ${JSON.stringify(back)}`);
+								if (!(await focused(flip))) seen.problems.push(`${where}: the focus left "Show ${to} → ${from}" once it was pressed (on ${await page.evaluate(() => document.activeElement?.tagName)})`);
 							}
 						}
 						if (size.name === "phone") {
 							const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
 							if (over > 0) seen.problems.push(`${where}, with a drawer open, scrolls sideways by ${over} px at 390 px wide`);
 						}
-						await page.locator(".rg-detail-head button.rg-close").click();
+						const close = page.locator(".rg-detail-head button.rg-close");
+						await close.focus();
+						await page.keyboard.press("Enter");
+						if ((await page.locator(".rg-detail").count()) !== 0) seen.problems.push(`${where}: Close left the drawer open`);
+						else if (!(await focused(mark))) seen.problems.push(`${where}: Close did not give the focus back to the mark that opened the drawer (on ${await page.evaluate(() => document.activeElement?.tagName)})`);
+						// From the keyboard alone: Enter on the mark opens it, and Close returns there.
+						await mark.focus();
+						await page.keyboard.press("Enter");
+						await page.locator(".rg-detail .inspector").waitFor({ timeout: 10000 });
+						await close.focus();
+						await page.keyboard.press("Enter");
+						if (!(await focused(mark))) seen.problems.push(`${where}: Close, after Enter on a mark, did not give the focus back to it`);
+						// Every pair and every Region with a same-Region figure, from the table below the chart: however close their marks.
+						const rows = chart.locator("table.rg-table tbody th button");
+						const n = await rows.count();
+						for (let i = 0; i < n; i++) {
+							const row = rows.nth(i);
+							const name = (await row.textContent())?.replace(/\s+/g, " ").trim() ?? "";
+							await row.click();
+							const opened = await heading();
+							if (view.id === "given" && opened !== `${name} → ${name}`) seen.problems.push(`${where}: the table's ${name} opened ${JSON.stringify(opened)}`);
+							if (view.id === "reciprocity" && !opened.includes(" → ")) seen.problems.push(`${where}: the table's ${name} opened no drawer`);
+							await close.click();
+							if (!(await focused(row))) seen.problems.push(`${where}: Close did not give the focus back to the table's ${name}`);
+						}
+						if (view.id === "given" && n === 0) seen.problems.push(`${where}: no Region of the summary table opens its drawer`);
 					}
 				}
 			} catch (error) {
@@ -572,7 +623,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			await context.close();
 		}
 
-		// /regions at 1280 px: nothing below the controls moves, whatever is chosen.
+		// /regions, Reciprocity: the readout is of the matrix shown, never a pair's figures from the one before.
 		{
 			const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
 			const page = await context.newPage();
@@ -580,25 +631,75 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			try {
 				await page.goto(`${origin}/regions`);
 				await hydrated(page);
-				const top = (selector: string) => page.locator(selector).evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
+				await page.locator('.pills[aria-labelledby="rg-view"]').getByRole("button", { name: "Reciprocity", exact: true }).click();
+				const pill = (group: string, name: string) => page.locator(`.pills[aria-labelledby="${group}"]`).getByRole("button", { name, exact: true });
+				const tcp = MEASURES.find((m) => m.id === "tcp")!.pill;
+				for (const next of MEASURES.filter((m) => m.id === "throughput" || m.id === "aged")) {
+					await pill("rg-measure", tcp).click();
+					await pill("rg-pct", "P50").click();
+					const marks = page.locator('.rg-chart[data-view="reciprocity"] svg .pt');
+					if ((await marks.count()) === 0) continue;
+					const mark = marks.last();
+					await mark.focus();
+					const said = async () => (await page.locator(".rg-readout").textContent())?.trim() ?? "";
+					if ((await said()) !== (await mark.getAttribute("aria-label"))) seen.problems.push(`/regions, Reciprocity, ${tcp}: the readout is not of the pair focused`);
+					await pill("rg-measure", next.pill).click();
+					const labels = await page.locator('.rg-chart[data-view="reciprocity"] svg .pt').evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? ""));
+					const now = await said();
+					if (labels.length ? !labels.includes(now) : now !== "") seen.problems.push(`/regions, Reciprocity, ${tcp} then ${next.pill}: the readout says ${JSON.stringify(now)}, no pair of the matrix shown`);
+				}
+			} catch (error) {
+				seen.problems.push(`/regions readout failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: "/regions, Reciprocity: a pair focused, then another measure: the readout is the new matrix's", problems: seen.problems });
+			await context.close();
+		}
+
+		// /regions at 1280 and 390 px: nothing below the controls moves, whatever is chosen.
+		for (const size of [{ name: "1280 px", viewport: { width: 1280, height: 900 }, isMobile: false, deviceScaleFactor: 1 }, { ...SIZES[1]!, name: "390 px" }]) {
+			const context = await browser.newContext({ viewport: size.viewport, isMobile: size.isMobile, deviceScaleFactor: size.deviceScaleFactor, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, pack ? undefined : API);
+			try {
+				await page.goto(`${origin}/regions`);
+				await hydrated(page);
+				const top = (selector: string) => page.locator(selector).first().evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
 				const base = await top(".rg-view");
 				const table = await top("table.mx");
 				for (const view of VIEWS) {
 					await page.locator('.pills[aria-labelledby="rg-view"]').getByRole("button", { name: view.pill, exact: true }).click();
+					let plot: number | null = null;
 					for (const choice of REGION_CHOICES) {
 						await choose(page, choice);
+						const where = `/regions at ${size.name}, ${view.pill}, ${choice.where}`;
 						const at = await top(".rg-view");
-						if (Math.abs(at - base) >= 1) seen.problems.push(`/regions, ${view.pill}, ${choice.where}: the view's top moved by ${(at - base).toFixed(1)} px`);
+						if (Math.abs(at - base) >= 1) seen.problems.push(`${where}: the view's top moved by ${(at - base).toFixed(1)} px`);
 						if (view.id === "heatmap") {
 							const t = await top("table.mx");
-							if (Math.abs(t - table) >= 1) seen.problems.push(`/regions, ${choice.where}: the heatmap's top moved by ${(t - table).toFixed(1)} px`);
+							if (Math.abs(t - table) >= 1) seen.problems.push(`${where}: the heatmap's top moved by ${(t - table).toFixed(1)} px`);
+						} else {
+							// The plot, and the chart in it: hovering or focusing a mark, or another measure, never moves them.
+							const p = await top(".rg-plot");
+							plot ??= p;
+							if (Math.abs(p - plot) >= 1) seen.problems.push(`${where}: the plot's top moved by ${(p - plot).toFixed(1)} px`);
+							const marks = page.locator(".rg-plot svg .pt");
+							if ((await marks.count()) > 0) {
+								await marks.first().hover();
+								await marks.last().focus();
+								const q = await top(".rg-plot svg");
+								if (Math.abs(q - plot) >= 1) seen.problems.push(`${where}: with a mark pointed at and focused, the chart's top is ${(q - plot).toFixed(1)} px from the plot's first`);
+							}
+						}
+						if (size.isMobile) {
+							const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
+							if (over > 0) seen.problems.push(`${where}: the page scrolls sideways by ${over} px at 390 px wide`);
 						}
 					}
 				}
 			} catch (error) {
 				seen.problems.push(`/regions layout failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
-			results.push({ name: "/regions at 1280 px: no view or choice of the controls moves what is below them", problems: seen.problems });
+			results.push({ name: `/regions at ${size.name}: no view or choice of the controls, and no mark pointed at, moves what is below them`, problems: seen.problems });
 			await context.close();
 		}
 

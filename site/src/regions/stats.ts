@@ -127,9 +127,30 @@ export function logTicks(lo: number, hi: number, max = 6): number[] {
 	};
 	let ticks = within([1, 2, 5]);
 	if (ticks.length < 3) ticks = within([1, 1.5, 2, 3, 4, 5, 6, 7, 8, 9]);
-	if (ticks.length > max) ticks = within([1]);
-	if (ticks.length > max) ticks = ticks.filter((_, i) => i % Math.ceil(ticks.length / max) === 0);
-	return ticks;
+	if (ticks.length > max) {
+		// Powers of ten alone, when the domain holds two of them; a narrow one (3.39 to 7.37) holds none.
+		const tens = within([1]);
+		if (tens.length >= 2) ticks = tens;
+	}
+	if (ticks.length > max) {
+		const stride = Math.ceil(ticks.length / Math.max(1, max));
+		ticks = ticks.filter((_, i) => i % stride === 0);
+	}
+	return ticks.length ? ticks : [lo, hi];
+}
+
+/** The pair of PAIRS that is A and B, or null when the matrix shown has no figure for it both ways. */
+export const pairAt = (ps: readonly Pair[], key: { a: number; b: number } | null) => (key && ps.find((p) => p.a === key.a && p.b === key.b)) || null;
+
+/** The index of the point of POINTS nearest (x, y) within R, or -1: which mark a pointer means where marks overlap. */
+export function nearest(points: readonly (readonly [number, number])[], x: number, y: number, r = 14): number {
+	let best = -1;
+	let d = r * r;
+	points.forEach(([px, py], i) => {
+		const e = (px - x) ** 2 + (py - y) ** 2;
+		if (e <= d) [best, d] = [i, e];
+	});
+	return best;
 }
 
 export type Box = { x: number; y: number; w: number; h: number };
