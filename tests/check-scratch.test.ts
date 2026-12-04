@@ -70,8 +70,8 @@ describe("a set the schedule runs only on another architecture", () => {
 
 	test("is memory_read's neon sets on x86_64 and its avx2 sets on arm64, the two a binary refuses, and others that run on either and pass", () => {
 		expect(cases["sets for another architecture"]).toEqual({
-			x86_64: ["memory_read neon", "net_rtt ", "net_throughput "],
-			arm64: ["disk_read_io_uring ", "disk_read_latency ", "disk_write_io_uring ", "disk_write_latency ", "ec2_launch_probe ", "http_get ", "memory_read avx2", "mutex ", "s3_throughput "],
+			x86_64: ["memory_read neon", "net_rtt ", "net_throughput ", "s3_throughput "],
+			arm64: ["ec2_launch_probe ", "http_get ", "memory_read avx2", "mutex "],
 		});
 	});
 });

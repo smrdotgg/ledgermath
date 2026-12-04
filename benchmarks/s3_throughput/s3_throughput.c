@@ -1,6 +1,6 @@
 /* s3_throughput: multi-connection concurrent HTTPS GET streaming benchmark.
  *
- * Spawns `concurrency` worker threads (1..128), each maintaining a kept
+ * Spawns `concurrency` worker threads (1..256), each maintaining a kept
  * TLS 1.2/1.3 connection (reopening on server close) and streaming GET bodies
  * through a fixed 64 KiB buffer per thread while computing incremental
  * SHA-256 and verifying every 2xx body against the Fixture digest.
@@ -65,7 +65,7 @@
 
 #define USER_AGENT "ledgermath-s3_throughput/1"
 #define STREAM_BUF_BYTES 65536
-#define MAX_CONCURRENCY 128
+#define MAX_CONCURRENCY 256
 /* After the hard deadline, the worker's timer signals it this often until it stops. */
 #define DEADLINE_REPEAT_MS 5
 /* The most requests per sample whose progress points are written (transfer_progress). */

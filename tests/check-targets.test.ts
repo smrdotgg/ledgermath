@@ -11,13 +11,58 @@ import { type AwsFacts, awsArguments, compareWithAws } from "../scripts/check-ta
 // is not reached here (CI has no access): these are made-up answers.
 
 const SCHEDULE = parseSchedule(JSON.parse(readFileSync(join(import.meta.dir, "..", "schedule.json"), "utf8")));
-const TYPES = ["c6i.8xlarge", "m5.large", "c8i.2xlarge", "c8a.2xlarge", "i4i.2xlarge", "c8g.2xlarge", "i4g.2xlarge", "m6id.2xlarge"];
+const TYPES = [
+	"c6i.8xlarge",
+	"m5.large",
+	"c8i.2xlarge",
+	"c8a.2xlarge",
+	"i4i.2xlarge",
+	"c8g.2xlarge",
+	"i4g.2xlarge",
+	"m6id.2xlarge",
+	"c8gn.24xlarge",
+	"i8g.4xlarge",
+	"i7i.4xlarge",
+	"c8i.24xlarge",
+	"c8a.24xlarge",
+	"c8gn.16xlarge",
+];
 const TRUE: AwsFacts = {
-	vcpus: { "c6i.8xlarge": 32, "m5.large": 2, "c8i.2xlarge": 8, "c8a.2xlarge": 8, "i4i.2xlarge": 8, "c8g.2xlarge": 8, "i4g.2xlarge": 8, "m6id.2xlarge": 8 },
-	arches: { "c6i.8xlarge": ["x86_64"], "m5.large": ["x86_64"], "c8i.2xlarge": ["x86_64"], "c8a.2xlarge": ["x86_64"], "i4i.2xlarge": ["x86_64"], "c8g.2xlarge": ["arm64"], "i4g.2xlarge": ["arm64"], "m6id.2xlarge": ["x86_64"] },
+	vcpus: {
+		"c6i.8xlarge": 32,
+		"m5.large": 2,
+		"c8i.2xlarge": 8,
+		"c8a.2xlarge": 8,
+		"i4i.2xlarge": 8,
+		"c8g.2xlarge": 8,
+		"i4g.2xlarge": 8,
+		"m6id.2xlarge": 8,
+		"c8gn.24xlarge": 96,
+		"i8g.4xlarge": 16,
+		"i7i.4xlarge": 16,
+		"c8i.24xlarge": 96,
+		"c8a.24xlarge": 96,
+		"c8gn.16xlarge": 64,
+	},
+	arches: {
+		"c6i.8xlarge": ["x86_64"],
+		"m5.large": ["x86_64"],
+		"c8i.2xlarge": ["x86_64"],
+		"c8a.2xlarge": ["x86_64"],
+		"i4i.2xlarge": ["x86_64"],
+		"c8g.2xlarge": ["arm64"],
+		"i4g.2xlarge": ["arm64"],
+		"m6id.2xlarge": ["x86_64"],
+		"c8gn.24xlarge": ["arm64"],
+		"i8g.4xlarge": ["arm64"],
+		"i7i.4xlarge": ["x86_64"],
+		"c8i.24xlarge": ["x86_64"],
+		"c8a.24xlarge": ["x86_64"],
+		"c8gn.16xlarge": ["arm64"],
+	},
 	offered: TYPES,
-	peerOffered: ["c8g.2xlarge"],
-	quota: 64,
+	peerOffered: ["c8g.2xlarge", "c8gn.16xlarge"],
+	quota: 256,
 };
 
 describe("comparing schedule.json with AWS", () => {
@@ -28,7 +73,8 @@ describe("comparing schedule.json with AWS", () => {
 		expect(lines[0]).toContain("vcpus 32 = AWS 32");
 		expect(lines[0]).toContain("x86_64 in AWS's");
 		expect(lines.find((line) => line.startsWith("c8g.2xlarge"))).toContain("offered in us-east-2b for its peer");
-		expect(lines.at(-1)).toBe("at most 58 up at once (from 04:50 UTC) + reserved 4 = 62 of 64");
+		expect(lines.find((line) => line.startsWith("c8gn.16xlarge"))).toContain("offered in us-east-2b for its peer");
+		expect(lines.at(-1)).toBe("at most 232 up at once (from 01:55 UTC) + reserved 0 = 232 of 256");
 	});
 
 	test("reports a target whose vcpus differ from AWS's DefaultVCpus, or which AWS does not know", () => {
@@ -49,7 +95,8 @@ describe("comparing schedule.json with AWS", () => {
 		expect(compareWithAws(SCHEDULE, { ...TRUE, offered: TYPES.filter((type) => type !== "c8a.2xlarge"), peerOffered: [], quota: 32 }).problems).toEqual([
 			"c8a.2xlarge: not offered in us-east-2c",
 			"c8g.2xlarge: not offered in us-east-2b, where its cross-AZ peer is launched",
-			"vcpu_quota.limit is 64; the applied quota L-1216C47A is 32",
+			"c8gn.16xlarge: not offered in us-east-2b, where its cross-AZ peer is launched",
+			"vcpu_quota.limit is 256; the applied quota L-1216C47A is 32",
 		]);
 	});
 
@@ -96,11 +143,11 @@ describe("which account it reads", () => {
 			const done = spawnSync("bun", [script, "--stage", "production-runs"], { encoding: "utf8", env, timeout: 30_000 });
 			expect(done.status).toBe(1);
 			expect(done.stdout).toContain("in the account of production-runs (profile tabot-production)");
-			expect(done.stderr).toContain("MISMATCH: vcpu_quota.limit is 64; the applied quota L-1216C47A is 5");
+			expect(done.stderr).toContain("MISMATCH: vcpu_quota.limit is 256; the applied quota L-1216C47A is 5");
 			const lines = readFileSync(calls, "utf8").trim().split("\n");
 			// The types, their offerings in the targets' zone and in peer_zone, and the quota.
 			expect(lines.length).toBe(4);
-			expect(lines[2]).toContain("Name=location,Values=us-east-2b Name=instance-type,Values=c8g.2xlarge");
+			expect(lines[2]).toContain("Name=location,Values=us-east-2b Name=instance-type,Values=c8g.2xlarge,c8gn.16xlarge");
 			for (const line of lines) expect(line).toEndWith("--profile tabot-production --output json");
 
 			const usage = spawnSync("bun", [script], { encoding: "utf8", env, timeout: 30_000 });

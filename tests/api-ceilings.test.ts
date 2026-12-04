@@ -260,9 +260,9 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
  * 7x7 meshes to 967, and on 2026-12-03 by 74 more (hash, memory_write, sort, http_put and 256 KiB disk_read_io_uring variants) to 1,041.
  */
 const SCHEDULED = {
-	series: 1041,
-	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_throughput"], series: 446 },
-	requestsV2: { benchmarks: ["http_head", "http_put"], series: 34 },
+	series: 1553,
+	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_throughput"], series: 641 },
+	requestsV2: { benchmarks: ["http_head", "http_put"], series: 73 },
 };
 
 describe("each ceiling the four Methods raised rose by the most they can add, derived from the writer", () => {
@@ -370,7 +370,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 					: [],
 			),
 		);
-		expect(volumes.length).toBe(133);
+		expect(volumes.length).toBe(244);
 		const regions = scheduledRegions.map((region) => JSON.parse(JSON.stringify(fixture.economics.regions[0]).replaceAll("us-east-2", region)));
 		const words = {
 			ops_v1: { method: fixture.ops.method, definitions: fixture.ops.definitions, percentiles: fixture.ops.percentiles, histogram: fixture.ops.histogram, split_on: fixture.ops.split_on, left_out: fixture.ops.left_out },
@@ -389,10 +389,10 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		};
 		expect(fixture.economics.regions.map((region) => region.region)).toEqual(["us-east-2"]);
 		const headers = written({ methods: { runs_v1: {}, ...words } }, shapes["series-list"]) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
-		expect(headers).toBe(54_164);
+		expect(headers).toBe(65_639);
 		const perRow = adds({ economics_v1: summaries.economics_v1 }) + adds({ findings_v1: summaries.findings_v1 });
 		const bound = LAYOUT_3.list + SCHEDULED.series * perRow + SCHEDULED.ops.series * adds({ ops_v1: summaries.ops_v1 }) + SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) + headers;
-		expect(bound).toBe(3_730_722);
+		expect(bound).toBe(4_966_175);
 		expect([ceiling("the list of Series") >= bound, ceiling("the list of Series") - bound < 2_000]).toEqual([true, true]);
 	});
 

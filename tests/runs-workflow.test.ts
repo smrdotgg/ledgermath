@@ -312,10 +312,18 @@ describe("the runs workflow", () => {
 		expect(reaper).toBe(5);
 		const latestEnd = (last: number) => last + (LATEST_START_MS + MAX_AGE_MS) / 60_000 + reaper;
 		const rounds = bootRounds();
-		// Two waves: the first's rounds at 04:10, 10:10, 16:10 and 22:10 (a box every ten minutes to :50), the second's
-		// at 01:10 (to :30, m6id.2xlarge's one boot), 07:10, 13:10 and 19:10 (to :20), each round three hours from the next.
-		const lastMinute = (hour: number) => (hour === 1 ? 30 : hour % 6 === 1 ? 20 : 50);
-		expect(rounds).toEqual([1, 4, 7, 10, 13, 16, 19, 22].map((hour) => ({ first: hour * 60 + 10, last: hour * 60 + lastMinute(hour) })));
+		// Four non-overlapping waves every six hours:
+		//   Wave 1: :15 to :25 at 00, 06, 12, 18 UTC (c8gn.24xlarge, i8g.4xlarge, i7i.4xlarge)
+		//   Wave 2: :35 to :50 (to :55 at 01 UTC for m6id.2xlarge) at 01, 07, 13, 19 UTC
+		//   Wave 3: :05 at 03, 09, 15, 21 UTC (c8gn.16xlarge + peers)
+		//   Wave 4: :20 to :40 at 04, 10, 16, 22 UTC (v1 wave 1)
+		const expectedRounds = [0, 6, 12, 18].flatMap((base) => [
+			{ first: base * 60 + 15, last: base * 60 + 25 },
+			{ first: (base + 1) * 60 + 35, last: (base + 1) * 60 + (base === 0 ? 55 : 50) },
+			{ first: (base + 3) * 60 + 5, last: (base + 3) * 60 + 5 },
+			{ first: (base + 4) * 60 + 20, last: (base + 4) * 60 + 40 },
+		]);
+		expect(rounds).toEqual(expectedRounds);
 		const starts = scheduledMinutes();
 		expect(starts).toEqual([5, 6 * 60 + 5, 12 * 60 + 5, 18 * 60 + 5]);
 		for (const start of starts) {
@@ -330,8 +338,8 @@ describe("the runs workflow", () => {
 			const next = Math.min(...starts.map((start) => (start > latestEnd(round.last) % 1_440 ? start : start + 1_440)).map((start) => start - (latestEnd(round.last) % 1_440)));
 			expect({ round, within: next > 0 && next <= 6 * 60 }).toEqual({ round, within: true });
 		});
-		expect(latestEnd(4 * 60 + 50)).toBe(5 * 60 + 55);
-		expect(latestEnd(1 * 60 + 30)).toBe(2 * 60 + 35);
+		expect(latestEnd(4 * 60 + 40)).toBe(5 * 60 + 45);
+		expect(latestEnd(1 * 60 + 55)).toBe(3 * 60);
 	});
 
 	test("the words claim no more than the schedule gives: no tree is said to hold whole rounds, and each place names when one can still hold part of a round", () => {

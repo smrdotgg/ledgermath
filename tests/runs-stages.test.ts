@@ -153,17 +153,23 @@ describe("the one scheduled stage", () => {
 		for (const stage of UNSCHEDULED) expect(isScheduledStage(stage)).toBe(false);
 	});
 
-	test("gets every launch schedule: those smr-runs had before the cutover, so the move changed none, then the second wave's", () => {
+	test("gets every launch schedule: all v1 and v2 targets across the four waves plus remote-region targets", () => {
 		expect(stageLaunchSchedules(SCHEDULED_STAGE)).toBe(LAUNCH_SCHEDULES);
 		expect(stageLaunchSchedules(SCHEDULED_STAGE).map((schedule) => [schedule.name, schedule.expression, schedule.event])).toEqual([
-			["BoxLaunchC6i8xlargeAt10", "cron(10 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c6i.8xlarge" }],
-			["BoxLaunchM5LargeAt20", "cron(20 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "m5.large" }],
+			["BoxLaunchC6i8xlargeAt20", "cron(20 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c6i.8xlarge" }],
+			["BoxLaunchM5LargeAt25", "cron(25 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "m5.large" }],
 			["BoxLaunchC8i2xlargeAt30", "cron(30 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge" }],
-			["BoxLaunchC8a2xlargeAt40", "cron(40 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8a.2xlarge" }],
-			["BoxLaunchI4i2xlargeAt50", "cron(50 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "i4i.2xlarge" }],
-			["BoxLaunchC8g2xlargeAt10", "cron(10 1,7,13,19 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8g.2xlarge" }],
-			["BoxLaunchI4g2xlargeAt20", "cron(20 1,7,13,19 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "i4g.2xlarge" }],
-			["BoxLaunchM6id2xlargeAt30", "cron(30 1 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "m6id.2xlarge" }],
+			["BoxLaunchC8a2xlargeAt35", "cron(35 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8a.2xlarge" }],
+			["BoxLaunchI4i2xlargeAt40", "cron(40 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "i4i.2xlarge" }],
+			["BoxLaunchC8g2xlargeAt45", "cron(45 1,7,13,19 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8g.2xlarge" }],
+			["BoxLaunchI4g2xlargeAt50", "cron(50 1,7,13,19 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "i4g.2xlarge" }],
+			["BoxLaunchM6id2xlargeAt55", "cron(55 1 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "m6id.2xlarge" }],
+			["BoxLaunchC8gn24xlargeAt15", "cron(15 0,6,12,18 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.24xlarge" }],
+			["BoxLaunchI8g4xlargeAt20", "cron(20 0,6,12,18 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "i8g.4xlarge" }],
+			["BoxLaunchI7i4xlargeAt25", "cron(25 0,6,12,18 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "i7i.4xlarge" }],
+			["BoxLaunchC8i24xlargeAt35", "cron(35 1,7,13,19 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.24xlarge" }],
+			["BoxLaunchC8a24xlargeAt40", "cron(40 1,7,13,19 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8a.24xlarge" }],
+			["BoxLaunchC8gn16xlargeAt05", "cron(5 3,9,15,21 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.16xlarge" }],
 			["BoxLaunchRemoteUsEast1aC8i2xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "us-east-1a" }],
 			["BoxLaunchRemoteUsWest2aC8i2xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "us-west-2a" }],
 			["BoxLaunchRemoteEuWest1aC8i2xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "eu-west-1a" }],
@@ -171,8 +177,9 @@ describe("the one scheduled stage", () => {
 			["BoxLaunchRemoteApNortheast1aC8i2xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "ap-northeast-1a" }],
 			["BoxLaunchRemoteApSoutheast1aC8i2xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "ap-southeast-1a" }],
 		]);
-		// The launch function's list of targets: those deployed to smr-runs before the cutover, then the second wave's.
-		expect(scheduledTargetTypes(SCHEDULED_STAGE)).toBe("c6i.8xlarge,m5.large,c8i.2xlarge,c8a.2xlarge,i4i.2xlarge,c8g.2xlarge,i4g.2xlarge,m6id.2xlarge");
+		expect(scheduledTargetTypes(SCHEDULED_STAGE)).toBe(
+			"c6i.8xlarge,m5.large,c8i.2xlarge,c8a.2xlarge,i4i.2xlarge,c8g.2xlarge,i4g.2xlarge,m6id.2xlarge,c8gn.24xlarge,i8g.4xlarge,i7i.4xlarge,c8i.24xlarge,c8a.24xlarge,c8gn.16xlarge",
+		);
 		expect(scheduledTargetTypes(SCHEDULED_STAGE)).toBe(TARGETS.map((target) => target.instance_type).join(","));
 	});
 
