@@ -311,7 +311,9 @@ function CodeAndConfig(props: { show: ShowdownData; benchmarks: { benchmark: str
 					{(p) => (
 						<span class="pv-links">
 							<a href={benchmarkDocsUrl(p().op.benchmark)}>Benchmark docs</a>
-							<a href={p().row.url}>Series JSON</a>
+							<a href={p().row.url} target="_blank" rel="noopener">
+								Series JSON
+							</a>
 						</span>
 					)}
 				</Show>
@@ -325,7 +327,10 @@ function CodeAndConfig(props: { show: ShowdownData; benchmarks: { benchmark: str
 								when={code()}
 								fallback={
 									<p class="muted">
-										No excerpt for these settings: <a href={`${REPOSITORY_FILES[1]}benchmarks/${p().op.benchmark}`}>read the benchmark's source on GitHub ↗</a>
+										No excerpt for these settings:{" "}
+										<a href={`${REPOSITORY_FILES[1]}benchmarks/${p().op.benchmark}`} target="_blank" rel="noopener">
+											read the benchmark's source on GitHub ↗
+										</a>
 									</p>
 								}
 							>

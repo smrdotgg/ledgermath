@@ -321,7 +321,7 @@ function pageAt(path: string, pages: ReadonlyMap<string, Lexed>): string | null 
 	return null;
 }
 
-type Rewritten = { href: string; target?: "_self" };
+type Rewritten = { href: string; target?: "_self" | "_blank"; rel?: string };
 
 /**
  * Where a link of PAGE goes in the site, or the problem with it. HREF as written; REPOSITORY the
@@ -363,7 +363,7 @@ function rewrite(href: string, page: Lexed, pages: ReadonlyMap<string, Lexed>, r
 		return address === page.source.address && fragment !== null ? { href: to, target: "_self" } : { href: to };
 	}
 	if (/^[a-z][a-z0-9+.-]*:/i.test(before) || before.startsWith("//")) {
-		return linkOutAllowed(href) ? { href } : `${href}: the site links outside itself only to ${API_ORIGIN}, to the repository's files (${REPOSITORY_FILES.join(", ")}) and to the addresses src/pages.text.ts names in OUTSIDE_LINKS (${OUTSIDE_LINKS.join(", ")})`;
+		return linkOutAllowed(href) ? { href, target: "_blank", rel: "noopener" } : `${href}: the site links outside itself only to ${API_ORIGIN}, to the repository's files (${REPOSITORY_FILES.join(", ")}) and to the addresses src/pages.text.ts names in OUTSIDE_LINKS (${OUTSIDE_LINKS.join(", ")})`;
 	}
 	// A relative link: a file or directory of the repository, from the source's own directory.
 	if (page.source.directory === null) return `${href}: a relative link in a generated page`;
@@ -378,7 +378,7 @@ function rewrite(href: string, page: Lexed, pages: ReadonlyMap<string, Lexed>, r
 	if (inside === "" || inside.startsWith("..") || inside.split(sep).includes(".git")) return `${href}: not a file of the repository`;
 	if (!existsSync(target)) return `${href}: the repository has no ${inside.split(sep).join("/")}`;
 	const kind = statSync(target).isDirectory() ? REPOSITORY_FILES[1]! : REPOSITORY_FILES[0]!;
-	return { href: `${kind}${inside.split(sep).map(encodeURIComponent).join("/")}${fragment === null ? "" : `#${fragment}`}` };
+	return { href: `${kind}${inside.split(sep).map(encodeURIComponent).join("/")}${fragment === null ? "" : `#${fragment}`}`, target: "_blank", rel: "noopener" };
 }
 
 // ---------------------------------------------------------------- rendering
@@ -421,7 +421,7 @@ function render(page: Lexed, links: ReadonlyMap<Token, Rewritten>): string {
 			link(token) {
 				const to = links.get(token as Token) ?? { href: token.href };
 				const title = token.title ? ` title="${escapeHtml(token.title)}"` : "";
-				return `<a href="${escapeHtml(to.href)}"${to.target ? ` target="${to.target}"` : ""}${title}>${this.parser.parseInline(token.tokens)}</a>`;
+				return `<a href="${escapeHtml(to.href)}"${to.target ? ` target="${to.target}"` : ""}${to.rel ? ` rel="${to.rel}"` : ""}${title}>${this.parser.parseInline(token.tokens)}</a>`;
 			},
 			code(token) {
 				const lang = token.lang?.match(/^\S+/)?.[0];

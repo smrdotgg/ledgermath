@@ -145,9 +145,9 @@ describe("buildDocs", () => {
 		const pages = build(repository());
 		const sort = pageAt(pages, "/docs/benchmarks/sort");
 		expect(sort.html).toContain('<a href="/docs/methods">Methods</a>');
-		expect(sort.html).toContain('<a href="https://github.com/smrdotgg/ledgermath/blob/main/benchmarks/sort/sort.c">the source</a>');
-		expect(sort.html).toContain('<a href="https://github.com/smrdotgg/ledgermath/blob/main/docs/dev-log.md#step-4">the log</a>');
-		expect(sort.html).toContain('<a href="https://github.com/smrdotgg/ledgermath/blob/main/docs/dev-log.md">the same log</a>');
+		expect(sort.html).toContain('<a href="https://github.com/smrdotgg/ledgermath/blob/main/benchmarks/sort/sort.c" target="_blank" rel="noopener">the source</a>');
+		expect(sort.html).toContain('<a href="https://github.com/smrdotgg/ledgermath/blob/main/docs/dev-log.md#step-4" target="_blank" rel="noopener">the log</a>');
+		expect(sort.html).toContain('<a href="https://github.com/smrdotgg/ledgermath/blob/main/docs/dev-log.md" target="_blank" rel="noopener">the same log</a>');
 		expect(sort.html).toContain('<a href="#notes" target="_self">the first notes</a>');
 		expect(sort.html).toContain('<a href="#notes-1" target="_self">the second</a>');
 		expect(sort.markdown).toContain("[the source](https://github.com/smrdotgg/ledgermath/blob/main/benchmarks/sort/sort.c)");
@@ -186,7 +186,7 @@ describe("buildDocs", () => {
 		const sort = pageAt(build(repository({ "benchmarks/sort/README.md": code })), "/docs/benchmarks/sort");
 		const github = "https://github.com/smrdotgg/ledgermath/blob/main/benchmarks/sort/sort.c";
 		expect(sort.markdown).toBe(code.replace("from [the source](sort.c).", `from [the source](${github}).`).replace("And [the source](sort.c)", `And [the source](${github})`) + BY_AI);
-		expect(sort.html.match(/<a href="https:\/\/github\.com[^"]*sort\.c">the source<\/a>/g)).toHaveLength(2);
+		expect(sort.html.match(/<a href="https:\/\/github\.com[^"]*sort\.c" target="_blank" rel="noopener">the source<\/a>/g)).toHaveLength(2);
 		expect(sort.html.match(/\[the source\]\(sort\.c\)/g)).toHaveLength(4);
 	});
 
@@ -214,7 +214,7 @@ describe("buildDocs", () => {
 				.replace("(<sort.c>)", `(<${GITHUB_SORT}>)`)
 				.replace("[spaced]:    sort.c", `[spaced]:    ${GITHUB_SORT}`) + BY_AI,
 		);
-		expect(sort.html.match(/<a href="https:\/\/github\.com[^"]*sort\.c">/g)).toHaveLength(3);
+		expect(sort.html.match(/<a href="https:\/\/github\.com[^"]*sort\.c" target="_blank" rel="noopener">/g)).toHaveLength(3);
 	});
 
 	test("the build holds a page's served Markdown to its HTML: a link the rewriting missed, or an example it rewrote, is named", () => {
@@ -310,7 +310,7 @@ describe("who wrote each page, and the pages for agents alone", () => {
 	test("a page may open on a section heading: its description is the first paragraph after the title and the headings", () => {
 		const page = pageAt(build(repository()), "/docs/what-is-ledgermath");
 		expect(page).toMatchObject({ title: "What is LedgerMath", description: "A person's words, with a link.", summary: "A person's words, with a link.", section: "start" });
-		expect(page.html).toContain('<a href="https://x.com/smrdotgg">a link</a>');
+		expect(page.html).toContain('<a href="https://x.com/smrdotgg" target="_blank" rel="noopener">a link</a>');
 	});
 
 	test("a page for agents alone: in llms.txt, served as Markdown, and nowhere on the site, its links from a page the site shows leading to its Markdown", () => {

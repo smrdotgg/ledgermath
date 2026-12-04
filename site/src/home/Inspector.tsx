@@ -836,10 +836,16 @@ function NewestRuns(props: { row: TimetableRow; cell: () => TimetableCell; file:
 							const groupTip = p.group ? ` · group ${p.group}` : "";
 							return (
 								<li>
-									{/* The Run in the inspector (/runs/<id>), a page change in place; its file is linked from there. */}
-									<a href={typeof p.run === "string" && RUN_ID.test(p.run) ? runPath(p.run) : p.evidence} title={`${at.full}${groupTip} · Run ${p.run}`}>
-										{shortDateTime(p.started_at)}
-									</a>
+									{/* The Run in the inspector (/runs/<id>), a page change in place; its external fallback opens in a new tab. */}
+									{typeof p.run === "string" && RUN_ID.test(p.run) ? (
+										<a href={runPath(p.run)} title={`${at.full}${groupTip} · Run ${p.run}`}>
+											{shortDateTime(p.started_at)}
+										</a>
+									) : (
+										<a href={p.evidence} target="_blank" rel="noopener" title={`${at.full}${groupTip} · Run ${p.run}`}>
+											{shortDateTime(p.started_at)}
+										</a>
+									)}
 									{result(p)}
 								</li>
 							);
@@ -891,7 +897,9 @@ export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => Time
 						Explore all variants →
 					</a>
 					<a href={props.docs}>How it works</a>
-					<a href={props.cell().url}>JSON</a>
+					<a href={props.cell().url} target="_blank" rel="noopener">
+						JSON
+					</a>
 				</span>
 			</div>
 			<Show when={props.open()}>
