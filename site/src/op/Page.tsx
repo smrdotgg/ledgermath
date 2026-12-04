@@ -430,9 +430,17 @@ function MethodologyAndBeatItPanel(props: { op: OpData; row: () => OpRow; loader
 				<h3>Code &amp; config</h3>
 				<span class="pv-links">
 					<a href={benchmarkDocsUrl(op.benchmark)}>Benchmark docs</a>
-					<a href={props.row().url}>Series JSON</a>
+					<a href={props.row().url} target="_blank" rel="noopener">
+						Series JSON
+					</a>
 					<Show when={newestRun()}>{(u) => <a href={u()}>Latest run</a>}</Show>
-					<Show when={newest()}>{(u) => <a href={u()}>Latest run JSON</a>}</Show>
+					<Show when={newest()}>
+						{(u) => (
+							<a href={u()} target="_blank" rel="noopener">
+								Latest run JSON
+							</a>
+						)}
+					</Show>
 				</span>
 			</div>
 			<p class="op-for">{seriesLabel(op, props.row())}</p>
@@ -441,7 +449,10 @@ function MethodologyAndBeatItPanel(props: { op: OpData; row: () => OpRow; loader
 					when={code()}
 					fallback={
 						<p class="muted">
-							No excerpt for these settings: <a href={beat()}>read the benchmark's source on GitHub ↗</a>
+							No excerpt for these settings:{" "}
+							<a href={beat()} target="_blank" rel="noopener">
+								read the benchmark's source on GitHub ↗
+							</a>
 						</p>
 					}
 				>

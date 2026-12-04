@@ -56,7 +56,7 @@ describe("passes", () => {
 				{
 					"index.html": page(
 						"",
-						`${BODY}<a href="/docs/">docs</a><a href="/notices.txt" target="_self">notices</a><a href="/#top" target="_self">top</a><a href="docs/#intro">intro</a><a href="https://api.ledgermath.com/v1/index.json">API</a>`,
+						`${BODY}<a href="/docs/">docs</a><a href="/notices.txt" target="_self">notices</a><a href="/#top" target="_self">top</a><a href="docs/#intro">intro</a><a href="https://api.ledgermath.com/v1/index.json" target="_blank" rel="noopener">API</a>`,
 					),
 					"docs/index.html": page("", `<main><h1 id="intro">Docs</h1><a href="../">home</a><a href="/#top">top</a></main>`),
 					"notices.txt": "notices",
@@ -129,13 +129,33 @@ describe("passes", () => {
 describe("links out of the site", () => {
 	const NAMED = "https://github.com/sirupsen/napkin-math";
 
-	test("a link that is exactly one the pages name passes", () => {
-		expect(check({ "index.html": page("", `${BODY}<a href="${NAMED}">Napkin Math</a>`) }, PAGES, [NAMED])).toEqual([]);
+	test("a link that is exactly one the pages name passes when it opens in a new tab", () => {
+		expect(check({ "index.html": page("", `${BODY}<a href="${NAMED}" target="_blank" rel="noopener">Napkin Math</a>`) }, PAGES, [NAMED])).toEqual([]);
+	});
+
+	test("a link outside the site without target=\"_blank\" and rel=\"noopener\" fails", () => {
+		expect(
+			check(
+				{
+					"index.html": page(
+						"",
+						`${BODY}<a href="${NAMED}">no attrs</a><a href="${NAMED}" target="_blank">no rel</a><a href="${NAMED}" rel="noopener">no target</a><a href="https://api.ledgermath.com/v1/index.json" target="_self" rel="noopener">self</a>`,
+					),
+				},
+				PAGES,
+				[NAMED],
+			),
+		).toEqual([
+			`index.html links outside the site without target="_blank" and rel="noopener": ${NAMED}`,
+			`index.html links outside the site without target="_blank" and rel="noopener": ${NAMED}`,
+			`index.html links outside the site without target="_blank" and rel="noopener": ${NAMED}`,
+			'index.html links outside the site without target="_blank" and rel="noopener": https://api.ledgermath.com/v1/index.json',
+		]);
 	});
 
 	test("any other address fails, of the same site too: a page under it, its owner, the same with a slash, a query or another scheme", () => {
 		const others = [`${NAMED}/issues`, "https://github.com/sirupsen", `${NAMED}/`, `${NAMED}?tab=readme`, NAMED.replace("https:", "http:"), "https://github.com/smrdotgg/ledgermath"];
-		expect(check({ "index.html": page("", BODY + others.map((href) => `<a href="${href}">x</a>`).join("")) }, PAGES, [NAMED])).toEqual(
+		expect(check({ "index.html": page("", BODY + others.map((href) => `<a href="${href}" target="_blank" rel="noopener">x</a>`).join("")) }, PAGES, [NAMED])).toEqual(
 			others.map((href) => `index.html links outside the site, the data API and the repository's files: ${href}`),
 		);
 	});
@@ -166,7 +186,7 @@ describe("links out of the site", () => {
 		const files = "https://github.com/smrdotgg/ledgermath/blob/main/";
 		const tree = "https://github.com/smrdotgg/ledgermath/tree/main/";
 		const links = [`${files}benchmarks/sort/sort.c`, `${files}docs/dev-log.md#section-8`, `${tree}benchmarks/sort`, `${files}benchmarks/sort/gone.c`, `${files}../outside`, `${files}`, "https://github.com/smrdotgg/ledgermath/blob/other/docs/dev-log.md"];
-		expect(checkOutput(site({ "index.html": page("", BODY + links.map((href) => `<a href="${href}">x</a>`).join("")) }), PAGES, [], repository).problems).toEqual([
+		expect(checkOutput(site({ "index.html": page("", BODY + links.map((href) => `<a href="${href}" target="_blank" rel="noopener">x</a>`).join("")) }), PAGES, [], repository).problems).toEqual([
 			`index.html links to ${files}benchmarks/sort/gone.c, a file the repository lacks`,
 			`index.html links to ${files}../outside, a file the repository lacks`,
 			`index.html links to ${files}, a file the repository lacks`,

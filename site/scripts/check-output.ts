@@ -143,7 +143,7 @@ const DRAWERS_PACK = /\/(assets\/drawers-[0-9a-f]{12}\.json)\b/g;
  * it is an import() the application makes later, if at all; `named` when the file is named but
  * never loaded (a <link rel="alternate">).
  */
-type Reference = { url: string; link: boolean; browser?: boolean; ahead?: boolean; named?: boolean };
+type Reference = { url: string; link: boolean; browser?: boolean; newTab?: boolean; ahead?: boolean; named?: boolean };
 
 const SELF_CONTAINED = /^(data|about|mailto|tel):/i;
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
@@ -248,10 +248,13 @@ function htmlReferences(html: string): Reference[] {
 		const browser = attributes.some(
 			([name, value]) => (name === "target" && value !== "") || name === "download" || (name === "rel" && value.split(/\s+/).includes("external")),
 		);
+		const newTab =
+			attributes.some(([name, value]) => name === "target" && value === "_blank") &&
+			attributes.some(([name, value]) => name === "rel" && value.split(/\s+/).includes("noopener"));
 		// A page's Markdown, or the llms.txt that covers it: named for an agent, loaded by no browser.
 		const named = element === "link" && attributes.some(([name, value]) => name === "rel" && value.split(/\s+/).some((rel) => rel === "alternate" || rel === "describedby"));
 		for (const [name, value] of attributes) {
-			if (REFERENCE_ATTRIBUTES.has(name)) found.push(name === "href" && LINK_ELEMENTS.has(element) ? { url: value, link: true, browser } : { url: value, link: false, named });
+			if (REFERENCE_ATTRIBUTES.has(name)) found.push(name === "href" && LINK_ELEMENTS.has(element) ? { url: value, link: true, browser, newTab } : { url: value, link: false, named });
 			else if (SRCSET_ATTRIBUTES.has(name)) found.push(...srcsetUrls(value).map((url) => ({ url, link: false })));
 			else if (name === "style") found.push(...cssReferences(value).map((url) => ({ url, link: false })));
 		}
@@ -454,7 +457,7 @@ export function checkOutput(
 	let checked = 0;
 	for (const path of files(dir)) {
 		const name = relative(dir, path);
-		for (const { url, link, browser } of references(path, readFileSync(path, "utf8"))) {
+		for (const { url, link, browser, newTab } of references(path, readFileSync(path, "utf8"))) {
 			const reference = url.trim();
 			if (reference === "") continue;
 			if (link) {
@@ -468,9 +471,19 @@ export function checkOutput(
 					continue;
 				}
 				if (SCHEME.test(reference) || reference.startsWith("//")) {
+					let allowed = true;
 					if (REPOSITORY_FILES.some((prefix) => reference.startsWith(prefix))) {
-						if (!inRepository(reference, repository)) problems.push(`${name} links to ${reference}, a file the repository lacks`);
-					} else if (!reference.startsWith(API_ORIGIN) && !outside.includes(reference)) problems.push(`${name} links outside the site, the data API and the repository's files: ${reference}`);
+						if (!inRepository(reference, repository)) {
+							problems.push(`${name} links to ${reference}, a file the repository lacks`);
+							allowed = false;
+						}
+					} else if (!reference.startsWith(API_ORIGIN) && !outside.includes(reference)) {
+						problems.push(`${name} links outside the site, the data API and the repository's files: ${reference}`);
+						allowed = false;
+					}
+					if (allowed && extname(path) === ".html" && !SELF_CONTAINED.test(reference) && !newTab) {
+						problems.push(`${name} links outside the site without target="_blank" and rel="noopener": ${reference}`);
+					}
 					continue;
 				}
 				const found = target(dir, path, reference);

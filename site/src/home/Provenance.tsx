@@ -99,10 +99,24 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 				<h3>Code &amp; config</h3>
 				<span class="pv-links">
 					<a href={props.docs}>Benchmark docs</a>
-					<a href={props.cell().url}>Series JSON</a>
+					<a href={props.cell().url} target="_blank" rel="noopener">
+						Series JSON
+					</a>
 					<Show when={newestRun()}>{(u) => <a href={u()}>Latest run</a>}</Show>
-					<Show when={newest()}>{(u) => <a href={u()}>Latest run JSON</a>}</Show>
-					<Show when={priceFile()}>{(u) => <a href={u()}>AWS price file</a>}</Show>
+					<Show when={newest()}>
+						{(u) => (
+							<a href={u()} target="_blank" rel="noopener">
+								Latest run JSON
+							</a>
+						)}
+					</Show>
+					<Show when={priceFile()}>
+						{(u) => (
+							<a href={u()} target="_blank" rel="noopener">
+								AWS price file
+							</a>
+						)}
+					</Show>
 				</span>
 			</div>
 			<div class="pv-body">

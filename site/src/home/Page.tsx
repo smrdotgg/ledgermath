@@ -86,7 +86,11 @@ export default function HomePage(props: { data: PageData; timetable: readonly Ti
 						</h1>
 						<p class="sub">Open-source benchmarks, run on real cloud machines every day.</p>
 						<p class="credit">
-							Inspired by Simon Eskildsen's <a href={NAPKIN_MATH}>Napkin Math</a>.
+							Inspired by Simon Eskildsen's{" "}
+							<a href={NAPKIN_MATH} target="_blank" rel="noopener">
+								Napkin Math
+							</a>
+							.
 						</p>
 					</div>
 
@@ -102,7 +106,11 @@ export default function HomePage(props: { data: PageData; timetable: readonly Ti
 					<p>
 						<span>LedgerMath began as a port of</span>{" "}
 						<span>
-							Simon Eskildsen's <a href={NAPKIN_MATH}>Napkin Math</a>.
+							Simon Eskildsen's{" "}
+							<a href={NAPKIN_MATH} target="_blank" rel="noopener">
+								Napkin Math
+							</a>
+							.
 						</span>
 					</p>
 				</div>
