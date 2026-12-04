@@ -3,6 +3,7 @@ import { HydrationScript, type JSX } from "@solidjs/web";
 import geistMono from "./fonts/GeistMono-Variable.woff2";
 import circle from "./fonts/GeistPixel-Circle.woff2";
 import square from "./fonts/GeistPixel-Square.woff2";
+import { OG_IMAGE_ALT, OG_IMAGE_HEIGHT, OG_IMAGE_URL, OG_IMAGE_WIDTH } from "./pages.text";
 import "./site.css";
 
 // The light scheme sets its pixel face in Geist Pixel Square and the dark one in Geist Pixel Circle
@@ -89,6 +90,18 @@ export default function Document(props: { flags?: readonly string[]; runAddress?
 					<meta name="color-scheme" content="dark light" />
 					<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
 					<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+					<meta property="og:type" content="website" />
+					<meta property="og:site_name" content="LedgerMath" />
+					<meta property="og:locale" content="en_US" />
+					<meta property="og:image" content={OG_IMAGE_URL} />
+					<meta property="og:image:secure_url" content={OG_IMAGE_URL} />
+					<meta property="og:image:type" content="image/png" />
+					<meta property="og:image:width" content={OG_IMAGE_WIDTH} />
+					<meta property="og:image:height" content={OG_IMAGE_HEIGHT} />
+					<meta property="og:image:alt" content={OG_IMAGE_ALT} />
+					<meta name="twitter:card" content="summary_large_image" />
+					<meta name="twitter:image" content={OG_IMAGE_URL} />
+					<meta name="twitter:image:alt" content={OG_IMAGE_ALT} />
 					<link rel="icon" type="image/png" href={NO_ICON} />
 					<link rel="preload" href={geistMono} as="font" type="font/woff2" crossorigin="anonymous" />
 					<link rel="preload" href={circle} as="font" type="font/woff2" crossorigin="anonymous" media={`not all and ${LIGHT}`} />
