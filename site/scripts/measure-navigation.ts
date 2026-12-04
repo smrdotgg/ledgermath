@@ -12,8 +12,8 @@
  *  - N first loads of PATH (--first, default /) per target (default 1), each in a new browser
  *    context (empty cache), taking turns between the targets, so that the machine's own drift
  *    falls on all of them alike: the bytes each response brought (HTML, CSS, fonts, JavaScript,
- *    the page's own chunk, and apart, the chunks of other documentation pages that the router
- *    loads ahead, as the server sent them: compressed from a host that compresses, not from the
+ *    the page's own chunk, and apart, the chunks of the other pages that the router loads
+ *    ahead, as the server sent them: compressed from a host that compresses, not from the
  *    directory server here; Firefox and WebKit report them decompressed), the first paint (Paint
  *    Timing's first-contentful-paint), DOMContentLoaded, and, with the application, when it had
  *    taken over (src/app.tsx's mark "hydrated"; a click before then is an ordinary navigation),
@@ -24,7 +24,8 @@
  *    from the click event (its timeStamp) to the first change of the document's body, and to the
  *    next frame after it (a requestAnimationFrame callback, then a message posted from it: the
  *    frame has been produced by then); and the requests the click caused for the page it shows
- *    (the chunks the router then loads ahead for the new page's links are counted apart). When the
+ *    (not the scripts the router loads ahead for the new page's links once the address has
+ *    changed: its pages' chunks and the chunks they import). When the
  *    click loads a new document (an ordinary navigation, as on a site without the application),
  *    the times are taken from the new document instead: to its first byte (responseStart), to
  *    DOMContentLoaded, and to its first paint, measured from the click on the same clock
@@ -80,10 +81,27 @@ const stats = (all: number[]) => {
 
 type FirstLoad = { bytes: Record<string, number>; fcp: number | null; dcl: number; load: number; hydrated: number | null };
 
-/** The documentation page a chunk holds, by the chunk's name (scripts/docs.ts, chunkName), or null for any other file. */
-const chunkOf = (path: string): string | null => /\/assets\/(docs[\w.-]*?)-[\w-]{8}\.js$/.exec(path)?.[1] ?? null;
-/** A documentation page's chunk name, as scripts/docs.ts makes it. */
-const chunkName = (address: string): string => address.replace(/^\/|\/$/g, "").replaceAll("/", "-");
+/**
+ * The page a chunk holds, by the chunk's name, or null for any other file: a documentation page's
+ * (scripts/docs.ts, chunkName), and each other page's (scripts/build.ts, virtual:ledgermath-pages):
+ * home, regions, runs, op-<benchmark>, compare-index and compare-<slug>, machines-index and
+ * machine-<type>, findings-page, math-page. A chunk those import (charts, Inspector) is not a page's.
+ */
+const chunkOf = (path: string): string | null => /\/assets\/(docs[\w.-]*?|home|regions|runs|op-[\w.-]+?|compare-[\w.-]+?|machines-index|machine-[\w-]+?|findings-page|math-page)-[\w-]{8}\.js$/.exec(path)?.[1] ?? null;
+/** The name of the chunk of the page at ADDRESS, as the build makes it (chunkOf). */
+function chunkName(address: string): string {
+	const path = address.replace(/\/index\.html$/, "/");
+	if (path === "/") return "home";
+	if (path === "/regions") return "regions";
+	if (path === "/findings") return "findings-page";
+	if (path === "/math") return "math-page";
+	if (path === "/compare") return "compare-index";
+	if (path === "/machines") return "machines-index";
+	if (/^\/runs(\/|$)/.test(path)) return "runs";
+	const machine = /^\/machines\/(.+)$/.exec(path);
+	if (machine) return `machine-${machine[1]!.replace(/[^a-z0-9]+/gi, "-")}`;
+	return path.replace(/^\/|\/$/g, "").replaceAll("/", "-");
+}
 
 async function firstLoad(browser: Browser, origin: string, cpu: number, path: string): Promise<FirstLoad> {
 	const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -187,6 +205,18 @@ async function clicks(browser: Browser, origin: string, count: number, cpu: numb
 				});
 			});
 			observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+			// When the router changes the address (history.pushState), once per document.
+			const h = history as History & { __measured?: boolean };
+			if (!h.__measured) {
+				h.__measured = true;
+				performance.setResourceTimingBufferSize(100_000);
+				const push = h.pushState.bind(h);
+				h.pushState = (...args: Parameters<History["pushState"]>) => {
+					const now = (window as unknown as { __m?: Record<string, number> }).__m;
+					if (now && now.click !== undefined && now.moved === undefined) now.moved = performance.now();
+					return push(...args);
+				};
+			}
 		});
 		const marker = await page.evaluate(() => (window as unknown as { __document: number }).__document);
 		made = [];
@@ -196,15 +226,21 @@ async function clicks(browser: Browser, origin: string, count: number, cpu: numb
 			const w = window as unknown as { __m?: Record<string, number> };
 			return document.readyState === "complete" && (!w.__m || w.__m.frame !== undefined);
 		});
-		// The requests for the page shown: not the chunks of other pages, loaded ahead for its links.
-		const requests = made.filter((path) => {
-			const chunk = chunkOf(path);
-			return chunk === null || chunk === chunkName(destination);
-		}).length;
 		const same = await page.evaluate((m) => (window as unknown as { __document?: number }).__document === m, marker).catch(() => false);
 		if (same) {
-			const m = await page.evaluate(() => (window as unknown as { __m: Record<string, number> }).__m);
-			await page.waitForTimeout(150);
+			// The requests for the page shown: every one asked for from the click until the address
+			// changed (the router holds the click until the page's chunk has come), and after it the
+			// page's own chunk and what is not a script. Not the scripts asked for after it: the router
+			// loads those ahead for the new page's links (other pages' chunks, and the chunks they
+			// import). Counted once they have come, as a resource's entry is written then.
+			await idle();
+			const shown = chunkName(destination);
+			const { m, entries } = await page.evaluate(() => ({
+				m: (window as unknown as { __m: Record<string, number> }).__m,
+				entries: performance.getEntriesByType("resource").map((e) => ({ path: new URL(e.name).pathname, at: e.startTime })),
+			}));
+			const moved = m.moved ?? Number.POSITIVE_INFINITY;
+			const requests = entries.filter(({ path, at }) => at >= m.click! && (at <= moved || !/\.m?js$/.test(path) || chunkOf(path) === shown)).length;
 			out.push({ kind: "in-page", to: destination, requests, toChange: m.change! - m.click!, toFrame: m.frame! - m.click! });
 		} else {
 			// A new document: its own timings, on the click's clock.
@@ -224,6 +260,11 @@ async function clicks(browser: Browser, origin: string, count: number, cpu: numb
 			});
 			await page.waitForLoadState("networkidle").catch(() => {});
 			await page.waitForTimeout(150);
+			// The requests for the page shown: not the chunks of other pages, loaded ahead for its links.
+			const requests = made.filter((path) => {
+				const chunk = chunkOf(path);
+				return chunk === null || chunk === chunkName(destination);
+			}).length;
 			out.push({ kind: "new document", to: destination, requests, ...t });
 		}
 	}

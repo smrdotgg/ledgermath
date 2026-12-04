@@ -150,15 +150,16 @@
  *     header's "Compare" → a showdown → its first operation page → "Regions" → "Machines" → a
  *     machine's profile → "Docs" → a documentation page → "Compare" → the footer's "Math" → the
  *     wordmark (/) → a row's drawer's "Explore all variants →" (a link made after the page
- *     loaded) → its operation page (each step where DIR has its pages), with no script asked for
- *     between a click and the address changing, and no new document. And with Save-Data, / loads
+ *     loaded) → its operation page (each step where DIR has its pages), with no script on its way
+ *     at the click, and none on its way at any moment between a click and the address changing
+ *     (none asked for then, none asked for before and still coming), and no new document. And with Save-Data, / loads
  *     no script ahead, and its header's "Compare" still changes the page in place.
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { chromium, type Locator, type Page } from "playwright";
+import { chromium, type Locator, type Page, type Request } from "playwright";
 import { MATH_PATH, PRESETS } from "../src/math/math";
 import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../../infra/site/site-functions";
 import { COPY_LABELS, COPY_SHOWN_FOR } from "../src/docs/sections";
@@ -689,29 +690,55 @@ function recordClicks() {
 	};
 }
 
-/** In the page, after a click recordClicks saw: the scripts asked for between it and the address changing, or null if the address did not change in place. */
+/**
+ * In the page, after a click recordClicks saw and once its requests have finished: the scripts on
+ * their way at any moment between the click and the address changing (asked for then, or asked for
+ * before and still coming then), or null if the address did not change in place. A resource's entry
+ * is written when it has come, so a script still on its way when this runs is not in it: run it
+ * once nothing is (settled).
+ */
 function waitedFor(): string[] | null {
 	const w = window as unknown as { __clicked?: number; __moved?: number };
 	if (w.__clicked === undefined || w.__moved === undefined) return null;
 	const [from, to] = [w.__clicked, w.__moved];
-	return performance
-		.getEntriesByType("resource")
-		.filter((e) => e.startTime >= from && e.startTime <= to && new URL(e.name).pathname.endsWith(".js"))
+	return (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
+		.filter((e) => e.startTime <= to && e.responseEnd >= from && new URL(e.name).pathname.endsWith(".js"))
 		.map((e) => new URL(e.name).pathname);
 }
 
-/** A function that resolves once PAGE has had no request under way for 300 ms (what the router loads ahead has come), or after 10 s. */
-function settled(page: Page): () => Promise<void> {
-	let inflight = 0;
-	page.on("request", () => inflight++);
-	page.on("requestfinished", () => inflight--);
-	page.on("requestfailed", () => inflight--);
-	return async () => {
-		for (let still = 0, waited = 0; still < 3 && waited < 10_000; waited += 100) {
-			await page.waitForTimeout(100);
-			still = inflight === 0 ? still + 1 : 0;
+/**
+ * A function that resolves once what the router loads ahead of PAGE's links has come, or after 20 s.
+ * The router asks for it when the browser is next idle (eagerPreload: requestIdleCallback, once the
+ * page has loaded and again for each link made after), which on a slow machine can be well after the
+ * network last went quiet. So each round waits for an idle callback asked for after the router's
+ * (idle callbacks run in the order they were asked for), then a task, for the chunks it asked for to
+ * be on their way, then until no request has been under way for 300 ms; and it goes round again
+ * until a round sees no new request. Its pending() gives the requests under way now.
+ */
+function settled(page: Page): (() => Promise<void>) & { pending(): string[] } {
+	const inflight = new Set<Request>();
+	let asked = 0;
+	page.on("request", (r) => {
+		inflight.add(r);
+		asked++;
+	});
+	page.on("requestfinished", (r) => inflight.delete(r));
+	page.on("requestfailed", (r) => inflight.delete(r));
+	const idle = () => page.evaluate(() => new Promise<void>((done) => (window.requestIdleCallback ?? setTimeout)(() => setTimeout(done, 0))));
+	const wait = async () => {
+		const until = Date.now() + 20_000;
+		while (Date.now() < until) {
+			const before = asked;
+			// A page on its way to another document has no idle callback to give: the requests are what tell.
+			await Promise.race([idle().catch(() => {}), page.waitForTimeout(Math.max(0, until - Date.now()))]);
+			for (let still = 0; still < 3 && Date.now() < until; ) {
+				await page.waitForTimeout(100);
+				still = inflight.size === 0 ? still + 1 : 0;
+			}
+			if (asked === before && inflight.size === 0) return;
 		}
 	};
+	return Object.assign(wait, { pending: () => [...inflight].map((r) => new URL(r.url()).pathname) });
 }
 
 export async function checkBrowser(dir: string): Promise<{ name: string; problems: string[] }[]> {
@@ -912,9 +939,13 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 					const link = step.link();
 					const from = new URL(page.url()).pathname;
 					const href = await link.getAttribute("href", { timeout: 10000 });
+					const coming = quiet.pending().filter((path) => path.endsWith(".js"));
+					if (coming.length > 0) seen.problems.push(`${from} → ${href}: ${coming.join(", ")} still on its way at the click`);
 					await link.click();
 					await page.waitForURL((url) => step.to.test(url.pathname), { timeout: 10000 });
 					walked.push(new URL(page.url()).pathname);
+					// Once every request has finished, so that each script's entry is written.
+					await quiet();
 					const waited = await page.evaluate(waitedFor);
 					if (waited === null) seen.problems.push(`${from} → ${href}: the click changed no address in place`);
 					else if (waited.length > 0) seen.problems.push(`${from} → ${href}: the click waited for ${waited.join(", ")}, not loaded ahead`);
