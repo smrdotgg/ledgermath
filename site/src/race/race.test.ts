@@ -1,0 +1,388 @@
+// The race charts (./math.ts, ./lanes.ts): constant speed with no easing, twice as fast twice the
+// crossings, the freeze-frame, clean scales, a live tail's draws, the layout, and which sections and
+// pages race what.
+import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { compareData, SHOWDOWNS } from "../data/compare";
+import { siteData } from "../data/index";
+import { opBenchmarks, opData, type OpRow } from "../data/ops";
+import { readTree } from "../data/tree";
+import { sectionRace } from "../compare/said";
+import { VIEWS } from "../regions/said";
+import { colorOf, figureOf, latencyLane, MAX_SPREAD, opRace, opRaceKind, type Race, raceCaption, raceTexts, raceTiming, rateLane, REAL_TIME, tallyOf } from "./lanes";
+import {
+	advance,
+	BALL_R,
+	ballX,
+	chunkFor,
+	chunkSaid,
+	clean,
+	crossings,
+	FASTEST_S,
+	isTail,
+	MAX_CHUNK,
+	MIN_CHUNK,
+	mulberry32,
+	NARROW_PX,
+	offersRealTime,
+	raceLayout,
+	runner,
+	sampler,
+	SLOWEST_S,
+	slowMotion,
+	staticPosition,
+	triangle,
+} from "./math";
+
+const close = (a: number, b: number, eps = 1e-9) => expect(Math.abs(a - b)).toBeLessThan(eps);
+
+describe("a ball crosses at a constant speed", () => {
+	test("a triangle wave from wall A to wall B and back, linear in time, every ball at wall A at t = 0", () => {
+		expect(triangle(0, 2)).toBe(0);
+		close(triangle(1, 2), 0.5);
+		close(triangle(2, 2), 1);
+		close(triangle(3, 2), 0.5);
+		close(triangle(4, 2), 0);
+		close(triangle(5, 2), 0.5);
+		// No easing: equal steps of time are equal steps of the track, within a crossing.
+		const steps = Array.from({ length: 11 }, (_, i) => triangle(i * 0.1, 1));
+		for (let i = 1; i < steps.length; i++) close(steps[i]! - steps[i - 1]!, 0.1, 1e-9);
+		expect(triangle(1, 0)).toBe(0);
+	});
+
+	test("a lane twice as fast makes twice the crossings in the same time", () => {
+		for (const t of [1, 3.7, 10, 100]) expect(crossings(t, 0.5)).toBe(2 * crossings(t, 1) + (Math.floor(t / 0.5) % 2));
+		expect(crossings(10, 0.5)).toBe(20);
+		expect(crossings(10, 1)).toBe(10);
+		expect(crossings(0, 1)).toBe(0);
+	});
+
+	test("the freeze-frame: where each ball is the instant the fastest first reaches wall B", () => {
+		expect(staticPosition(1, 1)).toBe(1);
+		expect(staticPosition(2, 1)).toBe(0.5);
+		expect(staticPosition(4, 1)).toBe(0.25);
+		// It is the triangle wave at that instant.
+		for (const p of [1, 1.5, 3, 10]) close(staticPosition(p, 1), triangle(1, p));
+		expect(staticPosition(0, 1)).toBe(0);
+	});
+
+	test("a runner at constant speed is the triangle wave, its crossings counted, and the wall it reached said", () => {
+		const r = runner(0, () => ({ dur: 0.8, tail: false }));
+		for (const t of [0, 0.2, 0.8, 1.1, 1.6, 2.5, 17.3]) {
+			const { pos } = advance(r, t, () => ({ dur: 0.8, tail: false }), true);
+			close(pos, triangle(t, 0.8), 1e-9);
+			expect(r.n).toBe(crossings(t, 0.8));
+		}
+		const s = runner(0, () => ({ dur: 1, tail: false }));
+		expect(advance(s, 0.5, () => ({ dur: 1, tail: false }), true).hit).toBeNull();
+		expect(advance(s, 1.01, () => ({ dur: 1, tail: false }), true).hit).toBe(1);
+		expect(advance(s, 2.01, () => ({ dur: 1, tail: false }), true).hit).toBe(0);
+	});
+
+	test("a runner of draws takes each crossing at its own draw's time, and gives up stepping a draw at a time past a frame's worth", () => {
+		const durs = [1, 2, 0.5, 4];
+		let k = 0;
+		const draw = () => ({ dur: durs[k++ % durs.length]!, tail: k % 2 === 0 });
+		const r = runner(0, draw);
+		close(advance(r, 0.5, draw).pos, 0.5);
+		expect(advance(r, 1.5, draw)).toEqual({ pos: 0.75, hit: 1 });
+		expect(r.n).toBe(1);
+		// The second crossing took its own draw, 2 s: it ends at 3, and the third (0.5 s) is half done at 3.25.
+		close(advance(r, 3.25, draw).pos, 0.5);
+		expect(r.n).toBe(2);
+		advance(r, 3.6, draw);
+		expect(r.n).toBe(3);
+		// A million crossings due at once: counted, without stepping each.
+		const fast = runner(0, () => ({ dur: 1e-6, tail: false }));
+		advance(fast, 1, () => ({ dur: 1e-6, tail: false }));
+		expect(fast.n).toBeGreaterThan(900_000);
+	});
+});
+
+describe("clean scales", () => {
+	test("the 1, 2, 5 ladder", () => {
+		expect(clean(3, true)).toBe(5);
+		expect(clean(3, false)).toBe(2);
+		expect(clean(5, true)).toBe(5);
+		expect(clean(5737, true)).toBe(10000);
+		expect(clean(16000, false)).toBe(10000);
+		expect(clean(0.3, true)).toBe(0.5);
+		expect(clean(7, true)).toBe(10);
+	});
+
+	const isClean = (s: number) => /^[125]0*$/.test(String(s));
+
+	test("a latency race's slow-motion: clean, at least 1, the fastest crossing at FASTEST_S or more unless the slowest would pass SLOWEST_S", () => {
+		expect(slowMotion([61e3, 500e3])).toBe(10000);
+		for (const set of [[61e3, 500e3], [3e6, 40e6], [245e3, 586e3], [30e3, 52e3], [1e6, 200e6], [78e6, 81e6], [5e9, 6e9]]) {
+			const s = slowMotion(set);
+			const fast = Math.min(...set) * 1e-9 * s;
+			const slow = Math.max(...set) * 1e-9 * s;
+			expect(s).toBeGreaterThanOrEqual(1);
+			expect(isClean(s)).toBe(true);
+			if (s > 1) expect(slow).toBeLessThanOrEqual(SLOWEST_S + 1e-9);
+			// The fastest reaches FASTEST_S wherever the slowest leaves room: the next clean step up would pass SLOWEST_S.
+			if (fast < FASTEST_S && s > 1) expect(Math.max(...set) * 1e-9 * clean(s * 1.01, true)).toBeGreaterThan(SLOWEST_S);
+		}
+		// A spread of 200 times: the slowest stays legible, the fastest is quick.
+		expect(slowMotion([1e6, 200e6])).toBe(20);
+		// Already slow: real time.
+		expect(slowMotion([5e9, 6e9])).toBe(1);
+		expect(slowMotion([])).toBe(1);
+	});
+
+	test("real time is offered only where the race is slowed and its slowest lane takes 25 ms or more", () => {
+		expect(offersRealTime(50, 40e6)).toBe(true);
+		expect(offersRealTime(50, 20e6)).toBe(false);
+		expect(offersRealTime(1, 400e6)).toBe(false);
+	});
+
+	test("a throughput race's chunk: a power of two from 1 KiB to 256 GiB, in real time, the fastest at FASTEST_S or more unless the slowest would pass SLOWEST_S", () => {
+		for (const set of [[549.5e6, 12.29e6, 131.1e6], [99.1e6, 1.852e9], [2.129e9, 907e6], [1e3, 2e3], [1e12, 2e12]]) {
+			const c = chunkFor(set);
+			expect(Number.isInteger(Math.log2(c))).toBe(true);
+			expect(c).toBeGreaterThanOrEqual(MIN_CHUNK);
+			expect(c).toBeLessThanOrEqual(MAX_CHUNK);
+			const slow = c / Math.min(...set);
+			const fast = c / Math.max(...set);
+			if (c > MIN_CHUNK) expect(slow).toBeLessThanOrEqual(SLOWEST_S + 1e-9);
+			if (fast < FASTEST_S && c < MAX_CHUNK) expect((2 * c) / Math.min(...set)).toBeGreaterThan(SLOWEST_S);
+		}
+		expect(chunkFor([549.5e6, 12.29e6])).toBe(64 * 2 ** 20);
+		expect(chunkSaid(64 * 2 ** 20)).toBe("64 MiB");
+		expect(chunkSaid(2 ** 30)).toBe("1 GiB");
+		expect(chunkSaid(1024)).toBe("1 KiB");
+		expect(chunkSaid(256 * 2 ** 30)).toBe("256 GiB");
+	});
+});
+
+describe("a live tail draws from the pooled histogram", () => {
+	const bars = [
+		{ lo: 100, hi: 200, count: 80 },
+		{ lo: 200, hi: 400, count: 15 },
+		{ lo: 1000, hi: 2000, count: 5 },
+	];
+
+	test("by its inverse CDF: a draw's quantile picks its bin, and a place in it, linearly", () => {
+		const pick = sampler(bars)!;
+		close(pick(0), 100);
+		close(pick(0.4), 150);
+		close(pick(0.8), 200);
+		close(pick(0.875), 300);
+		close(pick(0.975), 1500);
+		expect(pick(1)).toBeLessThan(2000);
+		expect(sampler([])).toBeNull();
+		expect(sampler([{ lo: 1, hi: 2, count: 0 }])).toBeNull();
+	});
+
+	test("many draws fall in each bin in its share of the observations, and the tail is twice the P50 or more", () => {
+		const pick = sampler(bars)!;
+		const rand = mulberry32(7);
+		const n = 20000;
+		const counts = [0, 0, 0];
+		let tails = 0;
+		for (let i = 0; i < n; i++) {
+			const v = pick(rand());
+			counts[v < 200 ? 0 : v < 1000 ? 1 : 2]! += 1;
+			if (isTail(v, 150)) tails++;
+		}
+		expect(Math.abs(counts[0]! / n - 0.8)).toBeLessThan(0.02);
+		expect(Math.abs(counts[1]! / n - 0.15)).toBeLessThan(0.02);
+		expect(Math.abs(counts[2]! / n - 0.05)).toBeLessThan(0.01);
+		// Twice the P50 (300): half the second bin and all the third.
+		expect(Math.abs(tails / n - 0.125)).toBeLessThan(0.015);
+		expect(isTail(300, 150)).toBe(true);
+		expect(isTail(299, 150)).toBe(false);
+		expect(isTail(300, null)).toBe(false);
+	});
+
+	test("the tally a Series file pools: ops v1's metric, else the requests Methods' total; none without a histogram", () => {
+		const file = { derivations: { ops_v1: { pool: { metrics: { b: { histogram: [[1, 2]] }, a: { histogram: [[3, 4]] } } } }, requests_v2: { pool: { phases: { total: { histogram: [[5, 6]] } } } }, runs_v1: {} } };
+		expect(tallyOf("ops_v1", "b", file)!.histogram).toEqual([[1, 2]]);
+		expect(tallyOf("ops_v1", null, file)!.histogram).toEqual([[3, 4]]);
+		expect(tallyOf("requests_v2", null, file)!.histogram).toEqual([[5, 6]]);
+		expect(tallyOf("runs_v1", null, file)).toBeNull();
+		expect(tallyOf("ops_v1", "b", null)).toBeNull();
+	});
+});
+
+describe("the layout", () => {
+	test("on a desktop one line a lane, the name clipped short of its figure, the track between the figure and the counter", () => {
+		const { lanes, height, narrow } = raceLayout(1200, 5);
+		expect(narrow).toBe(false);
+		expect(height).toBeGreaterThan(5 * 20);
+		for (const [i, l] of lanes.entries()) {
+			expect(l.name.x + l.name.w).toBeLessThan(l.fig.x - 11 * 7);
+			expect(l.track.x0).toBeGreaterThan(l.fig.x);
+			expect(l.track.x1).toBeLessThan(l.count.x - 6 * 7);
+			expect(l.track.y).toBeGreaterThan(l.band.y);
+			expect(l.track.y).toBeLessThan(l.band.y + l.band.h);
+			if (i) expect(l.band.y).toBeGreaterThanOrEqual(lanes[i - 1]!.band.y + lanes[i - 1]!.band.h);
+		}
+	});
+
+	test("on a 390 px phone two lines a lane: the name and figure, then the track the full width; nothing wider than the chart", () => {
+		const w = 390 - 32;
+		const { lanes, narrow } = raceLayout(w, 9);
+		expect(narrow).toBe(true);
+		expect(w).toBeLessThan(NARROW_PX);
+		for (const l of lanes) {
+			expect(l.name.x + l.name.w).toBeLessThan(l.fig.x - 11 * 7 + 7);
+			expect(l.count.x).toBeLessThanOrEqual(w);
+			expect(l.track.x0).toBeGreaterThanOrEqual(0);
+			expect(l.track.x1).toBeLessThanOrEqual(w);
+			expect(l.track.x1 - l.track.x0).toBeGreaterThan(w - 4);
+			expect(l.track.y).toBeGreaterThan(l.name.y + 8);
+		}
+	});
+
+	test("a ball's edge touches wall A at 0 and wall B at 1", () => {
+		const track = { x0: 100, x1: 500, y: 0 };
+		expect(ballX(track, 0)).toBe(100 + BALL_R);
+		expect(ballX(track, 1)).toBe(500 - BALL_R);
+		expect(ballX(track, 2)).toBe(500 - BALL_R);
+	});
+});
+
+const row = (over: Partial<OpRow>): OpRow => ({ id: "x", url: "u", type: "c8i.2xlarge", region: "us-east-2", az: null, service: null, build: "static", p: {}, method: "ops_v1", counted: 3, failed: 0, q: null, n: null, runs: null, rate: null, cost: null, phases: null, newest: null, ...over });
+
+describe("lanes and races", () => {
+	const op = { benchmark: "http_get", kind: "service" as const, perCount: null };
+
+	test("a latency lane: the row's P50, and its P99, said as the page says them, every digit in the title", () => {
+		const lane = latencyLane(op, row({ q: [22937600, 1, 2, 38535168, 3] }), "0", "Standard GET", colorOf(0))!;
+		expect(lane.main).toEqual({ v: 22937600, text: "22.9 ms", title: "Standard GET: P50 22.9376 ms (the data: 22937600 ns)" });
+		expect(lane.alt!.text).toBe("38.5 ms");
+		expect(lane.median).toBe(22937600);
+		expect(lane.color).toBe("var(--mc-0)");
+		expect(latencyLane(op, row({ q: null }), "0", "x", "c")).toBeNull();
+		expect(figureOf(lane, "alt")).toBe(lane.alt!);
+		expect(figureOf({ ...lane, alt: undefined }, "alt")).toBe(lane.main);
+	});
+
+	test("a throughput lane: the row's median rate", () => {
+		const lane = rateLane(row({ rate: 1820062359.5 }), "0", "c8g.2xlarge", colorOf(1))!;
+		expect(lane.main.text).toBe("1.820 GB/s");
+		expect(lane.main.title).toBe("c8g.2xlarge: median 1.8200623595 GB/s (the data: 1820062359.5 B/s)");
+		expect(rateLane(row({ rate: null }), "0", "x", "c")).toBeNull();
+	});
+
+	test("which operation pages race: Service and sweep pages and an idle disk's; throughput on net_throughput and a sweep with every rate", () => {
+		const withRate = [row({ rate: 1 }), row({ rate: 2 })];
+		expect(opRaceKind({ benchmark: "s3_throughput", kind: "sweep" }, withRate)).toBe("throughput");
+		expect(opRaceKind({ benchmark: "disk_read_io_uring", kind: "sweep" }, [row({ rate: 1 }), row({ rate: null })])).toBe("latency");
+		expect(opRaceKind({ benchmark: "net_throughput", kind: "service" }, [])).toBe("throughput");
+		expect(opRaceKind({ benchmark: "http_get", kind: "service" }, [])).toBe("latency");
+		expect(opRaceKind({ benchmark: "disk_read_latency", kind: "machine" }, [])).toBe("latency");
+		expect(opRaceKind({ benchmark: "disk_write_latency", kind: "machine" }, [])).toBe("latency");
+		expect(opRaceKind({ benchmark: "hash", kind: "machine" }, [])).toBeNull();
+		expect(opRaceKind({ benchmark: "net_rtt", kind: "service" }, [])).toBe("latency");
+	});
+
+	test("an operation page races two rows or more with a positive figure, within MAX_SPREAD", () => {
+		const r = (id: string, p50: number) => row({ id, q: [p50, null, null, null, null] });
+		const label = (x: OpRow) => x.id;
+		const color = () => "c";
+		expect(opRace(op, [r("a", 1e6), r("b", 2e6)], label, color)!.lanes.map((l) => l.key)).toEqual(["a", "b"]);
+		expect(opRace(op, [r("a", 1e6)], label, color)).toBeNull();
+		expect(opRace(op, [r("a", 1e6), row({ id: "b" })], label, color)).toBeNull();
+		expect(opRace(op, [r("a", 1e6), r("b", MAX_SPREAD * 1e6)], label, color)).not.toBeNull();
+		expect(opRace(op, [r("a", 1e6), r("b", (MAX_SPREAD + 1) * 1e6)], label, color)).toBeNull();
+		expect(opRace({ benchmark: "hash", kind: "machine", perCount: null }, [r("a", 1e6), r("b", 2e6)], label, color)).toBeNull();
+	});
+
+	const race: Race = {
+		kind: "latency",
+		lanes: [
+			{ key: "0", label: "a", color: "c", main: { v: 10e6, text: "10 ms", title: "a: 10" }, alt: { v: 30e6, text: "30 ms", title: "a: 30" } },
+			{ key: "1", label: "b", color: "c", main: { v: 40e6, text: "40 ms", title: "b: 40" }, alt: { v: 80e6, text: "80 ms", title: "b: 80" } },
+		],
+	};
+
+	test("one slow-motion for both percentiles, so a race at P99 is visibly slower than at P50; real time where offered", () => {
+		const p50 = raceTiming(race, "main", false);
+		const p99 = raceTiming(race, "alt", false);
+		expect(p50.s).toBe(p99.s);
+		expect(p50.s).toBe(slowMotion([10e6, 30e6, 40e6, 80e6]));
+		close(p99.periods[0]! / p50.periods[0]!, 3);
+		expect(p50.offer).toBe(true);
+		const real = raceTiming(race, "main", true);
+		expect(real.s).toBe(1);
+		close(real.periods[1]!, 0.04);
+	});
+
+	test("a throughput race moves one clean chunk a crossing, in real time", () => {
+		const t = raceTiming({ kind: "throughput", lanes: [{ key: "0", label: "a", color: "c", main: { v: 1e9, text: "", title: "" } }, { key: "1", label: "b", color: "c", main: { v: 1e8, text: "", title: "" } }] }, "main", false);
+		expect(t.s).toBe(1);
+		expect(t.chunk).toBe(chunkFor([1e9, 1e8]));
+		close(t.periods[1]! / t.periods[0]!, 10);
+		expect(t.offer).toBe(false);
+	});
+
+	test("the captions, and every word with a digit a race may show", () => {
+		expect(raceCaption("throughput", { which: "P50", s: 1, chunk: 2 ** 30, live: false })).toBe("1 GiB per crossing · real time");
+		expect(raceCaption("latency", { which: "P50", s: 10000, chunk: 0, live: false })).toBe("each crossing one operation at its P50 · 10,000× slow motion");
+		expect(raceCaption("latency", { which: "P99", s: 1, chunk: 0, live: false })).toBe("each crossing one operation at its P99 · real time");
+		expect(raceCaption("latency", { which: "P50", s: 50, chunk: 0, live: true })).toBe("each crossing one operation drawn from the pooled histogram · 50× slow motion");
+		const texts = raceTexts(race);
+		for (const want of [REAL_TIME, "a", "10 ms", "a: 30", "80 ms", raceCaption("latency", { which: "P99", s: raceTiming(race, "alt", false).s, chunk: 0, live: false }), raceCaption("latency", { which: "P50", s: 1, chunk: 0, live: true })]) expect(texts).toContain(want);
+	});
+});
+
+describe("where the races are", () => {
+	const tree = readTree(join(import.meta.dir, "..", "..", "fixtures", "tree"));
+	const data = siteData(tree);
+	const shows = compareData(data.series, data.region, data.machines.map((m) => m.instanceType));
+
+	test("the showdowns race the sections agreed, and none of x86 against Graviton or the network's round trips", () => {
+		const raced = Object.fromEntries(SHOWDOWNS.map((s) => [s.slug, s.sections.filter((x) => x.race).map((x) => `${x.key}:${x.race}`)]));
+		expect(raced).toEqual({
+			"nvme-vs-ebs": ["read-idle:latency", "read-qd64:throughput", "write-idle:latency", "write-qd64:throughput"],
+			s3: ["small:latency", "connection:latency", "throughput:throughput"],
+			network: ["throughput:throughput"],
+			"x86-vs-arm": [],
+		});
+		for (const show of shows) for (const section of show.sections) expect(section.race).toBe(SHOWDOWNS.find((s) => s.slug === show.slug)!.sections.find((s) => s.key === section.key)!.race ?? null);
+	});
+
+	test("a section's lanes are its entries with the figure, each keyed and coloured by its place in the section, as its row's swatch", () => {
+		let lanes = 0;
+		for (const show of shows)
+			for (const section of show.sections) {
+				const race = sectionRace(show, section);
+				if (!section.race) {
+					expect(race).toBeNull();
+					continue;
+				}
+				if (!race) continue;
+				expect(race.kind).toBe(section.race);
+				expect(race.lanes.length).toBeGreaterThanOrEqual(2);
+				for (const lane of race.lanes) {
+					const i = Number(lane.key);
+					expect(lane.label).toBe(section.entries[i]!.label);
+					expect(lane.color).toBe(colorOf(i));
+					lanes++;
+				}
+			}
+		expect(lanes).toBeGreaterThan(0);
+	});
+
+	test("the operation pages race their checked rows only where they may", () => {
+		for (const b of opBenchmarks(data.series)) {
+			const op = opData(b, data.series, data.region, data.machines.map((m) => m.instanceType));
+			const rows = op.checked.map((id) => op.rows.find((r) => r.id === id)!);
+			const race = opRace(op, rows, (r) => r.id, () => "c");
+			if (opRaceKind(op, rows) === null) expect(race).toBeNull();
+			if (race) {
+				expect(race.lanes.length).toBeGreaterThanOrEqual(2);
+				const vs = race.lanes.map((l) => l.main.v);
+				expect(Math.max(...vs) / Math.min(...vs)).toBeLessThanOrEqual(MAX_SPREAD);
+			}
+		}
+	});
+
+	test("/regions offers the race as a view", () => {
+		expect(VIEWS.map((v) => v.id)).toContain("race");
+		expect(VIEWS.find((v) => v.id === "race")!.pill).toBe("Race");
+	});
+});

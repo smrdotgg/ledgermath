@@ -524,6 +524,45 @@ tbody:first-of-type .section th { padding-top: 0; }
 .op-facts li { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: .75rem; overflow-wrap: anywhere; white-space: pre-wrap; }
 .op-beat { margin-top: .85rem; font-size: .8125rem; }
 .op-beat a { color: var(--fg); text-decoration-color: var(--muted); }
+/* ---------------------------------------------------------------- race charts (race/RaceChart.tsx)
+   One ball per lane crossing one track at a constant speed, after Ben Dicken's latency balls: the
+   page's chrome in its own greys, each ball in its lane's colour (--c, the swatch beside its row),
+   round in the dark scheme and square in the light, as the charts' dots are. A ball drawing from a
+   live tail's tail gets a ring; a wall flashes when a ball reaches it; a lane too fast to follow on
+   screen shows its streak under the ball. */
+.rc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-top: .25rem; }
+.rc-acts { display: inline-flex; gap: .4rem; }
+.rc-btn { font: inherit; font-size: .75rem; line-height: 1.25; color: var(--fg); background: none; border: 1px solid var(--rule); border-radius: 0; padding: .15rem .55rem; cursor: pointer; transition: border-color .2s; }
+.rc-btn:hover, .rc-btn:focus-visible { border-color: var(--fg); outline: none; }
+.rc-btn:disabled { color: var(--muted); border-color: var(--off); cursor: default; }
+.rc-play { min-width: 4.25rem; }
+.rc-scale { margin: .5rem 0 0; min-height: 1.5em; color: var(--muted); font-size: .75rem; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.rc-note { color: var(--fg); }
+.rc-plot { margin-top: .4rem; overflow: hidden; }
+.rc-plot svg { display: block; max-width: 100%; height: auto; font-family: var(--mono), ui-monospace, monospace; font-size: 11.5px; overflow: hidden; }
+.rc-credit { margin: .45rem 0 0; color: var(--muted); font-size: .6875rem; }
+.rc-lane { outline: none; }
+.rc-hit { fill: transparent; }
+.rc-lane[data-open] { cursor: pointer; }
+.rc-lane[data-open]:hover .rc-hit, .rc-lane:focus-visible .rc-hit, .rc-lane.on .rc-hit { fill: color-mix(in srgb, var(--fg) 7%, transparent); }
+.rc-lane:focus-visible .rc-name { text-decoration: underline; }
+.rc-name { fill: var(--fg); }
+.rc-fig { fill: var(--muted); font-variant-numeric: tabular-nums; }
+.rc-n { fill: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.rc-track { stroke: var(--off); stroke-width: 1; }
+.rc-wall { stroke: var(--rule); stroke-width: 1.5; }
+.rc-flash { stroke: var(--c, var(--fg)); stroke-width: 2.5; opacity: 0; pointer-events: none; }
+.rc-streak { fill: var(--c, var(--fg)); opacity: 0; }
+.rc-lane.fast .rc-streak { opacity: .22; }
+.rc-dot { fill: var(--c, var(--fg)); stroke: var(--bg); stroke-width: 1.25; }
+.rc-ring { fill: none; stroke: var(--c, var(--fg)); stroke-width: 1.25; opacity: 0; }
+.rc-ball.tail .rc-ring { opacity: .9; }
+.rc-ball { pointer-events: none; }
+@media (prefers-color-scheme: light) { .rc-dot, .rc-ring { rx: 0; } }
+.rg-from { margin-top: .9rem; }
+.rg-chart .rc-bar { margin-top: .75rem; }
+/* On a phone the caption takes two lines, always two, so that it says its factor whole and nothing below moves. */
+@media (max-width: 44rem) { .rc-scale { height: 3em; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; } }
 @media (max-width: 60rem) {
   .op-charts, .op-about { grid-template-columns: minmax(0, 1fr); }
 }

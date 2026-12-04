@@ -3,10 +3,14 @@
 // round, each Region given against received, and the diagonal pulled out. A click opens a cell's
 // drawer below, as a cell of the heatmap does.
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import type { TimetableRow } from "../data";
+import type { TimetableCell, TimetableRow } from "../data";
+import { barsOf } from "../home/histogram";
+import type { Load } from "../home/loader";
+import { colorOf, type Race, type RaceLane, tallyOf } from "../race/lanes";
+import { RaceChart } from "../race/RaceChart";
 import { SortHead } from "../tables/SortHead";
 import { type Direction, type Order, sortRows } from "../tables/sort";
-import { type Measure, shownOf } from "./said";
+import { cellTitle, type Measure, type Pct, PCTS, shownOf } from "./said";
 import { diagonal, givenReceived, type Grid, type LabelWant, logDomain, logScale, logTicks, nearest, type Pair, pairAt, pairs, placeLabels, placeNames, ratioSaid, tier, times } from "./stats";
 
 export type ViewProps = {
@@ -523,6 +527,82 @@ export function SameCross(props: ViewProps) {
 					)}
 				</Show>
 			</div>
+		</div>
+	);
+}
+
+// ---------------------------------------------------------------- D: a race from one Region
+
+/** The Region a race starts from until the reader picks another: the home Region. */
+export const RACE_FROM = "us-east-2";
+
+/**
+ * One ball per destination, from the Region picked (FROM), each crossing the track in its cell's
+ * figure for the matrix shown: the chosen percentile, slowed by one clean factor (the same for every
+ * lane), or the median rate, a chunk a crossing in real time. A latency measure's Live tail draws
+ * each crossing from the cell's pooled histogram, read from the drawers pack the page already holds
+ * (WARM asks for it if the page has not yet): nothing is asked of the data API. A lane opens its
+ * pair's drawer, as a cell of the heatmap does.
+ */
+export function RegionRace(props: ViewProps & { pct: Pct; cell: (from: number, to: number) => TimetableCell | null; files: () => Record<string, Load>; warm: () => void }) {
+	const home = Math.max(0, props.regions.indexOf(RACE_FROM));
+	const [from, setFrom] = createSignal(home);
+	const race = createMemo((): Race | null => {
+		const f = from();
+		const lanes: RaceLane[] = props.regions.flatMap((to, j) => {
+			const v = props.grid[f]?.[j] ?? null;
+			if (v === null || !(v > 0)) return [];
+			const cell = props.cell(f, j);
+			const s = shownOf(props.measure, props.row, v);
+			const title = cellTitle(props.measure, props.row, props.regions[f]!, to, cell, props.pct);
+			return [{ key: String(j), label: to, color: colorOf(j), main: { v, text: `${s.short} ${s.unit}`, title }, median: cell?.p50 ?? null, aria: `${props.regions[f]} → ${to} ${s.short} ${s.unit}, open its drawer` }];
+		});
+		return lanes.length >= 2 ? { kind: props.measure === "throughput" ? "throughput" : "latency", lanes } : null;
+	});
+	const tail = {
+		bins: (key: string) => {
+			const cell = props.cell(from(), Number(key));
+			const l = cell ? props.files()[cell.url] : undefined;
+			const t = l?.state === "ok" ? tallyOf(cell!.method, props.row.metric, l.file) : null;
+			return t ? barsOf(t.histogram) : null;
+		},
+		ask: props.warm,
+		waiting: () => false,
+	};
+	const which = () => PCTS.find((p) => p.id === props.pct)!.pill;
+	return (
+		<div class="rg-chart" data-view="race">
+			<p class="rg-explain">
+				One ball per destination, from the Region picked: each crosses the track in its cell's figure, every lane slowed by the same clean factor (throughput: one chunk a crossing, in
+				real time), so a lane twice as fast bounces twice as often. A lane opens its drawer.
+			</p>
+			<div class="control rg-from">
+				<span class="control-name" id="rg-from">
+					From
+				</span>
+				<div class="pills" role="group" aria-labelledby="rg-from">
+					<For each={props.regions}>
+						{(r, i) => (
+							<button type="button" class="pill" aria-pressed={from() === i() ? "true" : "false"} onClick={() => setFrom(i())}>
+								{r}
+							</button>
+						)}
+					</For>
+				</div>
+			</div>
+			<RaceChart
+				race={race}
+				panel={false}
+				steady
+				plotClass="rg-plot"
+				which={which}
+				tail={tail}
+				tailHidden={() => props.measure === "throughput"}
+				open={(lane) => props.pick(from(), Number(lane.key))}
+				isOpen={(lane) => props.picked?.from === from() && props.picked?.to === Number(lane.key)}
+				label={`From ${props.regions[from()]} to each Region`}
+				fallback={<p class="rg-none">Fewer than two destinations have a figure from {props.regions[from()]} yet.</p>}
+			/>
 		</div>
 	);
 }

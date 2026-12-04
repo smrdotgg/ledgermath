@@ -72,6 +72,8 @@ type SectionDef = {
 	charts?: readonly ("tail" | "phases" | "histogram" | "ladder")[];
 	/** Whether every entry is taken on one machine type: the first of the entries' that has a figure for each, when one does. */
 	sameMachine?: boolean;
+	/** A race of the entries (src/race): their P50s (and P99s) as balls crossing one track, or their median rates. Only where a linear track reads: never across a spread of thousands. */
+	race?: "latency" | "throughput";
 	/** A saturation sweep: the Series of BENCHMARK holding PARAMS, on the machine types the entries were taken on, along SWEEP. */
 	sweep?: { benchmark: string; params: Record<string, Scalar | readonly Scalar[]>; services?: readonly (string | null)[]; title: string };
 };
@@ -149,6 +151,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 				columns: ["p50", "p99", "tail", "cost"],
 				entries: perDisk("disk_read_latency", { request_bytes: 8192 }, ["O_DIRECT", "QD=1", "8 KiB"]),
 				charts: ["tail", "histogram"],
+				race: "latency",
 			},
 			{
 				key: "read-qd64",
@@ -158,6 +161,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 				entries: perDisk("disk_read_io_uring", { access: "random", request_bytes: 4096, queue_depth: 64 }, ["O_DIRECT", "QD=64", "4 KiB"]),
 				charts: ["histogram"],
 				sweep: { benchmark: "disk_read_io_uring", params: { access: "random", request_bytes: 4096 }, title: "Random 4 KiB reads, queue depth 1 to 256" },
+				race: "throughput",
 			},
 			{
 				key: "write-idle",
@@ -166,6 +170,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 				columns: ["p50", "p99", "tail", "cost"],
 				entries: perDisk("disk_write_latency", { request_bytes: 8192, sync: "fdatasync" }, ["fdatasync", "QD=1", "8 KiB"]),
 				charts: ["tail", "histogram"],
+				race: "latency",
 			},
 			{
 				key: "write-qd64",
@@ -175,6 +180,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 				entries: perDisk("disk_write_io_uring", { access: "random", request_bytes: 4096, queue_depth: 64, sync: "dsync" }, ["RWF_DSYNC", "QD=64", "4 KiB"]),
 				charts: ["histogram"],
 				sweep: { benchmark: "disk_write_io_uring", params: { access: "random", request_bytes: 4096, sync: "dsync" }, title: "Durable 4 KiB writes, queue depth 1 to 256" },
+				race: "throughput",
 			},
 		],
 		tradeoffs: [
@@ -225,6 +231,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 					{ label: "Express PUT", badges: ["One Zone", "unconditional"], select: { benchmark: "http_put", service: "s3_express", params: { auth: "s3express", condition: "none", object_bytes: 4096 } }, machines: S3 },
 				],
 				charts: ["tail", "histogram"],
+				race: "latency",
 			},
 			{
 				key: "connection",
@@ -239,6 +246,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 					{ label: "Express GET, reused", badges: ["One Zone", "reused"], select: { row: "s3x-get" }, machines: S3 },
 				],
 				charts: ["phases"],
+				race: "latency",
 			},
 			{
 				key: "throughput",
@@ -253,6 +261,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 					{ label: "Express, 64 connections", badges: ["One Zone", "64 conns"], select: { benchmark: "s3_throughput", service: "s3_express", params: { auth: "s3express", concurrency: 64, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
 				],
 				sweep: { benchmark: "s3_throughput", params: { object_bytes: 16 * MIB }, services: ["s3_fixtures", "s3_express"], title: "16 MiB GETs, 1 to 64 connections" },
+				race: "throughput",
 			},
 		],
 	},
@@ -291,6 +300,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 					{ label: "Same AZ, 4 streams", badges: ["same AZ", "4 streams"], select: { row: "net-throughput-same-az" }, machines: PEER },
 					{ label: "Cross AZ, 4 streams", badges: ["cross AZ", "4 streams"], select: { row: "net-throughput-cross-az" }, machines: PEER },
 				],
+				race: "throughput",
 			},
 		],
 		more: [{ href: "/regions", text: "Every Region to every Region: the full 7 × 7 matrix →" }],
@@ -348,6 +358,8 @@ export type CompareSection = {
 	charts: ("tail" | "phases" | "histogram" | "ladder")[];
 	/** The saturation sweep: an OpData of the sweep's Series, and its heading. */
 	sweep: { op: OpData; title: string } | null;
+	/** Which race of the entries the section draws (src/race), or null. */
+	race: "latency" | "throughput" | null;
 };
 
 export type ShowdownData = {
@@ -455,7 +467,7 @@ export function compareData(series: readonly SeriesRow[], region: string, machin
 				);
 				if (rows.length > 0) sweep = { op: opData(s.benchmark, rows, region, machineOrder, { cost: show.costs?.[s.benchmark] }), title: s.title };
 			}
-			return { key: section.key, title: section.title, note: section.note, columns: withTail(section.columns), entries, charts: [...(section.charts ?? [])], sweep };
+			return { key: section.key, title: section.title, note: section.note, columns: withTail(section.columns), entries, charts: [...(section.charts ?? [])], sweep, race: section.race ?? null };
 		});
 		const ops: Record<string, OpData> = {};
 		for (const [benchmark, rows] of chosen) {

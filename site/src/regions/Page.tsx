@@ -12,7 +12,7 @@ import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, type PageData, type RegionsData, type TimetableCell } from "../data";
 import { createLoader, Inspector } from "../home/Inspector";
 import { savesData } from "../home/loader";
-import { GivenReceived, Reciprocity, SameCross } from "./charts";
+import { GivenReceived, Reciprocity, RegionRace, SameCross } from "./charts";
 import { azNote, azRows, caption, cellShown, cellTitle, cellValue, matrixKey, type Measure, MEASURES, type Pct, PCTS, type View, VIEWS } from "./said";
 import { cellColours, speedScale } from "./scale";
 
@@ -255,6 +255,21 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 					</Show>
 					<Show when={view() === "diagonal"}>
 						<SameCross measure={measure()} row={matrix().row} regions={regions} short={SHORT} grid={grid()} picked={picked()} pick={openAt} />
+					</Show>
+					<Show when={view() === "race"}>
+						<RegionRace
+							measure={measure()}
+							row={matrix().row}
+							regions={regions}
+							short={SHORT}
+							grid={grid()}
+							picked={picked()}
+							pick={openAt}
+							pct={pct()}
+							cell={cellAt}
+							files={loader.files}
+							warm={() => void loader.warm()}
+						/>
 					</Show>
 				</div>
 

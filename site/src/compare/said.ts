@@ -6,6 +6,7 @@ import { formatCount } from "../data";
 import { type Column, type CompareEntry, type CompareSection, entryRow, SHOWDOWNS, type ShowdownCard, type ShowdownData, type ShowdownStatus, statusOf } from "../data/compare";
 import { opMeta, type OpData, type OpRow, speedOf } from "../data/ops";
 import { exactly } from "../home/format";
+import { colorOf, latencyLane, type Race, raceTexts, rateLane } from "../race/lanes";
 import type { Direction, SortValue } from "../tables/sort";
 import { type Cell, type Fig, FIGURE_FIRST, figureSortValue, groupName, hostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowCells, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, sweepTitle, tailTitle, time, valueLabel, configLines, spreadSubtitle } from "../op/said";
 
@@ -118,6 +119,24 @@ export function sectionRows(show: Pick<ShowdownData, "ops">, section: CompareSec
 	});
 }
 
+/**
+ * A section's race (src/race): each entry with a Series as a lane, named by its label and coloured
+ * as its row's swatch, at its P50 and P99 (a latency race) or its median rate (a throughput race);
+ * null for a section that races nothing, or has fewer than two entries with the figure.
+ */
+export function sectionRace(show: Pick<ShowdownData, "ops">, section: Pick<CompareSection, "entries" | "race">): Race | null {
+	const kind = section.race;
+	if (!kind) return null;
+	const lanes = section.entries.flatMap((entry, i) => {
+		const row = entryRow(show, entry);
+		const op = show.ops[entry.benchmark];
+		if (!row || !op) return [];
+		const lane = kind === "throughput" ? rateLane(row, String(i), entry.label, colorOf(i)) : latencyLane(op, row, String(i), entry.label, colorOf(i));
+		return lane ? [lane] : [];
+	});
+	return lanes.length >= 2 ? { kind, lanes } : null;
+}
+
 /** The entry a showdown's Code & config shows: the first of its first section with a Series. */
 export function primaryOf(show: Pick<ShowdownData, "ops" | "sections">): { entry: CompareEntry; row: OpRow; op: OpData } | null {
 	for (const section of show.sections) {
@@ -176,6 +195,8 @@ export function knownWords(show: ShowdownData, machines: readonly Parameters<typ
 				if (v.p99 !== null) titles.add(ladderTitle(op, entry.label, "P99", v.p99));
 			}
 		}
+		const race = sectionRace(show, section);
+		if (race) for (const t of raceTexts(race)) texts.add(t);
 		if (section.charts.includes("ladder")) {
 			const caption = ladderCaption(rows.filter(({ row }) => (ladderValues(row).p50 ?? 0) > 0).map(({ entry, row }) => ({ label: entry.label, badges: entry.badges, row })));
 			if (caption) texts.add(caption);
