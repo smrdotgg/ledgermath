@@ -45,7 +45,7 @@ function Card(props: { card: FindingCard }) {
 					<For each={c.runs}>
 						{(r) =>
 							r.href ? (
-								<a href={r.href} title={r.id}>
+								<a href={r.href} target="_blank" rel="noopener" title={r.id}>
 									{runLabel(r.id)}
 								</a>
 							) : (
@@ -60,8 +60,16 @@ function Card(props: { card: FindingCard }) {
 			</Show>
 			<p class="fd-links">
 				<Show when={c.opPath}>{(path) => <a href={path()}>{path()}</a>}</Show>
-				<a href={c.seriesUrl}>Series JSON</a>
-				<For each={c.related}>{(r) => <a href={r.href}>{r.label}</a>}</For>
+				<a href={c.seriesUrl} target="_blank" rel="noopener">
+					Series JSON
+				</a>
+				<For each={c.related}>
+					{(r) => (
+						<a href={r.href} target="_blank" rel="noopener">
+							{r.label}
+						</a>
+					)}
+				</For>
 			</p>
 		</li>
 	);
@@ -97,7 +105,9 @@ export default function FindingsPage(props: { data: PageData; findings: Findings
 						{(url) => (
 							<>
 								{" · "}
-								<a href={url()}>findings.json</a>
+								<a href={url()} target="_blank" rel="noopener">
+									findings.json
+								</a>
 							</>
 						)}
 					</Show>

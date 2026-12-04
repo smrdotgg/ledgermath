@@ -289,7 +289,7 @@ function BlobLink(props: { name: unknown; label?: string }) {
 	return (
 		<Show when={url()} fallback={<span class="muted">{String(props.name ?? "—")}</span>}>
 			{(u) => (
-				<a class="rn-hash" href={u()} title={String(props.name)}>
+				<a class="rn-hash" href={u()} target="_blank" rel="noopener" title={String(props.name)}>
 					{props.label ?? `${String(props.name).slice(0, 19)}…`}
 				</a>
 			)}
@@ -491,47 +491,61 @@ function RunView(props: { run: Loose; url: string; benchmarks: readonly string[]
 				<h2>Raw files</h2>
 				<ul class="rn-downloads">
 					<li>
-						<a href={props.url}>Run JSON</a>
+						<a href={props.url} target="_blank" rel="noopener">
+							Run JSON
+						</a>
 					</li>
 					<Show when={blobUrl(run.stdout)}>
 						{(u) => (
 							<li>
-								<a href={u()}>Events (stdout)</a>
+								<a href={u()} target="_blank" rel="noopener">
+									Events (stdout)
+								</a>
 							</li>
 						)}
 					</Show>
 					<Show when={blobUrl(run.environment?.before)}>
 						{(u) => (
 							<li>
-								<a href={u()}>Environment dump, before</a>
+								<a href={u()} target="_blank" rel="noopener">
+									Environment dump, before
+								</a>
 							</li>
 						)}
 					</Show>
 					<Show when={blobUrl(run.environment?.after)}>
 						{(u) => (
 							<li>
-								<a href={u()}>Environment dump, after</a>
+								<a href={u()} target="_blank" rel="noopener">
+									Environment dump, after
+								</a>
 							</li>
 						)}
 					</Show>
 					<Show when={blobUrl(run.source)}>
 						{(u) => (
 							<li>
-								<a href={u()}>Source archive</a>
+								<a href={u()} target="_blank" rel="noopener">
+									Source archive
+								</a>
 							</li>
 						)}
 					</Show>
 					<Show when={blobUrl(binary.blob)}>
 						{(u) => (
 							<li>
-								<a href={u()}>Binary</a>
+								<a href={u()} target="_blank" rel="noopener">
+									Binary
+								</a>
 							</li>
 						)}
 					</Show>
 					<Show when={blobUrl(run.stderr)}>
 						{(u) => (
 							<li>
-								<a href={u()}>Stderr</a>
+								<a href={u()} target="_blank" rel="noopener">
+									Stderr
+								</a>
 							</li>
 						)}
 					</Show>
@@ -574,7 +588,7 @@ function BootSummary(props: { boot: unknown; day: string }) {
 				const f = found();
 				if (f.state === "ok")
 					return (
-						<a href={f.value.url} title={f.value.startedAt ? `Boot started ${momentSaid(f.value.startedAt)}` : undefined}>
+						<a href={f.value.url} target="_blank" rel="noopener" title={f.value.startedAt ? `Boot started ${momentSaid(f.value.startedAt)}` : undefined}>
 							Boot summary{f.value.runs !== null ? ` · ${f.value.runs.toLocaleString("en")} Runs` : ""}
 						</a>
 					);
@@ -609,7 +623,10 @@ function BlobText(props: { name: unknown; summary: string; signal: AbortSignal }
 								<pre class="rn-pre">{v.text}</pre>
 								<p class="muted small">
 									{bytesSaid(v.bytes)}
-									{v.cut ? `, the first ${bytesSaid(CAPS.text)} of it` : ""} · <a href={url!}>whole blob</a>
+									{v.cut ? `, the first ${bytesSaid(CAPS.text)} of it` : ""} ·{" "}
+									<a href={url!} target="_blank" rel="noopener">
+										whole blob
+									</a>
 								</p>
 							</>
 						)}
@@ -665,7 +682,13 @@ function Events(props: { run: Loose; signal: AbortSignal }) {
 		<section class="rn-sec rn-events" aria-labelledby="rn-events-h">
 			<div class="rn-sec-head">
 				<h2 id="rn-events-h">Events</h2>
-				<Show when={url}>{(u) => <a href={u()}>Raw stdout</a>}</Show>
+				<Show when={url}>
+					{(u) => (
+						<a href={u()} target="_blank" rel="noopener">
+							Raw stdout
+						</a>
+					)}
+				</Show>
 			</div>
 			<p class="muted small">The binary's stdout, each line one event. {size ? `${size}.` : ""}</p>
 			<Show when={eventsError}>
@@ -769,7 +792,11 @@ function Events(props: { run: Loose; signal: AbortSignal }) {
 									<Show when={list().length <= shown() && total() > list().length}>
 										<p class="muted small rn-note">
 											The page holds the first {list().length.toLocaleString("en")} {only() ? "flagged lines" : "lines"} of {total().toLocaleString("en")}
-											{only() ? "" : ` (at most ${LINES_KEPT.toLocaleString("en")})`}; the rest are in the <a href={url!}>raw stdout</a>.
+											{only() ? "" : ` (at most ${LINES_KEPT.toLocaleString("en")})`}; the rest are in the{" "}
+											<a href={url!} target="_blank" rel="noopener">
+												raw stdout
+											</a>
+											.
 										</p>
 									</Show>
 								</>
@@ -922,8 +949,20 @@ function Environment(props: { run: Loose; signal: AbortSignal }) {
 			<div class="rn-sec-head">
 				<h2 id="rn-env-h">Environment</h2>
 				<span class="pv-links">
-					<Show when={before}>{(u) => <a href={u()}>Before (index)</a>}</Show>
-					<Show when={after}>{(u) => <a href={u()}>After (index)</a>}</Show>
+					<Show when={before}>
+						{(u) => (
+							<a href={u()} target="_blank" rel="noopener">
+								Before (index)
+							</a>
+						)}
+					</Show>
+					<Show when={after}>
+						{(u) => (
+							<a href={u()} target="_blank" rel="noopener">
+								After (index)
+							</a>
+						)}
+					</Show>
 				</span>
 			</div>
 			<p class="muted small">The box's environment dump, taken just before the binary was launched and just after it exited: each section a blob of its own, fetched when you open it.</p>
@@ -995,7 +1034,10 @@ function Environment(props: { run: Loose; signal: AbortSignal }) {
 														<Show when={sections()[hash]?.state === "ok" ? (sections()[hash] as { value: Section }).value : null}>{(s) => <span class="muted small">{bytesSaid(s().bytes)}</span>}</Show>
 														<Show when={left().has(name) && sections()[hash]?.state !== "ok"}>
 															<span class="muted small rn-unloaded">
-																click to load · <a href={blobUrl(hash)!}>download</a>
+																click to load ·{" "}
+																<a href={blobUrl(hash)!} target="_blank" rel="noopener">
+																	download
+																</a>
 															</span>
 														</Show>
 													</summary>
@@ -1051,7 +1093,9 @@ function SectionBody(props: { section: Section; url: string }) {
 				)}
 			</For>
 			<p class="muted small">
-				<a href={props.url}>The section's blob</a>
+				<a href={props.url} target="_blank" rel="noopener">
+					The section's blob
+				</a>
 			</p>
 		</>
 	);

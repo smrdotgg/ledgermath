@@ -54,8 +54,12 @@ export function Footer(props: { links: PageData["links"] }) {
 		<footer class="wrap">
 			<a href={props.links.docs}>Docs</a>
 			<a href="/math">Math</a>
-			<a href={props.links.index}>API</a>
-			<a href={props.links.prices}>Prices</a>
+			<a href={props.links.index} target="_blank" rel="noopener">
+				API
+			</a>
+			<a href={props.links.prices} target="_blank" rel="noopener">
+				Prices
+			</a>
 			<a href={props.links.licences} target="_self">
 				Licences
 			</a>
