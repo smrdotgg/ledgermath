@@ -59,8 +59,11 @@
  *     time and Live tail, with no request to the data API before Live tail is pressed. RACE_NONE
  *     draw no race. On /regions' Race view, at both sizes, from each Region at TCP RTT: a lane a
  *     destination, each named from its Region, a click and Enter opening its pair's drawer, Close
- *     giving the focus back to the lane; a throughput race offers no Live tail and runs in real
- *     time. With motion allowed, /compare/s3#small plays on screen and runs no frames off it.
+ *     giving the focus back to the lane, and to it still when P99 is chosen with its drawer open;
+ *     one slow motion for P50, P99 and P99.9 of each latency matrix; a throughput race offers no
+ *     Live tail and runs in real time. With motion allowed, /compare/s3#small plays on screen and
+ *     runs no frames off it. A live tail whose histograms arrive late and one at a time sends no
+ *     lane's counter back.
  *  9. At desktop size, the machine pages change the page in place: / → the header's "Machines" →
  *     a click on c8i.2xlarge's row (not its link: the row itself leads there) → its profile's first
  *     operation's page, with no new document and no request to the data API before the operation
@@ -1534,6 +1537,33 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				// Back to us-east-2: the controls, and a live tail from the pack.
 				await from.first().click();
 				if (full && pack && (await chart.count()) > 0) seen.problems.push(...(await raceProblems(page, chart, `/regions, Race, TCP RTT from us-east-2, at ${size.name} size`, true, () => api, !pack)));
+				// The percentile changed while a lane's drawer is open: the lane keeps its element, and Close still gives the focus back to it.
+				if ((await chart.count()) > 0) {
+					const where = `/regions, Race, TCP RTT from us-east-2, at ${size.name} size`;
+					const lane = chart.locator("svg .rc-lane[data-open]").first();
+					const el = await lane.elementHandle();
+					await lane.focus();
+					await page.keyboard.press("Enter");
+					await page.locator(".rg-detail .inspector").waitFor({ timeout: 10000 });
+					await pill("rg-pct", "P99").click();
+					if (!(await el!.evaluate((e) => e.isConnected))) seen.problems.push(`${where}: P99, with a lane's drawer open, replaced the lane's element`);
+					await page.locator(".rg-detail-head button.rg-close").click();
+					if (!(await el!.evaluate((e) => e === document.activeElement))) seen.problems.push(`${where}: Close, after P99 was chosen with a lane's drawer open, did not give the focus back to the lane`);
+					await pill("rg-pct", "P50").click();
+				}
+				// One slow-motion factor for P50, P99 and P99.9 of each latency matrix, so that a higher percentile is always slower on screen.
+				for (const m of MEASURES.filter((m) => m.id !== "throughput")) {
+					await pill("rg-measure", m.pill).click();
+					const factors: string[] = [];
+					for (const p of PCTS) {
+						await pill("rg-pct", p.pill).click();
+						if ((await chart.count()) === 0) continue;
+						const said = /([\d,.]+)× slow motion/.exec(((await chart.locator(".rc-scale").textContent()) ?? "").trim())?.[1];
+						if (said) factors.push(`${p.pill} ${said}×`);
+					}
+					if (new Set(factors.map((f) => f.split(" ")[1])).size > 1) seen.problems.push(`/regions, Race, ${m.pill} from us-east-2, at ${size.name} size: the slow motion changes with the percentile (${factors.join(", ")})`);
+				}
+				await pill("rg-pct", "P50").click();
 				// A throughput race keeps the live tail's place, unseen, and runs in real time.
 				await pill("rg-measure", MEASURES.find((m) => m.id === "throughput")!.pill).click();
 				if ((await chart.count()) > 0) {
@@ -1565,6 +1595,53 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				seen.problems.push(`the race with motion failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			results.push({ name: "/compare/s3#small with motion allowed: plays on screen, stops its frames off screen", problems: seen.problems });
+			await context.close();
+		}
+		// Live tail with histograms that arrive late and one at a time: each lane takes its own up where it stands, and no counter goes back.
+		const lateAt = [...RACE_OPS, ...RACE_COMPARE].find((p) => existsSync(join(root, p.slice(1), "index.html")));
+		if (lateAt) {
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, API);
+			let n = 0;
+			await page.route(`${API}/**`, async (route) => {
+				await new Promise((r) => setTimeout(r, 1500 + 1000 * (n++ % 2)));
+				await route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: RACE_FILE }).catch(() => {});
+			});
+			try {
+				await page.goto(origin + lateAt);
+				await hydrated(page);
+				const chart = page.locator(".rc").first();
+				await chart.scrollIntoViewIfNeeded();
+				const button = (name: string) => chart.locator(".rc-bar").getByRole("button", { name, exact: true });
+				await button("Play").click();
+				await button("Live tail").click();
+				const counts = async () => (await raceBalls(chart)).map((b) => Number(/^×(\d+)$/.exec(b.count)?.[1] ?? Number.NaN));
+				let last = await counts();
+				let before = 0;
+				let arrived = false;
+				for (let t = 0; t < 6000; t += 250) {
+					await page.waitForTimeout(250);
+					const now = await counts();
+					const back = now.findIndex((c, i) => !(c >= last[i]!));
+					if (back >= 0) {
+						seen.problems.push(`${lateAt}: lane ${back + 1}'s counter went from ×${last[back]} to ×${now[back]} as the histograms arrived`);
+						break;
+					}
+					last = now;
+					if ((await chart.locator(".rc-note").count()) > 0) before = Math.max(before, ...now);
+					else if (!arrived) {
+						arrived = true;
+						t = 5000;
+					}
+				}
+				if (!arrived) seen.problems.push(`${lateAt}: the histograms never arrived`);
+				if (before === 0) seen.problems.push(`${lateAt}: no crossing was counted before the histograms arrived, so their arrival proved nothing`);
+				if ((await chart.getAttribute("data-mode")) !== "live") seen.problems.push(`${lateAt}: the race left the live tail as the histograms arrived`);
+			} catch (error) {
+				seen.problems.push(`the live tail with late histograms failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: `${lateAt ?? "an operation page"}: Live tail, its histograms arriving late and one at a time, keeps every ball's place and count`, problems: seen.problems });
 			await context.close();
 		}
 

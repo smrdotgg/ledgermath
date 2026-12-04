@@ -25,7 +25,12 @@ export type RaceFigure = { v: number; text: string; title: string };
  */
 export type RaceLane = { key: string; label: string; color: string; main: RaceFigure; alt?: RaceFigure; median?: number | null; aria?: string };
 
-export type Race = { kind: RaceKind; lanes: RaceLane[] };
+/**
+ * A race: its kind and lanes, and SPAN, every other figure (nanoseconds) the race may show behind a
+ * switch outside the chart (/regions' percentile pills: each lane's P50, P99 and P99.9), so that its
+ * one slow-motion factor is chosen for all of them and a slower figure is always slower on screen.
+ */
+export type Race = { kind: RaceKind; lanes: RaceLane[]; span?: readonly number[] };
 
 /** The colour of the Nth lane, or of an operation page's Nth checked row: the timetable's machine palette and a ninth, which only charts use. */
 export const colorOf = (n: number) => `var(--mc-${n % 9})`;
@@ -114,8 +119,8 @@ export const REAL_TIME = "1× real time";
 
 /**
  * How long each lane's crossing takes on screen, in seconds, in MODE: a latency race slowed by one
- * clean factor for every lane and both percentiles (so that the P99s are visibly slower than the
- * P50s), or by none where REAL asks for real time; a throughput race moving one clean chunk a
+ * clean factor for every lane and both percentiles, and every figure of the race's SPAN (so that
+ * the P99s are visibly slower than the P50s), or by none where REAL asks for real time; a throughput race moving one clean chunk a
  * crossing, always in real time. AUTO is the factor the race would choose; OFFER whether it offers
  * real time.
  */
@@ -125,7 +130,7 @@ export function raceTiming(race: Race, mode: "main" | "alt", real: boolean): { s
 		const chunk = chunkFor(race.lanes.map((l) => l.main.v));
 		return { s: 1, auto: 1, chunk, periods: values.map((v) => chunk / v), offer: false };
 	}
-	const all = race.lanes.flatMap((l) => [l.main.v, ...(l.alt ? [l.alt.v] : [])]);
+	const all = [...race.lanes.flatMap((l) => [l.main.v, ...(l.alt ? [l.alt.v] : [])]), ...(race.span ?? []).filter((v) => v > 0 && Number.isFinite(v))];
 	const auto = slowMotion(all);
 	const offer = offersRealTime(auto, Math.max(...all));
 	const s = real && offer ? 1 : auto;
@@ -137,6 +142,17 @@ export function raceCaption(kind: RaceKind, o: { which: string; s: number; chunk
 	if (kind === "throughput") return `${chunkSaid(o.chunk)} per crossing · real time`;
 	const what = o.live ? "each crossing one operation drawn from the pooled histogram" : `each crossing one operation at its ${o.which}`;
 	return `${what} · ${o.s === 1 ? "real time" : `${factorSaid(o.s)} slow motion`}`;
+}
+
+/**
+ * The note a live tail adds to its caption while lanes lack a histogram: HELD of ALL lanes hold one,
+ * WAITING says the rest are on their way, and WHICH names the figure the rest race at meanwhile (the
+ * P50, or /regions' percentile): none once every lane holds one.
+ */
+export function liveNote(held: number, all: number, waiting: boolean, which: string): string {
+	if (held >= all) return "";
+	if (waiting) return "loading the histograms…";
+	return held === 0 ? `no histogram held yet: every lane at its ${which}` : `lanes without a histogram at their ${which}`;
 }
 
 /** The credit under every race, in plain words. */

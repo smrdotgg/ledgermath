@@ -8,8 +8,10 @@ import { siteData } from "../data/index";
 import { opBenchmarks, opData, type OpRow } from "../data/ops";
 import { readTree } from "../data/tree";
 import { sectionRace } from "../compare/said";
-import { VIEWS } from "../regions/said";
-import { colorOf, figureOf, latencyLane, MAX_SPREAD, opRace, opRaceKind, type Race, raceCaption, raceTexts, raceTiming, rateLane, REAL_TIME, tallyOf } from "./lanes";
+import type { TimetableCell } from "../data/timetable";
+import { regionRace } from "../regions/race";
+import { PCTS, type Pct, VIEWS } from "../regions/said";
+import { colorOf, figureOf, latencyLane, liveNote, MAX_SPREAD, opRace, opRaceKind, type Race, raceCaption, raceTexts, raceTiming, rateLane, REAL_TIME, tallyOf } from "./lanes";
 import {
 	advance,
 	BALL_R,
@@ -311,6 +313,21 @@ describe("lanes and races", () => {
 		close(real.periods[1]!, 0.04);
 	});
 
+	test("a live tail's note names the figure lanes without a histogram race at: the P50, or /regions' percentile", () => {
+		expect(liveNote(3, 3, false, "P99")).toBe("");
+		expect(liveNote(0, 3, true, "P99")).toBe("loading the histograms…");
+		expect(liveNote(0, 3, false, "P50")).toBe("no histogram held yet: every lane at its P50");
+		expect(liveNote(0, 3, false, "P99")).toBe("no histogram held yet: every lane at its P99");
+		expect(liveNote(1, 3, false, "P99.9")).toBe("lanes without a histogram at their P99.9");
+	});
+
+	test("a race's span joins its slow-motion: one factor for every figure behind a switch outside the chart", () => {
+		const spanned: Race = { ...race, span: [2e9] };
+		expect(raceTiming(spanned, "main", false).s).toBe(slowMotion([10e6, 30e6, 40e6, 80e6, 2e9]));
+		expect(raceTiming(spanned, "main", false).s).toBeLessThan(raceTiming(race, "main", false).s);
+		expect(raceTiming({ ...race, span: [0, Number.NaN] }, "main", false).s).toBe(raceTiming(race, "main", false).s);
+	});
+
 	test("a throughput race moves one clean chunk a crossing, in real time", () => {
 		const t = raceTiming({ kind: "throughput", lanes: [{ key: "0", label: "a", color: "c", main: { v: 1e9, text: "", title: "" } }, { key: "1", label: "b", color: "c", main: { v: 1e8, text: "", title: "" } }] }, "main", false);
 		expect(t.s).toBe(1);
@@ -379,6 +396,36 @@ describe("where the races are", () => {
 				expect(Math.max(...vs) / Math.min(...vs)).toBeLessThanOrEqual(MAX_SPREAD);
 			}
 		}
+	});
+
+	test("/regions races one slow-motion factor for P50, P99 and P99.9, so a higher percentile is always slower on screen", () => {
+		// S3 Aged Read-once GET from us-east-2, as the page once raced it at 20× (P50) and 5× (P99).
+		const regions = ["us-east-2", "us-east-1", "eu-west-1"];
+		const figs: [number, number, number | null][] = [
+			[18e6, 40e6, 70e6],
+			[33.49e6, 93.99e6, 160e6],
+			[90e6, 210e6, null],
+		];
+		const cells = figs.map(([p50, p99, p99_9], j) => ({ id: `s${j}`, url: `u${j}`, method: "ops_v1", p50, p99, p99_9, rate: [1e9, 2e8, 5e8][j] }) as unknown as TimetableCell);
+		const at = (pct: Pct) => {
+			const r = regionRace({ measure: "aged", row: {}, regions, grid: [cells.map((c) => c[pct])], pct, from: 0, cell: (_f, j) => cells[j] ?? null })!;
+			return { r, t: raceTiming(r, "main", false) };
+		};
+		const [p50, p99, p999] = PCTS.map((p) => at(p.id));
+		expect(p50!.t.s).toBe(slowMotion(figs.flat().filter((v): v is number => v !== null)));
+		expect(p99!.t.s).toBe(p50!.t.s);
+		expect(p999!.t.s).toBe(p50!.t.s);
+		expect(p50!.t.offer).toBe(p99!.t.offer);
+		// Lane by lane, each higher percentile takes longer on screen; P99.9 races only the lanes that have one.
+		expect(p50!.r.lanes.map((l) => l.key)).toEqual(["0", "1", "2"]);
+		expect(p999!.r.lanes.map((l) => l.key)).toEqual(["0", "1"]);
+		p50!.r.lanes.forEach((_, i) => expect(p99!.t.periods[i]!).toBeGreaterThan(p50!.t.periods[i]!));
+		p999!.r.lanes.forEach((_, i) => expect(p999!.t.periods[i]!).toBeGreaterThan(p99!.t.periods[i]!));
+		close(p99!.t.periods[1]! / p50!.t.periods[1]!, 93.99 / 33.49);
+		// A throughput race keeps a chunk a crossing, and no span.
+		const tp = regionRace({ measure: "throughput", row: {}, regions, grid: [[1e9, 2e8, 5e8]], pct: "p99", from: 0, cell: (_f, j) => cells[j] ?? null })!;
+		expect(tp.kind).toBe("throughput");
+		expect(tp.span).toBeUndefined();
 	});
 
 	test("/regions offers the race as a view", () => {

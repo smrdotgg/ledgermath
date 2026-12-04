@@ -6,11 +6,12 @@ import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { TimetableCell, TimetableRow } from "../data";
 import { barsOf } from "../home/histogram";
 import type { Load } from "../home/loader";
-import { colorOf, type Race, type RaceLane, tallyOf } from "../race/lanes";
+import { tallyOf } from "../race/lanes";
 import { RaceChart } from "../race/RaceChart";
 import { SortHead } from "../tables/SortHead";
 import { type Direction, type Order, sortRows } from "../tables/sort";
-import { cellTitle, type Measure, type Pct, PCTS, shownOf } from "./said";
+import { regionRace } from "./race";
+import { type Measure, type Pct, PCTS, shownOf } from "./said";
 import { diagonal, givenReceived, type Grid, type LabelWant, logDomain, logScale, logTicks, nearest, type Pair, pairAt, pairs, placeLabels, placeNames, ratioSaid, tier, times } from "./stats";
 
 export type ViewProps = {
@@ -539,7 +540,7 @@ export const RACE_FROM = "us-east-2";
 /**
  * One ball per destination, from the Region picked (FROM), each crossing the track in its cell's
  * figure for the matrix shown: the chosen percentile, slowed by one clean factor (the same for every
- * lane), or the median rate, a chunk a crossing in real time. A latency measure's Live tail draws
+ * lane and every percentile, ./race.ts), or the median rate, a chunk a crossing in real time. A latency measure's Live tail draws
  * each crossing from the cell's pooled histogram, read from the drawers pack the page already holds
  * (WARM asks for it if the page has not yet): nothing is asked of the data API. A lane opens its
  * pair's drawer, as a cell of the heatmap does.
@@ -547,18 +548,7 @@ export const RACE_FROM = "us-east-2";
 export function RegionRace(props: ViewProps & { pct: Pct; cell: (from: number, to: number) => TimetableCell | null; files: () => Record<string, Load>; warm: () => void }) {
 	const home = Math.max(0, props.regions.indexOf(RACE_FROM));
 	const [from, setFrom] = createSignal(home);
-	const race = createMemo((): Race | null => {
-		const f = from();
-		const lanes: RaceLane[] = props.regions.flatMap((to, j) => {
-			const v = props.grid[f]?.[j] ?? null;
-			if (v === null || !(v > 0)) return [];
-			const cell = props.cell(f, j);
-			const s = shownOf(props.measure, props.row, v);
-			const title = cellTitle(props.measure, props.row, props.regions[f]!, to, cell, props.pct);
-			return [{ key: String(j), label: to, color: colorOf(j), main: { v, text: `${s.short} ${s.unit}`, title }, median: cell?.p50 ?? null, aria: `${props.regions[f]} → ${to} ${s.short} ${s.unit}, open its drawer` }];
-		});
-		return lanes.length >= 2 ? { kind: props.measure === "throughput" ? "throughput" : "latency", lanes } : null;
-	});
+	const race = createMemo(() => regionRace({ measure: props.measure, row: props.row, regions: props.regions, grid: props.grid, pct: props.pct, from: from(), cell: props.cell }));
 	const tail = {
 		bins: (key: string) => {
 			const cell = props.cell(from(), Number(key));

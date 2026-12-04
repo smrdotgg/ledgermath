@@ -13,7 +13,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup,
 import type { JSX } from "@solidjs/web";
 import type { Bar } from "../home/histogram";
 import { advance, BALL_R, ballX, BLUR_S, type Draw, isTail, raceLayout, runner, type Runner, sampler, staticPosition } from "./math";
-import { figureOf, type Race, RACE_CREDIT, raceCaption, type RaceLane, raceTiming, REAL_TIME, SLOW_MO } from "./lanes";
+import { figureOf, liveNote, type Race, RACE_CREDIT, raceCaption, type RaceLane, raceTiming, REAL_TIME, SLOW_MO } from "./lanes";
 
 /** Where a latency race's live tail comes from: each lane's pooled histogram once held, how to ask for them, and whether they are on their way. */
 export type RaceTail = { bins: (key: string) => readonly Bar[] | null | undefined; ask: () => void; waiting: () => boolean };
@@ -103,13 +103,7 @@ export function RaceChart(props: {
 		return raceCaption(r.kind, { which: shown() === "alt" ? (props.alt ?? "P99") : which(), s: t.s, chunk: t.chunk, live: shown() === "live" });
 	};
 	const bins = (l: RaceLane) => (shown() === "live" ? (props.tail?.bins(l.key) ?? null) : null);
-	const liveNote = () => {
-		if (shown() !== "live") return "";
-		const held = lanes().filter((l) => bins(l)?.length).length;
-		if (held === lanes().length) return "";
-		if (props.tail?.waiting()) return "loading the histograms…";
-		return held === 0 ? "no histogram held yet: every lane at its P50" : "lanes without a histogram at their P50";
-	};
+	const note = () => (shown() === "live" ? liveNote(lanes().filter((l) => bins(l)?.length).length, lanes().length, !!props.tail?.waiting(), which()) : "");
 	const offer = () => !!timing()?.offer;
 
 	// ------------------------------------------------------------ the engine: browser only, outside Solid's graph
@@ -152,23 +146,27 @@ export function RaceChart(props: {
 			}
 		});
 	};
+	/** Lane L's (the Ith) crossings: a fresh draw each from its histogram B where it has one, else each its constant period. */
+	const drawOf = (l: RaceLane, i: number, b: readonly Bar[] | null | undefined): { draw: Draw; constant: boolean } => {
+		const period = periods()[i] ?? 1;
+		const s = timing()?.s ?? 1;
+		const pick = b?.length ? sampler(b) : null;
+		if (!pick) return { draw: () => ({ dur: period, tail: false }), constant: true };
+		return {
+			draw: () => {
+				const ns = pick(Math.random());
+				return { dur: ns * 1e-9 * s, tail: isTail(ns, l.median) };
+			},
+			constant: false,
+		};
+	};
 	/** Every ball from scratch for the race shown: at the freeze-frame, or (AT_A, a reset, a live tail) at wall A. */
 	const reinit = (atA: boolean) => {
 		const ls = lanes();
-		const ps = periods();
 		const live = shown() === "live";
-		const s = timing()?.s ?? 1;
-		draws = ls.map((l, i) => {
-			const period = ps[i] ?? 1;
-			const b = live ? bins(l) : null;
-			const pick = b ? sampler(b) : null;
-			if (!pick) return () => ({ dur: period, tail: false });
-			return () => {
-				const ns = pick(Math.random());
-				return { dur: ns * 1e-9 * s, tail: isTail(ns, l.median) };
-			};
-		});
-		constant = ls.map((l) => !(live && bins(l)?.length));
+		const made = ls.map((l, i) => drawOf(l, i, untrack(() => bins(l))));
+		draws = made.map((m) => m.draw);
+		constant = made.map((m) => m.constant);
 		runners = draws.map((d) => runner(0, d));
 		flashed = [];
 		clock = atA || live ? 0 : Number.isFinite(fastest()) ? fastest() : 0;
@@ -198,9 +196,23 @@ export function RaceChart(props: {
 	};
 	onCleanup(stop);
 
-	/** What a fresh start depends on: the lanes, their crossings, the mode, and which lanes have a histogram to draw from. */
-	const signature = createMemo(() => `${shown()}|${periods().map((p) => p.toPrecision(6)).join(",")}|${lanes().map((l) => `${l.key}:${bins(l)?.length ? 1 : 0}`).join(",")}`);
+	/** What a fresh start depends on: the lanes, their crossings and the mode. A histogram that arrives later starts nothing afresh (below). */
+	const signature = createMemo(() => `${shown()}|${periods().map((p) => p.toPrecision(6)).join(",")}|${lanes().map((l) => l.key).join(",")}`);
 	createEffect(signature, () => reinit(false));
+	/**
+	 * Each lane's histogram, as it arrives (late, or one lane at a time): swapped in where the lane
+	 * stands, so that its ball keeps its place and its count and draws its next crossing from it.
+	 */
+	const held = createMemo(() => lanes().map((l) => bins(l) ?? null));
+	createEffect(held, (bs) => {
+		const ls = untrack(lanes);
+		if (bs.length !== ls.length || runners.length !== ls.length) return;
+		ls.forEach((l, i) => {
+			const m = drawOf(l, i, bs[i]);
+			draws[i] = m.draw;
+			constant[i] = m.constant;
+		});
+	});
 	createEffect(layout, () => draw());
 	createEffect(playing, (on) => {
 		if (on) {
@@ -288,7 +300,7 @@ export function RaceChart(props: {
 				</div>
 				<p class="rc-scale">
 					{caption()}
-					<Show when={liveNote()}>
+					<Show when={note()}>
 						{(n) => (
 							<>
 								{" · "}
@@ -317,20 +329,22 @@ export function RaceChart(props: {
 								)}
 							</For>
 						</defs>
-						<For each={lanes()}>
+						{/* Keyed by each lane's key: a lane whose figure changes (/regions' percentile) keeps its element, and with it the focus Close gives back. */}
+						<For each={lanes()} keyed={(l: RaceLane) => l.key}>
 							{(lane, i) => {
+								const key = untrack(lane).key;
 								const box = () => layout().lanes[i()]!;
-								const fig = () => figureOf(lane, shown() === "alt" ? "alt" : "main");
-								const go = () => props.open?.(lane);
+								const fig = () => figureOf(lane(), shown() === "alt" ? "alt" : "main");
+								const go = () => props.open?.(lane());
 								const blur = () => (periods()[i()] ?? 1) < BLUR_S;
 								return (
 									<g
-										class={{ "rc-lane": true, pt: !!props.open, on: !!props.isOpen?.(lane), fast: blur() }}
-										style={{ "--c": lane.color }}
+										class={{ "rc-lane": true, pt: !!props.open, on: !!props.isOpen?.(lane()), fast: blur() }}
+										style={{ "--c": lane().color }}
 										role={props.open ? "button" : undefined}
 										tabindex={props.open ? "0" : undefined}
 										data-open={props.open ? "" : undefined}
-										aria-label={props.open ? (lane.aria ?? fig().title) : undefined}
+										aria-label={props.open ? (lane().aria ?? fig().title) : undefined}
 										onClick={
 											props.open
 												? (e: MouseEvent) => {
@@ -344,7 +358,7 @@ export function RaceChart(props: {
 										<title>{fig().title}</title>
 										<rect class="rc-hit" x={0} y={box().band.y} width={width()} height={box().band.h} />
 										<text class="rc-name" x={box().name.x} y={box().name.y} clip-path={`url(#${uid}-c${i()})`}>
-											{lane.label}
+											{lane().label}
 										</text>
 										<text class="rc-fig" x={box().fig.x} y={box().fig.y} text-anchor="end">
 											{/* The space keeps the name and the figure two words to whoever reads the lane's text whole; SVG does not draw it. */}
@@ -357,8 +371,8 @@ export function RaceChart(props: {
 										<line
 											class="rc-flash"
 											ref={(el: SVGLineElement) => {
-												const p = (parts.get(lane.key) ?? {}) as Partial<Parts>;
-												parts.set(lane.key, { ...p, a: el } as Parts);
+												const p = (parts.get(key) ?? {}) as Partial<Parts>;
+												parts.set(key, { ...p, a: el } as Parts);
 											}}
 											x1={box().track.x0}
 											x2={box().track.x0}
@@ -368,8 +382,8 @@ export function RaceChart(props: {
 										<line
 											class="rc-flash"
 											ref={(el: SVGLineElement) => {
-												const p = (parts.get(lane.key) ?? {}) as Partial<Parts>;
-												parts.set(lane.key, { ...p, b: el } as Parts);
+												const p = (parts.get(key) ?? {}) as Partial<Parts>;
+												parts.set(key, { ...p, b: el } as Parts);
 											}}
 											x1={box().track.x1}
 											x2={box().track.x1}
@@ -380,8 +394,8 @@ export function RaceChart(props: {
 											class="rc-ball"
 											transform={untrack(() => initial(i()))}
 											ref={(el: SVGGElement) => {
-												const p = (parts.get(lane.key) ?? {}) as Partial<Parts>;
-												parts.set(lane.key, { ...p, ball: el } as Parts);
+												const p = (parts.get(key) ?? {}) as Partial<Parts>;
+												parts.set(key, { ...p, ball: el } as Parts);
 											}}
 										>
 											<rect class="rc-ring" x={-BALL_R - 3.5} y={-BALL_R - 3.5} width={2 * BALL_R + 7} height={2 * BALL_R + 7} rx={BALL_R + 3.5} />
@@ -393,8 +407,8 @@ export function RaceChart(props: {
 											y={box().count.y}
 											text-anchor="end"
 											ref={(el: SVGTextElement) => {
-												const p = (parts.get(lane.key) ?? {}) as Partial<Parts>;
-												parts.set(lane.key, { ...p, n: el } as Parts);
+												const p = (parts.get(key) ?? {}) as Partial<Parts>;
+												parts.set(key, { ...p, n: el } as Parts);
 											}}
 										/>
 									</g>
