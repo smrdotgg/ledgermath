@@ -16,6 +16,9 @@
   --bg: #000;
   --fg: #fff;
   --muted: #848484;
+  --hero-sub: #e5e5e5;
+  --hero-muted: #a3a3a3;
+  --credit-underline: rgba(255, 255, 255, .35);
   --rule: #444;
   --off: #262626;
   --far: #737373;
@@ -43,6 +46,9 @@
     --bg: #fff;
     --fg: #000;
     --muted: #666;
+    --hero-sub: #171717;
+    --hero-muted: #525252;
+    --credit-underline: rgba(0, 0, 0, .35);
     --rule: #bbb;
     --off: #e5e5e5;
     --far: #8c8c8c;
@@ -102,13 +108,13 @@ header nav a.on, header nav a[aria-current="page"], footer a[aria-current="page"
 footer.wrap { display: flex; justify-content: center; flex-wrap: wrap; gap: .5rem 1.75rem; padding-top: 4rem; padding-bottom: 1.75rem; color: var(--muted); }
 
 /* ---------------------------------------------------------------- headline and latest runs */
-.hero { display: grid; grid-template-columns: minmax(0, 1fr) 21rem; gap: 2rem 4rem; align-items: end; padding: 3.5rem 0 3rem; font-family: var(--pixel), ui-monospace, Menlo, monospace; font-feature-settings: "ss09"; }
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) 21rem; gap: 2rem 4rem; align-items: end; padding: 3.5rem 0 3rem; }
 
 /* The headline is one column as wide as its longer line; the shorter line ends in dot art that
    runs to the same edge, as the daisies and the church fill the last line on smr.gg. The longer
    line is 233 dots wide, 8.854em: at 10.1vw it fits between the margins of a screen 320px wide. */
 h1 { display: grid; grid-template-columns: fit-content(100%); font-size: clamp(2rem, 8.8vw, 4.1rem); font-weight: 500; letter-spacing: -.03em; line-height: 1.12; }
-.hero h1 { font-size: clamp(2rem, 10.1vw, 4.5rem); font-weight: 400; letter-spacing: 0; }
+.hero h1 { font-family: var(--pixel), ui-monospace, Menlo, monospace; font-feature-settings: "ss09"; font-size: clamp(2rem, 10.1vw, 4.5rem); font-weight: 400; letter-spacing: 0; }
 h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
 
 /* The art (art.tsx), drawn on the font's own grid: 1 SVG unit is 1 dot of the font, y = 0 is the
@@ -129,14 +135,14 @@ h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
   .strip path { animation: v9-feed 96s steps(160) infinite; }
 }
 @keyframes v9-feed { to { transform: translateX(-160px); } }
-.sub { margin-top: 1.5rem; max-width: 26em; font-size: 1.5rem; line-height: 2rem; }
+.sub { margin-top: 1.5rem; max-width: 26em; font-size: 1.375rem; line-height: 1.9rem; color: var(--hero-sub); }
 /* The credit to Napkin Math, a quiet third line: grey, with the name, which is the link, in the text's colour. */
-.credit { margin-top: .75rem; color: var(--muted); }
-.credit a { color: var(--fg); }
+.credit { margin-top: .75rem; color: var(--hero-muted); }
+.credit a { color: var(--fg); text-decoration-color: var(--credit-underline); }
 
-.latest h2 { color: var(--muted); padding-bottom: .75rem; }
+.latest h2 { color: var(--hero-muted); padding-bottom: .75rem; }
 .latest li { display: grid; gap: .1rem; padding: .8rem 0; border-top: 1px solid var(--rule); }
-.latest li span { color: var(--muted); }
+.latest li span { color: var(--hero-muted); }
 /* A round's age is said once the application has the page (home/Page.tsx): until then its line is held empty, so nothing moves. */
 .latest time { min-height: 1lh; }
 
