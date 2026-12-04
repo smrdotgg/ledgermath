@@ -144,12 +144,22 @@
  *     shows P99/P50, each row's "×N.N" and its title "P99/P50 = N.NN" the row's own P99 over its own
  *     P50 as their cells' titles give them, else a dash. And at each width the page itself never
  *     scrolls sideways: a table wider than the page scrolls inside its own box.
+ * 20. At desktop size, every click finds its page's chunk loaded ahead (src/app.tsx: the router's
+ *     eagerPreload, once the page has loaded and the browser is idle, and again for the links of
+ *     each page reached in place): from /, after what loads ahead has come before each click, the
+ *     header's "Compare" → a showdown → its first operation page → "Regions" → "Machines" → a
+ *     machine's profile → "Docs" → a documentation page → "Compare" → the footer's "Math" → the
+ *     wordmark (/) → a row's drawer's "Explore all variants →" (a link made after the page
+ *     loaded) → its operation page (each step where DIR has its pages), with no script on its way
+ *     at the click, and none on its way at any moment between a click and the address changing
+ *     (none asked for then, none asked for before and still coming), and no new document. And with Save-Data, / loads
+ *     no script ahead, and its header's "Compare" still changes the page in place.
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { chromium, type Locator, type Page } from "playwright";
+import { chromium, type Locator, type Page, type Request } from "playwright";
 import { MATH_PATH, PRESETS } from "../src/math/math";
 import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../../infra/site/site-functions";
 import { COPY_LABELS, COPY_SHOWN_FOR } from "../src/docs/sections";
@@ -655,6 +665,106 @@ const ratioProblems = (table: Locator, where: string) =>
 
 const hydrated = (page: Page) => page.waitForFunction(() => performance.getEntriesByName("hydrated", "mark").length > 0, undefined, { timeout: 15000 });
 
+/**
+ * A page's init script: when each click came, and when the router next changed the address
+ * (history.pushState), on the page's clock. The router holds a click whose page's chunk the tab
+ * has not loaded until it has (src/app.tsx, useBeforeLeave), so a chunk asked for between the
+ * two is one the click waited for; the chunks the next page's links load ahead are asked for
+ * after the address has changed.
+ */
+function recordClicks() {
+	performance.setResourceTimingBufferSize(100_000);
+	const w = window as unknown as { __clicked?: number; __moved?: number };
+	document.addEventListener(
+		"click",
+		() => {
+			w.__clicked = performance.now();
+			w.__moved = undefined;
+		},
+		{ capture: true },
+	);
+	const push = history.pushState.bind(history);
+	history.pushState = (...args: Parameters<History["pushState"]>) => {
+		if (w.__clicked !== undefined && w.__moved === undefined) w.__moved = performance.now();
+		return push(...args);
+	};
+}
+
+/**
+ * In the page, after a click recordClicks saw and once its requests have finished: the scripts on
+ * their way at any moment between the click and the address changing (asked for then, or asked for
+ * before and still coming then), or null if the address did not change in place. A resource's entry
+ * is written when it has come, so a script still on its way when this runs is not in it: run it
+ * once nothing is (settled).
+ */
+function waitedFor(): string[] | null {
+	const w = window as unknown as { __clicked?: number; __moved?: number };
+	if (w.__clicked === undefined || w.__moved === undefined) return null;
+	const [from, to] = [w.__clicked, w.__moved];
+	return (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
+		.filter((e) => e.startTime <= to && e.responseEnd >= from && new URL(e.name).pathname.endsWith(".js"))
+		.map((e) => new URL(e.name).pathname);
+}
+
+/**
+ * A function that resolves once what the router loads ahead of PAGE's links has come, and throws if
+ * that takes more than 20 s. The router asks for it when the browser is next idle (eagerPreload:
+ * requestIdleCallback, once the page has loaded and again for each link made after), which on a slow
+ * machine can be well after the network last went quiet. So each round waits for an idle callback
+ * asked for after the router's (idle callbacks run in the order they were asked for), then a task,
+ * for the chunks it asked for to be on their way, then until no request has been under way for
+ * 300 ms; and it goes round again until a round sees no new request. Its pending() gives the
+ * requests under way now.
+ *
+ * Headless Chromium gives no idle period while it waits for a frame, and after some changes of page
+ * in place no frame comes until something asks for one: an idle callback was still waiting after
+ * 20 s, and ran 11 ms after a requestAnimationFrame. The router's waits with it, and a click asks
+ * for frames (Playwright waits for the link to hold still), so the router's chunks set off in the
+ * middle of the click. So while each round waits for its idle callback it asks for a frame every
+ * frame.
+ */
+function settled(page: Page): (() => Promise<void>) & { pending(): string[] } {
+	const inflight = new Set<Request>();
+	let asked = 0;
+	page.on("request", (r) => {
+		inflight.add(r);
+		asked++;
+	});
+	page.on("requestfinished", (r) => inflight.delete(r));
+	page.on("requestfailed", (r) => inflight.delete(r));
+	const pending = () => [...inflight].map((r) => new URL(r.url()).pathname);
+	const idle = () =>
+		page.evaluate(
+			() =>
+				new Promise<void>((done) => {
+					let ran = false;
+					const frame = () => ran || requestAnimationFrame(frame);
+					(window.requestIdleCallback ?? setTimeout)(() => {
+						ran = true;
+						setTimeout(done, 0);
+					});
+					frame();
+				}),
+		);
+	const wait = async () => {
+		const until = Date.now() + 20_000;
+		const left = () => Math.max(0, until - Date.now());
+		while (Date.now() < until) {
+			const before = asked;
+			// A page on its way to another document has no idle callback to give: the requests are what tell.
+			const woke = await Promise.race([idle().then(() => true, () => true), page.waitForTimeout(left()).then(() => false)]);
+			if (!woke) throw new Error("no idle callback ran within 20 s");
+			for (let still = 0; still < 3 && Date.now() < until; ) {
+				await page.waitForTimeout(100);
+				still = inflight.size === 0 ? still + 1 : 0;
+			}
+			if (asked === before && inflight.size === 0) return;
+		}
+		throw new Error(inflight.size > 0 ? `${pending().join(", ")} still on its way after 20 s` : "requests kept setting off for 20 s");
+	};
+	return Object.assign(wait, { pending });
+}
+
 export async function checkBrowser(dir: string): Promise<{ name: string; problems: string[] }[]> {
 	const root = resolve(dir);
 	const { origin, stop } = serve(root);
@@ -813,6 +923,92 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			results.push({ name: "/ → /regions → /docs/ → / in place", problems: seen.problems });
+			await context.close();
+		}
+
+		// Every click finds its page's chunk loaded ahead (20).
+		{
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			await context.addInitScript(recordClicks);
+			const page = await context.newPage();
+			const seen = await watch(page, origin, API);
+			const quiet = settled(page);
+			const has = (path: string) => existsSync(join(root, path));
+			const nav = page.getByRole("navigation", { name: "Site" });
+			const header = (name: string) => nav.getByRole("link", { name, exact: true });
+			const main = (prefix: string) => page.locator(`main a[href^="${prefix}"]:not([target])`).first();
+			const steps: { link: () => Locator; to: RegExp; needs: string[]; first?: () => Promise<unknown> }[] = [
+				{ link: () => header("Compare"), to: /^\/compare$/, needs: ["compare/index.html"] },
+				{ link: () => main("/compare/"), to: /^\/compare\/[^/]+$/, needs: ["compare/index.html"] },
+				{ link: () => main("/op/"), to: /^\/op\/[^/]+$/, needs: ["compare/index.html", "op"] },
+				{ link: () => header("Regions"), to: /^\/regions$/, needs: [] },
+				{ link: () => header("Machines"), to: /^\/machines$/, needs: ["machines/index.html"] },
+				{ link: () => main("/machines/"), to: /^\/machines\/[^/]+$/, needs: ["machines/index.html"] },
+				{ link: () => header("Docs"), to: /^\/docs\/$/, needs: [] },
+				{ link: () => page.locator('a[href^="/docs/"]:not([href="/docs/"]):not([target])').first(), to: /^\/docs\/.+/, needs: [] },
+				{ link: () => header("Compare"), to: /^\/compare$/, needs: ["compare/index.html"] },
+				{ link: () => page.locator('footer a[href="/math"]'), to: /^\/math$/, needs: [MATH_PATH.slice(1)] },
+				{ link: () => page.locator("header a.mark"), to: /^\/$/, needs: [] },
+				// A link that appears after the page has loaded: a row's drawer's "Explore all variants →".
+				{ link: () => page.getByRole("link", { name: "Explore all variants →" }).first(), to: /^\/op\/[^/]+$/, needs: ["op"], first: () => page.locator("button.op:not([disabled])").first().click() },
+			];
+			const walked: string[] = [];
+			try {
+				await page.goto(`${origin}/`);
+				await hydrated(page);
+				for (const step of steps) {
+					if (!step.needs.every(has)) continue;
+					await step.first?.();
+					await quiet();
+					const link = step.link();
+					const from = new URL(page.url()).pathname;
+					const href = await link.getAttribute("href", { timeout: 10000 });
+					const coming = quiet.pending().filter((path) => path.endsWith(".js"));
+					if (coming.length > 0) seen.problems.push(`${from} → ${href}: ${coming.join(", ")} still on its way at the click`);
+					await link.click();
+					await page.waitForURL((url) => step.to.test(url.pathname), { timeout: 10000 });
+					walked.push(new URL(page.url()).pathname);
+					// Once every request has finished, so that each script's entry is written.
+					await quiet();
+					const waited = await page.evaluate(waitedFor);
+					if (waited === null) seen.problems.push(`${from} → ${href}: the click changed no address in place`);
+					else if (waited.length > 0) seen.problems.push(`${from} → ${href}: the click waited for ${waited.join(", ")}, not loaded ahead`);
+				}
+				if (seen.documents !== 1) seen.problems.push(`${seen.documents} documents were loaded; only the first should be`);
+			} catch (error) {
+				seen.problems.push(`navigation failed after ${["/", ...walked].join(" → ")}: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: `a click finds its page's chunk loaded ahead: ${["/", ...walked].join(" → ")}`, problems: seen.problems });
+			await context.close();
+		}
+
+		// A reader who asks to save data is spared what the router loads ahead, and a click still changes the page in place (20).
+		if (existsSync(join(root, "compare", "index.html"))) {
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			await context.addInitScript(() => Object.defineProperty(navigator, "connection", { value: { saveData: true, effectiveType: "4g" } }));
+			await context.addInitScript(recordClicks);
+			const page = await context.newPage();
+			const seen = await watch(page, origin, API);
+			try {
+				await page.goto(`${origin}/`);
+				await hydrated(page);
+				await settled(page)();
+				await page.waitForTimeout(500);
+				const ahead = await page.evaluate(() => {
+					const at = performance.getEntriesByName("hydrated", "mark")[0]!.startTime;
+					return performance.getEntriesByType("resource").filter((e) => e.startTime > at && new URL(e.name).pathname.endsWith(".js")).map((e) => new URL(e.name).pathname);
+				});
+				if (ahead.length > 0) seen.problems.push(`with Save-Data, / loaded ${ahead.join(", ")} ahead`);
+				await page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
+				await page.getByRole("navigation", { name: "Site" }).getByRole("link", { name: "Compare", exact: true }).click();
+				await page.waitForURL(/\/compare$/, { timeout: 10000 });
+				await page.locator("main h1").waitFor({ timeout: 10000 });
+				if (!(await page.evaluate(() => (window as unknown as { __smoke?: number }).__smoke === 1))) seen.problems.push(`${page.url()} was loaded as a new document, not changed in place`);
+				if (seen.documents !== 1) seen.problems.push(`${seen.documents} documents were loaded; only the first should be`);
+			} catch (error) {
+				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: "with Save-Data: nothing loaded ahead, and / → /compare in place", problems: seen.problems });
 			await context.close();
 		}
 
@@ -1310,6 +1506,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				const page = await context.newPage();
 				const api = playApi(page);
 				const problems = watchRuns(page, origin);
+				const quiet = settled(page);
 				try {
 					await page.goto(`${origin}/runs/${FIXTURE_ID}`);
 					await hydrated(page);
@@ -1349,8 +1546,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 					}
 					if ((await page.title()) !== "hash Run 01a23888: LedgerMath") problems.push(`the tab's title is ${JSON.stringify(await page.title())}`);
 
-					// A Run the API has on no day, then has; and a network failure.
+					// A Run the API has on no day, then has; and a network failure. (Each page left once the
+					// chunks its links load ahead are in, so that none is cut off on its way.)
 					api.missing.add(MISSING_ID);
+					await quiet();
 					await page.goto(`${origin}/runs/${MISSING_ID}`);
 					await page.locator(".rn-error").waitFor({ timeout: 10000 });
 					if (!((await page.locator(".rn-error").textContent()) ?? "").includes("No Run file of this ID")) problems.push("a Run the API lacks does not say there is no Run file of its ID");
@@ -1358,6 +1557,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 					await page.getByRole("button", { name: "Retry" }).click();
 					await page.locator("article.rn-run").waitFor({ timeout: 10000 });
 					api.down = true;
+					await quiet();
 					await page.goto(`${origin}/runs/${MISSING_ID}`);
 					await page.locator(".rn-error").waitFor({ timeout: 10000 });
 					if (!((await page.locator(".rn-error").textContent()) ?? "").includes("could not be loaded")) problems.push("a network failure does not say the Run could not be loaded");

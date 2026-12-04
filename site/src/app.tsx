@@ -40,9 +40,15 @@ import { COMPARE_PAGES, FINDINGS, HOME, machinePage, MACHINES, MATH, opPage, PAG
 declare const __PAGE_DATA__: PageData;
 const data: PageData = __PAGE_DATA__;
 
-const HomeRoute = PAGE_BODIES[HOME.path]!;
-const RegionsRoute = PAGE_BODIES[REGIONS.path]!;
-const RunsRoute = PAGE_BODIES[RUNS.path]!;
+/**
+ * A page's route component: its body, the lazy() component of its own chunk, given the figures.
+ * It carries the body's preload(), which is what Solid Router calls to load a route's chunk ahead of
+ * its click (eagerPreload, intentPreload: a matched route's `component.preload`). Without it, a
+ * wrapper around the body hides the chunk from the router, and every click on a link to the page
+ * waits for its chunk to come (Layout's useBeforeLeave) where a documentation page's, whose route
+ * component is its lazy() body itself, is already held.
+ */
+const withData = (Body: (typeof PAGE_BODIES)[string]) => Object.assign(() => <Body data={data} />, { preload: () => Body.preload() });
 
 /** Each benchmark's operation page (/op/<benchmark>), its body the lazy() component of its own chunk. */
 export const OP_PAGES: readonly SitePage[] = OP_BENCHMARKS.map(opPage);
@@ -72,16 +78,11 @@ const docRoute = (meta: DocMeta) => ({
 
 export const Router = createRouter({
 	routes: [
-		route(HOME, () => <HomeRoute data={data} />),
-		route(REGIONS, () => <RegionsRoute data={data} />),
-		...[...OP_PAGES, ...COMPARE_PAGES, ...MACHINE_PAGES, FINDINGS, MATH].map((page) => {
-			const Body = PAGE_BODIES[page.path]!;
-			return route(page, () => <Body data={data} />);
-		}),
+		...[HOME, REGIONS, ...OP_PAGES, ...COMPARE_PAGES, ...MACHINE_PAGES, FINDINGS, MATH].map((page) => route(page, withData(PAGE_BODIES[page.path]!))),
 		// The Run inspector: one route, and one page the host serves for every Run (runs/index.html,
 		// infra/site/site-functions.ts), so that a Run's address hydrates the page the build rendered
 		// (src/runs/Page.tsx reads the Run's ID from the address once it has).
-		{ path: [RUNS.path, `/${RUNS.file}`, `${RUNS.path}/:runId`], component: () => <RunsRoute data={data} />, info: { page: RUNS } },
+		{ path: [RUNS.path, `/${RUNS.file}`, `${RUNS.path}/:runId`], component: withData(PAGE_BODIES[RUNS.path]!), info: { page: RUNS } },
 		// The documentation: one layout, the header, the navigation and the footer, which stays while
 		// the reader goes from page to page, around each page's body.
 		{ path: "/docs", component: (props: { children?: JSX.Element }) => <DocsShell data={data}>{props.children}</DocsShell>, children: DOC_PAGES.map(docRoute) },
