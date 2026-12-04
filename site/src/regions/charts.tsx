@@ -4,6 +4,8 @@
 // drawer below, as a cell of the heatmap does.
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { TimetableRow } from "../data";
+import { SortHead } from "../tables/SortHead";
+import { type Direction, type Order, sortRows } from "../tables/sort";
 import { type Measure, shownOf } from "./said";
 import { diagonal, givenReceived, type Grid, type LabelWant, logDomain, logScale, logTicks, nearest, type Pair, pairAt, pairs, placeLabels, placeNames, ratioSaid, tier, times } from "./stats";
 
@@ -43,6 +45,17 @@ const said = (measure: Measure, row: TimetableRow, v: number) => {
 	const s = shownOf(measure, row, Math.round(v));
 	return `${s.short} ${s.unit}`;
 };
+
+/** Which way round a column of MEASURE's figures sorts first: the best first, the most throughput or the least time. */
+export const bestFirst = (measure: Measure): Direction => (measure === "throughput" ? "descending" : "ascending");
+
+/** A column of the reciprocity table: the pair's names, each way's figure, and how far apart they are. */
+export type PairSort = "pair" | "ab" | "ba" | "apart";
+export const pairSortValue = (q: Pair, key: PairSort, regions: readonly string[]) => (key === "pair" ? `${regions[q.a]} ${regions[q.b]}` : key === "ab" ? q.ab : key === "ba" ? q.ba : q.ratio);
+
+/** A column of the given-against-received table: the Region's name, its two means, and their ratio (null, a dash, sorts last). */
+export type SideSort = "region" | "row" | "col" | "ratio";
+export const sideSortValue = (s: ReturnType<typeof givenReceived>[number], key: SideSort, regions: readonly string[]) => (key === "region" ? regions[s.region] : s[key]);
 
 /**
  * The index of the mark a pointer event on an SVG means, of marks drawn at AT: the nearest within
@@ -161,6 +174,9 @@ export function Reciprocity(props: ViewProps) {
 		return `${a} → ${b} ${said(props.measure, props.row, q.ab)} · ${b} → ${a} ${said(props.measure, props.row, q.ba)} · ${ratioSaid(q.ratio)}`;
 	};
 	const tableName = (i: number) => (narrow() ? name(i) : props.regions[i]!);
+	// The table: the most uneven pair first, until a head is clicked.
+	const [order, setOrder] = createSignal<Order<PairSort> | null>({ key: "apart", dir: "descending" });
+	const rows = createMemo(() => sortRows(found().pairs, order(), (q, key) => pairSortValue(q, key, props.regions)));
 	return (
 		<div class="rg-chart" data-view="reciprocity">
 			<p class="rg-explain">
@@ -231,14 +247,22 @@ export function Reciprocity(props: ViewProps) {
 					<table class="rg-table rg-pairs">
 						<thead>
 							<tr>
-								<th scope="col">Pair</th>
-								<th scope="col">A → B</th>
-								<th scope="col">B → A</th>
-								<th scope="col" aria-sort="descending">Apart ↓</th>
+								<SortHead col="pair" first="ascending" order={order} onSort={setOrder}>
+									Pair
+								</SortHead>
+								<SortHead col="ab" first={bestFirst(props.measure)} order={order} onSort={setOrder} end>
+									A → B
+								</SortHead>
+								<SortHead col="ba" first={bestFirst(props.measure)} order={order} onSort={setOrder} end>
+									B → A
+								</SortHead>
+								<SortHead col="apart" first="descending" order={order} onSort={setOrder} end>
+									Apart
+								</SortHead>
 							</tr>
 						</thead>
 						<tbody>
-							<For each={top()}>
+							<For each={rows()}>
 								{(q) => (
 									<tr class={isPicked(q) ? "on" : undefined}>
 										<th scope="row">
@@ -294,6 +318,9 @@ export function GivenReceived(props: ViewProps) {
 	/** Whether REGION's same-Region cell has a figure, which its mark and its row open. */
 	const opens = (r: number) => !!props.grid[r]?.[r];
 	const action = (r: number) => `Open same-region details for ${props.regions[r]}`;
+	// The table: the Regions in the matrix's order, until a head is clicked.
+	const [order, setOrder] = createSignal<Order<SideSort> | null>(null);
+	const rows = createMemo(() => sortRows(sides(), order(), (s, key) => sideSortValue(s, key, props.regions)));
 	return (
 		<div class="rg-chart" data-view="given">
 			<p class="rg-explain">
@@ -360,14 +387,22 @@ export function GivenReceived(props: ViewProps) {
 				<table class="rg-table">
 					<thead>
 						<tr>
-							<th scope="col">Region</th>
-							<th scope="col">{names().rowShort} avg</th>
-							<th scope="col">{names().colShort} avg</th>
-							<th scope="col">Ratio</th>
+							<SortHead col="region" first="ascending" order={order} onSort={setOrder}>
+								Region
+							</SortHead>
+							<SortHead col="row" first={bestFirst(props.measure)} order={order} onSort={setOrder} end>
+								{names().rowShort} avg
+							</SortHead>
+							<SortHead col="col" first={bestFirst(props.measure)} order={order} onSort={setOrder} end>
+								{names().colShort} avg
+							</SortHead>
+							<SortHead col="ratio" first="descending" order={order} onSort={setOrder} end>
+								Ratio
+							</SortHead>
 						</tr>
 					</thead>
 					<tbody>
-						<For each={sides()}>
+						<For each={rows()}>
 							{(s) => (
 								<tr>
 									<th scope="row">

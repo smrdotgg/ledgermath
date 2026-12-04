@@ -1,11 +1,12 @@
 // How /regions says its figures, in one place, so that the page (./Page.tsx) and the build's check
 // of its figures (scripts/check-figures.ts) say them alike: which matrix a choice of the controls
 // shows, the figure a cell shows for the chosen percentile, its title, the caption, and the
-// Same-AZ vs Cross-AZ card's rows. Nothing here computes a figure: each is a cell's, said in
-// another unit at most.
+// Same-AZ vs Cross-AZ card's rows. Nothing here computes a figure but the card's P99/P50 (as the
+// home timetable says it, of the two percentiles one Method published for the same Series): every
+// other is a cell's, said in another unit at most.
 import type { AzCard, AzFigure, AzKey, MatrixKey, Shown, TimetableCell, TimetableRow } from "../data";
 import { opPath } from "../data/ops";
-import { costSaid, duration, exactly, rate } from "../home/format";
+import { costSaid, duration, exactly, rate, tail } from "../home/format";
 
 export type Measure = "throughput" | "warm" | "aged" | "tcp" | "tls";
 export type Pct = "p50" | "p99" | "p99_9";
@@ -102,19 +103,29 @@ function figure(f: AzFigure, at: AzKey, what: string, value: (c: TimetableCell) 
 	const v = value(f.cell);
 	if (!v) return { dash: `${AZ_WORDS[at]}, ${what}: ${f.cell.absent ?? "no figure yet"}` };
 	const detail = "title" in v ? v.title : exactly(v);
-	return { text: `${v.short} ${v.unit}`, title: `${AZ_WORDS[at]}, ${what}: ${detail} · ${f.machine}${f.cell.az ? `, ${f.cell.az}` : ""}` };
+	return { text: v.unit ? `${v.short} ${v.unit}` : v.short, title: `${AZ_WORDS[at]}, ${what}: ${detail} · ${f.machine}${f.cell.az ? `, ${f.cell.az}` : ""}` };
 }
 
 const both = (f: (at: AzKey) => AzSaid): Record<AzKey, AzSaid> => ({ same: f("same"), cross: f("cross") });
 /** The operation page of BENCHMARK when either figure has a Series of it: the build makes one for each benchmark of the tree. */
 const page = (benchmark: string, by: Record<AzKey, AzFigure>) => (by.same.cell || by.cross.cell ? opPath(benchmark) : null);
 
-/** The card's rows, in order: RTT P50 and P99, throughput by streams, the transfer price. */
+/** The card's rows, in order: RTT P50 and P99 and their ratio, throughput by streams, the transfer price. */
 export function azRows(card: AzCard): AzRow[] {
 	const ns = (v: number | null) => (v === null ? null : duration(v, {}, 4));
 	const rows: AzRow[] = [
 		{ label: "RTT P50", href: page("net_rtt", card.rtt), by: both((at) => figure(card.rtt[at], at, "TCP round trip P50", (c) => ns(c.p50))) },
 		{ label: "RTT P99", href: page("net_rtt", card.rtt), by: both((at) => figure(card.rtt[at], at, "TCP round trip P99", (c) => ns(c.p99))) },
+		{
+			label: "RTT P99/P50",
+			href: page("net_rtt", card.rtt),
+			by: both((at) =>
+				figure(card.rtt[at], at, "TCP round trip P99/P50", (c) => {
+					const t = tail(c.p50, c.p99);
+					return t ? { short: t.text, unit: "", title: `P99/P50 = ${t.ratio.toFixed(2)}` } : null;
+				}),
+			),
+		},
 	];
 	for (const t of card.throughput) {
 		const what = `${t.streams} stream${t.streams === 1 ? "" : "s"}`;

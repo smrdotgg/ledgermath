@@ -4,12 +4,14 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { siteData } from "../data/index";
-import { DIRECTORY_FIGURES, type DirectoryEntry, machinesData } from "../data/machines";
+import { DIRECTORY_FIGURES, type DirectoryEntry, isMachineCell, machinesData } from "../data/machines";
 import { readTree } from "../data/tree";
-import { DEFAULT_ORDER, DIRECTORY_SORTS, type DirectorySort, nextOrder, type Order, sortEntries, sortValue } from "./said";
+import { sortRows } from "../tables/sort";
+import { COST_UNITS } from "../data";
+import { DEFAULT_ORDER, DIRECTORY_SORTS, type DirectorySort, isFig, nextOrder, type Order, PROFILE_SORTS, profileBadges, profileCells, profileSortValue, sortEntries, sortValue } from "./said";
 
 const tree = readTree(join(import.meta.dir, "..", "..", "fixtures", "tree"));
-const { entries } = machinesData(siteData(tree));
+const { entries, profiles } = machinesData(siteData(tree));
 const names = (list: readonly DirectoryEntry[]) => list.map((e) => e.facts.instanceType);
 
 /** An entry like the fixture's first, with these facts. */
@@ -104,5 +106,42 @@ describe("sortEntries", () => {
 		const list = [like("small", { memory: "512 MiB" }), like("mid", { memory: "64 GiB" }), like("big", { memory: "1 TiB" })];
 		expect(names(sortEntries(list, { key: "ram", dir: "descending" }))).toEqual(["big", "mid", "small"]);
 		expect(names(sortEntries(list, { key: "ram", dir: "ascending" }))).toEqual(["small", "mid", "big"]);
+	});
+});
+
+describe("a profile's tables", () => {
+	const rows = profiles.flatMap((p) => p.groups.flatMap((g) => g.rows));
+	test("every column sorts, in the table's order, words from A and figures the best first", () => {
+		expect(PROFILE_SORTS.map((s) => s.head)).toEqual(["Operation", "Variant", "P50", "P99 (tail)", "Rate", "Unit cost", "Runs"]);
+		expect(Object.fromEntries(PROFILE_SORTS.map((s) => [s.key, s.first]))).toEqual({ op: "ascending", variant: "ascending", p50: "ascending", p99: "ascending", rate: "descending", cost: "ascending", runs: "descending" });
+	});
+	test("a figure column sorts by what its cell shows, a dash by null", () => {
+		expect(rows.length).toBeGreaterThan(0);
+		for (const row of rows) {
+			const cells = profileCells(row);
+			for (const key of ["p50", "p99", "rate", "cost"] as const) expect(profileSortValue(row, key) === null).toBe(!isFig(cells[key]));
+			expect(profileSortValue(row, "op")).toBe(row.label);
+			expect(profileSortValue(row, "variant")).toBe(profileBadges(row).join(" ") || null);
+		}
+	});
+	test("a P50 per critical section where the profile says so", () => {
+		const mutex = rows.find((r) => r.perCount && "p50" in r.cell && r.cell.p50 !== null);
+		if (!mutex || !("p50" in mutex.cell)) return;
+		expect(profileSortValue(mutex, "p50")).toBe(mutex.cell.p50! / mutex.perCount!.count);
+	});
+	test("a unit cost among those of its unit only: no unit's rows interleaved with another's, whichever the direction", () => {
+		const base = profiles.flatMap((p) => p.groups.flatMap((g) => g.rows)).find((r) => isMachineCell(r.cell))!;
+		// Prices in two units, as a profile's Network or Storage group has them: per GB moved and per GB/s-hour.
+		const priced = ([["transfer_usd_per_gb", 0.02], ["usd_per_gb_s", 0.5], ["transfer_usd_per_gb", 0.01], ["usd_per_gb_s", 0.03], ["usd_per_gb_s", 9]] as const).map(([cost, value], i) => ({ ...base, key: `r${i}`, cost, cell: { ...(base.cell as object), cost: value } }) as typeof base);
+		for (const r of priced) expect(profileSortValue(r, "cost")).toEqual({ group: COST_UNITS[r.cost!].short, by: (r.cell as { cost: number }).cost });
+		const keys = (dir: "ascending" | "descending") => sortRows(priced, { key: "cost", dir }, profileSortValue).map((r) => r.key);
+		expect(keys("ascending")).toEqual(["r2", "r0", "r3", "r1", "r4"]);
+		expect(keys("descending")).toEqual(["r0", "r2", "r4", "r1", "r3"]);
+	});
+	test("the dashes last both ways, the rest turned round", () => {
+		const group = profiles.flatMap((p) => p.groups).find((g) => g.rows.some((r) => profileSortValue(r, "p50") === null) && g.rows.filter((r) => profileSortValue(r, "p50") !== null).length > 1);
+		if (!group) return;
+		const dashed = group.rows.filter((r) => profileSortValue(r, "p50") === null).map((r) => r.key);
+		for (const dir of ["ascending", "descending"] as const) expect(sortRows(group.rows, { key: "p50", dir }, profileSortValue).slice(-dashed.length).map((r) => r.key)).toEqual(dashed);
 	});
 });

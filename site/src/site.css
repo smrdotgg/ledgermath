@@ -429,7 +429,10 @@ tbody:first-of-type .section th { padding-top: 0; }
 .op-sub code { color: var(--fg); font: inherit; }
 .op-controls { margin-top: 1.75rem; gap: .6rem; }
 .op-controls .control-name { width: 7rem; }
-.op-scroll { margin-top: 1.25rem; }
+/* A table of Series scrolls sideways inside its own box whenever it is wider than the page, at
+   every width: its Variant badges and figures keep to one line, so a showdown's or a profile's
+   table can be wider than 1200 px. A head reached by Tab scrolls whole into view (SortHead). */
+.op-scroll { margin-top: 1.25rem; overflow-x: auto; }
 .optbl { min-width: 46rem; font-size: .8125rem; }
 .optbl th, .optbl td { padding: .38rem 0 .38rem .85rem; }
 .optbl thead th { color: var(--muted); font-weight: normal; border-bottom: 1px solid var(--rule); }
@@ -689,6 +692,9 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
 .prose th, .prose td { padding: .5rem 1rem .5rem 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--rule); }
 .prose td:last-child, .prose th:last-child { padding-right: 0; }
 .prose thead th { padding-top: 0; }
+/* A sortable head of the documentation (scripts/docs.ts) wraps like its column's words: a long one
+   never runs past the box that scrolls the table, on a phone too; its arrow keeps to the first line. */
+.prose th > .sorter { white-space: normal; text-align: left; }
 .prose .align-right { text-align: right; }
 .prose .align-center { text-align: center; }
 .prose details { padding-left: 1rem; border-left: 1px solid var(--rule); }
@@ -762,7 +768,7 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
 .sorter:hover .sorter-arrow, .sorter:focus-visible .sorter-arrow { opacity: .45; }
 th[aria-sort] > .sorter { color: var(--fg); }
 th[aria-sort] > .sorter .sorter-arrow { opacity: 1; }
-.mctbl thead th:not(:first-child):not(.variant) .sorter { flex-direction: row-reverse; }
+th.sorts-end > .sorter { flex-direction: row-reverse; }
 @media (prefers-reduced-motion: reduce) { .sorter, .sorter-arrow { transition: none; } }
 .mc-caption { margin-top: .9rem; font-size: .75rem; overflow-wrap: anywhere; }
 .mc-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: .9rem 2rem; margin: 1.75rem 0 0; font-size: .875rem; }
@@ -835,21 +841,36 @@ th[aria-sort] > .sorter .sorter-arrow { opacity: 1; }
 .nm-list li::before { content: "— "; color: var(--muted); }
 .nm-group { margin-top: 1.25rem; }
 .nm-group h3 { margin: 0; font: inherit; font-size: .8125rem; color: var(--muted); }
-.nm-cat { margin-top: .35rem; font-size: .8125rem; table-layout: fixed; }
+/* The catalog: every group's table the same columns at the same widths (a fixed layout), each wide
+   enough for its figures; below its min-width the table scrolls sideways in its own box
+   (.nm-scroll), never the page. On a phone each row is a card, and the heads a row of buttons
+   above the cards that sort them, as the table's heads do. */
+.nm-scroll { margin-top: .35rem; overflow-x: auto; }
+.nm-cat { min-width: 54rem; font-size: .8125rem; table-layout: fixed; }
 .nm-cat th, .nm-cat td { padding: .38rem 0 .38rem .85rem; }
+.nm-cat td { white-space: normal; }
 .nm-cat thead th { color: var(--muted); font-weight: normal; border-bottom: 1px solid var(--rule); }
 .nm-cat tbody th { font-weight: normal; white-space: normal; }
 .nm-cat tbody tr { border-bottom: 1px solid var(--off); }
-.nm-cat th:first-child { width: 34%; }
+.nm-cat .c-op { width: 27%; }
+.nm-cat .c-machine { width: 12%; }
+.nm-cat .c-p50, .nm-cat .c-p99 { width: 10%; }
+.nm-cat .c-tail { width: 8%; }
+.nm-cat .c-rate { width: 13%; }
+.nm-cat .c-cost { width: 20%; }
 .nm-per { display: block; color: var(--muted); font-size: .75rem; }
 @media (max-width: 44rem) {
   .nm-out { grid-template-columns: minmax(0, 1fr); }
   .nm-qty input { width: 6.5rem; }
-  .nm-cat, .nm-cat tbody, .nm-cat tr, .nm-cat th, .nm-cat td { display: block; width: auto; }
-  .nm-cat thead { display: none; }
+  .nm-scroll { overflow-x: visible; }
+  .nm-cat, .nm-cat thead, .nm-cat tbody, .nm-cat tr, .nm-cat th, .nm-cat td { display: block; width: auto; min-width: 0; }
+  .nm-cat thead tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .9rem; padding: .3rem 0 .45rem; border-bottom: 1px solid var(--rule); }
+  .nm-cat thead tr::before { content: "Sort by"; color: var(--muted); }
+  .nm-cat thead th, .nm-cat .c-op, .nm-cat .c-machine, .nm-cat .c-p50, .nm-cat .c-p99, .nm-cat .c-tail, .nm-cat .c-rate, .nm-cat .c-cost { width: auto; padding: 0; border: 0; }
+  .nm-cat thead .sorter { padding: .3rem 0; }
+  .nm-cat th.sorts-end > .sorter { flex-direction: row; }
   .nm-cat tbody tr { padding: .45rem 0; }
   .nm-cat tbody th, .nm-cat td { padding: .1rem 0; text-align: left; }
-  .nm-cat th:first-child { width: auto; }
   .nm-cat td { display: flex; justify-content: space-between; gap: 1rem; white-space: normal; }
   .nm-cat td::before { content: attr(data-label); color: var(--muted); }
 }

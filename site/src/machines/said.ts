@@ -6,6 +6,7 @@
 import { COST_UNITS, formatCount, formatUsd } from "../data";
 import { DIRECTORY_FIGURES, type DirectoryEntry, type DirectoryFigure, isMachineCell, type MachineFacts, type MachineProfile, type ProfileRow, type Spot, tierOf } from "../data/machines";
 import { costSaid, duration, exactly, rate, tail } from "../home/format";
+import { type Direction, grouped, nextOrder as nextSortOrder, runsSortValue, type Order as SortOrder, sortRows, type SortValue } from "../tables/sort";
 
 /** A figure: its rounded form and unit, its title with every digit; for a P99, its multiple of the P50 and whether that is 2 or more. */
 export type Fig = { short: string; unit: string; title: string; mult?: string; wide?: boolean };
@@ -70,8 +71,8 @@ export function directoryCell(entry: DirectoryEntry, key: DirectoryFigure): Cell
 
 /** A column the directory sorts by: Machine, Arch, vCPU, RAM, Local disk, $/hr and the three figures (Spot is always a dash). */
 export type DirectorySort = "name" | "arch" | "vcpu" | "ram" | "disk" | "price" | DirectoryFigure;
-export type Direction = "ascending" | "descending";
-export type Order = { key: DirectorySort; dir: Direction };
+export type { Direction };
+export type Order = SortOrder<DirectorySort>;
 
 /** The sortable columns, in the table's order: each one's head, and the direction its first click sorts in (the best first: the cheapest, the fastest, the most). */
 export const DIRECTORY_SORTS: readonly { key: DirectorySort; head: string; first: Direction }[] = [
@@ -88,10 +89,7 @@ export const DIRECTORY_SORTS: readonly { key: DirectorySort; head: string; first
 export const DEFAULT_ORDER: Order = { key: "price", dir: "ascending" };
 
 /** The order after a click on KEY's head: the other direction of the column sorted by, else KEY's first direction. */
-export function nextOrder(now: Order, key: DirectorySort): Order {
-	if (now.key === key) return { key, dir: now.dir === "ascending" ? "descending" : "ascending" };
-	return { key, dir: DIRECTORY_SORTS.find((s) => s.key === key)?.first ?? "ascending" };
-}
+export const nextOrder = (now: Order, key: DirectorySort): Order => nextSortOrder(now, key, DIRECTORY_SORTS.find((s) => s.key === key)?.first ?? "ascending");
 
 /** A number AWS writes first in a fact ("16 GiB", "8"); null when it writes none. */
 const leading = (words: string) => {
@@ -135,13 +133,43 @@ export function sortValue(entry: DirectoryEntry, key: DirectorySort): number | s
 }
 
 /** ENTRIES in ORDER: a dash last whichever the direction, and ties in the entries' own order (the price file's, cheapest first). */
-export function sortEntries(entries: readonly DirectoryEntry[], order: Order): DirectoryEntry[] {
-	const sign = order.dir === "ascending" ? 1 : -1;
-	const compare = (a: number | string, b: number | string) => (typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b)));
-	return entries
-		.map((e, i) => ({ e, i, v: sortValue(e, order.key) }))
-		.sort((a, b) => (a.v === null ? (b.v === null ? a.i - b.i : 1) : b.v === null ? -1 : sign * compare(a.v, b.v) || a.i - b.i))
-		.map((x) => x.e);
+export const sortEntries = (entries: readonly DirectoryEntry[], order: Order): DirectoryEntry[] => sortRows(entries, order, sortValue);
+
+/** A column of a profile's table that sorts: all seven. */
+export type ProfileSort = "op" | "variant" | "p50" | "p99" | "rate" | "cost" | "runs";
+
+/** A profile table's heads, in order, each with the direction its first click sorts in: words A to Z, figures the best first. */
+export const PROFILE_SORTS: readonly { key: ProfileSort; head: string; first: Direction }[] = [
+	{ key: "op", head: "Operation", first: "ascending" },
+	{ key: "variant", head: "Variant", first: "ascending" },
+	{ key: "p50", head: "P50", first: "ascending" },
+	{ key: "p99", head: "P99 (tail)", first: "ascending" },
+	{ key: "rate", head: "Rate", first: "descending" },
+	{ key: "cost", head: "Unit cost", first: "ascending" },
+	{ key: "runs", head: "Runs", first: "descending" },
+];
+
+/** The badges a profile row's Variant cell shows: its tier, then its own. */
+export const profileBadges = (row: ProfileRow) => {
+	const tier = tierOf(row.subsystem);
+	return [...(tier ? [tier] : []), ...row.badges];
+};
+
+/**
+ * The value a profile row sorts by in KEY's column: its label, its badges, or what its cell shows
+ * (a time per operation, or per one of a repetition's parts, as it is shown; a rate, a cost, a count
+ * of Runs; a unit cost among those of its unit only). Null for a dash, which sorts last.
+ */
+export function profileSortValue(row: ProfileRow, key: ProfileSort): SortValue {
+	if (key === "op") return row.label;
+	if (key === "variant") return profileBadges(row).join(" ") || null;
+	if (!isMachineCell(row.cell)) return null;
+	const c = row.cell;
+	if (key === "runs") return runsSortValue(c.counted, c.failed);
+	if (!isFig(profileCells(row)[key])) return null;
+	const per = row.perCount?.count ?? 1;
+	if (key === "cost") return row.cost ? grouped(COST_UNITS[row.cost].short, c.cost) : null;
+	return key === "p50" ? (c.p50 ?? Number.NaN) / per : key === "p99" ? (c.p99 ?? Number.NaN) / per : c.rate;
 }
 
 /** The On-Demand hourly price, as AWS writes it, and its words. */

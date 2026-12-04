@@ -20,7 +20,9 @@ import { CODE } from "virtual:ledgermath-excerpts";
 import { REPOSITORY_FILES } from "../pages.text";
 import { RUN_ID, runPath } from "../runs/address";
 import { colorOf, DailyHistoryChart, type Held, LatencyHistogramOverlay, PhaseBars, SaturationSweepChart, TailPercentileCurve } from "./charts";
-import { badgeDims, configLines, differing, groupLabel, groupName, hostTitle, isFig, leadLabel, rowBadges, rowCells, seriesLabel, valueLabel } from "./said";
+import { SortHead } from "../tables/SortHead";
+import { type Order, sortRows } from "../tables/sort";
+import { badgeDims, configLines, differing, groupLabel, groupName, hostTitle, isFig, leadLabel, OP_FIRST, type OpSort, opSortValue, rowBadges, rowCells, seriesLabel, valueLabel } from "./said";
 
 type Scalar = string | number | boolean;
 type Loose = Record<string, any>;
@@ -43,31 +45,33 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 	const machine = (type: string | null) => data.machines.find((m) => m.instanceType === type);
 
 	const [filter, setFilter] = createSignal<Record<string, Scalar | null>>({ ...op.defaults });
-	const [order, setOrder] = createSignal<"speed" | "cost">("speed");
+	/** The column the reader sorted the table by; until then, the fastest first (a sweep: each group along its sweep). */
+	const [order, setOrder] = createSignal<Order<OpSort> | null>(null);
 	const [checked, setChecked] = createSignal<string[]>([...op.checked]);
 	/** Whether the reader has asked for the checked Series' own files: by checking a row, or with a button. */
 	const [asked, setAsked] = createSignal(false);
 
 	const shown = createMemo(() => op.rows.filter((row) => op.dims.every((dim) => filter()[dim.key] === "*" || dimValue(op, row, dim.key) === filter()[dim.key])));
+	const badges = createMemo(() => badgeDims(op, filter()));
+	/** ROWS in the column order the reader chose, if any. */
+	const byColumn = (rows: OpRow[]) => sortRows(rows, order(), (row, key) => opSortValue(op, row, key, badges()));
 	const sorted = createMemo(() => {
-		const rows = [...shown()];
-		if (order() === "cost" && op.cost) return rows.sort((a, b) => (a.cost === null ? 1 : b.cost === null ? -1 : a.cost - b.cost));
-		return rows.sort((a, b) => {
+		const rows = [...shown()].sort((a, b) => {
 			const sa = speedOf(a);
 			const sb = speedOf(b);
 			if (!sa) return sb ? 1 : 0;
 			if (!sb) return -1;
 			return sa.higher ? sb.value - sa.value : sa.value - sb.value;
 		});
+		return byColumn(rows);
 	});
 	/** A sweep page's rows, in groups that differ only in the sweep, each walked in order. */
 	const groups = createMemo(() => {
 		const out = new Map<string, OpRow[]>();
 		for (const row of shown()) out.set(groupLabel(op, row), [...(out.get(groupLabel(op, row)) ?? []), row]);
 		const sweep = op.sweep!;
-		return [...out.values()].map((rows) => ({ label: groupName(op, rows[0]!, filter()), rows: rows.sort((a, b) => Number(a.p[sweep] ?? op.fixed[sweep] ?? 0) - Number(b.p[sweep] ?? op.fixed[sweep] ?? 0)) }));
+		return [...out.values()].map((rows) => ({ label: groupName(op, rows[0]!, filter()), rows: byColumn(rows.sort((a, b) => Number(a.p[sweep] ?? op.fixed[sweep] ?? 0) - Number(b.p[sweep] ?? op.fixed[sweep] ?? 0))) }));
 	});
-	const badges = createMemo(() => badgeDims(op, filter()));
 
 	const checkedRows = () => checked().flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
 	const color = (row: OpRow) => colorOf(Math.max(0, checked().indexOf(row.id)));
@@ -100,7 +104,12 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 	const hasHistogram = op.rows.some((row) => row.method !== "runs_v1");
 	const types = new Set(op.rows.map((row) => row.type).filter(Boolean)).size;
 	const leadHead = op.kind === "sweep" ? (op.sweep === "queue_depth" ? "Queue depth" : "Connections") : op.kind === "service" ? "Service" : "Machine";
-	const columns = 4 + (op.kind === "machine" ? 0 : 1) + 2 + (hasRate ? 1 : 0) + (op.cost ? 1 : 0);
+	const columns = 4 + (op.kind === "machine" ? 0 : 1) + 3 + (hasRate ? 1 : 0) + (op.cost ? 1 : 0);
+	const head = (key: OpSort, label: string, cls?: string) => (
+		<SortHead col={key} first={OP_FIRST[key]} order={order} onSort={setOrder} class={cls} end={key !== "lead" && !cls}>
+			{label}
+		</SortHead>
+	);
 
 	function Row(p: { row: OpRow }) {
 		const row = p.row;
@@ -152,6 +161,9 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 				</td>
 				<td class="num">
 					<Fig cell={cells.p99} />
+				</td>
+				<td class="num">
+					<Fig cell={cells.tail} />
 				</td>
 				<Show when={hasRate}>
 					<td class="num">
@@ -215,21 +227,6 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 							</div>
 						)}
 					</For>
-					<Show when={op.kind !== "sweep" && op.cost}>
-						<div class="control">
-							<span class="control-name" id="f-order">
-								Order
-							</span>
-							<div class="pills" role="group" aria-labelledby="f-order">
-								<button type="button" class="pill" aria-pressed={order() === "speed" ? "true" : "false"} onClick={() => setOrder("speed")}>
-									Speed
-								</button>
-								<button type="button" class="pill" aria-pressed={order() === "cost" ? "true" : "false"} onClick={() => setOrder("cost")}>
-									$/perf
-								</button>
-							</div>
-						</div>
-					</Show>
 				</div>
 
 				<div class="scroll op-scroll" tabindex="0" role="region" aria-label="Every Series in the filter">
@@ -239,22 +236,15 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 								<th scope="col" class="ck">
 									<span class="announcer">Compare</span>
 								</th>
-								<th scope="col">{leadHead}</th>
-								<th scope="col" class="variant">
-									Variant
-								</th>
-								<Show when={op.kind !== "machine"}>
-									<th scope="col">Machine</th>
-								</Show>
-								<th scope="col">P50</th>
-								<th scope="col">P99</th>
-								<Show when={hasRate}>
-									<th scope="col">Rate</th>
-								</Show>
-								<Show when={op.cost}>
-									<th scope="col">Unit cost</th>
-								</Show>
-								<th scope="col">Runs</th>
+								{head("lead", leadHead)}
+								{head("variant", "Variant", "variant")}
+								<Show when={op.kind !== "machine"}>{head("machine", "Machine")}</Show>
+								{head("p50", "P50")}
+								{head("p99", "P99")}
+								{head("tail", "P99/P50")}
+								<Show when={hasRate}>{head("rate", "Rate")}</Show>
+								<Show when={op.cost}>{head("cost", "Unit cost")}</Show>
+								{head("runs", "Runs")}
 							</tr>
 						</thead>
 						<Show

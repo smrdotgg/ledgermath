@@ -6,13 +6,15 @@
 // a type with no Series yet says so, and every row's dash says why. Then every benchmark with a
 // Series on the type. Everything is rendered into the page by the build (its route's chunk,
 // scripts/machine-pages.ts); nothing is fetched.
-import { For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import type { PageData } from "../data";
-import { type MachineProfile, MACHINES_PATH, tierOf } from "../data/machines";
+import { type MachineProfile, MACHINES_PATH, type ProfileRow, tierOf } from "../data/machines";
 import { opPath } from "../data/ops";
 import { Figure } from "./Figure";
-import { archLabel, pendingNote, priceFig, probeFig, probeLine, profileCells, seriesCount, spotWhy } from "./said";
+import { SortHead } from "../tables/SortHead";
+import { type Order, sortRows } from "../tables/sort";
+import { archLabel, pendingNote, PROFILE_SORTS, type ProfileSort, profileCells, profileSortValue, priceFig, probeFig, probeLine, seriesCount, spotWhy } from "./said";
 
 export default function MachinePage(props: { data: PageData; profile: MachineProfile }) {
 	const data = props.data;
@@ -108,71 +110,7 @@ export default function MachinePage(props: { data: PageData; profile: MachinePro
 							</div>
 							<Show when={group.rows.length > 0}>
 								<div class="scroll op-scroll" tabindex="0" role="region" aria-label={group.title}>
-									<table class="optbl mcprof">
-										<thead>
-											<tr>
-												<th scope="col">Operation</th>
-												<th scope="col" class="variant">
-													Variant
-												</th>
-												<th scope="col">P50</th>
-												<th scope="col">P99 (tail)</th>
-												<th scope="col">Rate</th>
-												<th scope="col">Unit cost</th>
-												<th scope="col">Runs</th>
-											</tr>
-										</thead>
-										<tbody>
-											<For each={group.rows}>
-												{(row) => {
-													const cells = profileCells(row);
-													const tier = tierOf(row.subsystem);
-													const p99 = cells.p99;
-													return (
-														<tr class={{ row: true, dim: !("short" in cells.p50) }} data-row={row.key}>
-															<th scope="row" class="lead">
-																<Show when={row.linked} fallback={<span>{row.label}</span>}>
-																	<a href={opPath(row.benchmark)}>{row.label}</a>
-																</Show>
-															</th>
-															<td class="variant">
-																<span class="badges">
-																	<Show when={tier}>
-																		<span class="badge tier">{tier}</span>
-																	</Show>
-																	<For each={row.badges}>{(b) => <span class="badge">{b}</span>}</For>
-																</span>
-															</td>
-															<td class="num">
-																<Figure cell={cells.p50} />
-															</td>
-															<td class={{ num: true, wide: "short" in p99 && !!p99.wide }}>
-																{"short" in p99 ? (
-																	<span title={p99.title}>
-																		{p99.short} <span class="u">{p99.unit}</span>
-																		<Show when={p99.mult}>
-																			<span class="mult">{p99.mult}</span>
-																		</Show>
-																	</span>
-																) : (
-																	<Figure cell={p99} />
-																)}
-															</td>
-															<td class="num">
-																<Figure cell={cells.rate} />
-															</td>
-															<td class="num">
-																<Figure cell={cells.cost} />
-															</td>
-															<td class="num runs-n">
-																<Figure cell={cells.runs} />
-															</td>
-														</tr>
-													);
-												}}
-											</For>
-										</tbody>
-									</table>
+									<ProfileTable rows={group.rows} />
 								</div>
 							</Show>
 							<Show when={group.elsewhere.length > 0}>
@@ -207,5 +145,76 @@ export default function MachinePage(props: { data: PageData; profile: MachinePro
 			</main>
 			<Footer links={data.links} />
 		</>
+	);
+}
+
+/** A group's rows on the type, in the timetable's order until a head is clicked. */
+function ProfileTable(props: { rows: readonly ProfileRow[] }) {
+	const [order, setOrder] = createSignal<Order<ProfileSort> | null>(null);
+	const shown = createMemo(() => sortRows(props.rows, order(), profileSortValue));
+	return (
+		<table class="optbl mcprof">
+			<thead>
+				<tr>
+					<For each={PROFILE_SORTS}>
+						{(sort) => (
+							<SortHead col={sort.key} first={sort.first} order={order} onSort={setOrder} class={sort.key === "variant" ? "variant" : undefined} end={sort.key !== "op" && sort.key !== "variant"}>
+								{sort.head}
+							</SortHead>
+						)}
+					</For>
+				</tr>
+			</thead>
+			<tbody>
+				<For each={shown()}>
+					{(row) => {
+						const cells = profileCells(row);
+						const tier = tierOf(row.subsystem);
+						const p99 = cells.p99;
+						return (
+							<tr class={{ row: true, dim: !("short" in cells.p50) }} data-row={row.key}>
+								<th scope="row" class="lead">
+									<Show when={row.linked} fallback={<span>{row.label}</span>}>
+										<a href={opPath(row.benchmark)}>{row.label}</a>
+									</Show>
+								</th>
+								<td class="variant">
+									<span class="badges">
+										<Show when={tier}>
+											<span class="badge tier">{tier}</span>
+										</Show>
+										<For each={row.badges}>{(b) => <span class="badge">{b}</span>}</For>
+									</span>
+								</td>
+								<td class="num">
+									<Figure cell={cells.p50} />
+								</td>
+								<td class={{ num: true, wide: "short" in p99 && !!p99.wide }}>
+									{"short" in p99 ? (
+										<span title={p99.title}>
+											{p99.short} <span class="u">{p99.unit}</span>
+											<Show when={p99.mult}>
+												<span class="mult">{p99.mult}</span>
+											</Show>
+										</span>
+									) : (
+										<Figure cell={p99} />
+									)}
+								</td>
+								<td class="num">
+									<Figure cell={cells.rate} />
+								</td>
+								<td class="num">
+									<Figure cell={cells.cost} />
+								</td>
+								<td class="num runs-n">
+									<Figure cell={cells.runs} />
+								</td>
+							</tr>
+						);
+					}}
+				</For>
+			</tbody>
+		</table>
 	);
 }

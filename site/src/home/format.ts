@@ -27,12 +27,8 @@ export function costSaid(key: CostKey, value: number) {
 	return { short: `$${u.short}`, unit: COST_UNITS[key].short, title: `$${u.full} ${COST_UNITS[key].long}` };
 }
 
-/** P99 ÷ P50, to one decimal, for the tail's badge; null when either is missing. */
-export function tail(p50: number | null, p99: number | null): { ratio: number; text: string } | null {
-	if (p50 === null || p99 === null || p50 <= 0) return null;
-	const ratio = p99 / p50;
-	return { ratio, text: `×${ratio.toFixed(1)}` };
-}
+/** P99 ÷ P50 (../data/ratio, which every P99/P50 cell and sort key takes it from). */
+export { tail } from "../data/ratio";
 
 /** Where a time lands on a log10 axis from 10^lo to 10^hi nanoseconds, as a share from 0 to 1 (drawing only). */
 export const logShare = (ns: number, lo: number, hi: number) => Math.min(1, Math.max(0, (Math.log10(Math.max(ns, 1e-3)) - lo) / (hi - lo)));

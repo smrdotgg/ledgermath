@@ -10,7 +10,8 @@ import { instanceTypeOf, readTree, regionOf, type Tree } from "../src/data/tree"
 import { cellOf, matchesRow, TIMETABLE_ROWS } from "../src/data/timetable";
 import { profileCells } from "../src/machines/said";
 import { NO_TREE, REPOSITORY } from "./build";
-import { checkCompareFigures, checkFigures, checkFindingsFigures, checkMachineFigures, checkMathFigures, checkOpFigures, rawCellProblems } from "./check-figures";
+import { checkCompareFigures, checkFigures, checkFindingsFigures, checkMachineFigures, checkMathFigures, checkOpFigures, docsPageFiles, rawCellProblems, tableProblems } from "./check-figures";
+import { docsTableUnsorted, UNSORTED_DOCS_TABLES } from "../src/docs/tables";
 import { fixtureFindings } from "../fixtures/findings";
 import { fixtureSeriesFiles } from "../fixtures/series-files";
 import { SHOWDOWN_META } from "../src/data/showdowns";
@@ -192,8 +193,8 @@ describe("checkFigures passes", () => {
 
 		const rg = checkFigures(fixture.regionsHtml, fixture.tree, "regions/index.html", { home: false, regions: true });
 		expect(rg.problems).toEqual([]);
-		// The 7×7 matrix, and the Same AZ vs cross AZ card's five rows of two.
-		expect(rg.figures + rg.dashes + rg.prices).toBe(49 + 10);
+		// The 7×7 matrix, and the Same AZ vs cross AZ card's six rows of two.
+		expect(rg.figures + rg.dashes + rg.prices).toBe(49 + 12);
 	});
 
 	test("the pages built from lacking, failing, and nulls trees", () => {
@@ -541,5 +542,91 @@ describe("the machine pages", () => {
 		probe.benchmark = "ec2_launch_probe";
 		(probe.derivations as Record<string, unknown>).spot_v1 = { spot_price_usd: 0.1315 };
 		expect(checkMachineFigures(html, tree, null).problems.some((p) => p.includes("names the Spot price"))).toBe(true);
+	});
+});
+
+describe("every table", () => {
+	const pages = (built: Built) => {
+		const files = ["index.html", "regions/index.html", "math/index.html", "machines/index.html", "machines/c8i.2xlarge/index.html", ...SHOWDOWN_META.map((m) => `compare/${m.slug}/index.html`), ...opBenchmarks(built.tree.seriesList.series).map((b) => `op/${b}/index.html`)];
+		return files.map((file) => ({ file, html: readFileSync(join(built.out, file), "utf8") }));
+	};
+
+	test("sorts by any column (but the timetable, the matrix and the AZ card), loads in its own order, and shows P99/P50 beside every P50 and P99, from every tree", () => {
+		for (const built of [fixture, lacking, nulls, requestsOnly, failing]) for (const { file, html } of pages(built)) expect(tableProblems(html, file)).toEqual([]);
+		for (const { file, html } of pages(fixture)) expect(tableProblems(withoutHydration(html), file)).toEqual([]);
+	});
+
+	test("the pages' tables all have sortable heads, and the ratio where they show a P50 and a P99", () => {
+		const all = pages(fixture).map((p) => p.html).join("");
+		for (const cls of ["optbl cmptbl", "optbl mcprof", "optbl mctbl", "nm-cat"]) expect(all).toContain(`class="${cls}"`);
+		expect(all).toContain('<span class="sorter-label">P99/P50</span>');
+		const op = readFileSync(join(fixture.out, "op", "hash", "index.html"), "utf8");
+		expect(op).toContain('data-sort="tail"');
+		expect(op).not.toContain("aria-sort=");
+	});
+
+	test("refuse a head that does not sort, one that has lost its arrow, a table that loads sorted, and a P50 and a P99 without their ratio", () => {
+		const file = "compare/nvme-vs-ebs/index.html";
+		const html = withoutHydration(readFileSync(join(fixture.out, file), "utf8"));
+		const plain = html.replace(/(<th[^>]* data-sort="setup"[^>]*>)<button[^>]*>([\s\S]*?)<\/button>/, "$1$2");
+		expect(plain).not.toBe(html);
+		expect(tableProblems(plain, file)).toEqual([expect.stringMatching(/^compare\/nvme-vs-ebs\/index\.html: table 1 \(optbl cmptbl\): its "Setup" head is not a button that sorts by its column$/)]);
+		const arrowless = html.replace(/(data-sort="p50"[\s\S]*?<span class="sorter-arrow"[^>]*>)[↑↓]/, "$1");
+		expect(tableProblems(arrowless, file)).toEqual([expect.stringMatching(/its "P50" head has no arrow/)]);
+		const sorted = html.replace('data-sort="p50"', 'data-sort="p50" aria-sort="ascending"');
+		expect(tableProblems(sorted, file)).toEqual([expect.stringMatching(/it loads saying it is sorted by P50 \(ascending\); it loads in its own order$/)]);
+		const swatch = html.replace(/<th scope="col" class="ck">/, '<th scope="col" class="ck" aria-sort="ascending">');
+		expect(tableProblems(swatch, file).some((p) => p.includes("its Colour head sorts"))).toBe(true);
+		const noTail = html.replace(/<th[^>]* data-sort="tail"[\s\S]*?<\/th>/, "");
+		expect(noTail).not.toBe(html);
+		expect(tableProblems(noTail, file)).toContainEqual(expect.stringMatching(/: it shows P50 and P99 without P99\/P50$/));
+		const card = '<body><table class="az-table"><thead><tr><td></td><th scope="col">Same AZ</th><th scope="col">Cross AZ</th></tr></thead><tbody><tr><th scope="row">RTT P50</th></tr><tr><th scope="row">RTT P99</th></tr></tbody></table></body>';
+		expect(tableProblems(card, "regions/index.html")).toEqual(["regions/index.html: table 1 (az-table): it shows RTT P50 and P99 without RTT P99/P50"]);
+		expect(tableProblems(card.replace("</tbody>", '<tr><th scope="row">RTT P99/P50</th></tr></tbody>'), "regions/index.html")).toEqual([]);
+	});
+});
+
+describe("the documentation's tables", () => {
+	const docs = () => docsPageFiles(fixture.out).map((file) => ({ file, html: readFileSync(join(fixture.out, file), "utf8") }));
+	/** Every table of the documentation: its page, its heads' words and its count of body rows. */
+	const tables = () =>
+		docs().flatMap(({ file, html }) =>
+			[...html.matchAll(/<table>([\s\S]*?)<\/table>/g)].map((m) => ({
+				file,
+				heads: [...m[1]!.matchAll(/<th scope="col"[^>]*>([\s\S]*?)<\/th>/g)].map((h) => (/<span class="sorter-label">([\s\S]*?)<\/span>/.exec(h[1]!)?.[1] ?? h[1]!).replace(/<[^>]+>/g, "").replace(/&#39;/g, "'").trim()),
+				rows: (/<tbody>([\s\S]*?)<\/tbody>/.exec(m[1]!)?.[1]?.match(/<tr>/g) ?? []).length,
+				sorts: m[1]!.includes(" data-sort="),
+			})),
+		);
+
+	test("are in the sitewide scan: every one sorts or is of a kind src/docs/tables.ts says does not, and the scan holds them to it", () => {
+		const all = tables();
+		expect(all.length).toBeGreaterThan(40);
+		for (const { file, html } of docs()) expect(tableProblems(html, file)).toEqual([]);
+		for (const t of all) expect(t.sorts).toBe(docsTableUnsorted(t.heads, t.rows) === null);
+		// The tables that compare machines and builds sort: memory_read's two, mutex's two, the machine reference's two.
+		const sorting = all.filter((t) => t.sorts).map((t) => `${t.file.replace(/^docs\/|\/index\.html$/g, "")}: ${t.heads[0]}`);
+		for (const want of ["benchmarks/memory_read: Instance type", "benchmarks/memory_read: Box", "benchmarks/mutex: Instance type", "benchmarks/mutex: Level", "machines: Instance type"]) expect(sorting).toContain(want);
+		// Parameter sets measured on each instance type sort; mutex's, described in prose alone, does not.
+		for (const page of ["disk_write", "disk_read_random", "disk_read_sequential", "disk_read_io_uring"]) expect(sorting.some((t) => t.startsWith(`benchmarks/${page}: Parameter set`))).toBe(true);
+		expect(sorting.some((t) => t.startsWith("benchmarks/mutex: Parameter set"))).toBe(false);
+	});
+
+	test("every kind that does not sort is one the documentation has: no reason kept for a table that is gone", () => {
+		const all = tables();
+		for (const kind of UNSORTED_DOCS_TABLES) expect({ kind: kind.kind, tables: all.filter((t) => t.heads.length > 0 && kind.matches(t.heads, t.rows)).length }).not.toEqual({ kind: kind.kind, tables: 0 });
+	});
+
+	test("refuse a reference table whose heads sort, and a comparison whose head does not", () => {
+		const file = "docs/benchmarks/memory_read/index.html";
+		const html = withoutHydration(readFileSync(join(fixture.out, file), "utf8"));
+		const plain = html.replace(/<th scope="col" data-sort="c2"[^>]*><button[^>]*><span class="sorter-label">([\s\S]*?)<\/span><span class="sorter-arrow"[^>]*>(?:[↑↓]|&#8593;|&#8595;)<\/span><\/button><\/th>/, '<th scope="col">$1</th>');
+		expect(plain).not.toBe(html);
+		expect(tableProblems(plain, file)).toEqual([expect.stringMatching(/its "One thread" head is not a button that sorts by its column$/)]);
+		const sortedRef = html.replace(/<th scope="col">Variable<\/th>/, '<th scope="col" data-sort="c0"><button type="button" class="sorter"><span class="sorter-label">Variable</span><span class="sorter-arrow" aria-hidden="true">↑</span></button></th>');
+		expect(sortedRef).not.toBe(html);
+		expect(tableProblems(sortedRef, file)).toEqual([expect.stringMatching(/its "Variable" head sorts, though the table is parameters \(Variable, \.\.\.\): /)]);
+		const loadsSorted = html.replace('data-sort="c0"', 'data-sort="c0" aria-sort="ascending"');
+		expect(tableProblems(loadsSorted, file)).toEqual([expect.stringMatching(/it loads saying it is sorted by Instance type \(ascending\); it loads in its own order$/)]);
 	});
 });
