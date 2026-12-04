@@ -120,16 +120,20 @@ export const CHUNK_BUDGET_BYTES = 40_000;
  * bytes): raised to 565,000. 534,100 bytes on 3 December 2026 with both merged (93 chunks):
  * raised to 575,000, about 40,000 bytes of room for the Series a day adds. 574,673 bytes on
  * 3 December 2026 on the live tree once /regions' views (#148) and the histograms' range (#149)
- * were merged: raised to 600,000.
+ * were merged: raised to 600,000. 588,114 bytes on 3 December 2026 once the six newly scheduled
+ * timetable rows landed (551 Series): raised to 650,000 for headroom as the remaining scheduled
+ * rows fill in.
  */
-export const AHEAD_BUDGET_BYTES = 600_000;
+export const AHEAD_BUDGET_BYTES = 650_000;
 /**
  * The most the drawers pack may weigh, compressed: what `/` and `/regions` fetch once they have
  * loaded, for every drawer at once. 237,700 bytes (1,446,000 raw) for 382 Series on 3 December
  * 2026, mostly the pools' histograms and the newest Runs' links; it grows with the cells of the
  * timetable and of the region matrices, not with time (each Method keeps its newest 12 Runs).
+ * 406,009 bytes on 3 December 2026 once the six newly scheduled timetable rows landed across the
+ * live Series: raised from 400,000 to 500,000 for headroom as the remaining scheduled rows fill in.
  */
-export const DRAWERS_BUDGET_BYTES = 400_000;
+export const DRAWERS_BUDGET_BYTES = 500_000;
 /** The drawers pack's place, as the scripts that fetch it name it. */
 const DRAWERS_PACK = /\/(assets\/drawers-[0-9a-f]{12}\.json)\b/g;
 
