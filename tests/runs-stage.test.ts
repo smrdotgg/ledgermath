@@ -581,7 +581,22 @@ describe("the security group", () => {
 describe("where and when the stage launches", () => {
 	test("is schedule.json's targets, checked, in one zone", () => {
 		expect(TARGETS).toEqual(SCHEDULE.targets);
-		expect(TARGETS.map((target) => target.instance_type)).toEqual(["c6i.8xlarge", "m5.large", "c8i.2xlarge", "c8a.2xlarge", "i4i.2xlarge", "c8g.2xlarge", "i4g.2xlarge", "m6id.2xlarge"]);
+		expect(TARGETS.map((target) => target.instance_type)).toEqual([
+			"c6i.8xlarge",
+			"m5.large",
+			"c8i.2xlarge",
+			"c8a.2xlarge",
+			"i4i.2xlarge",
+			"c8g.2xlarge",
+			"i4g.2xlarge",
+			"m6id.2xlarge",
+			"c8gn.24xlarge",
+			"i8g.4xlarge",
+			"i7i.4xlarge",
+			"c8i.24xlarge",
+			"c8a.24xlarge",
+			"c8gn.16xlarge",
+		]);
 		expect(ZONE).toBe("us-east-2c");
 		expect(PEER_ZONE).toBe("us-east-2b");
 		expect(S3_EXPRESS_ZONE).toBe("us-east-2b");
@@ -589,9 +604,11 @@ describe("where and when the stage launches", () => {
 
 	test("gives each type its image's architecture, its volumes and its peers; a type launched by hand the architecture it names", () => {
 		expect(launchPlan("c8g.2xlarge")).toEqual({ arch: "arm64", volumes: [], peers: ["same_az", "cross_az"] });
+		expect(launchPlan("c8gn.16xlarge")).toEqual({ arch: "arm64", volumes: [], peers: ["same_az", "cross_az"] });
 		expect(launchPlan("i4g.2xlarge")).toEqual({ arch: "arm64", volumes: [], peers: [] });
 		expect(launchPlan("c6i.8xlarge")).toEqual({ arch: "x86_64", volumes: [], peers: [] });
 		expect(launchPlan("m6id.2xlarge").volumes.map((volume) => volume.name)).toEqual(["gp3_16k", "io2_16k", "io2_32k"]);
+		expect(launchPlan("c8gn.24xlarge").volumes.map((volume) => volume.name)).toEqual(["gp3_16k", "io2_16k", "io2_32k"]);
 		// A target's own arch wins over what a payload says.
 		expect(launchPlan("c8g.2xlarge", "x86_64").arch).toBe("arm64");
 		expect(launchPlan("c7g.large", "arm64")).toEqual({ arch: "arm64", volumes: [], peers: [] });
@@ -602,14 +619,20 @@ describe("where and when the stage launches", () => {
 		const payload = (instanceType: string, zone?: string) =>
 			zone === undefined ? { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType } : { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType, zone };
 		expect(LAUNCH_SCHEDULES).toEqual([
-			{ name: "BoxLaunchC6i8xlargeAt10", instanceType: "c6i.8xlarge", zone: "us-east-2c", boots: ["04:10", "10:10", "16:10", "22:10"], expression: "cron(10 4,10,16,22 * * ? *)", event: payload("c6i.8xlarge") },
-			{ name: "BoxLaunchM5LargeAt20", instanceType: "m5.large", zone: "us-east-2c", boots: ["04:20", "10:20", "16:20", "22:20"], expression: "cron(20 4,10,16,22 * * ? *)", event: payload("m5.large") },
+			{ name: "BoxLaunchC6i8xlargeAt20", instanceType: "c6i.8xlarge", zone: "us-east-2c", boots: ["04:20", "10:20", "16:20", "22:20"], expression: "cron(20 4,10,16,22 * * ? *)", event: payload("c6i.8xlarge") },
+			{ name: "BoxLaunchM5LargeAt25", instanceType: "m5.large", zone: "us-east-2c", boots: ["04:25", "10:25", "16:25", "22:25"], expression: "cron(25 4,10,16,22 * * ? *)", event: payload("m5.large") },
 			{ name: "BoxLaunchC8i2xlargeAt30", instanceType: "c8i.2xlarge", zone: "us-east-2c", boots: ["04:30", "10:30", "16:30", "22:30"], expression: "cron(30 4,10,16,22 * * ? *)", event: payload("c8i.2xlarge") },
-			{ name: "BoxLaunchC8a2xlargeAt40", instanceType: "c8a.2xlarge", zone: "us-east-2c", boots: ["04:40", "10:40", "16:40", "22:40"], expression: "cron(40 4,10,16,22 * * ? *)", event: payload("c8a.2xlarge") },
-			{ name: "BoxLaunchI4i2xlargeAt50", instanceType: "i4i.2xlarge", zone: "us-east-2c", boots: ["04:50", "10:50", "16:50", "22:50"], expression: "cron(50 4,10,16,22 * * ? *)", event: payload("i4i.2xlarge") },
-			{ name: "BoxLaunchC8g2xlargeAt10", instanceType: "c8g.2xlarge", zone: "us-east-2c", boots: ["01:10", "07:10", "13:10", "19:10"], expression: "cron(10 1,7,13,19 * * ? *)", event: payload("c8g.2xlarge") },
-			{ name: "BoxLaunchI4g2xlargeAt20", instanceType: "i4g.2xlarge", zone: "us-east-2c", boots: ["01:20", "07:20", "13:20", "19:20"], expression: "cron(20 1,7,13,19 * * ? *)", event: payload("i4g.2xlarge") },
-			{ name: "BoxLaunchM6id2xlargeAt30", instanceType: "m6id.2xlarge", zone: "us-east-2c", boots: ["01:30"], expression: "cron(30 1 * * ? *)", event: payload("m6id.2xlarge") },
+			{ name: "BoxLaunchC8a2xlargeAt35", instanceType: "c8a.2xlarge", zone: "us-east-2c", boots: ["04:35", "10:35", "16:35", "22:35"], expression: "cron(35 4,10,16,22 * * ? *)", event: payload("c8a.2xlarge") },
+			{ name: "BoxLaunchI4i2xlargeAt40", instanceType: "i4i.2xlarge", zone: "us-east-2c", boots: ["04:40", "10:40", "16:40", "22:40"], expression: "cron(40 4,10,16,22 * * ? *)", event: payload("i4i.2xlarge") },
+			{ name: "BoxLaunchC8g2xlargeAt45", instanceType: "c8g.2xlarge", zone: "us-east-2c", boots: ["01:45", "07:45", "13:45", "19:45"], expression: "cron(45 1,7,13,19 * * ? *)", event: payload("c8g.2xlarge") },
+			{ name: "BoxLaunchI4g2xlargeAt50", instanceType: "i4g.2xlarge", zone: "us-east-2c", boots: ["01:50", "07:50", "13:50", "19:50"], expression: "cron(50 1,7,13,19 * * ? *)", event: payload("i4g.2xlarge") },
+			{ name: "BoxLaunchM6id2xlargeAt55", instanceType: "m6id.2xlarge", zone: "us-east-2c", boots: ["01:55"], expression: "cron(55 1 * * ? *)", event: payload("m6id.2xlarge") },
+			{ name: "BoxLaunchC8gn24xlargeAt15", instanceType: "c8gn.24xlarge", zone: "us-east-2c", boots: ["00:15", "06:15", "12:15", "18:15"], expression: "cron(15 0,6,12,18 * * ? *)", event: payload("c8gn.24xlarge") },
+			{ name: "BoxLaunchI8g4xlargeAt20", instanceType: "i8g.4xlarge", zone: "us-east-2c", boots: ["00:20", "06:20", "12:20", "18:20"], expression: "cron(20 0,6,12,18 * * ? *)", event: payload("i8g.4xlarge") },
+			{ name: "BoxLaunchI7i4xlargeAt25", instanceType: "i7i.4xlarge", zone: "us-east-2c", boots: ["00:25", "06:25", "12:25", "18:25"], expression: "cron(25 0,6,12,18 * * ? *)", event: payload("i7i.4xlarge") },
+			{ name: "BoxLaunchC8i24xlargeAt35", instanceType: "c8i.24xlarge", zone: "us-east-2c", boots: ["01:35", "07:35", "13:35", "19:35"], expression: "cron(35 1,7,13,19 * * ? *)", event: payload("c8i.24xlarge") },
+			{ name: "BoxLaunchC8a24xlargeAt40", instanceType: "c8a.24xlarge", zone: "us-east-2c", boots: ["01:40", "07:40", "13:40", "19:40"], expression: "cron(40 1,7,13,19 * * ? *)", event: payload("c8a.24xlarge") },
+			{ name: "BoxLaunchC8gn16xlargeAt05", instanceType: "c8gn.16xlarge", zone: "us-east-2c", boots: ["03:05", "09:05", "15:05", "21:05"], expression: "cron(5 3,9,15,21 * * ? *)", event: payload("c8gn.16xlarge") },
 			{ name: "BoxLaunchRemoteUsEast1aC8i2xlargeAt40", instanceType: "c8i.2xlarge", zone: "us-east-1a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("c8i.2xlarge", "us-east-1a") },
 			{ name: "BoxLaunchRemoteUsWest2aC8i2xlargeAt40", instanceType: "c8i.2xlarge", zone: "us-west-2a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("c8i.2xlarge", "us-west-2a") },
 			{ name: "BoxLaunchRemoteEuWest1aC8i2xlargeAt40", instanceType: "c8i.2xlarge", zone: "eu-west-1a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("c8i.2xlarge", "eu-west-1a") },

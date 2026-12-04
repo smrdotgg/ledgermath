@@ -1,7 +1,7 @@
 # s3_throughput
 
 Sustained aggregate HTTPS `GET` streaming throughput from S3 across `concurrency` parallel
-worker threads (1 to 128), each holding a kept TLS 1.2/1.3 connection via statically linked
+worker threads (1 to 256), each holding a kept TLS 1.2/1.3 connection via statically linked
 AWS-LC and incrementally verifying every 2xx response body against the Fixture SHA-256 through
 a fixed 64 KiB buffer per thread.
 
@@ -60,7 +60,7 @@ destination S3 Region.
 |---|---|---|
 | `LM_PARAM_OBJECT_BYTES` | `65536` | Fixture object size in bytes (1 to 1,073,741,824) |
 | `LM_PARAM_KEY` | `http_get/v1/65536` | Object key (1 to 1024 bytes, no leading `/`) |
-| `LM_PARAM_CONCURRENCY` | `2` | Parallel worker threads and TLS connections (`1..128`) |
+| `LM_PARAM_CONCURRENCY` | `2` | Parallel worker threads and TLS connections (`1..256`) |
 | `LM_PARAM_DURATION_MS` | `200` | Minimum duration per sample window in ms (capped to `200` ms under `--quick`) |
 | `LM_PARAM_TIMEOUT_MS` | `5000` | Socket read/write/connect timeout in milliseconds |
 | `LM_PARAM_CA_FILE` | `/etc/pki/tls/certs/ca-bundle.crt` | PEM CA bundle for TLS certificate verification |
@@ -85,7 +85,7 @@ Closing `observed`: `requests_ok`, `requests_failed`, `requests_cut_at_deadline`
 
 ## Findings
 
-Streaming directly into a 64 KiB buffer per thread keeps peak memory constant (~8 MiB at 128
+Streaming directly into a 64 KiB buffer per thread keeps peak memory constant (~16 MiB at 256
 workers) regardless of `object_bytes`, allowing 16 MiB+ objects at high concurrency without
 allocating gigabytes of RAM while still cryptographically verifying every byte received.
 
