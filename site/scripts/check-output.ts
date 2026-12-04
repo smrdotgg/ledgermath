@@ -151,7 +151,7 @@ const DRAWERS_PACK = /\/(assets\/drawers-[0-9a-f]{12}\.json)\b/g;
  * it is an import() the application makes later, if at all; `named` when the file is named but
  * never loaded (a <link rel="alternate">).
  */
-type Reference = { url: string; link: boolean; browser?: boolean; newTab?: boolean; ahead?: boolean; named?: boolean };
+type Reference = { url: string; link: boolean; browser?: boolean; newTab?: boolean; ahead?: boolean; named?: boolean; selfOrigin?: boolean };
 
 const SELF_CONTAINED = /^(data|about|mailto|tel):/i;
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
@@ -259,11 +259,23 @@ function htmlReferences(html: string): Reference[] {
 		const newTab =
 			attributes.some(([name, value]) => name === "target" && value === "_blank") &&
 			attributes.some(([name, value]) => name === "rel" && value.split(/\s+/).includes("noopener"));
-		// A page's Markdown, or the llms.txt that covers it: named for an agent, loaded by no browser.
-		const named = element === "link" && attributes.some(([name, value]) => name === "rel" && value.split(/\s+/).some((rel) => rel === "alternate" || rel === "describedby"));
+		// A page's Markdown, the llms.txt that covers it, or its canonical address: named for agents or crawlers, loaded by no browser.
+		const canonical = element === "link" && attributes.some(([name, value]) => name === "rel" && value.split(/\s+/).includes("canonical"));
+		const named =
+			canonical ||
+			(element === "link" && attributes.some(([name, value]) => name === "rel" && value.split(/\s+/).some((rel) => rel === "alternate" || rel === "describedby")));
+		if (element === "meta") {
+			const isSocialImage = attributes.some(
+				([name, value]) =>
+					(name === "property" && (value === "og:image" || value === "og:image:secure_url")) || (name === "name" && value === "twitter:image"),
+			);
+			const content = attributes.find(([name]) => name === "content")?.[1];
+			if (isSocialImage && content) found.push({ url: content, link: false, named: true, selfOrigin: true });
+		}
 		for (const [name, value] of attributes) {
-			if (REFERENCE_ATTRIBUTES.has(name)) found.push(name === "href" && LINK_ELEMENTS.has(element) ? { url: value, link: true, browser, newTab } : { url: value, link: false, named });
-			else if (SRCSET_ATTRIBUTES.has(name)) found.push(...srcsetUrls(value).map((url) => ({ url, link: false })));
+			if (REFERENCE_ATTRIBUTES.has(name)) {
+				found.push(name === "href" && LINK_ELEMENTS.has(element) ? { url: value, link: true, browser, newTab } : { url: value, link: false, named, selfOrigin: canonical });
+			} else if (SRCSET_ATTRIBUTES.has(name)) found.push(...srcsetUrls(value).map((url) => ({ url, link: false })));
 			else if (name === "style") found.push(...cssReferences(value).map((url) => ({ url, link: false })));
 		}
 	}
@@ -465,8 +477,8 @@ export function checkOutput(
 	let checked = 0;
 	for (const path of files(dir)) {
 		const name = relative(dir, path);
-		for (const { url, link, browser, newTab } of references(path, readFileSync(path, "utf8"))) {
-			const reference = url.trim();
+		for (const { url, link, browser, newTab, selfOrigin } of references(path, readFileSync(path, "utf8"))) {
+			let reference = url.trim();
 			if (reference === "") continue;
 			if (link) {
 				checked += 1;
@@ -508,6 +520,9 @@ export function checkOutput(
 				continue;
 			}
 			if (reference.startsWith("#") || SELF_CONTAINED.test(reference)) continue;
+			if (selfOrigin && reference.startsWith(`${SITE_ORIGIN}/`)) {
+				reference = reference.slice(SITE_ORIGIN.length);
+			}
 			if (SCHEME.test(reference) || reference.startsWith("//")) {
 				problems.push(`${name} loads from another origin: ${reference}`);
 				continue;

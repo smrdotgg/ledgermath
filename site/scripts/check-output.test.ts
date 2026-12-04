@@ -113,6 +113,38 @@ describe("passes", () => {
 		).toEqual([]);
 	});
 
+	test("canonical links and social preview image meta tags on ledgermath.com pass when their targets exist, without adding to first-load weight", () => {
+		const result = checkOutput(
+			site({
+				"index.html": page(
+					`<link rel="canonical" href="https://ledgermath.com/"><meta property="og:image" content="https://ledgermath.com/og.png"><meta property="og:image:secure_url" content="https://ledgermath.com/og.png"><meta name="twitter:image" content="https://ledgermath.com/og.png">`,
+				),
+				"og.png": "x".repeat(50_000),
+			}),
+			PAGES,
+		);
+		expect(result.problems).toEqual([]);
+		expect(result.weights[0]!.bytes).toBeLessThan(2_000);
+	});
+
+	test("missing or off-origin canonical links and social preview images fail", () => {
+		expect(
+			check({
+				"index.html": page(`<meta property="og:image" content="https://ledgermath.com/og.png">`),
+			}),
+		).toEqual(["index.html refers to /og.png, which the site lacks"]);
+		expect(
+			check({
+				"index.html": page(`<meta name="twitter:image" content="https://example.com/og.png">`),
+			}),
+		).toEqual(["index.html loads from another origin: https://example.com/og.png"]);
+		expect(
+			check({
+				"index.html": page(`<link rel="canonical" href="https://ledgermath.com/missing">`),
+			}),
+		).toEqual(["index.html refers to /missing, which the site lacks"]);
+	});
+
 	test("a data: URL in srcset, src, a style attribute and a <style> block, and a fragment-only href", () => {
 		expect(
 			check({

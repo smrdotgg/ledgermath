@@ -27,6 +27,8 @@ export type SitePage = {
 	/** Its file in the built site. */
 	file: string;
 	title: string;
+	/** Optional social-share title (og:title and twitter:title); defaults to `title`. */
+	ogTitle?: string;
 	description: string;
 	/** Its fixed words. */
 	text: readonly string[];
@@ -39,6 +41,17 @@ export type SitePage = {
 	/** A documentation page's Markdown, which the host serves at this address. */
 	markdown?: string;
 };
+
+/** The site's canonical origin, used for OpenGraph, Twitter Cards, and canonical links. */
+export const SITE_ORIGIN = "https://ledgermath.com";
+
+/** The site's social-share preview image (1200x630 PNG in public/og.png). */
+export const OG_IMAGE_PATH = "/og.png";
+export const OG_IMAGE_URL = `${SITE_ORIGIN}${OG_IMAGE_PATH}`;
+export const OG_IMAGE_WIDTH = "1200";
+export const OG_IMAGE_HEIGHT = "630";
+export const OG_IMAGE_ALT =
+	"LedgerMath: Continuous Napkin Math — open-source benchmarks run on real cloud machines every day across CPU, OS, NVMe, EBS, Network, and S3 on AWS, beside a dot-matrix strip chart.";
 
 /** The data API: a page may link to any address under it. */
 export const API_ORIGIN = "https://api.ledgermath.com/";
@@ -110,6 +123,7 @@ export const HOME: SitePage = {
 	path: "/",
 	file: "index.html",
 	title: "LedgerMath: independent cloud benchmarks",
+	ogTitle: "LedgerMath: Continuous Napkin Math",
 	description: "Open-source benchmarks, run on real cloud machines every day. Every number links to the Runs behind it.",
 	text: [
 		...HEADER_AND_FOOTER,
