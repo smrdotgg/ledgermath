@@ -87,10 +87,10 @@ type FirstLoad = { bytes: Record<string, number>; fcp: number | null; dcl: numbe
  * home, regions, runs, op-<benchmark>, compare-index and compare-<slug>, machines-index and
  * machine-<type>, findings-page, math-page. A chunk those import (charts, Inspector) is not a page's.
  */
-const chunkOf = (path: string): string | null => /\/assets\/(docs[\w.-]*?|home|regions|runs|op-[\w.-]+?|compare-[\w.-]+?|machines-index|machine-[\w-]+?|findings-page|math-page)-[\w-]{8}\.js$/.exec(path)?.[1] ?? null;
-/** The name of the chunk of the page at ADDRESS, as the build makes it (chunkOf). */
-function chunkName(address: string): string {
-	const path = address.replace(/\/index\.html$/, "/");
+export const chunkOf = (path: string): string | null => /\/assets\/(docs[\w.-]*?|home|regions|runs|op-[\w.-]+?|compare-[\w.-]+?|machines-index|machine-[\w-]+?|findings-page|math-page)-[\w-]{8}\.js$/.exec(path)?.[1] ?? null;
+/** The name of the chunk of the page at ADDRESS, as the build makes it (chunkOf): the same for /math, /math/ and /math/index.html. */
+export function chunkName(address: string): string {
+	const path = address.replace(/\/index\.html$/, "/").replace(/(.)\/$/, "$1");
 	if (path === "/") return "home";
 	if (path === "/regions") return "regions";
 	if (path === "/findings") return "findings-page";

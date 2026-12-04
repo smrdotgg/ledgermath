@@ -707,13 +707,21 @@ function waitedFor(): string[] | null {
 }
 
 /**
- * A function that resolves once what the router loads ahead of PAGE's links has come, or after 20 s.
- * The router asks for it when the browser is next idle (eagerPreload: requestIdleCallback, once the
- * page has loaded and again for each link made after), which on a slow machine can be well after the
- * network last went quiet. So each round waits for an idle callback asked for after the router's
- * (idle callbacks run in the order they were asked for), then a task, for the chunks it asked for to
- * be on their way, then until no request has been under way for 300 ms; and it goes round again
- * until a round sees no new request. Its pending() gives the requests under way now.
+ * A function that resolves once what the router loads ahead of PAGE's links has come, and throws if
+ * that takes more than 20 s. The router asks for it when the browser is next idle (eagerPreload:
+ * requestIdleCallback, once the page has loaded and again for each link made after), which on a slow
+ * machine can be well after the network last went quiet. So each round waits for an idle callback
+ * asked for after the router's (idle callbacks run in the order they were asked for), then a task,
+ * for the chunks it asked for to be on their way, then until no request has been under way for
+ * 300 ms; and it goes round again until a round sees no new request. Its pending() gives the
+ * requests under way now.
+ *
+ * Headless Chromium gives no idle period while it waits for a frame, and after some changes of page
+ * in place no frame comes until something asks for one: an idle callback was still waiting after
+ * 20 s, and ran 11 ms after a requestAnimationFrame. The router's waits with it, and a click asks
+ * for frames (Playwright waits for the link to hold still), so the router's chunks set off in the
+ * middle of the click. So while each round waits for its idle callback it asks for a frame every
+ * frame.
  */
 function settled(page: Page): (() => Promise<void>) & { pending(): string[] } {
 	const inflight = new Set<Request>();
@@ -724,21 +732,37 @@ function settled(page: Page): (() => Promise<void>) & { pending(): string[] } {
 	});
 	page.on("requestfinished", (r) => inflight.delete(r));
 	page.on("requestfailed", (r) => inflight.delete(r));
-	const idle = () => page.evaluate(() => new Promise<void>((done) => (window.requestIdleCallback ?? setTimeout)(() => setTimeout(done, 0))));
+	const pending = () => [...inflight].map((r) => new URL(r.url()).pathname);
+	const idle = () =>
+		page.evaluate(
+			() =>
+				new Promise<void>((done) => {
+					let ran = false;
+					const frame = () => ran || requestAnimationFrame(frame);
+					(window.requestIdleCallback ?? setTimeout)(() => {
+						ran = true;
+						setTimeout(done, 0);
+					});
+					frame();
+				}),
+		);
 	const wait = async () => {
 		const until = Date.now() + 20_000;
+		const left = () => Math.max(0, until - Date.now());
 		while (Date.now() < until) {
 			const before = asked;
 			// A page on its way to another document has no idle callback to give: the requests are what tell.
-			await Promise.race([idle().catch(() => {}), page.waitForTimeout(Math.max(0, until - Date.now()))]);
+			const woke = await Promise.race([idle().then(() => true, () => true), page.waitForTimeout(left()).then(() => false)]);
+			if (!woke) throw new Error("no idle callback ran within 20 s");
 			for (let still = 0; still < 3 && Date.now() < until; ) {
 				await page.waitForTimeout(100);
 				still = inflight.size === 0 ? still + 1 : 0;
 			}
 			if (asked === before && inflight.size === 0) return;
 		}
+		throw new Error(inflight.size > 0 ? `${pending().join(", ")} still on its way after 20 s` : "requests kept setting off for 20 s");
 	};
-	return Object.assign(wait, { pending: () => [...inflight].map((r) => new URL(r.url()).pathname) });
+	return Object.assign(wait, { pending });
 }
 
 export async function checkBrowser(dir: string): Promise<{ name: string; problems: string[] }[]> {
