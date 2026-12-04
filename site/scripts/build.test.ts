@@ -159,7 +159,7 @@ describe("buildSite", () => {
 		const dir = join(work, "fresh");
 		// As written, then who wrote it.
 		expect(readFileSync(join(dir, "docs", "glossary.md"), "utf8")).toBe(`${readFileSync(join(SITE, "content", "docs", "glossary.md"), "utf8")}\n---\n\nAuthorship: Written entirely by AI.\n`);
-		expect(readFileSync(join(dir, "docs", "what-is-ledgermath.md"), "utf8")).toEndWith("\n---\n\nAuthorship: Written by a person, without AI.\n");
+		expect(readFileSync(join(dir, "docs", "what-is-ledgermath.md"), "utf8")).toEndWith("\n---\n\nAuthorship: Written by hand, zero AI.\n");
 		// A page for agents alone: its Markdown, listed in llms.txt, and no page.
 		expect(readFileSync(join(dir, "docs", "from-a-question-to-a-number.md"), "utf8")).toStartWith("# From a question to a number you can cite\n");
 		expect(existsSync(join(dir, "docs", "from-a-question-to-a-number"))).toBe(false);

@@ -1,8 +1,9 @@
 Third-party notices for this website
 
-The website serves three fonts, whole and unchanged, as the geist package (version 1.9.2)
+The website serves four fonts, whole and unchanged, as the geist package (version 1.9.2)
 publishes them: Geist Mono (GeistMono-Variable.woff2), Geist Pixel Circle
-(GeistPixel-Circle.woff2), and Geist Pixel Square (GeistPixel-Square.woff2).
+(GeistPixel-Circle.woff2), Geist Pixel Square (GeistPixel-Square.woff2), and Geist Serif
+(GeistSerif-Regular.woff2).
 
 Its pages are rendered to HTML before they are served, and each loads one script, the
 website as an application (assets/app-*.js), which holds code of these packages, compiled
@@ -12,7 +13,7 @@ and minified: solid-js 2.0.1, @solidjs/signals 2.0.1 and @solidjs/web 2.0.1
 The inline scripts in the pages are LedgerMath's own, but for Solid's hydration bootstrap,
 which @solidjs/web writes.
 
-== Geist Mono & Geist Pixel ==
+== Geist Mono, Geist Pixel & Geist Serif ==
 https://github.com/vercel/geist-font
 
 Copyright (c) 2023 Vercel, in collaboration with basement.studio

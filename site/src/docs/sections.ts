@@ -22,10 +22,23 @@ export type Authorship = "human" | "ai-edited" | "ai-assisted" | "ai-written";
 
 /** What each page says of who wrote it: on the page, just below its title, and at the end of its Markdown. */
 export const AUTHORSHIP: Readonly<Record<Authorship, string>> = {
-	human: "Written by a person, without AI",
+	human: "Written by hand, zero AI",
 	"ai-edited": "Written by a person; AI helped with formatting and small edits",
 	"ai-assisted": "Written with significant help from AI",
 	"ai-written": "Written entirely by AI",
+};
+
+/**
+ * The typeface a documentation page's body is set in (site.css, .prose[data-face]): Geist Serif
+ * where a person wrote the words (with at most small AI edits), Geist Mono where AI wrote them or
+ * helped significantly.
+ */
+export type DocFace = "serif" | "mono";
+export const AUTHORSHIP_FACE: Readonly<Record<Authorship, DocFace>> = {
+	human: "serif",
+	"ai-edited": "serif",
+	"ai-assisted": "mono",
+	"ai-written": "mono",
 };
 
 /** What "Copy page" (src/docs/Page.tsx) is doing, one at a time: offered (the only state it can be clicked in), copying, and what the copy came to. */

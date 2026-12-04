@@ -47,7 +47,7 @@ import { DOCS_ADDRESSES, isDocsAddress } from "../../scripts/lib/docs-addresses"
 import { HEADLINE_CHOICES } from "../src/data/headline";
 import { PAGE_FACTS, type PageFacts } from "../src/docs/pages";
 import { docsTableUnsorted } from "../src/docs/tables";
-import { AUTHORSHIP, type Authorship, type DocMeta, DOCS_HOME, documentTitle, SECTIONS, type SectionId } from "../src/docs/sections";
+import { AUTHORSHIP, AUTHORSHIP_FACE, type Authorship, type DocMeta, DOCS_HOME, documentTitle, SECTIONS, type SectionId } from "../src/docs/sections";
 import { API_ORIGIN, HOME, OUTSIDE_LINKS, REPOSITORY_FILES } from "../src/pages.text";
 
 export { DOCS_HOME, SECTIONS, type SectionId };
@@ -829,7 +829,8 @@ export function writeDocsModules(all: readonly DocsPage[], dir: string, root: st
 		const sorts = page.html.includes(' data-sort="');
 		const imports = sorts ? `import { sortDocsTable, wholeHead } from ${JSON.stringify(SORT_TABLES)};\n` : "";
 		const handlers = sorts ? " onClick={sortDocsTable} onFocusIn={wholeHead}" : "";
-		writeFileSync(file, `// ${page.address}, from ${page.source}. Written by site/scripts/docs.ts at build time.\n${imports}const html = ${JSON.stringify(page.html)};\n\nexport default function Body() {\n\treturn <article class="prose" innerHTML={html}${handlers} />;\n}\n`);
+		const face = AUTHORSHIP_FACE[page.authorship];
+		writeFileSync(file, `// ${page.address}, from ${page.source}. Written by site/scripts/docs.ts at build time.\n${imports}const html = ${JSON.stringify(page.html)};\n\nexport default function Body() {\n\treturn <article class="prose" data-face=${JSON.stringify(face)} data-authorship=${JSON.stringify(page.authorship)} innerHTML={html}${handlers} />;\n}\n`);
 	}
 	const entry = join(dir, "docs.tsx");
 	writeFileSync(
