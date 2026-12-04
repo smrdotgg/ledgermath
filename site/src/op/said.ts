@@ -4,7 +4,7 @@
 import { COST_UNITS, formatBytes, formatCount, formatDuration, formatUsd, type Shown } from "../data";
 import { dimValue, type OpData, type OpRow } from "../data/ops";
 import { costSaid, duration, exactly, rate, said, tail } from "../home/format";
-import { type Direction, runsSortValue, type SortValue } from "../tables/sort";
+import { type Direction, grouped, runsSortValue, type SortValue } from "../tables/sort";
 
 type Scalar = string | number | boolean;
 
@@ -95,10 +95,11 @@ export const FIGURE_FIRST: Record<FigureSort, Direction> = { p50: "ascending", p
 
 /**
  * The value a row sorts by in a figure column: what the cell shows, a time per operation (or per
- * one of a repetition's parts, as it is shown), the ratio, the rate, the cost or the count; null
+ * one of a repetition's parts, as it is shown), the ratio, the rate, the cost (grouped by its unit)
+ * or the count; null
  * where the cell shows a dash, which sorts last.
  */
-export function figureSortValue(op: Pick<OpData, "cost" | "per" | "perCount">, row: OpRow, key: FigureSort, cells = rowCells(op, row)): number | null {
+export function figureSortValue(op: Pick<OpData, "cost" | "per" | "perCount">, row: OpRow, key: FigureSort, cells = rowCells(op, row)): SortValue {
 	if (key === "runs") return runsSortValue(row.counted, row.failed);
 	if (!isFig(cells[key])) return null;
 	const per = op.perCount?.count ?? 1;
@@ -112,7 +113,8 @@ export function figureSortValue(op: Pick<OpData, "cost" | "per" | "perCount">, r
 		case "rate":
 			return row.rate;
 		case "cost":
-			return row.cost;
+			// Among the unit costs of its unit only: a showdown's rows may be of benchmarks priced in different units.
+			return op.cost ? grouped(COST_UNITS[op.cost].short, row.cost) : null;
 	}
 }
 

@@ -46,6 +46,7 @@ import { Marked, type Token, type Tokens } from "marked";
 import { DOCS_ADDRESSES, isDocsAddress } from "../../scripts/lib/docs-addresses";
 import { HEADLINE_CHOICES } from "../src/data/headline";
 import { PAGE_FACTS, type PageFacts } from "../src/docs/pages";
+import { docsTableUnsorted } from "../src/docs/tables";
 import { AUTHORSHIP, type Authorship, type DocMeta, DOCS_HOME, documentTitle, SECTIONS, type SectionId } from "../src/docs/sections";
 import { API_ORIGIN, HOME, OUTSIDE_LINKS, REPOSITORY_FILES } from "../src/pages.text";
 
@@ -433,7 +434,16 @@ function render(page: Lexed, links: ReadonlyMap<Token, Rewritten>): string {
 				// (row headers); one whose header row is empty throughout has no header row at all.
 				const empty = token.header.map((c) => c.text.trim() === "");
 				const rowHeads = empty[0] === true;
-				const head = empty.every(Boolean) ? "" : `<thead><tr>${token.header.map((c, i) => (i === 0 && rowHeads ? "<td></td>" : cell(c, "th", ' scope="col"'))).join("")}</tr></thead>\n`;
+				// A table of figures that compares things sorts by any column (src/docs/tables.ts says which
+				// do not, and why): each head a button holding its words and an arrow, as every sortable
+				// table of the site has (src/tables/SortHead.tsx), which the documentation's shell
+				// (src/docs/Page.tsx) answers. The rows load in the Markdown's order, no head saying it is sorted.
+				const sorts = !empty.every(Boolean) && docsTableUnsorted(token.header.filter((c, i) => !(i === 0 && rowHeads)).map((c) => plain(c.tokens).trim()), token.rows.length) === null;
+				const sortHead = (c: Tokens.TableCell, i: number) => {
+					const end = c.align === "right";
+					return `<th scope="col" data-sort="c${i}"${end ? ` class="align-right sorts-end"` : align(c.align)}><button type="button" class="sorter"><span class="sorter-label">${this.parser.parseInline(c.tokens)}</span><span class="sorter-arrow" aria-hidden="true">↑</span></button></th>`;
+				};
+				const head = empty.every(Boolean) ? "" : `<thead><tr>${token.header.map((c, i) => (i === 0 && rowHeads ? "<td></td>" : sorts ? sortHead(c, i) : cell(c, "th", ' scope="col"'))).join("")}</tr></thead>\n`;
 				const body = token.rows.map((row) => `<tr>${row.map((c, i) => (i === 0 && rowHeads ? cell(c, "th", ' scope="row"') : cell(c, "td"))).join("")}</tr>`).join("\n");
 				// A wide table scrolls inside its own box, which the keyboard can reach and a screen reader names.
 				return `<div class="table" role="region" tabindex="0" aria-label="${escapeHtml(tableName(token))}"><table>\n${head}${body ? `<tbody>\n${body}\n</tbody>\n` : ""}</table></div>\n`;
@@ -789,6 +799,9 @@ export const docMeta = (page: DocsPage): DocMeta => ({
 /** The pages the site shows, each an HTML page with a route and a chunk: every page but those for agents alone. */
 export const shownPages = (pages: readonly DocsPage[]): DocsPage[] => pages.filter((page) => !page.aiOnly);
 
+/** The module that sorts a documentation page's tables, which a page's body imports when it has one. */
+const SORT_TABLES = resolve(import.meta.dir, "..", "src", "docs", "sortTables.ts");
+
 /** The name of a page's module and of its chunk: docs-api-series for /docs/api/series, docs for /docs/. */
 export const chunkName = (address: string): string => address.replace(/^\/|\/$/g, "").replaceAll("/", "-");
 
@@ -812,7 +825,11 @@ export function writeDocsModules(all: readonly DocsPage[], dir: string, root: st
 		modules.set(page.address, file);
 		// The page's HTML, rendered from its Markdown: on the server inlined into the page, in the
 		// browser set as the article's innerHTML, which hydration leaves as the server wrote it.
-		writeFileSync(file, `// ${page.address}, from ${page.source}. Written by site/scripts/docs.ts at build time.\nconst html = ${JSON.stringify(page.html)};\n\nexport default function Body() {\n\treturn <article class="prose" innerHTML={html} />;\n}\n`);
+		// A page with a table that sorts (src/docs/tables.ts) answers its heads' clicks, from its own chunk.
+		const sorts = page.html.includes(' data-sort="');
+		const imports = sorts ? `import { sortDocsTable, wholeHead } from ${JSON.stringify(SORT_TABLES)};\n` : "";
+		const handlers = sorts ? " onClick={sortDocsTable} onFocusIn={wholeHead}" : "";
+		writeFileSync(file, `// ${page.address}, from ${page.source}. Written by site/scripts/docs.ts at build time.\n${imports}const html = ${JSON.stringify(page.html)};\n\nexport default function Body() {\n\treturn <article class="prose" innerHTML={html}${handlers} />;\n}\n`);
 	}
 	const entry = join(dir, "docs.tsx");
 	writeFileSync(

@@ -6,7 +6,7 @@
 import { COST_UNITS, formatCount, formatUsd } from "../data";
 import { DIRECTORY_FIGURES, type DirectoryEntry, type DirectoryFigure, isMachineCell, type MachineFacts, type MachineProfile, type ProfileRow, type Spot, tierOf } from "../data/machines";
 import { costSaid, duration, exactly, rate, tail } from "../home/format";
-import { type Direction, nextOrder as nextSortOrder, runsSortValue, type Order as SortOrder, sortRows, type SortValue } from "../tables/sort";
+import { type Direction, grouped, nextOrder as nextSortOrder, runsSortValue, type Order as SortOrder, sortRows, type SortValue } from "../tables/sort";
 
 /** A figure: its rounded form and unit, its title with every digit; for a P99, its multiple of the P50 and whether that is 2 or more. */
 export type Fig = { short: string; unit: string; title: string; mult?: string; wide?: boolean };
@@ -158,7 +158,7 @@ export const profileBadges = (row: ProfileRow) => {
 /**
  * The value a profile row sorts by in KEY's column: its label, its badges, or what its cell shows
  * (a time per operation, or per one of a repetition's parts, as it is shown; a rate, a cost, a count
- * of Runs). Null for a dash, which sorts last.
+ * of Runs; a unit cost among those of its unit only). Null for a dash, which sorts last.
  */
 export function profileSortValue(row: ProfileRow, key: ProfileSort): SortValue {
 	if (key === "op") return row.label;
@@ -168,7 +168,8 @@ export function profileSortValue(row: ProfileRow, key: ProfileSort): SortValue {
 	if (key === "runs") return runsSortValue(c.counted, c.failed);
 	if (!isFig(profileCells(row)[key])) return null;
 	const per = row.perCount?.count ?? 1;
-	return key === "p50" ? (c.p50 ?? Number.NaN) / per : key === "p99" ? (c.p99 ?? Number.NaN) / per : key === "rate" ? c.rate : c.cost;
+	if (key === "cost") return row.cost ? grouped(COST_UNITS[row.cost].short, c.cost) : null;
+	return key === "p50" ? (c.p50 ?? Number.NaN) / per : key === "p99" ? (c.p99 ?? Number.NaN) / per : c.rate;
 }
 
 /** The On-Demand hourly price, as AWS writes it, and its words. */

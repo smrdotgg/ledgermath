@@ -120,19 +120,28 @@
  * 18. At 1280×800 and 1440×900, on a documentation page (DOCS_PAGE, else /docs/): at the top of the
  *     page, the list of pages scrolled to its end shows its last link whole, above the fold; and
  *     with the page scrolled down, the list stuck to the top of the window, its last link whole too.
- * 19. At both sizes, the other sortable tables (src/tables/SortHead.tsx): every showdown section's
- *     on /compare/nvme-vs-ebs, the Series table of /op/http_get, every subsystem table of
- *     /machines/c8i.2xlarge, the Reciprocity and Given vs received tables of /regions, and (on a
- *     desktop, where it is a table and not cards) every group of /math's catalog. Each loads in
- *     its own order, no head saying it is sorted by it, but Reciprocity's (the most uneven pair
- *     first); then for each head, two clicks at one point of it: the first sorts by it in the
- *     direction its arrow showed (or turns round the order it loaded in), the second turns it
- *     round, the head alone saying so (aria-sort) with its arrow shown, no head's button or label
- *     moving by any amount, the column's dashes (and empty cells) last both ways, and the same
- *     rows turned round. Then from the keyboard: each head's button, focused, is on top where it
- *     is (no sticky column over it, at 390 px too), and Enter sorts by it. And on
- *     /compare/nvme-vs-ebs, every table showing a P50 and a P99 shows P99/P50, each row's the
- *     ratio ("×1.4", its title "P99/P50 = 1.43") wherever its P50 and P99 are both figures.
+ * 19. At both sizes and at 1100 px, the other sortable tables (src/tables/SortHead.tsx): every
+ *     showdown section's on /compare/nvme-vs-ebs, the Series table of /op/http_get, every
+ *     subsystem table of /machines/c8i.2xlarge, the Reciprocity and Given vs received tables of
+ *     /regions, every group of /math's catalog (on a phone, its cards and the row of buttons above
+ *     them that sort them), and the documentation's tables that compare things (DOCS_SORTED:
+ *     src/docs/tables.ts). Each loads in its own order, no head saying it is sorted by it, but
+ *     Reciprocity's (the most uneven pair first). Before any click, every row's words and, column
+ *     by column, the value it sorts by are read from its cells alone, never from the page's sort:
+ *     a time or a rate the first figure of the cell's title (every digit, in the unit shown), a unit
+ *     cost its dollars grouped by the unit its title names, a Runs cell its counted and failed Runs,
+ *     P99/P50 the row's P99 over its P50, words as shown. Then for each head, two clicks at one
+ *     point of it: the first sorts by it in the direction its arrow showed (or turns round the
+ *     order it loaded in), the second turns it round, the head alone saying so (aria-sort) with its
+ *     arrow shown, no head's button or label moving by any amount, and the rows, body by body, in
+ *     exactly the order those values give (a dash last both ways, unit costs by unit, each unit
+ *     where the rows first show it; ties in the table's own order, in any order only where the
+ *     cells give their figures rounded or the table loaded sorted). Then from the keyboard: each
+ *     head's button, focused, is on top where it is (no sticky column over it) and whole inside
+ *     the box that scrolls it, and Enter sorts by it. Wherever a table shows a P50 and a P99 it
+ *     shows P99/P50, each row's "×N.N" and its title "P99/P50 = N.NN" the row's own P99 over its own
+ *     P50 as their cells' titles give them, else a dash. And at each width the page itself never
+ *     scrolls sideways: a table wider than the page scrolls inside its own box.
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
@@ -200,6 +209,12 @@ const SIZES = [
 	{ name: "desktop", viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, isMobile: false },
 	{ name: "phone", viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true },
 ];
+
+/** A narrower desktop, between the two: where the showdowns' and the profiles' tables are wider than the page and /math's catalog is near its own width. */
+const MID = { name: "1100 px", viewport: { width: 1100, height: 800 }, deviceScaleFactor: 1, isMobile: false };
+
+/** The documentation pages whose tables compare things, and so sort (src/docs/tables.ts). */
+const DOCS_SORTED = ["/docs/benchmarks/memory_read", "/docs/benchmarks/mutex", "/docs/machines"];
 
 /** Serves ROOT as a static host would: a directory's index.html for the directory, the Run inspector's page for a Run's address (infra/site/site-functions.ts), 404 for anything else. */
 function serve(root: string) {
@@ -363,6 +378,128 @@ function watchRuns(page: Page, origin: string): string[] {
 	return problems;
 }
 
+/** A row of a sortable table as the check reads it from the page alone: what it is (its words), and the value it sorts by in one column; exact unless the cell gives its figure rounded (no title with every digit). */
+type ReadRow = { id: string; key: null | number | string | [number, number] | { group: string; by: number }; exact: boolean };
+
+/**
+ * Every row of TABLE, body by body (a sweep's groups each sort apart; a section row is no row), and
+ * the value it sorts by in KEY's column, read from the cells as the page shows them and never from
+ * the page's own sort (src/tables/sort.ts): a time or a rate the first figure of the cell's title
+ * (every digit, in the unit shown, per critical section where the page says so), else of its
+ * text, in nanoseconds or bytes per second; a unit cost its title's dollars, grouped by the unit
+ * the title names; a Runs cell its counted Runs and its failed; P99/P50 the row's own P99 over its
+ * own P50, from their cells; words as shown (a cell's badges joined by spaces; a Region pair by
+ * its Regions' names); a column whose every cell starts with a number (a documentation table's) by
+ * that number. A dash, "—", "none" or an empty cell is null.
+ */
+const readRows = (table: Locator, key: string) =>
+	table.evaluate((t, key): ReadRow[][] => {
+		const UNITS: Record<string, number> = { ns: 1, "µs": 1e3, us: 1e3, ms: 1e6, s: 1e9, "B/s": 1, "KB/s": 1e3, "MB/s": 1e6, "GB/s": 1e9, "TB/s": 1e12, "KiB/s": 1024, "MiB/s": 1048576, "GiB/s": 1073741824 };
+		const FIGURE = /(-?\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?)\s*(ns|µs|us|ms|s|[KMGT]?i?B\/s)(?![\w/])/;
+		const heads = [...t.querySelectorAll("thead tr:first-child > *")];
+		const col = (k: string) => heads.findIndex((th) => th.getAttribute("data-sort") === k);
+		const words = (el: Element | null | undefined) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
+		const dash = (cell: Element | null | undefined) => !cell || !!cell.querySelector(".dash") || ["", "—", "-", "none"].includes(words(cell));
+		const titleOf = (cell: Element) => cell.querySelector("[title]")?.getAttribute("title") ?? cell.getAttribute("title") ?? "";
+		const figure = (cell: Element): { v: number; exact: boolean } | null => {
+			const title = titleOf(cell);
+			const fromTitle = FIGURE.exec(title.replace(/\(the data:[^)]*\)/g, ""));
+			if (fromTitle) return { v: Number(fromTitle[1]!.replaceAll(",", "")) * UNITS[fromTitle[2]!]!, exact: true };
+			const fromText = FIGURE.exec(words(cell));
+			if (fromText) return { v: Number(fromText[1]!.replaceAll(",", "")) * UNITS[fromText[2]!]!, exact: false };
+			const times = /^×(\d+(?:\.\d+)?)/.exec(words(cell));
+			return times ? { v: Number(times[1]), exact: false } : null;
+		};
+		const leading = (text: string) => {
+			const m = /^(?:about\s+|~|≈)?([-−]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?)/.exec(text);
+			return m && /\d/.test(m[1]!) ? Number(m[1]!.replace("−", "-").replaceAll(",", "")) : null;
+		};
+		const i = col(key);
+		const bodies = [...t.querySelectorAll("tbody")].map((body) => [...body.querySelectorAll("tr")].filter((tr) => !tr.classList.contains("section")));
+		const read = (tr: Element): ReadRow => {
+			const id = words(tr);
+			const cell = tr.children[i];
+			if (key === "tail" && col("p50") >= 0 && col("p99") >= 0) {
+				const [p50, p99] = [tr.children[col("p50")], tr.children[col("p99")]];
+				const a = !dash(p50) && p50 ? figure(p50) : null;
+				const b = !dash(p99) && p99 ? figure(p99) : null;
+				const r = a && b && a.v > 0 && b.v > 0 ? b.v / a.v : null;
+				return { id, key: r !== null && Number.isFinite(r) ? r : null, exact: !!(a?.exact && b?.exact) };
+			}
+			if (dash(cell)) return { id, key: null, exact: true };
+			if (key === "runs") {
+				const m = /^([\d,]+) counted Runs, ([\d,]+) failed/.exec(titleOf(cell!));
+				return { id, key: m ? [Number(m[1]!.replaceAll(",", "")), -Number(m[2]!.replaceAll(",", ""))] : null, exact: true };
+			}
+			if (key === "cost") {
+				const m = /^\$(\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?) (.*)$/.exec(titleOf(cell!));
+				return { id, key: m ? { group: m[2]!, by: Number(m[1]!.replaceAll(",", "")) } : null, exact: !!m };
+			}
+			if (["p50", "p99", "rate", "ab", "ba", "row", "col", "apart", "ratio", "tail"].includes(key)) {
+				const f = figure(cell!);
+				return { id, key: f?.v ?? Number.NaN, exact: f?.exact ?? false };
+			}
+			const pair = cell!.querySelector('button[aria-label^="Open "]')?.getAttribute("aria-label");
+			if (pair && words(cell).includes("↔")) {
+				const m = /^Open (.+?) → (.+?):/.exec(pair);
+				if (m) return { id, key: `${m[1]} ${m[2]}`, exact: true };
+			}
+			const badges = [...cell!.querySelectorAll(".badge")].map(words);
+			return { id, key: badges.length ? badges.join(" ") : words(cell), exact: true };
+		};
+		return bodies.map((rows) => {
+			const out = rows.map(read);
+			// Words that all start with a number (a sweep's steps, a documentation table's figures) sort as those numbers.
+			const texts = out.filter((r) => typeof r.key === "string");
+			if (texts.length && texts.length === out.filter((r) => r.key !== null).length && texts.every((r) => leading(r.key as string) !== null)) for (const r of texts) r.key = leading(r.key as string);
+			return out;
+		});
+	}, key);
+
+/**
+ * The rows of one body in the order a click on a head sorting DIR must leave them, from ROWS as they
+ * loaded (the table's own order, which breaks ties): a dash last both ways in their own order;
+ * unit costs by unit first, each unit where the rows first show it, then by price; the rest by
+ * value. Sorted in the page, so that words compare as the reader's browser compares them.
+ */
+const expectedOrder = (page: Page, rows: ReadRow[], dir: string) =>
+	page.evaluate(
+		({ rows, dir }) => {
+			const sign = dir === "ascending" ? 1 : -1;
+			const missing = (k: ReadRow["key"]) => k === null || (typeof k === "number" && !Number.isFinite(k));
+			const groups = new Map<string, number>();
+			for (const r of rows) if (r.key && typeof r.key === "object" && !Array.isArray(r.key) && !groups.has(r.key.group)) groups.set(r.key.group, groups.size);
+			const cmp = (a: ReadRow["key"], b: ReadRow["key"]): number => {
+				if (Array.isArray(a) && Array.isArray(b)) return a[0] - b[0] || a[1] - b[1];
+				if (a && b && typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b)) return a.by - b.by;
+				if (typeof a === "number" && typeof b === "number") return a - b;
+				return String(a).localeCompare(String(b));
+			};
+			const group = (k: ReadRow["key"]) => (k && typeof k === "object" && !Array.isArray(k) ? groups.get(k.group)! : -1);
+			return rows
+				.map((r, i) => ({ r, i }))
+				.sort((x, y) => {
+					const [xm, ym] = [missing(x.r.key), missing(y.r.key)];
+					if (xm || ym) return xm && ym ? x.i - y.i : xm ? 1 : -1;
+					return group(x.r.key) - group(y.r.key) || sign * cmp(x.r.key, y.r.key) || x.i - y.i;
+				})
+				.map((x) => ({ id: x.r.id, key: JSON.stringify(x.r.key) }));
+		},
+		{ rows, dir },
+	);
+
+/** Whether GOT holds EXPECTED's rows with each run of tied values (equal keys) in place, the rows within a run in any order. */
+function sameRuns(got: readonly string[], expected: readonly { id: string; key: string }[]): boolean {
+	if (got.length !== expected.length) return false;
+	for (let j = 0; j < expected.length; ) {
+		let k = j;
+		while (k < expected.length && expected[k]!.key === expected[j]!.key) k++;
+		if (expected.slice(j, k).map((x) => x.id).sort().join("\n") !== got.slice(j, k).sort().join("\n")) return false;
+		j = k;
+	}
+	return true;
+}
+
 /**
  * The problems of one sortable table (TABLE, on PAGE): see 19. in this file's head. LOADED is the
  * order it must load in ("key direction"), or "" for its own. Leaves the table sorted.
@@ -375,6 +512,9 @@ async function sortableTableProblems(page: Page, table: Locator, where: string, 
 	const sorted = () => table.locator("thead th[aria-sort]").evaluateAll((ths) => ths.map((th) => `${th.getAttribute("data-sort")} ${th.getAttribute("aria-sort")}`).join());
 	const at = await sorted();
 	if (at !== loaded) said(`it loads with ${JSON.stringify(at)} sorted; expected ${JSON.stringify(loaded)}`);
+	// Every column's rows and sort values as the table loaded, before any click: its own order (or, for a table that loads sorted, that order).
+	const asLoaded = new Map<string, ReadRow[][]>();
+	for (const key of keys) asLoaded.set(key, await readRows(table, key));
 	/** Every head's button and label, where they are on the page, to 1/100 px. */
 	const boxes = () =>
 		table.locator("thead .sorter, thead .sorter-label").evaluateAll((els) =>
@@ -383,21 +523,6 @@ async function sortableTableProblems(page: Page, table: Locator, where: string, 
 				return [r.left, r.top, r.width, r.height].map((n) => Math.round(n * 100) / 100).join(",");
 			}),
 		);
-	/** The column's cells, body by body (a sweep's groups each sort apart), row by row: each one's text, and whether it is a dash or empty (which sorts last). */
-	const column = (key: string) =>
-		table.evaluate((t, key) => {
-			const heads = [...t.querySelectorAll("thead tr:first-child > *")];
-			const i = heads.findIndex((th) => th.getAttribute("data-sort") === key);
-			return [...t.querySelectorAll("tbody")].map((body) =>
-				[...body.querySelectorAll("tr")]
-					.filter((tr) => !tr.classList.contains("section"))
-					.map((tr) => {
-						const cell = tr.children[i];
-						const text = (cell?.textContent ?? "").replace(/\s+/g, " ").trim();
-						return { text, last: !cell || !!cell.querySelector(".dash") || text === "—" || text === "" };
-					}),
-			);
-		}, key);
 	const flip = (d: string) => (d === "ascending" ? "descending" : "ascending");
 	for (const key of keys) {
 		const th = table.locator(`thead th[data-sort="${key}"]`);
@@ -413,7 +538,10 @@ async function sortableTableProblems(page: Page, table: Locator, where: string, 
 		const now = await th.getAttribute("aria-sort");
 		const shown = (await button.locator(".sorter-arrow").textContent())?.trim();
 		const first = now ? flip(now) : shown === "↑" ? "ascending" : "descending";
-		const runs: { text: string; last: boolean }[][][] = [];
+		const bodies = asLoaded.get(key)!;
+		if (bodies.flat().some((r) => typeof r.key === "number" && Number.isNaN(r.key))) said(`${key}: a cell that is not a dash shows no figure the check can read (${bodies.flat().filter((r) => Number.isNaN(r.key)).map((r) => r.id).slice(0, 2).join("; ")})`);
+		// Ties keep the table's own order; where the cells give their figures rounded, or the table loads already sorted, rows whose shown values tie may come in any order.
+		const tiesFree = loaded !== "" || bodies.flat().some((r) => !r.exact);
 		for (const want of [first, flip(first)]) {
 			await page.mouse.click(x, y);
 			const after = await sorted();
@@ -422,21 +550,16 @@ async function sortableTableProblems(page: Page, table: Locator, where: string, 
 			if (arrow.text !== (want === "ascending" ? "↑" : "↓") || arrow.opacity !== "1") said(`${key}, ${want}, shows the arrow ${JSON.stringify(arrow.text)} at opacity ${arrow.opacity}`);
 			const moved = (await boxes()).map((b, i) => (b === before[i] ? null : `${before[i]} → ${b}`)).filter(Boolean);
 			if (moved.length) said(`a click on ${key} (${want}) moved ${moved.length} head buttons or labels: ${moved.slice(0, 3).join("; ")}`);
-			const cells = await column(key);
-			for (const body of cells) {
-				const firstLast = body.findIndex((c) => c.last);
-				if (firstLast >= 0 && body.slice(firstLast).some((c) => !c.last)) said(`${key}, ${want}: a dash sorts above a figure (${body.map((c) => c.text).join(", ")})`);
+			const actual = await table.evaluate((t) => [...t.querySelectorAll("tbody")].map((body) => [...body.querySelectorAll("tr")].filter((tr) => !tr.classList.contains("section")).map((tr) => (tr.textContent ?? "").replace(/\s+/g, " ").trim())));
+			for (const [b, rows] of bodies.entries()) {
+				const expected = await expectedOrder(page, rows, want);
+				const got = actual[b] ?? [];
+				const same = tiesFree ? sameRuns(got, expected) : got.join("\n") === expected.map((e) => e.id).join("\n");
+				if (!same) said(`${key}, ${want}: the rows${bodies.length > 1 ? ` of body ${b + 1}` : ""} are ${JSON.stringify(got.map((s) => s.slice(0, 40)))}; their cells say ${JSON.stringify(expected.map((e) => e.id.slice(0, 40)))}`);
 			}
-			runs.push(cells);
 		}
-		const figures = (body: { text: string; last: boolean }[]) => body.filter((c) => !c.last).map((c) => c.text);
-		runs[0]!.forEach((body, b) => {
-			const [up, down] = [figures(body), figures(runs[1]![b] ?? [])];
-			if ([...up].sort().join(" | ") !== [...down].sort().join(" | ")) said(`${key}: the second click changed which rows have figures (${up.join(", ")} then ${down.join(", ")})`);
-			else if (new Set(up).size > 1 && up[0] === down[0]) said(`${key}: the second click did not turn the order round (${up.join(", ")} then ${down.join(", ")})`);
-		});
 	}
-	// From the keyboard: Tab from head to head, each button focused (and so shown whole) the element on top at its middle; Enter on the first sorts by it.
+	// From the keyboard: Tab from head to head, each button focused (and so shown whole, inside the box that scrolls it) the element on top at its middle; Enter on the first sorts by it.
 	const firstButton = table.locator(`thead th[data-sort="${keys[0]}"] > button.sorter`);
 	await firstButton.focus();
 	await page.keyboard.press("Shift+Tab");
@@ -446,7 +569,10 @@ async function sortableTableProblems(page: Page, table: Locator, where: string, 
 		const top = await table.locator(`thead th[data-sort="${key}"] > button.sorter`).evaluate((b) => {
 			const r = b.getBoundingClientRect();
 			const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-			const box = b.closest(".scroll")?.getBoundingClientRect();
+			// The nearest box around the button that scrolls sideways (overflow-x auto or scroll): the table's own, or none.
+			let scroller: Element | null = b.parentElement;
+			while (scroller && !["auto", "scroll"].includes(getComputedStyle(scroller).overflowX)) scroller = scroller.parentElement;
+			const box = scroller?.getBoundingClientRect();
 			const whole = !box || (r.left >= box.left - 0.5 && r.right <= box.right + 0.5);
 			return { focused: document.activeElement === b, onTop: !!el && (el === b || b.contains(el)), whole, over: el ? `${el.tagName.toLowerCase()}.${el.getAttribute("class") ?? ""}` : "nothing" };
 		});
@@ -463,6 +589,46 @@ async function sortableTableProblems(page: Page, table: Locator, where: string, 
 	if ((await sorted()) !== `${firstKey} ${want}`) said(`Enter on the focused ${firstKey} head left ${JSON.stringify(await sorted())} sorted; expected ${firstKey} ${want}`);
 	return problems;
 }
+
+/**
+ * The problems of TABLE's P99/P50 column, where it shows P50, P99 and P99/P50: each row's ratio
+ * computed here from the row's own P50 and P99 cells (the first figure of each title, every digit),
+ * never from the ratio cell's own title: "×N.N" to one decimal and the title "P99/P50 = N.NN" to two
+ * wherever both are figures above zero with a finite quotient, else a dash.
+ */
+const ratioProblems = (table: Locator, where: string) =>
+	table.evaluate((t, where) => {
+		const UNITS: Record<string, number> = { ns: 1, "µs": 1e3, us: 1e3, ms: 1e6, s: 1e9 };
+		const FIGURE = /(-?\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?)\s*(ns|µs|us|ms|s)(?![\w/])/;
+		const heads = [...t.querySelectorAll("thead tr:first-child > *")].map((th) => (th.querySelector(".sorter-label") ?? th).textContent?.trim() ?? "");
+		const [p50, p99, tail] = ["P50", "P99", "P99/P50"].map((h) => heads.indexOf(h)) as [number, number, number];
+		if (p50 < 0 || p99 < 0) return [];
+		if (tail < 0) return [`${where}: it shows P50 and P99 without P99/P50 (${heads.join(", ")})`];
+		const out: string[] = [];
+		const words = (el: Element | undefined) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
+		const dash = (cell: Element | undefined) => !cell || !!cell.querySelector(".dash") || ["", "—"].includes(words(cell));
+		const value = (cell: Element | undefined) => {
+			if (dash(cell)) return null;
+			const title = (cell!.querySelector("[title]")?.getAttribute("title") ?? cell!.getAttribute("title") ?? "").replace(/\(the data:[^)]*\)/g, "");
+			const m = FIGURE.exec(title);
+			return m ? Number(m[1]!.replaceAll(",", "")) * UNITS[m[2]!]! : Number.NaN;
+		};
+		for (const tr of t.querySelectorAll("tbody tr")) {
+			if (tr.classList.contains("section")) continue;
+			const [a, b] = [value(tr.children[p50]), value(tr.children[p99])];
+			const cell = tr.children[tail];
+			const title = cell?.querySelector("[title]")?.getAttribute("title") ?? cell?.getAttribute("title") ?? "";
+			if (Number.isNaN(a) || Number.isNaN(b)) {
+				out.push(`${where}: row ${JSON.stringify(words(tr).slice(0, 50))} has a P50 or P99 whose title gives no figure`);
+				continue;
+			}
+			const r = a !== null && b !== null && a > 0 && b > 0 ? b / a : null;
+			if (r !== null && Number.isFinite(r)) {
+				if (words(cell) !== `×${r.toFixed(1)}` || title !== `P99/P50 = ${r.toFixed(2)}`) out.push(`${where}: row ${JSON.stringify(words(tr).slice(0, 50))}'s P99/P50 says ${JSON.stringify(words(cell))} (${JSON.stringify(title)}); its P99 over its P50 is ${r} (×${r.toFixed(1)}, ${r.toFixed(2)})`);
+			} else if (!dash(cell)) out.push(`${where}: row ${JSON.stringify(words(tr).slice(0, 50))} has no P50 and P99 to divide, yet its P99/P50 says ${JSON.stringify(words(cell))}`);
+		}
+		return out;
+	}, where);
 
 const hydrated = (page: Page) => page.waitForFunction(() => performance.getEntriesByName("hydrated", "mark").length > 0, undefined, { timeout: 15000 });
 
@@ -1379,55 +1545,29 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 		}
 
-		// The other sortable tables, at both sizes: each head sorts, a second click turns it round, nothing moves, dashes last, the keyboard works.
+		// The other sortable tables, at both sizes and at 1100 px: each head sorts the rows into the order their cells say, a second click turns it round, nothing moves, the keyboard works, P99/P50 is each row's own, and no page scrolls sideways.
 		{
 			const op = opPaths(root).includes("/op/http_get") ? "/op/http_get" : opPaths(root)[0];
 			const profile = existsSync(join(root, "machines", "c8i.2xlarge", "index.html")) ? "/machines/c8i.2xlarge" : undefined;
+			const built = (path: string) => existsSync(join(root, path.slice(1), "index.html"));
 			const targets = [
-				...(existsSync(join(root, "compare", "nvme-vs-ebs", "index.html")) ? [{ path: "/compare/nvme-vs-ebs", tables: "table.cmptbl" }] : []),
+				...(built("/compare/nvme-vs-ebs") ? [{ path: "/compare/nvme-vs-ebs", tables: "table.cmptbl" }] : []),
 				...(op ? [{ path: op, tables: "table.optbl" }] : []),
 				...(profile ? [{ path: profile, tables: "table.mcprof" }] : []),
-				...(existsSync(join(root, "regions", "index.html")) ? [{ path: "/regions", tables: "" }] : []),
-				...(existsSync(join(root, "math", "index.html")) ? [{ path: MATH_PATH, tables: "table.nm-cat" }] : []),
+				...(built("/regions") ? [{ path: "/regions", tables: "" }] : []),
+				...(built(MATH_PATH) ? [{ path: MATH_PATH, tables: "table.nm-cat" }] : []),
+				// The documentation's tables that compare things (src/docs/tables.ts): memory_read's builds and machines, mutex's levels, the machine reference.
+				...DOCS_SORTED.filter(built).map((path) => ({ path, tables: "article.prose table:has(th[data-sort])" })),
 			];
-			for (const size of SIZES) {
+			for (const size of [...SIZES, MID]) {
 				for (const target of targets) {
-					if (target.path === MATH_PATH && size.name === "phone") continue;
 					const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
 					const page = await context.newPage();
 					const seen = await watch(page, origin, API);
+					const at = `${target.path} at ${size.name}`;
 					try {
 						await page.goto(origin + target.path);
 						await hydrated(page);
-						if (target.path === "/compare/nvme-vs-ebs") {
-							// P99/P50 beside every P50 and P99, each row's the ratio of its two figures.
-							const tails = await page.locator("table.cmptbl").evaluateAll((tables) =>
-								tables.map((t) => {
-									const heads = [...t.querySelectorAll("thead tr:first-child > *")].map((th) => (th.querySelector(".sorter-label") ?? th).textContent?.trim() ?? "");
-									const at = (h: string) => heads.indexOf(h);
-									const rows = [...t.querySelectorAll("tbody tr")].map((tr) => {
-										const cell = (i: number) => (i < 0 ? null : (tr.children[i] ?? null));
-										const fig = (el: Element | null) => !!el && !el.querySelector(".dash");
-										const tailCell = cell(at("P99/P50"));
-										return { both: fig(cell(at("P50"))) && fig(cell(at("P99"))), text: tailCell?.textContent?.trim() ?? null, title: tailCell?.querySelector("[title]")?.getAttribute("title") ?? null };
-									});
-									return { heads, both: at("P50") >= 0 && at("P99") >= 0, tail: at("P99/P50") >= 0, rows };
-								}),
-							);
-							const withBoth = tails.filter((t) => t.both);
-							if (withBoth.length === 0) seen.problems.push(`${target.path} at ${size.name}: no table shows both a P50 and a P99`);
-							for (const [i, t] of tails.entries()) {
-								if (t.both && !t.tail) seen.problems.push(`${target.path} at ${size.name}: table ${i + 1} shows P50 and P99 without P99/P50 (${t.heads.join(", ")})`);
-								if (!t.both || !t.tail) continue;
-								for (const r of t.rows) {
-									if (!r.both) continue;
-									const m = /^P99\/P50 = (\d+\.\d\d)$/.exec(r.title ?? "");
-									// The title says the ratio to two places, the cell to one: they agree within the title's rounding.
-									const shown = Number((r.text ?? "").replace(/^×/, ""));
-									if (!m || !/^×\d+\.\d$/.test(r.text ?? "") || Math.abs(shown - Number(m[1])) > 0.0501) seen.problems.push(`${target.path} at ${size.name}: table ${i + 1} has a row with a P50 and a P99 whose P99/P50 says ${JSON.stringify(r.text)} (${JSON.stringify(r.title)})`);
-								}
-							}
-						}
 						if (target.path === "/regions") {
 							for (const view of [
 								{ id: "reciprocity", loaded: "apart descending" },
@@ -1442,17 +1582,25 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 						} else {
 							const tables = page.locator(target.tables);
 							const n = await tables.count();
-							if (n === 0) seen.problems.push(`${target.path} at ${size.name}: no ${target.tables}`);
-							for (let i = 0; i < n; i++) seen.problems.push(...(await sortableTableProblems(page, tables.nth(i), `${target.path} at ${size.name}, ${target.tables} ${i + 1} of ${n}`)));
+							if (n === 0) seen.problems.push(`${at}: no ${target.tables}`);
+							// P99/P50 beside every P50 and P99, each row's computed here from its own P50 and P99 cells, before any click.
+							let both = 0;
+							for (let i = 0; i < n; i++) {
+								const where = `${at}, ${target.tables} ${i + 1} of ${n}`;
+								const heads = await tables.nth(i).locator("thead th").evaluateAll((ths) => ths.map((th) => (th.querySelector(".sorter-label") ?? th).textContent?.trim()));
+								if (heads.includes("P50") && heads.includes("P99")) both++;
+								seen.problems.push(...(await ratioProblems(tables.nth(i), where)));
+							}
+							if (target.path === "/compare/nvme-vs-ebs" && both === 0) seen.problems.push(`${at}: no table shows both a P50 and a P99`);
+							for (let i = 0; i < n; i++) seen.problems.push(...(await sortableTableProblems(page, tables.nth(i), `${at}, ${target.tables} ${i + 1} of ${n}`)));
 						}
-						if (size.name === "phone") {
-							const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
-							if (over > 0) seen.problems.push(`${target.path} at ${size.name}: scrolls sideways by ${over} px at 390 px wide`);
-						}
+						// At every width the page itself never scrolls sideways: a table wider than the page scrolls inside its own box.
+						const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+						if (over > 0) seen.problems.push(`${at}: the page scrolls sideways by ${over} px at ${size.viewport.width} px wide`);
 					} catch (error) {
-						seen.problems.push(`${target.path} at ${size.name}: ${error instanceof Error ? error.message : String(error)}`);
+						seen.problems.push(`${at}: ${error instanceof Error ? error.message : String(error)}`);
 					}
-					results.push({ name: `${target.path}: each table's heads sort, a second click at the same point turns it round, nothing moves, dashes last, the keyboard sorts${target.path === "/compare/nvme-vs-ebs" ? ", P99/P50 beside every P50 and P99" : ""}, at ${size.name} size`, problems: seen.problems });
+					results.push({ name: `${target.path}: each table's heads sort its rows into the order their cells say, a second click at the same point turns it round, nothing moves, the keyboard sorts, every P99/P50 its row's own, the page never sideways, at ${size.name} size`, problems: seen.problems });
 					await context.close();
 				}
 			}

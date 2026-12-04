@@ -56,11 +56,14 @@
  *    of its Series, with its link, machine, figures and titles (or dashes and their reasons); every
  *    estimate (data-est) exactly what src/math/math.ts computes for the default workload from that
  *    catalog, and nothing else computed; its inputs and presets that workload's.
- *  - Every table of every page (tableProblems): each column head a button that sorts by its column,
- *    with its arrow, but the home timetable's, the inter-Region matrix's and the Same-AZ vs
- *    cross-AZ card's (UNSORTED_TABLES) and a checkbox's, a colour's or the Spot price's column
- *    (UNSORTED_HEADS); no table but the machine directory loading sorted by a column; and every
- *    table that shows a P50 and a P99 (in its heads, or its rows' names) showing their ratio too.
+ *  - Every table of every page (tableProblems), the documentation's pages too: each column head a
+ *    button that sorts by its column, with its arrow, but the home timetable's, the inter-Region
+ *    matrix's and the Same-AZ vs cross-AZ card's (UNSORTED_TABLES), a checkbox's, a colour's or the
+ *    Spot price's column (UNSORTED_HEADS), and a documentation table of a kind that does not sort
+ *    (src/docs/tables.ts: parameters, keys of the output, exit codes, prose, ...), whose heads must
+ *    then be plain; no table but the machine directory loading sorted by a column; and every table
+ *    of the site's own figures (not the documentation's, whose figures are quoted in prose) that
+ *    shows a P50 and a P99 (in its heads, or its rows' names) showing their ratio too.
  *  - Anything else on a page that holds a digit, in its text or in a `title`, must be one of the
  *    page's fixed words (row labels, badges, subsystem titles, region names): otherwise it is a
  *    figure this check does not know, and fails.
@@ -68,7 +71,7 @@
  * Exit 0 when every figure is the tree's, 1 when one is not (each problem listed), 2 with no tree.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
 	AWS_REGIONS,
@@ -100,6 +103,7 @@ import { archLabel, type Cell as MachineSaidCell, dashTitle, DEFAULT_ORDER, DIRE
 import { compareCards, compareData, entryRow } from "../src/data/compare";
 import { COLUMN_HEAD, entryCells, knownIndexWords, knownWords, ladderTitle, ladderValues, primaryOf, sectionRows, statusWords, sweepChecked, sweepFilter } from "../src/compare/said";
 import { azNote, azRows, caption, cellTitle, CONTROL_WORDS } from "../src/regions/said";
+import { docsTableUnsorted } from "../src/docs/tables";
 import { NO_TREE, REPOSITORY, treeArgument } from "./build";
 import { decodeEntities } from "./check-output";
 import { aboutOf, readmeOf } from "./op-pages";
@@ -630,11 +634,19 @@ export function tableProblems(html: string, page: string): string[] {
 	const problems: string[] = [];
 	const body = elements(parseHtml(html), (e) => e.tag === "body")[0];
 	if (!body) return problems;
+	const docs = page.startsWith("docs/");
 	elements(body, (e) => e.tag === "table").forEach((table, n) => {
 		const where = `${page}: table ${n + 1} (${table.attributes.get("class") ?? "no class"})`;
 		const heads = elements(table, (e) => e.tag === "th" && e.attributes.get("scope") === "col");
 		const labels = heads.map(headLabel);
-		if (!UNSORTED_TABLES.some((c) => hasClass(table, c)) && heads.length > 1) {
+		const rows = elements(table, (e) => e.tag === "tbody").flatMap((b) => children(b, "tr")).length;
+		// A documentation table of a kind that does not sort (src/docs/tables.ts): no head of it may offer to.
+		const plainDocs = docs ? docsTableUnsorted(labels, rows) : null;
+		if (plainDocs !== null) {
+			for (const [i, th] of heads.entries()) if (children(th, "button").length > 0 || th.attributes.has("data-sort") || th.attributes.has("aria-sort")) problems.push(`${where}: its ${JSON.stringify(labels[i])} head sorts, though the table is ${plainDocs}`);
+			return;
+		}
+		if (!UNSORTED_TABLES.some((c) => hasClass(table, c)) && (heads.length > 1 || docs)) {
 			for (const [i, th] of heads.entries()) {
 				const button = children(th, "button").find((b) => hasClass(b, "sorter"));
 				const arrow = button ? elements(button, (e) => hasClass(e, "sorter-arrow"))[0] : undefined;
@@ -648,6 +660,7 @@ export function tableProblems(html: string, page: string): string[] {
 			const sorted = heads.filter((th) => th.attributes.has("aria-sort"));
 			if (sorted.length > (hasClass(table, "mctbl") ? 1 : 0)) problems.push(`${where}: it loads saying it is sorted by ${sorted.map((th) => `${headLabel(th)} (${th.attributes.get("aria-sort")})`).join(", ")}; it loads in its own order`);
 		}
+		if (docs) return;
 		const has = (words: readonly string[], want: string) => words.includes(want);
 		if (has(labels, "P50") && (has(labels, "P99") || has(labels, "P99 (tail)")) && !has(labels, "P99/P50") && !has(labels, "P99 (tail)")) problems.push(`${where}: it shows P50 and P99 without P99/P50`);
 		const names = elements(table, (e) => e.tag === "th" && e.attributes.get("scope") === "row").map((th) => normalizeSpace(textOf(th)));
@@ -658,6 +671,22 @@ export function tableProblems(html: string, page: string): string[] {
 		}
 	});
 	return problems;
+}
+
+/** Every documentation page the build wrote under DIR (an index.html at any depth under docs/), each as its path under DIR. */
+export function docsPageFiles(dir: string): string[] {
+	const out: string[] = [];
+	const walk = (rel: string) => {
+		const abs = join(dir, rel);
+		if (!existsSync(abs)) return;
+		for (const name of readdirSync(abs).sort()) {
+			const child = `${rel}/${name}`;
+			if (statSync(join(dir, child)).isDirectory()) walk(child);
+			else if (name === "index.html") out.push(child);
+		}
+	};
+	walk("docs");
+	return out;
 }
 
 // ---------------------------------------------------------------- an operation page (/op/<benchmark>)
@@ -1598,7 +1627,7 @@ export function checkMathFigures(html: string, tree: Tree): FiguresResult & { es
 					const t = tail(op.p50, op.p99);
 					return t ? { text: t.text, title: `P99/P50 = ${t.ratio.toFixed(2)}` } : null;
 				})(),
-				dash: op.absent ?? (op.p99 === null ? "runs v1 publishes no P99: it times a loop, not single operations" : op.p50 === null ? "the Method publishes none" : "no P99/P50: the P50 is not above zero"),
+				dash: op.absent ?? (op.p99 === null ? "runs v1 publishes no P99: it times a loop, not single operations" : op.p50 === null ? "the Method publishes none" : "no P99/P50: its P50 and P99 give no finite ratio above zero"),
 			},
 			{ name: "Rate", fig: op.rate === null ? null : { text: said(rate(op.rate)), title: exactly(rate(op.rate)) }, dash: "no rate: the operation moves no bytes at a measured rate" },
 			{ name: "Unit cost", fig: costShown ? { text: `${costShown.short} ${costShown.unit}`, title: costShown.title } : null, dash: "economics v1 gives this operation no price" },
@@ -1774,7 +1803,7 @@ if (import.meta.main) {
 	}
 	// Every table of every page: its heads sort, and a P50 and a P99 come with their ratio.
 	{
-		const files = new Set<string>([...PAGES.map((p) => p.file), ...built.map((b) => `op/${b}/index.html`), COMPARE.file, ...SHOWDOWN_PAGES.map((p) => p.file), MACHINES.file, ...builtTypes.map((t) => `machines/${t}/index.html`), FINDINGS.file, MATH.file]);
+		const files = new Set<string>([...PAGES.map((p) => p.file), ...built.map((b) => `op/${b}/index.html`), COMPARE.file, ...SHOWDOWN_PAGES.map((p) => p.file), MACHINES.file, ...builtTypes.map((t) => `machines/${t}/index.html`), FINDINGS.file, MATH.file, ...docsPageFiles(dir)]);
 		let tables = 0;
 		for (const file of files) {
 			const path = join(dir, file);
@@ -1783,7 +1812,7 @@ if (import.meta.main) {
 			tables += (html.match(/<table\b/g) ?? []).length;
 			problems.push(...tableProblems(html, file));
 		}
-		lines.push(`${tables} tables on ${files.size} pages: each sortable but ${UNSORTED_TABLES.join(", ")}, and every P50 and P99 with their ratio`);
+		lines.push(`${tables} tables on ${files.size} pages, the documentation's included: each sortable but ${UNSORTED_TABLES.join(", ")} and the documentation's references and prose (src/docs/tables.ts), and every P50 and P99 of the site's own figures with their ratio`);
 	}
 	if (problems.length > 0) {
 		for (const problem of problems) console.error(problem);

@@ -398,7 +398,7 @@ export default function MathPage(props: { data: PageData; catalog: readonly Math
 						{(group) => (
 							<div class="nm-group">
 								<h3>{group}</h3>
-								<CatalogTable ops={ops.filter((o) => o.group === group)} />
+								<CatalogTable group={group} ops={ops.filter((o) => o.group === group)} />
 							</div>
 						)}
 					</For>
@@ -409,57 +409,59 @@ export default function MathPage(props: { data: PageData; catalog: readonly Math
 	);
 }
 
-/** A group's operations, in the catalog's order until a head is clicked. On a phone the rows are cards, with no heads to click. */
-function CatalogTable(props: { ops: readonly MathOp[] }) {
+/** A group's operations, in the catalog's order until a head is clicked. On a phone the rows are cards, and the heads a row of buttons above them that sort them alike. */
+function CatalogTable(props: { group: string; ops: readonly MathOp[] }) {
 	const [order, setOrder] = createSignal<Order<CatalogSort> | null>(null);
 	const shown = createMemo(() => sortRows(props.ops, order(), catalogSortValue));
 	return (
-		<table class="nm-cat">
-			<thead>
-				<tr>
-					<For each={CATALOG_SORTS}>
-						{(sort) => (
-							<SortHead col={sort.key} first={sort.first} order={order} onSort={setOrder} end={sort.key !== "op"}>
-								{sort.head}
-							</SortHead>
-						)}
+		<div class="nm-scroll" tabindex="0" role="region" aria-label={props.group}>
+			<table class="nm-cat">
+				<thead>
+					<tr>
+						<For each={CATALOG_SORTS}>
+							{(sort) => (
+								<SortHead col={sort.key} first={sort.first} order={order} onSort={setOrder} end={sort.key !== "op"} class={`c-${sort.key}`}>
+									{sort.head}
+								</SortHead>
+							)}
+						</For>
+					</tr>
+				</thead>
+				<tbody>
+					<For each={shown()}>
+						{(o) => {
+							const c = catalogCells(o);
+							const dash = catalogDash(o);
+							return (
+								<tr data-op={o.key}>
+									<th scope="row" data-label="Operation">
+										<Show when={o.seriesId} fallback={<span>{o.label}</span>}>
+											<a href={`/op/${o.benchmark}`}>{o.label}</a>
+										</Show>
+										<Show when={o.per}>{(p) => <span class="nm-per"> per {p()}</span>}</Show>
+									</th>
+									<td data-label="Machine">{o.machine ?? "—"}</td>
+									<td data-label="P50" title={c.p50?.title ?? dash.p50}>
+										{c.p50?.text ?? "—"}
+									</td>
+									<td data-label="P99" title={c.p99?.title ?? dash.p99}>
+										{c.p99?.text ?? "—"}
+									</td>
+									<td data-label="P99/P50" title={c.tail?.title ?? dash.tail}>
+										{c.tail?.text ?? "—"}
+									</td>
+									<td data-label="Rate" title={c.rate?.title ?? dash.rate}>
+										{c.rate?.text ?? "—"}
+									</td>
+									<td data-label="Unit cost" title={c.cost?.title ?? dash.cost}>
+										{c.cost?.text ?? "—"}
+									</td>
+								</tr>
+							);
+						}}
 					</For>
-				</tr>
-			</thead>
-			<tbody>
-				<For each={shown()}>
-					{(o) => {
-						const c = catalogCells(o);
-						const dash = catalogDash(o);
-						return (
-							<tr data-op={o.key}>
-								<th scope="row" data-label="Operation">
-									<Show when={o.seriesId} fallback={<span>{o.label}</span>}>
-										<a href={`/op/${o.benchmark}`}>{o.label}</a>
-									</Show>
-									<Show when={o.per}>{(p) => <span class="nm-per"> per {p()}</span>}</Show>
-								</th>
-								<td data-label="Machine">{o.machine ?? "—"}</td>
-								<td data-label="P50" title={c.p50?.title ?? dash.p50}>
-									{c.p50?.text ?? "—"}
-								</td>
-								<td data-label="P99" title={c.p99?.title ?? dash.p99}>
-									{c.p99?.text ?? "—"}
-								</td>
-								<td data-label="P99/P50" title={c.tail?.title ?? dash.tail}>
-									{c.tail?.text ?? "—"}
-								</td>
-								<td data-label="Rate" title={c.rate?.title ?? dash.rate}>
-									{c.rate?.text ?? "—"}
-								</td>
-								<td data-label="Unit cost" title={c.cost?.title ?? dash.cost}>
-									{c.cost?.text ?? "—"}
-								</td>
-							</tr>
-						);
-					}}
-				</For>
-			</tbody>
-		</table>
+				</tbody>
+			</table>
+		</div>
 	);
 }

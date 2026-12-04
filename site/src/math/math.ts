@@ -9,8 +9,9 @@
 // Plain TypeScript with no JSX: the page, its tests and the checks import it alike.
 import { binLower, binValue, binWidth } from "../../../methods/requests/v1/numbers";
 import { formatDuration, formatRate, plain, roundSignificant, trim } from "../data/figures";
+import { tail } from "../data/ratio";
 import type { CostKey, MethodKey } from "../data/timetable";
-import type { Direction, SortValue } from "../tables/sort";
+import { type Direction, grouped, type SortValue } from "../tables/sort";
 
 export const MATH_PATH = "/math";
 
@@ -606,17 +607,6 @@ export type Said = { text: string; title: string };
 const sayShown = (s: { short: string; full: string; unit: string; source: string }): Said => ({ text: `${s.short} ${s.unit}`, title: `${s.full} ${s.unit} (the data: ${s.source})` });
 
 /** The catalog's figures for OP, said as the home timetable says them; null for a figure it has none of. */
-/**
- * P99 ÷ P50 as the home timetable says it (../home/format's tail, which scripts/check-figures.ts
- * holds this to), of both percentiles finite and above zero; null otherwise. Written out here so
- * that the scratchpad's chunk does not pull the timetable's helpers apart from the application's.
- */
-export function tailOf(p50: number | null, p99: number | null): { ratio: number; text: string } | null {
-	if (p50 === null || p99 === null || !Number.isFinite(p50) || !Number.isFinite(p99) || p50 <= 0 || p99 <= 0) return null;
-	const ratio = p99 / p50;
-	return { ratio, text: `×${ratio.toFixed(1)}` };
-}
-
 export function catalogCells(op: MathOp): { p50: Said | null; p99: Said | null; tail: Said | null; rate: Said | null; cost: Said | null } {
 	const time = (ns: number | null) => (ns === null ? null : sayShown(formatDuration(ns, { significant: 4 })));
 	let cost: Said | null = null;
@@ -624,7 +614,7 @@ export function catalogCells(op: MathOp): { p50: Said | null; p99: Said | null; 
 		const full = plain(op.cost);
 		cost = { text: `$${trim(roundSignificant(full, 3))} ${op.costUnit.short}`, title: `$${full} ${op.costUnit.long}` };
 	}
-	const t = tailOf(op.p50, op.p99);
+	const t = tail(op.p50, op.p99);
 	return { p50: time(op.p50), p99: time(op.p99), tail: t ? { text: t.text, title: `P99/P50 = ${t.ratio.toFixed(2)}` } : null, rate: op.rate === null ? null : sayShown(formatRate(op.rate)), cost };
 }
 
@@ -632,7 +622,7 @@ export function catalogCells(op: MathOp): { p50: Said | null; p99: Said | null; 
 export function catalogDash(op: Pick<MathOp, "absent" | "p50" | "p99">): { p50: string; p99: string; tail: string; rate: string; cost: string } {
 	const p50 = op.absent ?? "the Method publishes none";
 	const p99 = op.absent ?? "runs v1 publishes no P99: it times a loop, not single operations";
-	return { p50, p99, tail: op.absent ?? (op.p99 === null ? p99 : op.p50 === null ? p50 : "no P99/P50: the P50 is not above zero"), rate: "no rate: the operation moves no bytes at a measured rate", cost: "economics v1 gives this operation no price" };
+	return { p50, p99, tail: op.absent ?? (op.p99 === null ? p99 : op.p50 === null ? p50 : "no P99/P50: its P50 and P99 give no finite ratio above zero"), rate: "no rate: the operation moves no bytes at a measured rate", cost: "economics v1 gives this operation no price" };
 }
 
 /** A column of the catalog that sorts: all seven. */
@@ -649,10 +639,13 @@ export const CATALOG_SORTS: readonly { key: CatalogSort; head: string; first: Di
 	{ key: "cost", head: "Unit cost", first: "ascending" },
 ];
 
-/** The value a catalog row sorts by in KEY's column: its label, its machine, or the figure its cell shows; null for a dash, which sorts last. */
+/** The value a catalog row sorts by in KEY's column: its label, its machine, or the figure its cell shows (a unit cost among those of its unit only); null for a dash, which sorts last. */
 export function catalogSortValue(op: MathOp, key: CatalogSort): SortValue {
 	if (key === "op") return op.label;
 	if (key === "machine") return op.machine;
 	if (!catalogCells(op)[key]) return null;
-	return key === "tail" ? (tailOf(op.p50, op.p99)?.ratio ?? null) : op[key];
+	if (key === "tail") return tail(op.p50, op.p99)?.ratio ?? null;
+	// A unit cost compares only with others in its unit: per GB/s-hour, per million requests, ...
+	if (key === "cost") return op.costUnit ? grouped(op.costUnit.short, op.cost) : null;
+	return op[key];
 }

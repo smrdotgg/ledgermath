@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { opData } from "../data/ops";
 import { readTree, type SeriesRow } from "../data/tree";
-import { runsSortValue, sortRows } from "../tables/sort";
+import { grouped, isMissing, runsSortValue, sortRows } from "../tables/sort";
 import { FIGURE_FIRST, figureSortValue, historyTitle, isFig, MAX_CURVES, OP_FIRST, omittedNote, opSortValue, perLabel, rowCells, spreadTitle, sweepCurves, tailCell } from "./said";
 
 const tree = readTree(join(import.meta.dir, "..", "..", "fixtures", "tree"));
@@ -126,6 +126,15 @@ describe("P99/P50 on a table of Series", () => {
 		expect(tailCell({ q: null }, { why: "none yet" }, fig)).toEqual({ why: "none yet" });
 		expect(tailCell({ q: [2, null, null, 5, null] }, fig, fig)).toEqual({ short: "×2.5", unit: "", title: "P99/P50 = 2.50" });
 	});
+
+	test("two finite percentiles whose quotient overflows: a dash in the cell and in the sort, never ×Infinity", () => {
+		const fig = { short: "1", unit: "ms", title: "t" };
+		expect(tailCell({ q: [Number.MIN_VALUE, null, null, Number.MAX_VALUE, null] }, fig, fig)).toEqual({ why: "no P99/P50" });
+		const op = opData("disk_read_io_uring", [withOps(disk, 12288046.936267715)], "us-east-2");
+		const row = { ...op.rows[0]!, q: [Number.MIN_VALUE, null, null, Number.MAX_VALUE, null] as typeof op.rows[0]["q"] };
+		expect(rowCells(op, row).tail).toEqual({ why: "no P99/P50" });
+		expect(isMissing(figureSortValue(op, row, "tail"))).toBe(true);
+	});
 });
 
 describe("an operation page's table sorts", () => {
@@ -136,8 +145,15 @@ describe("an operation page's table sorts", () => {
 		expect(figureSortValue(op, row, "runs")).toBe(runsSortValue(row.counted, row.failed));
 		for (const key of ["p50", "p99", "tail", "rate", "cost"] as const) {
 			const value = figureSortValue(op, row, key);
-			expect(value === null).toBe(!isFig(rowCells(op, row)[key]));
+			expect(isMissing(value)).toBe(!isFig(rowCells(op, row)[key]));
 		}
+	});
+
+	test("a unit cost among those of its unit only (a showdown's rows may be priced in different units)", () => {
+		const op = opData("memory_read", series, "us-east-2");
+		const row = { ...op.rows[0]!, cost: 0.5 };
+		expect(figureSortValue(op, row, "cost")).toEqual(grouped("/GB/s·h", 0.5));
+		expect(isMissing(figureSortValue({ ...op, cost: null }, row, "cost"))).toBe(true);
 	});
 
 	test("the best first: the fastest, the narrowest tail, the most throughput, the cheapest, the most Runs; words from A", () => {
