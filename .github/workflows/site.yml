@@ -365,3 +365,28 @@ jobs:
       - name: The preview's pages answer 200 with their fixed words, and /docs/ as Markdown, and llms.txt
         working-directory: site
         run: bun scripts/check-live.ts "https://$PREVIEW.preview.ledgermath.com/"
+
+  # Notify on Telegram when a main-branch site build or production deploy fails.
+  # Never runs on pull requests or forks; receives no AWS credentials.
+  notify-failure:
+    name: notify on Telegram when a main site build or production deploy fails
+    needs: [build, deploy-production]
+    if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (needs.build.result == 'failure' || needs.deploy-production.result == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - name: Notify on Telegram that the main site build or deploy failed
+        env:
+          NOTIFY_MESSAGE: "LedgerMath site workflow failed on main (build: ${{ needs.build.result }}, deploy-production: ${{ needs.deploy-production.result }})."
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: bun scripts/notify-telegram.ts
