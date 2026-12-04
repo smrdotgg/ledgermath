@@ -2,7 +2,8 @@
 
 The EC2 control plane, timed from a box: the current Spot price and offering of an
 instance type in a zone (read-only), or how long one instance takes from `RunInstances` to
-`running`, with capacity errors recorded as evidence.
+`running`, with capacity errors recorded as evidence. Only the read-only `spot_price` mode
+is scheduled; the binary also runs `launch_ready`, which is not scheduled yet.
 
 ## What a figure means
 
