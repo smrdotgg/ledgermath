@@ -90,6 +90,7 @@ export const NEON_POST = "https://x.com/davegoldblatt/status/2128199193466724500
  * documentation, the build (scripts/docs.ts, linkOutAllowed).
  */
 export const OUTSIDE_LINKS: readonly string[] = [
+	REPOSITORY_URL,
 	NAPKIN_MATH,
 	NEXT_LEVEL_TALK,
 	RUNS_REPOSITORY_URL,
@@ -103,7 +104,7 @@ export const OUTSIDE_LINKS: readonly string[] = [
 ];
 
 /** The words of the header and footer every page has. */
-export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Compare", "Regions", "Machines", "Docs", "Math", "API", "Prices", "Licences"];
+export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Compare", "Regions", "Machines", "Docs", "GitHub", "Math", "API", "Prices", "Licences"];
 
 export const HOME: SitePage = {
 	path: "/",

@@ -160,9 +160,10 @@ describe("links out of the site", () => {
 		);
 	});
 
-	test("the site's own list names Napkin Math's repository, and what \"What is LedgerMath\" links to, and nothing else", async () => {
-		const { BEN_DICKEN, GEMINI_NEON, MAINTAINER_ON_X, NAPKIN_MATH, NEON_POST, NEXT_LEVEL_TALK, OUTSIDE_LINKS, RUNS_REPOSITORY_URL, SAM_LAMBERT, SST, T3_CODE } = await import("../src/pages.text");
-		expect(OUTSIDE_LINKS).toEqual([NAPKIN_MATH, NEXT_LEVEL_TALK, RUNS_REPOSITORY_URL, MAINTAINER_ON_X, SAM_LAMBERT, BEN_DICKEN, SST, T3_CODE, GEMINI_NEON, NEON_POST]);
+	test("the site's own list names the repository, Napkin Math's repository, and what \"What is LedgerMath\" links to, and nothing else", async () => {
+		const { BEN_DICKEN, GEMINI_NEON, MAINTAINER_ON_X, NAPKIN_MATH, NEON_POST, NEXT_LEVEL_TALK, OUTSIDE_LINKS, REPOSITORY_URL, RUNS_REPOSITORY_URL, SAM_LAMBERT, SST, T3_CODE } = await import("../src/pages.text");
+		expect(OUTSIDE_LINKS).toEqual([REPOSITORY_URL, NAPKIN_MATH, NEXT_LEVEL_TALK, RUNS_REPOSITORY_URL, MAINTAINER_ON_X, SAM_LAMBERT, BEN_DICKEN, SST, T3_CODE, GEMINI_NEON, NEON_POST]);
+		expect(REPOSITORY_URL).toBe("https://github.com/smrdotgg/ledgermath");
 		expect(NAPKIN_MATH).toBe(NAMED);
 		expect([NEXT_LEVEL_TALK, RUNS_REPOSITORY_URL, MAINTAINER_ON_X, SAM_LAMBERT, BEN_DICKEN, SST, T3_CODE, GEMINI_NEON, NEON_POST]).toEqual([
 			"https://youtu.be/ucmZRn_Q6ks?t=425",

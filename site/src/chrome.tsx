@@ -9,6 +9,7 @@
 // router to leave it to the browser (src/app.tsx; `bun run check` holds every such link to it).
 import { useLocation } from "@solidjs/router";
 import type { PageData } from "./data";
+import { REPOSITORY_URL } from "./pages.text";
 
 export function navSection(pathname: string): "numbers" | "compare" | "regions" | "machines" | "docs" | null {
 	if (pathname === "/" || pathname.startsWith("/op/")) return "numbers";
@@ -43,6 +44,9 @@ export function Header(props: { links: PageData["links"] }) {
 				<a class={on("docs")} href={props.links.docs}>
 					Docs
 				</a>
+				<a href={REPOSITORY_URL} target="_blank" rel="noopener">
+					GitHub
+				</a>
 			</nav>
 		</header>
 	);
@@ -62,6 +66,9 @@ export function Footer(props: { links: PageData["links"] }) {
 			</a>
 			<a href={props.links.licences} target="_self">
 				Licences
+			</a>
+			<a href={REPOSITORY_URL} target="_blank" rel="noopener">
+				GitHub
 			</a>
 		</footer>
 	);
