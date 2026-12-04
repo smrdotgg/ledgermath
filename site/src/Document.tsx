@@ -1,7 +1,14 @@
 import { Hydration, NoHydration } from "solid-js";
 import { HydrationScript, type JSX } from "@solidjs/web";
 import geistMono from "./fonts/GeistMono-Variable.woff2";
+import circle from "./fonts/GeistPixel-Circle.woff2";
+import square from "./fonts/GeistPixel-Square.woff2";
 import "./site.css";
+
+// The light scheme sets its pixel face in Geist Pixel Square and the dark one in Geist Pixel Circle
+// (--pixel in site.css), while the body uses Geist Mono (--mono). Each pixel preload carries its
+// scheme as its media, so a browser fetches only the one its scheme uses.
+const LIGHT = "(prefers-color-scheme: light)";
 
 // As on smr.gg: the browser hides text until its font is ready (font-display: block), but the dot
 // art and bars are not text and would show first. So the whole page is hidden (the class
@@ -46,7 +53,7 @@ import "./site.css";
 // period starts when the browser first tries to use the face ("the font display timeline"); the
 // script does not rely on when that is.
 const HOLD_MS = 3000;
-const HOLD_UNTIL_FONT = `(()=>{const d=document,r=d.documentElement,c=r.classList;if(!d.fonts)return;let bound=0,waiting=0;const face=()=>getComputedStyle(r).getPropertyValue("--pixel"),show=()=>{if(!c.contains("font-loading"))return;c.remove("font-loading");clearTimeout(bound);const p=face();if(p&&!d.fonts.check("1em "+p)){c.add("font-fallback");d.fonts.load("1em "+p).then((l)=>{if(l.length>0&&l.every((x)=>x.status==="loaded"))c.remove("font-fallback")},()=>{})}},wait=()=>{const p=face(),settled=(l)=>(p!==face()?wait():l&&l.length===0?(waiting=0):show());d.fonts.load("1em "+p).then(settled,()=>settled())},go=(v)=>{if(!/stylesheet/i.test(v.target.rel))return;bound=bound||setTimeout(show,${HOLD_MS});if(!waiting&&face()){waiting=1;wait()}};c.add("font-loading");d.addEventListener("load",go,true);d.addEventListener("error",go,true)})()`;
+const HOLD_UNTIL_FONT = `(()=>{const d=document,r=d.documentElement,c=r.classList;if(!d.fonts)return;let bound=0,waiting=0;const faces=()=>{const s=getComputedStyle(r);return[s.getPropertyValue("--pixel"),s.getPropertyValue("--mono")].filter(Boolean)},ready=(fs)=>fs.every((f)=>d.fonts.check("1em "+f)),load=(fs)=>Promise.all(fs.map((f)=>d.fonts.load("1em "+f))),show=()=>{if(!c.contains("font-loading"))return;c.remove("font-loading");clearTimeout(bound);const fs=faces();if(fs.length&&!ready(fs)){c.add("font-fallback");load(fs).then((ls)=>{if(ls.every((l)=>l.length>0&&l.every((x)=>x.status==="loaded")))c.remove("font-fallback")},()=>{})}},wait=()=>{const fs=faces(),key=fs.join(","),settled=(ls)=>(faces().join(",")!==key?wait():ls&&ls.some((l)=>l.length===0)?(waiting=0):show());load(fs).then(settled,()=>settled())},go=(v)=>{if(!/stylesheet/i.test(v.target.rel))return;bound=bound||setTimeout(show,${HOLD_MS});if(!waiting&&faces().length){waiting=1;wait()}};c.add("font-loading");d.addEventListener("load",go,true);d.addEventListener("error",go,true)})()`;
 
 // The site has no logo yet. A page that names no icon gets the browser's own placeholder in its
 // tab (Chrome's globe) and a request for /favicon.ico; so each page names an icon that shows
@@ -84,6 +91,8 @@ export default function Document(props: { flags?: readonly string[]; runAddress?
 					<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
 					<link rel="icon" type="image/png" href={NO_ICON} />
 					<link rel="preload" href={geistMono} as="font" type="font/woff2" crossorigin="anonymous" />
+					<link rel="preload" href={circle} as="font" type="font/woff2" crossorigin="anonymous" media={`not all and ${LIGHT}`} />
+					<link rel="preload" href={square} as="font" type="font/woff2" crossorigin="anonymous" media={LIGHT} />
 					<script innerHTML={setFlags(props.flags ?? []) + (props.runAddress ? RUN_ADDRESS : "") + HOLD_UNTIL_FONT} />
 					<HydrationScript />
 				</head>
