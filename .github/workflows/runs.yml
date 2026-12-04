@@ -644,6 +644,7 @@ jobs:
       # to reach every edge: it says so, and that the live check, which failed
       # or did not run, is what would have verified what is served.
       - name: Say which step failed, and what ledgermath.com serves
+        id: failure-notice
         if: failure()
         env:
           PACKAGES: ${{ steps.packages.outcome }}
@@ -688,5 +689,17 @@ jobs:
           else
             serves="Nothing was deployed: ledgermath.com serves the build it had."
           fi
-          echo "::error title=Site not rebuilt::The step that failed: ${failed}. ${serves}"
-          { echo "### Site not rebuilt"; echo; echo "The step that failed: ${failed}. ${serves}"; } >>"$GITHUB_STEP_SUMMARY"
+          message="The step that failed: ${failed}. ${serves}"
+          echo "::error title=Site not rebuilt::${message}"
+          { echo "### Site not rebuilt"; echo; echo "${message}"; } >>"$GITHUB_STEP_SUMMARY"
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            echo "message=${message}" >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Notify on Telegram that the site rebuild failed
+        if: failure()
+        env:
+          NOTIFY_MESSAGE: "LedgerMath site rebuild failed (runs workflow). ${{ steps.failure-notice.outputs.message }}"
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: if [ -f scripts/notify-telegram.ts ] && command -v bun >/dev/null 2>&1; then bun scripts/notify-telegram.ts; fi

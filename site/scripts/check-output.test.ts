@@ -433,11 +433,12 @@ describe("fails", () => {
 		expect(check({ "index.html": page("") }, [...PAGES, { file: "docs/index.html", text: ["Docs"] }])).toEqual(["docs/index.html is missing"]);
 	});
 
-	test("a page heavier than the budget, with what it loads", () => {
+	test("a page heavier than the budget, with what it loads", async () => {
+		const { BUDGET_BYTES } = await import("./check-output");
 		// Random bytes in a binary file: counted as they are.
-		const heavy = Buffer.from(crypto.getRandomValues(new Uint8Array(60_000))).toString("latin1").repeat(6);
+		const heavy = Buffer.from(crypto.getRandomValues(new Uint8Array(60_000))).toString("latin1").repeat(Math.ceil(BUDGET_BYTES / 60_000) + 1);
 		expect(check({ "index.html": page(`<link rel="preload" href="/f.woff2" as="font">`), "f.woff2": heavy })[0]).toMatch(
-			/^index\.html weighs \d+ bytes with what it loads, compressed: over the budget of 300000$/,
+			new RegExp(`^index\\.html weighs \\d+ bytes with what it loads, compressed: over the budget of ${BUDGET_BYTES}$`),
 		);
 	});
 

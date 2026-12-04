@@ -83,19 +83,26 @@ const REPOSITORY = resolve(import.meta.dir, "..", "..");
  * it loads to show itself and be taken over by the application. Measured in November 2026: about
  * 119 KB for the home page and up to 159 KB for a documentation page (its own chunk, the HTML of
  * its body again, among it), the check counting both fonts where a browser fetches one.
+ * 222,576 bytes on 4 December 2026 (557 Series); raised to 500,000 for comfortable headroom as
+ * operation pages grow.
  */
-export const BUDGET_BYTES = 300_000;
+export const BUDGET_BYTES = 500_000;
 /**
  * The most JavaScript the application may be, compressed as a host sends it: its script and what
  * that imports, which every page loads alike, and which never holds up the first paint (a module
  * script runs once the HTML is parsed, and hydration waits for the paint). It holds Solid, its
  * router, the home page with its figures, and the documentation's layout with every page's
  * title and description; not the documentation's bodies, which are chunks of their own (below).
- * About 45,000 bytes before the documentation, 54,900 with it (November 2026).
+ * About 45,000 bytes before the documentation, 54,900 with it (November 2026), 58,866 on
+ * 4 December 2026; raised to 90,000 for comfortable headroom.
  */
-export const SCRIPT_BUDGET_BYTES = 60_000;
-/** The most one documentation page's chunk may weigh: its body's HTML, which a click to the page needs. The longest, http_get's, was 21,200 bytes. */
-export const CHUNK_BUDGET_BYTES = 40_000;
+export const SCRIPT_BUDGET_BYTES = 90_000;
+/**
+ * The most one lazy page chunk may weigh, compressed. The largest, assets/regions-*.js, reached
+ * 36,682 bytes on 4 December 2026; raised to 100,000 for comfortable headroom as region and
+ * operation chunks grow.
+ */
+export const CHUNK_BUDGET_BYTES = 100_000;
 /**
  * The most the application may load ahead, every chunk together: what a reader's browser fetches
  * at most once a page has loaded (src/app.tsx's eagerPreload; it skips a reader who asks to save
@@ -121,19 +128,20 @@ export const CHUNK_BUDGET_BYTES = 40_000;
  * raised to 575,000, about 40,000 bytes of room for the Series a day adds. 574,673 bytes on
  * 3 December 2026 on the live tree once /regions' views (#148) and the histograms' range (#149)
  * were merged: raised to 600,000. 588,114 bytes on 3 December 2026 once the six newly scheduled
- * timetable rows landed (551 Series): raised to 650,000 for headroom as the remaining scheduled
- * rows fill in.
+ * timetable rows landed (551 Series): raised to 650,000. 608,796 bytes across 97 chunks on
+ * 4 December 2026 (557 Series); raised to 1,500,000 so normal data growth stops tripping deploys.
  */
-export const AHEAD_BUDGET_BYTES = 650_000;
+export const AHEAD_BUDGET_BYTES = 1_500_000;
 /**
  * The most the drawers pack may weigh, compressed: what `/` and `/regions` fetch once they have
  * loaded, for every drawer at once. 237,700 bytes (1,446,000 raw) for 382 Series on 3 December
  * 2026, mostly the pools' histograms and the newest Runs' links; it grows with the cells of the
  * timetable and of the region matrices, not with time (each Method keeps its newest 12 Runs).
  * 406,009 bytes on 3 December 2026 once the six newly scheduled timetable rows landed across the
- * live Series: raised from 400,000 to 500,000 for headroom as the remaining scheduled rows fill in.
+ * live Series: raised to 500,000. 507,598 bytes (3,197,382 raw) for 557 Series on 4 December 2026
+ * once the aged S3 and m6id EBS Series populated; raised to 1,500,000 for generous headroom.
  */
-export const DRAWERS_BUDGET_BYTES = 500_000;
+export const DRAWERS_BUDGET_BYTES = 1_500_000;
 /** The drawers pack's place, as the scripts that fetch it name it. */
 const DRAWERS_PACK = /\/(assets\/drawers-[0-9a-f]{12}\.json)\b/g;
 

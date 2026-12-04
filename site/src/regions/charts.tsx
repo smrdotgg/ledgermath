@@ -19,11 +19,11 @@ export type ViewProps = {
 	pick: (from: number, to: number) => void;
 };
 
-/** Monospace: a character of the charts' 11 px text is 0.6 em wide. */
-const CH = 6.6;
-const textW = (s: string) => s.length * CH + 2;
-/** A label's height: Chromium boxes the 11 px text 14 px tall, centred on its point (drawn at y + 4), with 1 px to spare each side. */
-const LH = 16;
+/** Monospace: 11 px text is ~0.6 em wide, with extra horizontal and vertical clearance for cross-OS font metrics. */
+const CH = 7.2;
+const textW = (s: string) => s.length * CH + 6;
+/** A label's height: Chromium boxes 11 px text ~14–15 px tall, centred on its point (drawn at y + 4), with clearance each side. */
+const LH = 18;
 
 /** The width of the element given to REF, as it changes. */
 function boxWidth(initial = 720) {

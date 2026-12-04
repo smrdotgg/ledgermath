@@ -396,7 +396,7 @@ describe("the charts' axes and labels", () => {
 	test("seven Regions clustered tight on a phone's plot are each named, by a short name if need be, and no two names overlap", () => {
 		// The square plot at 390 px wide (358 px of SVG): 70 px in, 272 px a side; Given vs received's label size.
 		const bounds = { x: 70, y: 12, w: 272, h: 272 };
-		const width = (s: string) => s.length * 6.6 + 2;
+		const width = (s: string) => s.length * 7.2 + 6;
 		const regions = ["us-east-1", "us-east-2", "us-west-2", "eu-west-1", "eu-central-1", "ap-northeast-1", "ap-southeast-1"];
 		const short = ["use1", "use2", "usw2", "euw1", "euc1", "apne1", "apse1"];
 		const clusters: [number, number][][] = [
@@ -412,7 +412,7 @@ describe("the charts' axes and labels", () => {
 		for (const at of clusters) {
 			const points = at.map(([x, y], i) => ({ key: String(i), x, y, full: regions[i]!, short: short[i]! }));
 			const dots = points.map((p) => ({ x: p.x - 5, y: p.y - 5, w: 10, h: 10 }));
-			const placed = placeNames(points, width, 16, bounds, dots);
+			const placed = placeNames(points, width, 18, bounds, dots);
 			expect(placed.map((l) => l.key).sort()).toEqual(points.map((p) => p.key));
 			expect(apart(placed)).toBe(0);
 			for (const l of placed) {

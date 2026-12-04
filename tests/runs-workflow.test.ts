@@ -65,23 +65,29 @@ function githubFiles(): Array<{ name: string; text: string }> {
 }
 
 /**
- * Every way the files under .github let the Telegram secrets out of the alarm
- * step of runs.yml (ADR-0033): empty when none. Judged on the text (any
- * reference to a TELEGRAM_ secret, toJSON(secrets)) and on the parsed YAML
- * (a job's `secrets` that is not a mapping, which is `inherit` however it is
- * quoted; the two references being the alarm step's own `env`; runs.yml's
- * triggers; the alarm's command), so a spelling cannot slip past.
+ * Every way the files under .github let the Telegram secrets out of the
+ * allowed notification steps (runs.yml's alarm and site failure steps, and
+ * site.yml's main-only notify-failure job): empty when none. Judged on the
+ * text (any reference to a TELEGRAM_ secret, toJSON(secrets)) and on the
+ * parsed YAML (a job's `secrets` that is not a mapping, which is `inherit`
+ * however it is quoted; the exact step `env`s; triggers and main-only guards;
+ * and no test options), so a spelling cannot slip past.
  */
 function telegramSecretProblems(files: Array<{ name: string; text: string }>): string[] {
 	const problems: string[] = [];
+	const EXPECTED_TELEGRAM_ENV = JSON.stringify([
+		["TELEGRAM_BOT_TOKEN", "${{ secrets.TELEGRAM_BOT_TOKEN }}"],
+		["TELEGRAM_CHAT_ID", "${{ secrets.TELEGRAM_CHAT_ID }}"],
+	]);
 	for (const { name, text } of files) {
-		// secrets.TELEGRAM_…, secrets['TELEGRAM_…'], in any case: twice in runs.yml (the two lines of the alarm step), nowhere else.
+		const expectedRefs = name === RUNS_WORKFLOW ? 4 : name === SITE_WORKFLOW ? 2 : 0;
+		// secrets.TELEGRAM_…, secrets['TELEGRAM_…'], in any case.
 		const references = text.match(/secrets\s*(\.|\[\s*['"])\s*TELEGRAM/gi)?.length ?? 0;
-		if (references !== (name === RUNS_WORKFLOW ? 2 : 0)) problems.push(`${name}: ${references} references to a TELEGRAM_ secret`);
+		if (references !== expectedRefs) problems.push(`${name}: ${references} references to a TELEGRAM_ secret`);
 		if (/toJSON\(\s*secrets\s*\)/i.test(text)) problems.push(`${name}: hands over every secret with toJSON(secrets)`);
-		if (name !== RUNS_WORKFLOW && /TELEGRAM/i.test(text)) problems.push(`${name}: names TELEGRAM`);
+		if (name !== RUNS_WORKFLOW && name !== SITE_WORKFLOW && /TELEGRAM/i.test(text)) problems.push(`${name}: names TELEGRAM`);
 		if (!/\.ya?ml$/.test(name)) continue;
-		let parsed: { on?: unknown; env?: unknown; jobs?: Record<string, { secrets?: unknown; env?: unknown; steps?: Step[] }> };
+		let parsed: { on?: unknown; env?: unknown; jobs?: Record<string, { if?: unknown; secrets?: unknown; env?: unknown; steps?: Step[] }> };
 		try {
 			parsed = Bun.YAML.parse(text) as typeof parsed;
 		} catch {
@@ -94,28 +100,48 @@ function telegramSecretProblems(files: Array<{ name: string; text: string }>): s
 			const secrets = each?.secrets;
 			if (secrets !== undefined && (typeof secrets !== "object" || secrets === null || Array.isArray(secrets))) problems.push(`${name}: job ${id} hands over its secrets as ${JSON.stringify(secrets)}`);
 		}
-		if (name !== RUNS_WORKFLOW) continue;
-		const alarms = jobs.flatMap(([, each]) => (each?.steps ?? []).filter((step) => step.run?.includes("scripts/alarm.ts")));
-		if (alarms.length !== 1) {
-			problems.push(`${name}: ${alarms.length} alarm steps`);
-			continue;
+		if (name !== RUNS_WORKFLOW && name !== SITE_WORKFLOW) continue;
+		const allowedSteps = new Set<Step>();
+		if (name === RUNS_WORKFLOW) {
+			const alarms = jobs.flatMap(([, each]) => (each?.steps ?? []).filter((step) => step.run?.includes("scripts/alarm.ts")));
+			const siteNotifies = (parsed.jobs?.site?.steps ?? []).filter((step) => step.run?.includes("scripts/notify-telegram.ts"));
+			if (alarms.length !== 1) problems.push(`${name}: ${alarms.length} alarm steps`);
+			else allowedSteps.add(alarms[0] as Step);
+			if (siteNotifies.length !== 1) problems.push(`${name}: ${siteNotifies.length} site notify steps`);
+			else allowedSteps.add(siteNotifies[0] as Step);
+			// Started on its schedule and by hand, never by a pull request or anything else.
+			const on = parsed.on;
+			const triggers = typeof on === "string" ? [on] : Array.isArray(on) ? on.map(String) : Object.keys((on as object | null) ?? {});
+			if (triggers.join(",") !== "schedule,workflow_dispatch") problems.push(`${name}: started by ${triggers.join(", ")}`);
+		} else {
+			const notifyJob = parsed.jobs?.["notify-failure"];
+			const notifies = (notifyJob?.steps ?? []).filter((step) => step.run?.includes("scripts/notify-telegram.ts"));
+			if (!notifyJob) problems.push(`${name}: missing notify-failure job`);
+			else if (typeof notifyJob.if !== "string" || !notifyJob.if.includes("github.ref == 'refs/heads/main' && github.event_name != 'pull_request'")) {
+				problems.push(`${name}: notify-failure job is not restricted to non-pull_request runs on main`);
+			}
+			if (notifies.length !== 1) problems.push(`${name}: ${notifies.length} notify steps in notify-failure`);
+			else allowedSteps.add(notifies[0] as Step);
+			const on = parsed.on;
+			const triggers = typeof on === "string" ? [on] : Array.isArray(on) ? on.map(String) : Object.keys((on as object | null) ?? {});
+			if (triggers.includes("pull_request_target")) problems.push(`${name}: started by pull_request_target`);
 		}
-		const alarm = alarms[0] as Step;
-		const named = Object.entries(alarm.env ?? {}).filter(([key, value]) => /TELEGRAM/i.test(key) || /TELEGRAM/i.test(String(value)));
-		if (JSON.stringify(named) !== JSON.stringify([["TELEGRAM_BOT_TOKEN", "${{ secrets.TELEGRAM_BOT_TOKEN }}"], ["TELEGRAM_CHAT_ID", "${{ secrets.TELEGRAM_CHAT_ID }}"]])) {
-			problems.push(`${name}: the alarm step's environment holds ${JSON.stringify(named)}`);
-		}
-		// No other step, no job's environment, not the workflow's: the alarm step's own env holds them, or nothing does.
-		if (/TELEGRAM/i.test(JSON.stringify(parsed.env ?? {}))) problems.push(`${name}: the workflow's environment names TELEGRAM`);
+		// No workflow env, no job env, no other step names TELEGRAM_ secrets.
+		const secretMention = /TELEGRAM_|secrets\s*(\.|\[\s*['"])\s*TELEGRAM/i;
+		if (secretMention.test(JSON.stringify(parsed.env ?? {}))) problems.push(`${name}: the workflow's environment names TELEGRAM`);
 		for (const [id, each] of jobs) {
-			if (/TELEGRAM/i.test(JSON.stringify({ ...each, steps: (each?.steps ?? []).filter((step) => step !== alarm) }))) problems.push(`${name}: job ${id} names TELEGRAM outside the alarm step`);
+			if (secretMention.test(JSON.stringify({ ...each, steps: (each?.steps ?? []).filter((step) => !allowedSteps.has(step)) }))) {
+				problems.push(`${name}: job ${id} names TELEGRAM outside an allowed notification step`);
+			}
 		}
-		const { env: _env, ...alarmBesidesEnv } = alarm;
-		if (/TELEGRAM/i.test(JSON.stringify(alarmBesidesEnv)) || /--telegram-/.test(alarm.run ?? "")) problems.push(`${name}: the alarm step names Telegram outside its environment, or passes a test's option`);
-		// Started on its schedule and by hand, never by a pull request or anything else.
-		const on = parsed.on;
-		const triggers = typeof on === "string" ? [on] : Array.isArray(on) ? on.map(String) : Object.keys((on as object | null) ?? {});
-		if (triggers.join(",") !== "schedule,workflow_dispatch") problems.push(`${name}: started by ${triggers.join(", ")}`);
+		for (const step of allowedSteps) {
+			const named = Object.entries(step.env ?? {}).filter(([key, value]) => /TELEGRAM/i.test(key) || /TELEGRAM/i.test(String(value)));
+			if (JSON.stringify(named) !== EXPECTED_TELEGRAM_ENV) problems.push(`${name}: a notification step's environment holds ${JSON.stringify(named)}`);
+			const { env: _env, ...besidesEnv } = step;
+			if (secretMention.test(JSON.stringify(besidesEnv)) || /--telegram-/.test(step.run ?? "")) {
+				problems.push(`${name}: a notification step names Telegram outside its environment, or passes a test's option`);
+			}
+		}
 	}
 	return problems;
 }
@@ -737,6 +763,7 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 			"newest=$(jq -r '.newest_run_started_at' \"$RUNNER_TEMP/tree/v1/index.json\")",
 			LIVE,
 			'failed="the checkout of main, or setting up Bun"',
+			"if [ -f scripts/notify-telegram.ts ] && command -v bun >/dev/null 2>&1; then bun scripts/notify-telegram.ts; fi",
 		]);
 		const order = ruleOrder(s);
 		expect(order.every((at) => at >= 0)).toBe(true);
@@ -758,8 +785,8 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 		for (const step of [s[5], s[6], s[7], s[8], s[12]]) expect(step?.["working-directory"]).toBe("site");
 		// Bun's package cache in the job's temporary directory, as everywhere on the runner that persists.
 		for (const step of [s[2], s[5]]) expect(step?.env).toEqual({ BUN_INSTALL_CACHE_DIR: "${{ runner.temp }}/bun-cache" });
-		// Nothing skips and nothing hides a failure: every step runs only after the one before succeeded, but the notice.
-		for (const step of s.slice(0, -1)) expect({ step: step.name ?? key(step), if: step.if }).toEqual({ step: step.name ?? key(step), if: undefined });
+		// Nothing skips and nothing hides a failure: every step runs only after the one before succeeded, but the failure notice and its Telegram ping.
+		for (const step of s.slice(0, -2)) expect({ step: step.name ?? key(step), if: step.if }).toEqual({ step: step.name ?? key(step), if: undefined });
 		expect(JSON.stringify(site)).not.toContain("continue-on-error");
 		// Never the edge, never an artifact.
 		expect(JSON.stringify(site)).not.toMatch(/fetch-tree|api\.ledgermath\.com\/v1|artifact/);
@@ -966,16 +993,24 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 		});
 	});
 
-	test("when a step fails, the last step says which, and whether ledgermath.com serves the new build or the one it had", () => {
-		const last = s.at(-1) as Step;
-		expect(last.if).toBe("failure()");
+	test("when a step fails, the failure-notice step says which and whether ledgermath.com serves the new build or the one it had, and the last step pings Telegram", () => {
+		const noticeStep = s.at(-2) as Step;
+		const telegramStep = s.at(-1) as Step;
+		expect(noticeStep.id).toBe("failure-notice");
+		expect(noticeStep.if).toBe("failure()");
+		expect(telegramStep.if).toBe("failure()");
+		expect(telegramStep.env).toEqual({
+			NOTIFY_MESSAGE: "LedgerMath site rebuild failed (runs workflow). ${{ steps.failure-notice.outputs.message }}",
+			TELEGRAM_BOT_TOKEN: "${{ secrets.TELEGRAM_BOT_TOKEN }}",
+			TELEGRAM_CHAT_ID: "${{ secrets.TELEGRAM_CHAT_ID }}",
+		});
 		const ids = ["packages", "credentials", "tree", "site-packages", "build", "check", "notices", "site-credentials", "deploy", "summary", "live"];
 		const variable = (id: string) => id.toUpperCase().replace("-", "_");
-		expect(s.slice(2, -1).map((step) => step.id)).toEqual(ids);
-		expect(last.env).toEqual(Object.fromEntries(ids.map((id) => [variable(id), `\${{ steps.${id}.outcome }}`])));
+		expect(s.slice(2, -2).map((step) => step.id)).toEqual(ids);
+		expect(noticeStep.env).toEqual(Object.fromEntries(ids.map((id) => [variable(id), `\${{ steps.${id}.outcome }}`])));
 		const dir = mkdtempSync(join(tmpdir(), "site-job-failure-"));
 		const script = join(dir, "failure.sh");
-		writeFileSync(script, last.run as string);
+		writeFileSync(script, noticeStep.run as string);
 		/** The step's script, as Actions runs it (bash -e), with these outcomes. */
 		const notice = (outcomes: Record<string, string>) => {
 			const summary = join(dir, `summary-${Object.keys(outcomes).length}-${Object.values(outcomes).join("-")}.md`);
