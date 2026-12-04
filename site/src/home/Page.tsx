@@ -78,11 +78,11 @@ export default function HomePage(props: { data: PageData; timetable: readonly Ti
 				<div class="hero">
 					<div class="claim">
 						<h1>
-							<span class="line">Continuous Napkin</span>
 							<span class="line">
-								Math
+								Daily
 								<HeadlineArt />
 							</span>
+							<span class="line">Cloud Benchmarks</span>
 						</h1>
 						<p class="sub">Open-source benchmarks, run on real cloud machines every day.</p>
 						<p class="credit">

@@ -51,7 +51,7 @@ export const OG_IMAGE_URL = `${SITE_ORIGIN}${OG_IMAGE_PATH}`;
 export const OG_IMAGE_WIDTH = "1200";
 export const OG_IMAGE_HEIGHT = "630";
 export const OG_IMAGE_ALT =
-	"LedgerMath: Continuous Napkin Math — open-source benchmarks run on real cloud machines every day across CPU, OS, NVMe, EBS, Network, and S3 on AWS, beside a dot-matrix strip chart.";
+	"LedgerMath: Daily Cloud Benchmarks — open-source benchmarks run on real cloud machines every day across CPU, OS, NVMe, EBS, Network, and S3 on AWS, beside a dot-matrix strip chart.";
 
 /** The data API: a page may link to any address under it. */
 export const API_ORIGIN = "https://api.ledgermath.com/";
@@ -122,13 +122,13 @@ export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "C
 export const HOME: SitePage = {
 	path: "/",
 	file: "index.html",
-	title: "LedgerMath: independent cloud benchmarks",
-	ogTitle: "LedgerMath: Continuous Napkin Math",
+	title: "LedgerMath: Daily Cloud Benchmarks",
+	ogTitle: "LedgerMath: Daily Cloud Benchmarks",
 	description: "Open-source benchmarks, run on real cloud machines every day. Every number links to the Runs behind it.",
 	text: [
 		...HEADER_AND_FOOTER,
-		"Continuous Napkin",
-		"Math",
+		"Daily",
+		"Cloud Benchmarks",
 		"Open-source benchmarks, run on real cloud machines every day.",
 		"Inspired by Simon Eskildsen's Napkin Math",
 		"Timetable",
