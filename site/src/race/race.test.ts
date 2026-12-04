@@ -11,11 +11,13 @@ import { sectionRace } from "../compare/said";
 import type { TimetableCell } from "../data/timetable";
 import { regionRace } from "../regions/race";
 import { PCTS, type Pct, VIEWS } from "../regions/said";
-import { colorOf, figureOf, latencyLane, liveNote, MAX_SPREAD, opRace, opRaceKind, type Race, raceCaption, raceTexts, raceTiming, rateLane, REAL_TIME, tallyOf } from "./lanes";
+import { colorOf, figureOf, latencyLane, liveNote, MAX_SPREAD, opRace, opRaceKind, type Race, raceCaption, raceTexts, raceTiming, rateLane, REAL_TIME, SPEED_HOME, tallyOf } from "./lanes";
 import {
 	advance,
 	BALL_R,
 	ballX,
+	BLUR_S,
+	blurs,
 	chunkFor,
 	chunkSaid,
 	clean,
@@ -32,7 +34,15 @@ import {
 	sampler,
 	SLOWEST_S,
 	slowMotion,
+	snapSpeedPos,
+	SPEED_POS,
+	SPEED_STOPS,
+	speedAt,
+	speedPos,
+	speedSaid,
 	staticPosition,
+	stepSpeedPos,
+	tempoSaid,
 	triangle,
 } from "./math";
 
@@ -342,7 +352,113 @@ describe("lanes and races", () => {
 		expect(raceCaption("latency", { which: "P99", s: 1, chunk: 0, live: false })).toBe("each crossing one operation at its P99 · real time");
 		expect(raceCaption("latency", { which: "P50", s: 50, chunk: 0, live: true })).toBe("each crossing one operation drawn from the pooled histogram · 50× slow motion");
 		const texts = raceTexts(race);
-		for (const want of [REAL_TIME, "a", "10 ms", "a: 30", "80 ms", raceCaption("latency", { which: "P99", s: raceTiming(race, "alt", false).s, chunk: 0, live: false }), raceCaption("latency", { which: "P50", s: 1, chunk: 0, live: true })]) expect(texts).toContain(want);
+		for (const want of [REAL_TIME, SPEED_HOME, "a", "10 ms", "a: 30", "80 ms", raceCaption("latency", { which: "P99", s: raceTiming(race, "alt", false).s, chunk: 0, live: false }), raceCaption("latency", { which: "P50", s: 1, chunk: 0, live: true })]) expect(texts).toContain(want);
+	});
+});
+
+describe("the reader's speed", () => {
+	test("a logarithmic slider: 1× at the centre, 0.1× and 10× at its ends, as far to slower as to faster", () => {
+		expect(speedAt(0)).toBe(1);
+		expect(speedAt(-SPEED_POS)).toBe(0.1);
+		expect(speedAt(SPEED_POS)).toBe(10);
+		expect(speedAt(-SPEED_POS * 5)).toBe(0.1);
+		expect(speedAt(SPEED_POS * 5)).toBe(10);
+		// Symmetric: a position to the left slows by the factor the same position to the right speeds by.
+		for (const p of [1, 13, 30, 50, 77, 100]) close(speedAt(p) * speedAt(-p), 1, 1e-12);
+		// Smooth: each step changes the speed by the same small ratio (10^(1/100), about 2.3%).
+		for (const p of [-99, -40, 0, 41, 99]) close(speedAt(p) / speedAt(p - 1), 10 ** (1 / SPEED_POS), 1e-9);
+		// Every stop is exact at its position, and a position read back from a speed is the same.
+		for (const s of SPEED_STOPS) expect(speedAt(speedPos(s))).toBe(s);
+		for (const p of [-100, -63, -1, 0, 1, 37, 100]) expect(speedPos(speedAt(p))).toBe(p);
+		expect(speedPos(0)).toBe(0);
+		expect(speedPos(1000)).toBe(SPEED_POS);
+	});
+
+	test("a drag clicks onto 1× near the centre and onto a clean stop near one; elsewhere it moves step by step", () => {
+		for (const p of [-4, -1, 0, 3, 4]) expect(snapSpeedPos(p)).toBe(0);
+		expect(snapSpeedPos(5)).toBe(5);
+		expect(snapSpeedPos(-5)).toBe(-5);
+		expect(snapSpeedPos(29)).toBe(speedPos(2));
+		expect(snapSpeedPos(-71)).toBe(speedPos(0.2));
+		expect(snapSpeedPos(98)).toBe(SPEED_POS);
+		expect(snapSpeedPos(50)).toBe(50);
+		expect(snapSpeedPos(250)).toBe(SPEED_POS);
+	});
+
+	test("the arrow keys hop between the stops, and stop at the ends", () => {
+		const seen = [speedAt(0)];
+		for (let p = 0; p < SPEED_POS; ) seen.push(speedAt((p = stepSpeedPos(p, 1))));
+		expect(seen).toEqual([1, 2, 5, 10]);
+		const down = [speedAt(0)];
+		for (let p = 0; p > -SPEED_POS; ) down.push(speedAt((p = stepSpeedPos(p, -1))));
+		expect(down).toEqual([1, 0.5, 0.2, 0.1]);
+		expect(stepSpeedPos(SPEED_POS, 1)).toBe(SPEED_POS);
+		expect(stepSpeedPos(-SPEED_POS, -1)).toBe(-SPEED_POS);
+		// From between two stops, the next one in that direction.
+		expect(speedAt(stepSpeedPos(50, 1))).toBe(5);
+		expect(speedAt(stepSpeedPos(50, -1))).toBe(2);
+	});
+
+	test("the readout: two significant digits, plainly", () => {
+		expect(SPEED_HOME).toBe("1×");
+		expect(speedSaid(1)).toBe("1×");
+		expect(speedSaid(0.1)).toBe("0.1×");
+		expect(speedSaid(0.25)).toBe("0.25×");
+		expect(speedSaid(10)).toBe("10×");
+		expect(speedSaid(speedAt(50))).toBe("3.2×");
+		expect(speedSaid(speedAt(-60))).toBe("0.25×");
+		expect(speedSaid(speedAt(1))).toBe("1×");
+		for (let p = -SPEED_POS; p <= SPEED_POS; p++) expect(speedSaid(speedAt(p))).toMatch(/^\d+(\.\d+)?×$/);
+	});
+
+	test("the caption says the pace the balls truly run at: the race's slow motion over the reader's speed", () => {
+		expect(tempoSaid(10000)).toBe("10,000× slow motion");
+		expect(tempoSaid(10000, 1)).toBe("10,000× slow motion");
+		expect(tempoSaid(10000, 5)).toBe("2,000× slow motion");
+		expect(tempoSaid(10000, 0.1)).toBe("100,000× slow motion");
+		expect(tempoSaid(10000, speedAt(-37))).toBe("23,000× slow motion");
+		expect(tempoSaid(1)).toBe("real time");
+		expect(tempoSaid(1, 2)).toBe("2× faster than real time");
+		expect(tempoSaid(1, 0.25)).toBe("4× slow motion");
+		expect(tempoSaid(10, 10)).toBe("real time");
+		expect(tempoSaid(2, speedAt(30))).toBe("real time");
+		expect(tempoSaid(5, 10)).toBe("2× faster than real time");
+		// The default speed leaves every caption as it was.
+		for (const s of [1, 2, 5, 50, 10000, 2e6]) expect(raceCaption("latency", { which: "P50", s, chunk: 0, live: false, speed: 1 })).toBe(raceCaption("latency", { which: "P50", s, chunk: 0, live: false }));
+		expect(raceCaption("latency", { which: "P50", s: 10000, chunk: 0, live: false, speed: 4 })).toBe("each crossing one operation at its P50 · 2,500× slow motion");
+		expect(raceCaption("latency", { which: "P50", s: 50, chunk: 0, live: true, speed: 0.5 })).toBe("each crossing one operation drawn from the pooled histogram · 100× slow motion");
+		expect(raceCaption("throughput", { which: "P50", s: 1, chunk: 2 ** 30, live: false, speed: 2 })).toBe("1 GiB per crossing · 2× faster than real time");
+		expect(raceCaption("throughput", { which: "P50", s: 1, chunk: 2 ** 30, live: false, speed: 0.5 })).toBe("1 GiB per crossing · 2× slow motion");
+	});
+
+	test("a lane streaks when it is too fast to follow at the reader's speed, and stops when slowed", () => {
+		expect(blurs(0.05)).toBe(true);
+		expect(blurs(0.05, 0.25)).toBe(false);
+		expect(blurs(0.5)).toBe(false);
+		expect(blurs(0.5, 10)).toBe(true);
+		expect(blurs(BLUR_S * 2, 2)).toBe(false);
+		expect(blurs(BLUR_S * 2, 2.01)).toBe(true);
+	});
+
+	test("the speed scales the race's clock: a ball moved on by the frames at speed V crosses V times as often, and a change of speed keeps its place and count", () => {
+		const run = (speeds: number[]) => {
+			const r = runner(0, () => ({ dur: 0.5, tail: false }));
+			let clock = 0;
+			const counts: number[] = [];
+			for (const v of speeds) {
+				for (let f = 0; f < 60; f++) {
+					clock += (1 / 60) * v;
+					advance(r, clock, () => ({ dur: 0.5, tail: false }), true);
+				}
+				counts.push(r.n);
+			}
+			return counts;
+		};
+		expect(run([1])[0]).toBe(2);
+		expect(run([4])[0]).toBe(8);
+		// One second at 1×, then one at 4×: the counter goes on from 2, never back.
+		expect(run([1, 4])).toEqual([2, 10]);
+		expect(run([4, 0.5])).toEqual([8, 9]);
 	});
 });
 

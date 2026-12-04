@@ -6,7 +6,7 @@
 import type { OpData, OpRow } from "../data/ops";
 import { exactly, rate, said } from "../home/format";
 import { tailTitle, time } from "../op/said";
-import { chunkFor, chunkSaid, factorSaid, offersRealTime, slowMotion } from "./math";
+import { chunkFor, chunkSaid, offersRealTime, slowMotion, speedSaid, tempoSaid } from "./math";
 
 type Loose = Record<string, any>;
 
@@ -137,12 +137,22 @@ export function raceTiming(race: Race, mode: "main" | "alt", real: boolean): { s
 	return { s, auto, chunk: 0, periods: values.map((v) => v * 1e-9 * s), offer };
 }
 
-/** The line under a race's controls: what a crossing is, and at what speed. WHICH names the figure ("P50"); LIVE says the crossings are draws from the histogram. */
-export function raceCaption(kind: RaceKind, o: { which: string; s: number; chunk: number; live: boolean }): string {
-	if (kind === "throughput") return `${chunkSaid(o.chunk)} per crossing · real time`;
+/**
+ * The line under a race's controls: what a crossing is, and at what speed it plays. WHICH names the
+ * figure ("P50"); LIVE says the crossings are draws from the histogram; SPEED is the reader's slider
+ * (default 1×), so that the line says the pace the balls truly run at: the race's slow motion
+ * divided by it ("2,000× slow motion" for a 10,000× race at 5×), or how much faster than real time.
+ */
+export function raceCaption(kind: RaceKind, o: { which: string; s: number; chunk: number; live: boolean; speed?: number }): string {
+	const tempo = tempoSaid(kind === "throughput" ? 1 : o.s, o.speed ?? 1);
+	if (kind === "throughput") return `${chunkSaid(o.chunk)} per crossing · ${tempo}`;
 	const what = o.live ? "each crossing one operation drawn from the pooled histogram" : `each crossing one operation at its ${o.which}`;
-	return `${what} · ${o.s === 1 ? "real time" : `${factorSaid(o.s)} slow motion`}`;
+	return `${what} · ${tempo}`;
 }
+
+/** The speed slider's name, and its readout as the built page shows it (the race's own pace). */
+export const SPEED = "Speed";
+export const SPEED_HOME = speedSaid(1);
 
 /**
  * The note a live tail adds to its caption while lanes lack a histogram: HELD of ALL lanes hold one,
@@ -161,10 +171,11 @@ export const RACE_CREDIT = "After Ben Dicken's bouncing latency balls.";
 /**
  * Every word with a digit a race of RACE may show, on load or once the reader has pressed its
  * controls (the names WHICH and ALT give its two figures): each lane's name, figures and titles,
- * every caption, and the speed switch. What scripts/check-figures.ts holds a page's race to.
+ * every caption at the race's own pace, the speed switch and the slider's readout at 1×. What
+ * scripts/check-figures.ts holds a page's race to.
  */
 export function raceTexts(race: Race, which = "P50", alt = "P99"): string[] {
-	const out = new Set<string>([REAL_TIME]);
+	const out = new Set<string>([REAL_TIME, SPEED_HOME]);
 	for (const l of race.lanes) {
 		out.add(l.label);
 		for (const f of [l.main, ...(l.alt ? [l.alt] : [])]) {

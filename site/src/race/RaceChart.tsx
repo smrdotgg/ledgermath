@@ -9,11 +9,16 @@
 // signal changes 60 times a second); the race pauses while it is off screen; with reduced motion it
 // starts paused on its freeze-frame (math.ts's staticPosition), which is also what the built page
 // shows with JavaScript off. The crossing counters are the browser's alone: the built page has none.
+//
+// The speed slider scales the race's clock (each frame moves it on by its time times the speed), so
+// a drag speeds the balls up or slows them down where they are: no ball, draw or counter starts
+// afresh. The caption says the pace that results, and a lane streaks while it is too fast to follow
+// at that pace. Slow-mo and 1× real time each bring the slider back to 1×.
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Bar } from "../home/histogram";
-import { advance, BALL_R, ballX, BLUR_S, type Draw, isTail, raceLayout, runner, type Runner, sampler, staticPosition } from "./math";
-import { figureOf, liveNote, type Race, RACE_CREDIT, raceCaption, type RaceLane, raceTiming, REAL_TIME, SLOW_MO } from "./lanes";
+import { advance, BALL_R, ballX, blurs, type Draw, isTail, raceLayout, runner, type Runner, sampler, snapSpeedPos, SPEED_POS, speedAt, speedSaid, staticPosition, stepSpeedPos } from "./math";
+import { figureOf, liveNote, type Race, RACE_CREDIT, raceCaption, type RaceLane, raceTiming, REAL_TIME, SLOW_MO, SPEED } from "./lanes";
 
 /** Where a latency race's live tail comes from: each lane's pooled histogram once held, how to ask for them, and whether they are on their way. */
 export type RaceTail = { bins: (key: string) => readonly Bar[] | null | undefined; ask: () => void; waiting: () => boolean };
@@ -76,6 +81,9 @@ export function RaceChart(props: {
 	const [mode, setMode] = createSignal<Mode>("main");
 	const [real, setReal] = createSignal(false);
 	const [playing, setPlaying] = createSignal(false);
+	/** The speed slider's position (math.ts's speedAt: 0 is 1×, the race's own pace). */
+	const [pos, setPos] = createSignal(0);
+	const speed = () => speedAt(pos());
 	const race = createMemo(() => {
 		const r = props.race();
 		return r && r.lanes.length >= 2 ? r : null;
@@ -100,7 +108,7 @@ export function RaceChart(props: {
 		const r = race();
 		const t = timing();
 		if (!r || !t) return "";
-		return raceCaption(r.kind, { which: shown() === "alt" ? (props.alt ?? "P99") : which(), s: t.s, chunk: t.chunk, live: shown() === "live" });
+		return raceCaption(r.kind, { which: shown() === "alt" ? (props.alt ?? "P99") : which(), s: t.s, chunk: t.chunk, live: shown() === "live", speed: speed() });
 	};
 	const bins = (l: RaceLane) => (shown() === "live" ? (props.tail?.bins(l.key) ?? null) : null);
 	const note = () => (shown() === "live" ? liveNote(lanes().filter((l) => bins(l)?.length).length, lanes().length, !!props.tail?.waiting(), which()) : "");
@@ -177,7 +185,7 @@ export function RaceChart(props: {
 		if (!playing() || !visible) return running(false);
 		const dt = last ? Math.min(0.1, (now - last) / 1000) : 0;
 		last = now;
-		clock += dt;
+		clock += dt * speed();
 		draw();
 		raf = requestAnimationFrame(frame);
 	};
@@ -238,6 +246,30 @@ export function RaceChart(props: {
 		started = true;
 		reinit(true);
 	};
+	/** The slider, once drawn: moved by hand where the page moves it (a dragged range input's value no longer follows its attribute). */
+	let slider: HTMLInputElement | undefined;
+	const toPos = (p: number) => {
+		if (slider && slider.valueAsNumber !== p) slider.value = String(p);
+		setPos(p);
+	};
+	/** Slow-mo or 1× real time: the switch, and the slider back to 1×, so that 1× real time is just that. */
+	const base = (on: boolean) => {
+		setReal(on);
+		toPos(0);
+	};
+	/** The slider dragged to P: snapped to 1× near the centre and to a clean stop near one. */
+	const slide = (e: InputEvent & { currentTarget: HTMLInputElement }) => {
+		toPos(snapSpeedPos(e.currentTarget.valueAsNumber));
+	};
+	/** The arrow keys hop between the clean stops (0.1×, 0.2×, 0.5×, 1×, 2×, 5×, 10×); Home and End go to the ends, as a slider's do. */
+	const hop = (e: KeyboardEvent & { currentTarget: HTMLInputElement }) => {
+		const dir = e.key === "ArrowRight" || e.key === "ArrowUp" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowDown" ? -1 : 0;
+		if (!dir) return;
+		e.preventDefault();
+		toPos(stepSpeedPos(e.currentTarget.valueAsNumber, dir));
+	};
+	/** A double click on the slider, its name or its readout: back to 1×. */
+	const home = () => toPos(0);
 	const choose = (m: Mode) => {
 		if (m === "live" && mode() !== "live") props.tail?.ask();
 		setMode(m);
@@ -288,15 +320,34 @@ export function RaceChart(props: {
 						</div>
 					</Show>
 					<Show when={offer() || props.steady}>
-						<div class="seg" role="group" aria-label="Speed" style={hidden(!offer())}>
-							<button type="button" aria-pressed={!real() ? "true" : "false"} onClick={() => setReal(false)}>
+						<div class="seg" role="group" aria-label="Slow motion" style={hidden(!offer())}>
+							<button type="button" aria-pressed={!real() ? "true" : "false"} onClick={() => base(false)}>
 								{SLOW_MO}
 							</button>
-							<button type="button" aria-pressed={real() ? "true" : "false"} onClick={() => setReal(true)}>
+							<button type="button" aria-pressed={real() ? "true" : "false"} onClick={() => base(true)}>
 								{REAL_TIME}
 							</button>
 						</div>
 					</Show>
+					<span class="rc-speed" onDblClick={home}>
+						<label for={`${uid}-speed`}>{SPEED}</label>
+						<input
+							type="range"
+							ref={(el: HTMLInputElement) => (slider = el)}
+							id={`${uid}-speed`}
+							min={-SPEED_POS}
+							max={SPEED_POS}
+							step={1}
+							value={pos()}
+							disabled={!race()}
+							aria-valuetext={`${speedSaid(speed())} speed`}
+							onInput={slide}
+							onKeyDown={hop}
+						/>
+						<output for={`${uid}-speed`} aria-hidden="true">
+							{speedSaid(speed())}
+						</output>
+					</span>
 				</div>
 				<p class="rc-scale">
 					{caption()}
@@ -336,7 +387,7 @@ export function RaceChart(props: {
 								const box = () => layout().lanes[i()]!;
 								const fig = () => figureOf(lane(), shown() === "alt" ? "alt" : "main");
 								const go = () => props.open?.(lane());
-								const blur = () => (periods()[i()] ?? 1) < BLUR_S;
+								const blur = () => blurs(periods()[i()] ?? 1, speed());
 								return (
 									<g
 										class={{ "rc-lane": true, pt: !!props.open, on: !!props.isOpen?.(lane()), fast: blur() }}
@@ -425,11 +476,11 @@ export function RaceChart(props: {
 	);
 
 	return props.panel === false ? (
-		<div class="rc" ref={(el: HTMLElement) => (root = el)} data-state={playing() ? "playing" : "paused"} data-mode={shown()} data-kind={race()?.kind ?? ""}>
+		<div class="rc" ref={(el: HTMLElement) => (root = el)} data-state={playing() ? "playing" : "paused"} data-mode={shown()} data-kind={race()?.kind ?? ""} data-speed={speed()}>
 			{body}
 		</div>
 	) : (
-		<section class="op-panel op-wide rc" aria-label="Race" ref={(el: HTMLElement) => (root = el)} data-state={playing() ? "playing" : "paused"} data-mode={shown()} data-kind={race()?.kind ?? ""}>
+		<section class="op-panel op-wide rc" aria-label="Race" ref={(el: HTMLElement) => (root = el)} data-state={playing() ? "playing" : "paused"} data-mode={shown()} data-kind={race()?.kind ?? ""} data-speed={speed()}>
 			<div class="ins-title">
 				<h3>{props.title ?? "Race"}</h3>
 				<span class="muted small">{race()?.kind === "throughput" ? "one ball per lane, a chunk a crossing" : "one ball per lane, an operation a crossing"}</span>

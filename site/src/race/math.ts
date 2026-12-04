@@ -104,6 +104,70 @@ export function chunkSaid(bytes: number): string {
 /** A slow-motion factor as the race says it: "10,000×". */
 export const factorSaid = (s: number) => `${formatCount(s).full}×`;
 
+// ---------------------------------------------------------------- the reader's speed
+
+/**
+ * The speed slider: a whole-number position from -SPEED_POS to SPEED_POS, SPEED_POS steps to a
+ * decade, so that the speed is 10^(pos / SPEED_POS): 0.1× at the left end, 1× (the race's own
+ * pace) at the centre, 10× at the right, as far to the left as to the right for slower as for
+ * faster. Each step is about 2.3%: a drag changes the pace smoothly.
+ */
+export const SPEED_POS = 100;
+/** The speeds the arrow keys hop between, and which a drag clicks onto when it passes close: 1, 2 and 5 a decade, each side of 1×. */
+export const SPEED_STOPS = [0.1, 0.2, 0.5, 1, 2, 5, 10] as const;
+/** How near the centre (in positions) a drag snaps to 1×, and how near another stop it snaps to that one. */
+const DETENT = 4;
+const MAGNET = 2;
+
+/** The speed at slider position POS: 1 at 0, exactly a stop at a stop's position. */
+export function speedAt(pos: number): number {
+	const p = Math.round(Math.min(SPEED_POS, Math.max(-SPEED_POS, pos)));
+	const stop = SPEED_STOPS.find((s) => Math.round(Math.log10(s) * SPEED_POS) === p);
+	return stop ?? 10 ** (p / SPEED_POS);
+}
+
+/** The slider position of SPEED, the nearest whole step, within the slider's ends. */
+export const speedPos = (speed: number): number => (speed > 0 && Number.isFinite(speed) ? Math.min(SPEED_POS, Math.max(-SPEED_POS, Math.round(Math.log10(speed) * SPEED_POS))) : 0);
+
+/** A dragged position POS, snapped: to 1× within DETENT steps of the centre, to another stop within MAGNET of it. */
+export function snapSpeedPos(pos: number): number {
+	const p = Math.round(Math.min(SPEED_POS, Math.max(-SPEED_POS, pos)));
+	if (Math.abs(p) <= DETENT) return 0;
+	for (const s of SPEED_STOPS) {
+		const at = speedPos(s);
+		if (Math.abs(p - at) <= MAGNET) return at;
+	}
+	return p;
+}
+
+/** The position an arrow key moves POS to: the next stop above it (DIR 1) or below it (-1), or the end it is at. */
+export function stepSpeedPos(pos: number, dir: 1 | -1): number {
+	const stops = SPEED_STOPS.map(speedPos);
+	const next = dir > 0 ? stops.find((s) => s > pos) : [...stops].reverse().find((s) => s < pos);
+	return next ?? (dir > 0 ? SPEED_POS : -SPEED_POS);
+}
+
+/** A number to two significant digits, as plainly as it goes: 0.25, 1.6, 16,000. */
+const twoDigits = (x: number) => Number(x.toPrecision(2));
+
+/** A speed as the slider's readout says it: "1×", "0.25×", "3.2×", "10×". */
+export const speedSaid = (speed: number): string => `${formatCount(twoDigits(speed)).full}×`;
+
+/**
+ * What a race at slow-motion factor S, played at the reader's SPEED, runs at: "real time" where the
+ * two cancel (to two digits), "N× slow motion" slower, "N× faster than real time" faster.
+ */
+export function tempoSaid(s: number, speed = 1): string {
+	const e = twoDigits(s / speed);
+	if (!(e > 0) || !Number.isFinite(e)) return "real time";
+	if (e === 1) return "real time";
+	if (e > 1) return `${factorSaid(e)} slow motion`;
+	return `${factorSaid(twoDigits(speed / s))} faster than real time`;
+}
+
+/** Whether a lane crossing in PERIOD seconds of the race, played at SPEED, is too fast to follow on screen: it draws its streak. */
+export const blurs = (period: number, speed = 1): boolean => period / speed < BLUR_S;
+
 // ---------------------------------------------------------------- a live tail: draws from a histogram
 
 /** A seeded generator of uniform draws in [0, 1) (mulberry32): the tests' draws repeat, a page's need not. */
