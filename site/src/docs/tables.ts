@@ -12,6 +12,8 @@
 export type UnsortedDocsTable = { kind: string; why: string; matches: (heads: readonly string[], rows: number) => boolean };
 
 const first = (heads: readonly string[]) => heads[0] ?? "";
+/** The heads of a column of prose beside a parameter set: what it measures, and where it is scheduled. */
+const PROSE_HEADS: readonly string[] = ["What it measures", "Scheduled on"];
 
 export const UNSORTED_DOCS_TABLES: readonly UnsortedDocsTable[] = [
 	{ kind: "one row", why: "a single row has no order to change", matches: (_, rows) => rows < 2 },
@@ -20,7 +22,11 @@ export const UNSORTED_DOCS_TABLES: readonly UnsortedDocsTable[] = [
 	{ kind: "exit codes (Code, When)", why: "in the order of the codes", matches: (h) => first(h) === "Code" },
 	{ kind: "phases of a request (Phase, ...)", why: "in the order a request passes through them, which is what the table shows", matches: (h) => first(h) === "Phase" },
 	{ kind: "a parameter's choices (algorithm, call)", why: "each choice and what it does, in prose", matches: (h) => ["algorithm", "call"].includes(first(h)) },
-	{ kind: "parameter sets and what each measures (Parameter set, ...)", why: "each set described in prose, in the schedule's order", matches: (h) => first(h).startsWith("Parameter set") },
+	{
+		kind: "parameter sets, each described in prose (Parameter set, What it measures, Scheduled on)",
+		why: "words only, in the schedule's order; a table of parameter sets with a column of measurements (one per instance type) sorts",
+		matches: (h) => first(h).startsWith("Parameter set") && h.length > 1 && h.slice(1).every((x) => PROSE_HEADS.includes(x)),
+	},
 	{ kind: "S3's answers to bad credentials (Credentials, ...)", why: "prose: what S3 says to each", matches: (h) => first(h) === "Credentials" },
 	{ kind: "the API's files and rules (Where, Rule, Product, Percentile)", why: "a reference, in the order the files and the price rules are read", matches: (h) => ["Where", "Rule", "Product", "Percentile"].includes(first(h)) },
 ];

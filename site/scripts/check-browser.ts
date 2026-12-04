@@ -124,13 +124,15 @@
  *     showdown section's on /compare/nvme-vs-ebs, the Series table of /op/http_get, every
  *     subsystem table of /machines/c8i.2xlarge, the Reciprocity and Given vs received tables of
  *     /regions, every group of /math's catalog (on a phone, its cards and the row of buttons above
- *     them that sort them), and the documentation's tables that compare things (DOCS_SORTED:
- *     src/docs/tables.ts). Each loads in its own order, no head saying it is sorted by it, but
+ *     them that sort them), and the tables that compare things on every documentation page that
+ *     has one, found in the build (docsSorted; src/docs/tables.ts). Each loads in its own order, no head saying it is sorted by it, but
  *     Reciprocity's (the most uneven pair first). Before any click, every row's words and, column
  *     by column, the value it sorts by are read from its cells alone, never from the page's sort:
  *     a time or a rate the first figure of the cell's title (every digit, in the unit shown), a unit
  *     cost its dollars grouped by the unit its title names, a Runs cell its counted and failed Runs,
- *     P99/P50 the row's P99 over its P50, words as shown. Then for each head, two clicks at one
+ *     P99/P50 the row's P99 over its P50, words as shown, and a column of words that all start with a
+ *     figure by that figure (a documentation table's: a time of day by its hours and minutes, a
+ *     range by its first figure, times, rates and IOPS each in their own group). Then for each head, two clicks at one
  *     point of it: the first sorts by it in the direction its arrow showed (or turns round the
  *     order it loaded in), the second turns it round, the head alone saying so (aria-sort) with its
  *     arrow shown, no head's button or label moving by any amount, and the rows, body by body, in
@@ -145,7 +147,7 @@
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Locator, type Page } from "playwright";
 import { MATH_PATH, PRESETS } from "../src/math/math";
@@ -213,8 +215,19 @@ const SIZES = [
 /** A narrower desktop, between the two: where the showdowns' and the profiles' tables are wider than the page and /math's catalog is near its own width. */
 const MID = { name: "1100 px", viewport: { width: 1100, height: 800 }, deviceScaleFactor: 1, isMobile: false };
 
-/** The documentation pages whose tables compare things, and so sort (src/docs/tables.ts). */
-const DOCS_SORTED = ["/docs/benchmarks/memory_read", "/docs/benchmarks/mutex", "/docs/machines"];
+/** Every documentation page the build wrote under ROOT with a table that sorts (src/docs/tables.ts: the tables that compare things), by its address. */
+function docsSorted(root: string): string[] {
+	const out: string[] = [];
+	const walk = (rel: string) => {
+		for (const name of readdirSync(join(root, rel)).sort()) {
+			const child = `${rel}/${name}`;
+			if (statSync(join(root, child)).isDirectory()) walk(child);
+			else if (name === "index.html" && readFileSync(join(root, child), "utf8").includes(' data-sort="')) out.push(`/${rel}`);
+		}
+	};
+	if (existsSync(join(root, "docs"))) walk("docs");
+	return out;
+}
 
 /** Serves ROOT as a static host would: a directory's index.html for the directory, the Run inspector's page for a Run's address (infra/site/site-functions.ts), 404 for anything else. */
 function serve(root: string) {
@@ -410,9 +423,16 @@ const readRows = (table: Locator, key: string) =>
 			const times = /^×(\d+(?:\.\d+)?)/.exec(words(cell));
 			return times ? { v: Number(times[1]), exact: false } : null;
 		};
-		const leading = (text: string) => {
-			const m = /^(?:about\s+|~|≈)?([-−]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?)/.exec(text);
-			return m && /\d/.test(m[1]!) ? Number(m[1]!.replace("−", "-").replaceAll(",", "")) : null;
+		/** The figure words start with, by the unit's dimension: a time of day in minutes ("04:50" is 290), a range's first figure, a time in ns and a rate in B/s whatever unit is written, "IOPS" and "%" themselves, else no unit. */
+		const leading = (text: string): { group: string; by: number } | null => {
+			const clock = /^(\d{1,2}):(\d{2})(?!\d)/.exec(text);
+			if (clock) return { group: "time of day", by: Number(clock[1]) * 60 + Number(clock[2]) };
+			const m = /^(?:about\s+|~|≈)?([-−]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?)(?:\s*(?:to|and|–)\s*[-−]?\.?\d[\d,.]*)?(?:\s*([^\s,;()]+))?/.exec(text);
+			if (!m || !/\d/.test(m[1]!)) return null;
+			const n = Number(m[1]!.replace("−", "-").replaceAll(",", ""));
+			const unit = m[2] ?? "";
+			if (UNITS[unit] !== undefined) return { group: /\/s$/.test(unit) ? "rate" : "time", by: n * UNITS[unit]! };
+			return { group: unit === "%" || unit === "IOPS" ? unit : "", by: n };
 		};
 		const i = col(key);
 		const bodies = [...t.querySelectorAll("tbody")].map((body) => [...body.querySelectorAll("tr")].filter((tr) => !tr.classList.contains("section")));
@@ -449,9 +469,12 @@ const readRows = (table: Locator, key: string) =>
 		};
 		return bodies.map((rows) => {
 			const out = rows.map(read);
-			// Words that all start with a number (a sweep's steps, a documentation table's figures) sort as those numbers.
+			// Words that all start with a figure (a sweep's steps, a documentation table's measurements) sort as those figures, by unit.
 			const texts = out.filter((r) => typeof r.key === "string");
-			if (texts.length && texts.length === out.filter((r) => r.key !== null).length && texts.every((r) => leading(r.key as string) !== null)) for (const r of texts) r.key = leading(r.key as string);
+			if (texts.length && texts.length === out.filter((r) => r.key !== null).length && texts.every((r) => leading(r.key as string) !== null)) {
+				const docs = !!t.closest("article.prose");
+				for (const r of texts) r.key = docs ? leading(r.key as string) : leading(r.key as string)!.by;
+			}
 			return out;
 		});
 	}, key);
@@ -1556,8 +1579,8 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				...(profile ? [{ path: profile, tables: "table.mcprof" }] : []),
 				...(built("/regions") ? [{ path: "/regions", tables: "" }] : []),
 				...(built(MATH_PATH) ? [{ path: MATH_PATH, tables: "table.nm-cat" }] : []),
-				// The documentation's tables that compare things (src/docs/tables.ts): memory_read's builds and machines, mutex's levels, the machine reference.
-				...DOCS_SORTED.filter(built).map((path) => ({ path, tables: "article.prose table:has(th[data-sort])" })),
+				// Every documentation page with a table that compares things (src/docs/tables.ts), as the build wrote them.
+				...docsSorted(root).map((path) => ({ path, tables: "article.prose table:has(th[data-sort])" })),
 			];
 			for (const size of [...SIZES, MID]) {
 				for (const target of targets) {

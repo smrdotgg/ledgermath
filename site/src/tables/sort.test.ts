@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { compareValues, flip, grouped, isMissing, nextOrder, type Order, runsSortValue, sortRows, type SortValue, textSortValues } from "./sort";
+import { compareValues, flip, grouped, isMissing, nextOrder, type Order, runsSortValue, sortRows, type SortValue, leadingFigure, textSortValues } from "./sort";
 
 type Row = { name: string; v: SortValue };
 const rows: Row[] = [
@@ -113,12 +113,38 @@ describe("figures in different units", () => {
 });
 
 describe("a column written as words (the documentation's tables)", () => {
-	test("by the number each cell starts with, when every cell that is not a dash starts with one", () => {
-		expect(textSortValues(["15.1%", "4.6%", "−0.5%", "0.0%"])).toEqual([15.1, 4.6, -0.5, 0]);
-		expect(textSortValues(["about 141,000", "about 184,000"])).toEqual([141000, 184000]);
-		expect(textSortValues(["57, from 2026-11-11", "58, from 2026-11-11"])).toEqual([57, 58]);
-		expect(textSortValues(["1: 166,612 ns", "none"])).toEqual([1, null]);
-		expect(textSortValues(["9.88", "", "137.12"])).toEqual([9.88, null, 137.12]);
+	const g = grouped;
+	test("by the figure each cell starts with, when every cell that is not a dash starts with one", () => {
+		expect(textSortValues(["15.1%", "4.6%", "−0.5%", "0.0%"])).toEqual([g("%", 15.1), g("%", 4.6), g("%", -0.5), g("%", 0)]);
+		expect(textSortValues(["about 141,000", "about 184,000"])).toEqual([g("", 141000), g("", 184000)]);
+		expect(textSortValues(["57, from 2026-11-11", "58, from 2026-11-11"])).toEqual([g("", 57), g("", 58)]);
+		expect(textSortValues(["1: 166,612 ns", "none"])).toEqual([g("", 1), null]);
+		expect(textSortValues(["9.88", "", "137.12"])).toEqual([g("", 9.88), null, g("", 137.12)]);
+	});
+	test("a time of day by its hours and minutes, not its hour alone", () => {
+		expect(leadingFigure("04:50, 10:50")).toEqual({ unit: "time of day", value: 290 });
+		const boots = ["04:10, 10:10", "04:50, 10:50", "01:40, 13:40", "04:30, 10:30", "04:20", "23:05"];
+		const rows = boots.map((b, i) => ({ b, v: textSortValues(boots)[i] }));
+		const order = (dir: "ascending" | "descending") => sortRows(rows, { key: "v", dir }, (r) => r.v).map((r) => r.b);
+		expect(order("ascending")).toEqual(["01:40, 13:40", "04:10, 10:10", "04:20", "04:30, 10:30", "04:50, 10:50", "23:05"]);
+		expect(order("descending")).toEqual(["23:05", "04:50, 10:50", "04:30, 10:30", "04:20", "04:10, 10:10", "01:40, 13:40"]);
+	});
+	test("a measurement in its unit's base, ranges by their first figure, and times, rates and IOPS never compared with each other", () => {
+		expect(leadingFigure("582.6 µs a read, 0.16% between samples")).toEqual({ unit: "time", value: 582600 });
+		expect(leadingFigure("582.6 and 582.9 µs (two Runs), 0.15%")).toEqual({ unit: "time", value: 582600 });
+		expect(leadingFigure("1054 to 1094 MiB/s (7.14 to 7.41 µs a read)")).toEqual({ unit: "rate", value: 1054 * 1048576 });
+		expect(leadingFigure("199,996 IOPS (5.0001 µs)")).toEqual({ unit: "IOPS", value: 199996 });
+		expect(leadingFigure("15 (26%): 140,995 to 141,152 ns")).toEqual({ unit: "", value: 15 });
+		expect(leadingFigure("12 total")).toEqual({ unit: "", value: 12 });
+		expect(leadingFigure("root volume")).toBeNull();
+		// disk_read_io_uring's i4i.2xlarge column: two rates and two IOPS, a microsecond figure in each.
+		const cells = ["125.0 MiB/s (249.9 µs a completion)", "3000 IOPS (333.3 µs)", "1356.3 MiB/s (1.42 GB/s; 23.04 µs)", "199,996 IOPS (5.0001 µs)", ""];
+		const rows = cells.map((c, i) => ({ c, v: textSortValues(cells)[i] }));
+		const order = (dir: "ascending" | "descending") => sortRows(rows, { key: "v", dir }, (r) => r.v).map((r) => r.c.split(" ")[0]);
+		expect(order("ascending")).toEqual(["125.0", "1356.3", "3000", "199,996", ""]);
+		expect(order("descending")).toEqual(["1356.3", "125.0", "199,996", "3000", ""]);
+		// A time written in µs and one in ms compare as times.
+		expect(textSortValues(["1.47 µs a write", "913.5 µs", "1.2 ms"]).map((v) => (v as { by: number }).by)).toEqual([1470, 913500, 1200000]);
 	});
 	test("else by its words, a dash still a dash", () => {
 		expect(textSortValues(["m5.large", "c8i.2xlarge", "—"])).toEqual(["m5.large", "c8i.2xlarge", null]);

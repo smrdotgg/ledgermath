@@ -692,6 +692,9 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
 .prose th, .prose td { padding: .5rem 1rem .5rem 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--rule); }
 .prose td:last-child, .prose th:last-child { padding-right: 0; }
 .prose thead th { padding-top: 0; }
+/* A sortable head of the documentation (scripts/docs.ts) wraps like its column's words: a long one
+   never runs past the box that scrolls the table, on a phone too; its arrow keeps to the first line. */
+.prose th > .sorter { white-space: normal; text-align: left; }
 .prose .align-right { text-align: right; }
 .prose .align-center { text-align: center; }
 .prose details { padding-left: 1rem; border-left: 1px solid var(--rule); }

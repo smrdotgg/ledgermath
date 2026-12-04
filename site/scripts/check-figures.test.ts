@@ -607,6 +607,9 @@ describe("the documentation's tables", () => {
 		// The tables that compare machines and builds sort: memory_read's two, mutex's two, the machine reference's two.
 		const sorting = all.filter((t) => t.sorts).map((t) => `${t.file.replace(/^docs\/|\/index\.html$/g, "")}: ${t.heads[0]}`);
 		for (const want of ["benchmarks/memory_read: Instance type", "benchmarks/memory_read: Box", "benchmarks/mutex: Instance type", "benchmarks/mutex: Level", "machines: Instance type"]) expect(sorting).toContain(want);
+		// Parameter sets measured on each instance type sort; mutex's, described in prose alone, does not.
+		for (const page of ["disk_write", "disk_read_random", "disk_read_sequential", "disk_read_io_uring"]) expect(sorting.some((t) => t.startsWith(`benchmarks/${page}: Parameter set`))).toBe(true);
+		expect(sorting.some((t) => t.startsWith("benchmarks/mutex: Parameter set"))).toBe(false);
 	});
 
 	test("every kind that does not sort is one the documentation has: no reason kept for a table that is gone", () => {

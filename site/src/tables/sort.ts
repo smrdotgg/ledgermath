@@ -63,23 +63,54 @@ export function sortRows<T, K extends string>(items: readonly T[], order: Order<
 /** What a Runs cell sorts by: its counted Runs, and of two with as many, the one with fewer failed Runs the better (a fraction under one half, so never past another count). */
 export const runsSortValue = (counted: number, failed: number) => counted - failed / (failed + 1) / 2;
 
-/** A number a cell's words start with ("15.1%", "about 141,000", "−0.5%", "57, from ..."); null when they start with none. */
-const leadingNumber = (text: string): number | null => {
-	const m = /^(?:about\s+|~|≈)?([-−]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?)/.exec(text);
-	if (!m || !/\d/.test(m[1]!)) return null;
-	const n = Number(m[1]!.replace("−", "-").replaceAll(",", ""));
-	return Number.isFinite(n) ? n : null;
+/** Each unit a figure in words may be written in, as a dimension and the factor to its base unit: nanoseconds, bytes per second, or itself. */
+const WORD_UNITS: Record<string, [string, number]> = {
+	ns: ["time", 1],
+	"µs": ["time", 1e3],
+	us: ["time", 1e3],
+	ms: ["time", 1e6],
+	s: ["time", 1e9],
+	"B/s": ["rate", 1],
+	"KB/s": ["rate", 1e3],
+	"MB/s": ["rate", 1e6],
+	"GB/s": ["rate", 1e9],
+	"KiB/s": ["rate", 1024],
+	"MiB/s": ["rate", 1048576],
+	"GiB/s": ["rate", 1073741824],
 };
 
 /**
+ * The figure a cell's words start with, and the dimension of its unit: a time of day ("04:10, 10:10"
+ * is 250 minutes), else a number ("15.1%", "about 141,000", "−0.5%", "57, from ...") or the first
+ * of a range ("1054 to 1094 MiB/s", "582.6 and 582.9 µs") with the unit that follows it, a time in
+ * nanoseconds and a rate in bytes per second whatever unit it is written in, any other unit
+ * ("IOPS", "%") itself; null when the words start with no figure.
+ */
+export function leadingFigure(text: string): { unit: string; value: number } | null {
+	const clock = /^(\d{1,2}):(\d{2})(?!\d)/.exec(text);
+	if (clock) return { unit: "time of day", value: Number(clock[1]) * 60 + Number(clock[2]) };
+	const NUM = "[-−]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)?(?:\\.\\d+)?";
+	const m = new RegExp(`^(?:about\\s+|~|≈)?(${NUM})(?:\\s*(?:to|and|–)\\s*(?=[-−]?\\.?\\d)${NUM})?(?:\\s*([^\\s,;()]+))?`).exec(text);
+	if (!m || !/\d/.test(m[1]!)) return null;
+	const n = Number(m[1]!.replace("−", "-").replaceAll(",", ""));
+	if (!Number.isFinite(n)) return null;
+	const word = m[2] ?? "";
+	const known = WORD_UNITS[word];
+	if (known) return { unit: known[0], value: n * known[1] };
+	return { unit: word === "%" || word === "IOPS" ? word : "", value: n };
+}
+
+/**
  * What the cells of one column of a table written as words (the documentation's, from Markdown)
- * sort by: the number each starts with when every cell that is not a dash starts with one, else
- * its words. An empty cell, "—" or "none" is a dash, which sorts last.
+ * sort by: when every cell that is not a dash starts with a figure, that figure, grouped by its
+ * unit's dimension (a time, a rate, IOPS, a time of day: never compared across them, each group
+ * where the rows first show it); else its words. An empty cell, "—" or "none" is a dash, which
+ * sorts last.
  */
 export function textSortValues(texts: readonly string[]): SortValue[] {
 	const words = texts.map((t) => t.replace(/\s+/g, " ").trim());
 	const dash = (t: string) => t === "" || t === "—" || t === "-" || t === "none";
-	const numbers = words.map((t) => (dash(t) ? null : leadingNumber(t)));
-	const numeric = words.every((t, i) => dash(t) || numbers[i] !== null);
-	return words.map((t, i) => (dash(t) ? null : numeric ? numbers[i] : t));
+	const figures = words.map((t) => (dash(t) ? null : leadingFigure(t)));
+	const numeric = words.every((t, i) => dash(t) || figures[i] !== null);
+	return words.map((t, i) => (dash(t) ? null : numeric ? grouped(figures[i]!.unit, figures[i]!.value) : t));
 }
