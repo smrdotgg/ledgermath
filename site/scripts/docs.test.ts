@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DOCS_ADDRESSES } from "../../scripts/lib/docs-addresses";
+import { AUTHORSHIP_FACE } from "../src/docs/sections";
 import { addressOf, authorshipOf, buildDocs, CONTENTS_HEADING, chunkName, DocsError, type Facts, headingSlug, llmsTxt, markdownFile, pageFile, readLlmsTxt, servedProblems, shownPages, type DocsPage, withAuthorship, writeDocsModules } from "./docs";
 
 const made: string[] = [];
@@ -287,12 +288,12 @@ describe("who wrote each page, and the pages for agents alone", () => {
 	test("each page carries who wrote it, as src/docs/pages.ts declares, and its served Markdown ends with it, after a rule", () => {
 		const pages = build(repository());
 		expect(pageAt(pages, "/docs/what-is-ledgermath")).toMatchObject({ authorship: "human", aiOnly: false });
-		expect(pageAt(pages, "/docs/what-is-ledgermath").markdown).toEndWith("with [a link](https://x.com/smrdotgg).\n\n---\n\nAuthorship: Written by a person, without AI.\n");
+		expect(pageAt(pages, "/docs/what-is-ledgermath").markdown).toEndWith("with [a link](https://x.com/smrdotgg).\n\n---\n\nAuthorship: Written by hand, zero AI.\n");
 		for (const page of pages.filter((page) => page.address !== "/docs/what-is-ledgermath")) {
 			expect({ address: page.address, authorship: page.authorship, end: page.markdown.endsWith(BY_AI) }).toEqual({ address: page.address, authorship: "ai-written", end: true });
 		}
 		// The page's HTML says who wrote it just below its title, once, without the Markdown's "Authorship:".
-		expect(pageAt(pages, "/docs/what-is-ledgermath").html).toMatch(/^<h1[^>]*>What is LedgerMath<\/h1>\n<p class="doc-authorship">Written by a person, without AI<\/p>\n/);
+		expect(pageAt(pages, "/docs/what-is-ledgermath").html).toMatch(/^<h1[^>]*>What is LedgerMath<\/h1>\n<p class="doc-authorship">Written by hand, zero AI<\/p>\n/);
 		for (const page of pages) {
 			expect({ address: page.address, below: /^<h1[^>]*>.*?<\/h1>\n<p class="doc-authorship">Written entirely by AI<\/p>\n/s.test(page.html) || page.authorship === "human" }).toEqual({ address: page.address, below: true });
 			expect({ address: page.address, tags: page.html.split('class="doc-authorship"').length - 1 }).toEqual({ address: page.address, tags: 1 });
@@ -344,6 +345,29 @@ describe("who wrote each page, and the pages for agents alone", () => {
 		// But llms.txt lists it, marked, in its section.
 		expect(llmsTxt(pages)).toContain("## Start here\n\n- [Documentation](https://ledgermath.com/docs/index.md)");
 		expect(llmsTxt(pages)).toContain("but for a page marked (Markdown only), which is written for agents and has no HTML.");
+	});
+
+	test("each page's article carries data-face from its authorship: serif for human and ai-edited, mono for ai-assisted and ai-written", () => {
+		expect(AUTHORSHIP_FACE).toEqual({ human: "serif", "ai-edited": "serif", "ai-assisted": "mono", "ai-written": "mono" });
+		const pages = buildDocs(repository(), GENERATED, {
+			...FACTS,
+			"site/content/docs/what-is-ledgermath.md": { authorship: "human" },
+			"site/content/docs/methods.md": { authorship: "ai-edited" },
+			"site/content/docs/prices.md": { authorship: "ai-assisted" },
+			"site/content/docs/glossary.md": { authorship: "ai-written" },
+		});
+		const dir = mkdtempSync(join(tmpdir(), "docs-faces-"));
+		made.push(dir);
+		writeDocsModules(pages, dir, dir);
+		for (const [slug, face, authorship] of [
+			["docs-what-is-ledgermath", "serif", "human"],
+			["docs-methods", "serif", "ai-edited"],
+			["docs-prices", "mono", "ai-assisted"],
+			["docs-glossary", "mono", "ai-written"],
+		] as const) {
+			const source = readFileSync(join(dir, "pages", `${slug}.tsx`), "utf8");
+			expect(source).toContain(`<article class="prose" data-face="${face}" data-authorship="${authorship}"`);
+		}
 	});
 });
 

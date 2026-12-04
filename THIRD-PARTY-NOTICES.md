@@ -839,9 +839,10 @@ but for Solid's hydration bootstrap, which `@solidjs/web` writes.
 | `typescript` | 7.0.2 | Apache-2.0 | Type checking (`bun run typecheck` in `site/`) |
 | `@types/bun` | 1.3.14 | MIT | Type definitions |
 
-**The fonts.** The site serves three fonts from the npm package `geist` 1.9.2
+**The fonts.** The site serves four fonts from the npm package `geist` 1.9.2
 (<https://github.com/vercel/geist-font>), each whole and unchanged: Geist Mono
-(`GeistMono-Variable.woff2`) for the body and tables, plus Geist Pixel Circle in the dark
+(`GeistMono-Variable.woff2`) for the body, tables, and AI-authored documentation, Geist Serif
+(`GeistSerif-Regular.woff2`) for human-authored documentation, plus Geist Pixel Circle in the dark
 colour scheme and Geist Pixel Square in the light one for the wordmark and home hero:
 
 | File | sha256 |
@@ -849,6 +850,7 @@ colour scheme and Geist Pixel Square in the light one for the wordmark and home 
 | `site/src/fonts/GeistMono-Variable.woff2` | `5d93ee62680bbec1abc5405c2658311f9396f6f9a821ef8551ec463887e600d4` |
 | `site/src/fonts/GeistPixel-Circle.woff2` | `eb52582a433e572688338d51b894852bef0bd9f18a296616d779051a225f904d` |
 | `site/src/fonts/GeistPixel-Square.woff2` | `80887afede26bc861e92dbfbb17a775d769e46e7c84f336b1c9f17959f60606d` |
+| `site/src/fonts/GeistSerif-Regular.woff2` | `98979c19f111bc48d731702d40b8707845b667def7f722ee1b49346a75151dad` |
 
 Copyright (c) 2023 Vercel, in collaboration with basement.studio. Licence: SIL Open Font
 License 1.1, which requires its copyright notice and the licence's text to travel with the
