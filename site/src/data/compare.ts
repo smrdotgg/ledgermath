@@ -28,6 +28,13 @@ type Scalar = string | number | boolean;
 /** A figure a showdown's table shows, by its column. */
 export type Column = "p50" | "p99" | "tail" | "rate" | "cost";
 
+/** A section's columns as its table shows them: P99/P50 after the P99 wherever there are both a P50 and a P99, so that no table shows the two without their ratio. */
+export function withTail(columns: readonly Column[]): Column[] {
+	if (!columns.includes("p50") || !columns.includes("p99") || columns.includes("tail")) return [...columns];
+	const at = columns.indexOf("p99") + 1;
+	return [...columns.slice(0, at), "tail", ...columns.slice(at)];
+}
+
 /** What selects an entry's Series: a row of the home timetable by its key, or the same fields written out. */
 type Select = { row: string } | (Pick<RowDef, "benchmark" | "params"> & Partial<Pick<RowDef, "service" | "without" | "build" | "metric">>);
 
@@ -448,7 +455,7 @@ export function compareData(series: readonly SeriesRow[], region: string, machin
 				);
 				if (rows.length > 0) sweep = { op: opData(s.benchmark, rows, region, machineOrder, { cost: show.costs?.[s.benchmark] }), title: s.title };
 			}
-			return { key: section.key, title: section.title, note: section.note, columns: [...section.columns], entries, charts: [...(section.charts ?? [])], sweep };
+			return { key: section.key, title: section.title, note: section.note, columns: withTail(section.columns), entries, charts: [...(section.charts ?? [])], sweep };
 		});
 		const ops: Record<string, OpData> = {};
 		for (const [benchmark, rows] of chosen) {

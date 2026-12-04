@@ -5,8 +5,9 @@
 import { formatCount } from "../data";
 import { type Column, type CompareEntry, type CompareSection, entryRow, SHOWDOWNS, type ShowdownCard, type ShowdownData, type ShowdownStatus, statusOf } from "../data/compare";
 import { opMeta, type OpData, type OpRow, speedOf } from "../data/ops";
-import { exactly, tail } from "../home/format";
-import { type Cell, type Fig, groupName, hostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowCells, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, sweepTitle, tailTitle, time, valueLabel, configLines, spreadSubtitle } from "../op/said";
+import { exactly } from "../home/format";
+import type { Direction, SortValue } from "../tables/sort";
+import { type Cell, type Fig, FIGURE_FIRST, figureSortValue, groupName, hostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowCells, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, sweepTitle, tailTitle, time, valueLabel, configLines, spreadSubtitle } from "../op/said";
 
 export type Units = Pick<OpData, "cost" | "per" | "perCount">;
 
@@ -24,9 +25,7 @@ export function entryCells(op: Units | undefined, row: OpRow | null, entry: Pick
 		return { cells: { p50: d, p99: d, tail: d, rate: d, cost: d }, runs: null };
 	}
 	const c = rowCells(op, row);
-	const t = tail(row.q?.[0] ?? null, row.q?.[3] ?? null);
-	const tailCell: Cell = t ? { short: t.text, unit: "", title: `P99/P50 = ${t.ratio.toFixed(2)}` } : { why: !isFig(c.p99) ? c.p99.why : !isFig(c.p50) ? c.p50.why : "no P99/P50" };
-	const cells: Record<Column, Cell> = { p50: c.p50, p99: c.p99, tail: tailCell, rate: c.rate, cost: c.cost };
+	const cells: Record<Column, Cell> = { p50: c.p50, p99: c.p99, tail: c.tail, rate: c.rate, cost: c.cost };
 	if (entry.pending && speedOf(row) === null) {
 		for (const key of ["p50", "p99", "tail", "rate"] as const) {
 			const cell = cells[key];
@@ -34,6 +33,43 @@ export function entryCells(op: Units | undefined, row: OpRow | null, entry: Pick
 		}
 	}
 	return { cells, runs: c.runs };
+}
+
+/** A column a showdown's table sorts by: every one but the colour's. */
+export type CompareSort = "setup" | "variant" | "machine" | Column | "runs";
+
+/** Each column's first direction: words A to Z, figures the best first. */
+export const COMPARE_FIRST: Record<CompareSort, Direction> = { setup: "ascending", variant: "ascending", machine: "ascending", ...FIGURE_FIRST };
+
+/** An entry of a section's table as the page draws it: its place in the section (which its colour and data-entry keep, whatever the order), its Series and its cells. */
+export type EntryItem = { entry: CompareEntry; i: number; op: OpData | undefined; row: OpRow | null } & ReturnType<typeof entryCells>;
+
+/** The entries of SECTION, in its order, each with its Series and cells. */
+export function entryItems(show: Pick<ShowdownData, "ops">, section: Pick<CompareSection, "entries">): EntryItem[] {
+	return section.entries.map((entry, i) => {
+		const op = show.ops[entry.benchmark];
+		const row = entry.id ? (op?.rows.find((r) => r.id === entry.id) ?? null) : null;
+		return { entry, i, op, row, ...entryCells(op, row, entry) };
+	});
+}
+
+/** The badges an entry's Variant cell shows. */
+export const entryBadges = (entry: Pick<CompareEntry, "badges" | "machine" | "preferred">) => [...entry.badges, ...(entry.machine && entry.machine !== entry.preferred ? [`instead of ${entry.preferred}`] : [])];
+
+/** The value an entry sorts by in KEY's column: its label, its badges, its machine, or what its cell shows; null for a dash (and no badges), which sorts last. */
+export function entrySortValue(item: EntryItem, key: CompareSort): SortValue {
+	switch (key) {
+		case "setup":
+			return item.entry.label;
+		case "variant":
+			return entryBadges(item.entry).join(" ") || null;
+		case "machine":
+			return item.row?.type ?? item.entry.preferred;
+		case "runs":
+			return item.runs && item.row ? figureSortValue(item.op!, item.row, "runs") : null;
+	}
+	if (!item.row || !item.op || !isFig(item.cells[key])) return null;
+	return figureSortValue(item.op, item.row, key);
 }
 
 /** The figure a ladder's bar stands for: the P50 per operation, else the median time per repetition; and the P99 where there is one. */

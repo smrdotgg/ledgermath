@@ -9,7 +9,7 @@
 // Everything on load is rendered into the page by the build (its route's chunk, scripts/build.ts):
 // nothing is fetched. A section's histograms need each Series' own file, fetched only when the
 // reader asks for them, since the data API limits requests per reader.
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, type PageData } from "../data";
 import { benchmarksOf, type CompareSection, COMPARE_PATH, type ShowdownData, statusOf } from "../data/compare";
@@ -22,7 +22,9 @@ import { colorOf, type Held, LatencyHistogramOverlay, PhaseBars, SaturationSweep
 import { configLines, hostTitle, isFig } from "../op/said";
 import { CODE } from "virtual:ledgermath-excerpts";
 import { REPOSITORY_FILES } from "../pages.text";
-import { COLUMN_HEAD, entryCells, LADDER_SUBTITLE, ladderCaption, ladderTitle, ladderValues, opLinkText, opOfRow, primaryOf, sectionRows, statusWords, sweepChecked, sweepFilter } from "./said";
+import { SortHead } from "../tables/SortHead";
+import { type Order, sortRows } from "../tables/sort";
+import { COLUMN_HEAD, COMPARE_FIRST, type CompareSort, entryBadges, entryItems, entrySortValue, LADDER_SUBTITLE, ladderCaption, ladderTitle, ladderValues, opLinkText, opOfRow, primaryOf, sectionRows, statusWords, sweepChecked, sweepFilter } from "./said";
 
 export default function ShowdownPage(props: { data: PageData; show: ShowdownData }) {
 	const data = props.data;
@@ -107,6 +109,15 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 			if (l?.state === "error") return { row, file: null, state: "error", message: l.message };
 			return { row, file: null, state: l?.state === "loading" || asked() ? "loading" : "idle" };
 		});
+	// The table: in the section's own order until a head is clicked; each entry keeps its colour and its data-entry whatever the order.
+	const items = entryItems(show, section);
+	const [order, setOrder] = createSignal<Order<CompareSort> | null>(null);
+	const shown = createMemo(() => sortRows(items, order(), entrySortValue));
+	const head = (key: CompareSort, label: string, cls?: string) => (
+		<SortHead col={key} first={COMPARE_FIRST[key]} order={order} onSort={setOrder} class={cls} end={key !== "setup" && !cls}>
+			{label}
+		</SortHead>
+	);
 	const [checked, setChecked] = createSignal<string[]>(sweepChecked(show, section));
 	const toggle = (row: OpRow) => setChecked((now) => (now.includes(row.id) ? now.filter((id) => id !== row.id) : [...now, row.id]));
 
@@ -123,27 +134,24 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 							<th scope="col" class="ck">
 								<span class="announcer">Colour</span>
 							</th>
-							<th scope="col">Setup</th>
-							<th scope="col" class="variant">
-								Variant
-							</th>
-							<th scope="col">Machine</th>
-							<For each={section.columns}>{(c) => <th scope="col">{COLUMN_HEAD[c]}</th>}</For>
-							<th scope="col">Runs</th>
+							{head("setup", "Setup")}
+							{head("variant", "Variant", "variant")}
+							{head("machine", "Machine")}
+							<For each={section.columns}>{(c) => head(c, COLUMN_HEAD[c])}</For>
+							{head("runs", "Runs")}
 						</tr>
 					</thead>
 					<tbody>
-						<For each={section.entries}>
-							{(entry, i) => {
-								const op = show.ops[entry.benchmark];
-								const row = entry.id ? (op?.rows.find((r) => r.id === entry.id) ?? null) : null;
-								const { cells, runs } = entryCells(op, row, entry);
+						<For each={shown()}>
+							{(item) => {
+								const { entry, row, cells, runs } = item;
+								const i = item.i;
 								const m = props.machine(row?.type ?? null);
 								return (
-									<tr data-entry={`${section.key}/${i()}`} class={{ row: true, dim: !row || !isFig(cells[section.columns[0]!]) }}>
+									<tr data-entry={`${section.key}/${i}`} class={{ row: true, dim: !row || !isFig(cells[section.columns[0]!]) }}>
 										<td class="ck">
 											<Show when={drawn && row}>
-												<span class="sw" style={{ background: colorOf(i()) }} aria-hidden="true" />
+												<span class="sw" style={{ background: colorOf(i) }} aria-hidden="true" />
 											</Show>
 										</td>
 										<th scope="row" class="lead">
@@ -153,10 +161,7 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 										</th>
 										<td class="variant">
 											<span class="badges">
-												<For each={entry.badges}>{(b) => <span class="badge">{b}</span>}</For>
-												<Show when={entry.machine && entry.machine !== entry.preferred}>
-													<span class="badge">{`instead of ${entry.preferred}`}</span>
-												</Show>
+												<For each={entryBadges(entry)}>{(b) => <span class="badge">{b}</span>}</For>
 											</span>
 										</td>
 										<td class="host">

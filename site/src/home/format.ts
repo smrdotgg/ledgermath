@@ -27,9 +27,9 @@ export function costSaid(key: CostKey, value: number) {
 	return { short: `$${u.short}`, unit: COST_UNITS[key].short, title: `$${u.full} ${COST_UNITS[key].long}` };
 }
 
-/** P99 ÷ P50, to one decimal, for the tail's badge; null when either is missing. */
-export function tail(p50: number | null, p99: number | null): { ratio: number; text: string } | null {
-	if (p50 === null || p99 === null || p50 <= 0) return null;
+/** P99 ÷ P50, to one decimal, for the tail's badge and the P99/P50 columns; null unless both are finite and above zero. */
+export function tail(p50: number | null | undefined, p99: number | null | undefined): { ratio: number; text: string } | null {
+	if (typeof p50 !== "number" || typeof p99 !== "number" || !Number.isFinite(p50) || !Number.isFinite(p99) || p50 <= 0 || p99 <= 0) return null;
 	const ratio = p99 / p50;
 	return { ratio, text: `×${ratio.toFixed(1)}` };
 }

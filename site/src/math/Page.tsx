@@ -16,9 +16,15 @@ import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import type { PageData } from "../data";
 import { createLoader, savesData } from "../home/loader";
+import { SortHead } from "../tables/SortHead";
+import { type Order, sortRows } from "../tables/sort";
 import {
 	ASSUMPTIONS,
+	CATALOG_SORTS,
 	catalogCells,
+	catalogDash,
+	type CatalogSort,
+	catalogSortValue,
 	DEFAULT_WORKLOAD,
 	decodeWorkload,
 	encodeWorkload,
@@ -392,49 +398,7 @@ export default function MathPage(props: { data: PageData; catalog: readonly Math
 						{(group) => (
 							<div class="nm-group">
 								<h3>{group}</h3>
-								<table class="nm-cat">
-									<thead>
-										<tr>
-											<th scope="col">Operation</th>
-											<th scope="col">Machine</th>
-											<th scope="col">P50</th>
-											<th scope="col">P99</th>
-											<th scope="col">Rate</th>
-											<th scope="col">Unit cost</th>
-										</tr>
-									</thead>
-									<tbody>
-										<For each={ops.filter((o) => o.group === group)}>
-											{(o) => {
-												const c = catalogCells(o);
-												const dash = o.absent ?? "the Method publishes none";
-												return (
-													<tr data-op={o.key}>
-														<th scope="row" data-label="Operation">
-															<Show when={o.seriesId} fallback={<span>{o.label}</span>}>
-																<a href={`/op/${o.benchmark}`}>{o.label}</a>
-															</Show>
-															<Show when={o.per}>{(p) => <span class="nm-per"> per {p()}</span>}</Show>
-														</th>
-														<td data-label="Machine">{o.machine ?? "—"}</td>
-														<td data-label="P50" title={c.p50?.title ?? dash}>
-															{c.p50?.text ?? "—"}
-														</td>
-														<td data-label="P99" title={c.p99?.title ?? (o.absent ?? "runs v1 publishes no P99: it times a loop, not single operations")}>
-															{c.p99?.text ?? "—"}
-														</td>
-														<td data-label="Rate" title={c.rate?.title ?? "no rate: the operation moves no bytes at a measured rate"}>
-															{c.rate?.text ?? "—"}
-														</td>
-														<td data-label="Unit cost" title={c.cost?.title ?? "economics v1 gives this operation no price"}>
-															{c.cost?.text ?? "—"}
-														</td>
-													</tr>
-												);
-											}}
-										</For>
-									</tbody>
-								</table>
+								<CatalogTable ops={ops.filter((o) => o.group === group)} />
 							</div>
 						)}
 					</For>
@@ -442,5 +406,60 @@ export default function MathPage(props: { data: PageData; catalog: readonly Math
 			</main>
 			<Footer links={data.links} />
 		</>
+	);
+}
+
+/** A group's operations, in the catalog's order until a head is clicked. On a phone the rows are cards, with no heads to click. */
+function CatalogTable(props: { ops: readonly MathOp[] }) {
+	const [order, setOrder] = createSignal<Order<CatalogSort> | null>(null);
+	const shown = createMemo(() => sortRows(props.ops, order(), catalogSortValue));
+	return (
+		<table class="nm-cat">
+			<thead>
+				<tr>
+					<For each={CATALOG_SORTS}>
+						{(sort) => (
+							<SortHead col={sort.key} first={sort.first} order={order} onSort={setOrder} end={sort.key !== "op"}>
+								{sort.head}
+							</SortHead>
+						)}
+					</For>
+				</tr>
+			</thead>
+			<tbody>
+				<For each={shown()}>
+					{(o) => {
+						const c = catalogCells(o);
+						const dash = catalogDash(o);
+						return (
+							<tr data-op={o.key}>
+								<th scope="row" data-label="Operation">
+									<Show when={o.seriesId} fallback={<span>{o.label}</span>}>
+										<a href={`/op/${o.benchmark}`}>{o.label}</a>
+									</Show>
+									<Show when={o.per}>{(p) => <span class="nm-per"> per {p()}</span>}</Show>
+								</th>
+								<td data-label="Machine">{o.machine ?? "—"}</td>
+								<td data-label="P50" title={c.p50?.title ?? dash.p50}>
+									{c.p50?.text ?? "—"}
+								</td>
+								<td data-label="P99" title={c.p99?.title ?? dash.p99}>
+									{c.p99?.text ?? "—"}
+								</td>
+								<td data-label="P99/P50" title={c.tail?.title ?? dash.tail}>
+									{c.tail?.text ?? "—"}
+								</td>
+								<td data-label="Rate" title={c.rate?.title ?? dash.rate}>
+									{c.rate?.text ?? "—"}
+								</td>
+								<td data-label="Unit cost" title={c.cost?.title ?? dash.cost}>
+									{c.cost?.text ?? "—"}
+								</td>
+							</tr>
+						);
+					}}
+				</For>
+			</tbody>
+		</table>
 	);
 }

@@ -25,7 +25,7 @@ function series(benchmark: string, params: SeriesRow["params"], derivations: Rec
 	} as SeriesRow;
 }
 
-const tally = (p50: number, p99: number, p999: number | null) => ({ count: 2000, p50_ns: p50, p99_ns: p99, p99_9_ns: p999 });
+const tally = (p50: number, p99: number | null, p999: number | null) => ({ count: 2000, p50_ns: p50, p99_ns: p99, p99_9_ns: p999 });
 const def = (key: string) => MATRICES.find((m) => m.key === key)!.def;
 
 describe("cells carry P99.9 and ops v1's own rate", () => {
@@ -100,7 +100,7 @@ describe("the /regions matrices", () => {
 });
 
 describe("the Same AZ vs cross AZ card", () => {
-	const rtt = (scope: string, p50: number, p99: number, transfer: number) =>
+	const rtt = (scope: string, p50: number, p99: number | null, transfer: number) =>
 		series("net_rtt", { scope, protocol: "tcp_echo", size_bytes: 64 }, { ops_v1: { counted_runs: 2, failed_runs: 0, pool: { metrics: { rtt: tally(p50, p99, null) } } }, economics_v1: { covered: true, figures: { transfer_usd_per_gb: transfer, total_usd_per_hour: 0.3 } } }, { service: `net_peer_${scope}`, type: "c8g.2xlarge" });
 	const tput = (scope: string, streams: number) => series("net_throughput", { scope, streams }, {}, { service: `net_peer_${scope}`, type: "c8g.2xlarge" });
 
@@ -111,11 +111,21 @@ describe("the Same AZ vs cross AZ card", () => {
 		expect(rows.map(text)).toEqual([
 			["RTT P50", "/op/net_rtt", "77.44 µs", "203.8 µs"],
 			["RTT P99", "/op/net_rtt", "111.1 µs", "214.0 µs"],
+			["RTT P99/P50", "/op/net_rtt", "×1.4", "×1.1"],
 			["Throughput, 1 stream", "/op/net_throughput", "200 MB/s", "—"],
 			["Throughput, 4 streams", "/op/net_throughput", "200 MB/s", "200 MB/s"],
 			["Transfer", "/op/net_rtt", "$0 /GB", "$0.02 /GB"],
 		]);
 		expect(azNote(card)).toBe("EC2 to EC2 in us-east-2 · c8g.2xlarge");
+		const ratio = rows.find((r) => r.label === "RTT P99/P50")!;
+		expect(ratio.by.same).toEqual({ text: "×1.4", title: "same AZ, TCP round trip P99/P50: P99/P50 = 1.43 · c8g.2xlarge, use2-az1" });
+	});
+
+	test("the RTT P99/P50 is a dash, saying why, where either percentile is missing", () => {
+		const card = regionMatrices([rtt("same_az", 77440, null, 0)], "us-east-2").az;
+		const ratio = azRows(card).find((r) => r.label === "RTT P99/P50")!;
+		expect("dash" in ratio.by.same).toBe(true);
+		expect("dash" in ratio.by.cross).toBe(true);
 	});
 
 	test("with no Series, dashes that say why, and no link to a page the site lacks", () => {

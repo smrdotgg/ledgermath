@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { opData } from "../data/ops";
 import { readTree, type SeriesRow } from "../data/tree";
-import { historyTitle, MAX_CURVES, omittedNote, perLabel, rowCells, spreadTitle, sweepCurves } from "./said";
+import { runsSortValue, sortRows } from "../tables/sort";
+import { FIGURE_FIRST, figureSortValue, historyTitle, isFig, MAX_CURVES, OP_FIRST, omittedNote, opSortValue, perLabel, rowCells, spreadTitle, sweepCurves, tailCell } from "./said";
 
 const tree = readTree(join(import.meta.dir, "..", "..", "fixtures", "tree"));
 const series = tree.seriesList.series;
@@ -94,5 +95,76 @@ describe("the saturation chart's curves", () => {
 		expect(curves).toHaveLength(MAX_CURVES);
 		expect(curves.some((c) => c.points.some((p) => p.id === late.id))).toBe(true);
 		expect(omittedNote(curves.length, total)).toBe("Showing 8 of 12 groups — filter above to narrow");
+	});
+});
+
+describe("P99/P50 on a table of Series", () => {
+	const disk = series.find((r) => r.benchmark === "disk_read_io_uring")!;
+
+	test("is the timetable's ratio of the row's own P50 and P99, every digit in its title", () => {
+		const op = opData("disk_read_io_uring", [withOps(disk, 12288046.936267715)], "us-east-2");
+		const cells = rowCells(op, op.rows[0]!);
+		expect(cells.tail).toEqual({ short: "×1.1", unit: "", title: "P99/P50 = 1.11" });
+		expect(figureSortValue(op, op.rows[0]!, "tail")).toBeCloseTo(23461888 / 21102592, 12);
+	});
+
+	test("is a dash where runs v1 times a loop (no P99), saying the P99's reason, and sorts last", () => {
+		const op = opData("mutex", series, "us-east-2");
+		const row = op.rows.find((r) => r.method === "runs_v1")!;
+		const cells = rowCells(op, row);
+		expect(cells.tail).toEqual({ why: "Timed as a loop, so no per-operation tail is recorded" });
+		expect(figureSortValue(op, row, "tail")).toBeNull();
+		expect(figureSortValue(op, row, "p99")).toBeNull();
+	});
+
+	test("needs both percentiles finite and above zero: else the P99's reason, then the P50's", () => {
+		const fig = { short: "1", unit: "ms", title: "t" };
+		expect(tailCell({ q: [0, null, null, 5, null] }, fig, fig)).toEqual({ why: "no P99/P50" });
+		expect(tailCell({ q: [1, null, null, 0, null] }, fig, fig)).toEqual({ why: "no P99/P50" });
+		expect(tailCell({ q: [Number.NaN, null, null, 5, null] }, fig, fig)).toEqual({ why: "no P99/P50" });
+		expect(tailCell({ q: [1, null, null, null, null] }, fig, { why: "too few" })).toEqual({ why: "too few" });
+		expect(tailCell({ q: null }, { why: "none yet" }, fig)).toEqual({ why: "none yet" });
+		expect(tailCell({ q: [2, null, null, 5, null] }, fig, fig)).toEqual({ short: "×2.5", unit: "", title: "P99/P50 = 2.50" });
+	});
+});
+
+describe("an operation page's table sorts", () => {
+	test("each figure column by what its cell shows: per critical section where the page says so, a dash null", () => {
+		const op = opData("mutex", series, "us-east-2");
+		const row = op.rows.find((r) => r.runs !== null && r.runs[1] !== null)!;
+		expect(figureSortValue(op, row, "p50")).toBe(row.runs![1]! / op.perCount!.count);
+		expect(figureSortValue(op, row, "runs")).toBe(runsSortValue(row.counted, row.failed));
+		for (const key of ["p50", "p99", "tail", "rate", "cost"] as const) {
+			const value = figureSortValue(op, row, key);
+			expect(value === null).toBe(!isFig(rowCells(op, row)[key]));
+		}
+	});
+
+	test("the best first: the fastest, the narrowest tail, the most throughput, the cheapest, the most Runs; words from A", () => {
+		expect(FIGURE_FIRST).toEqual({ p50: "ascending", p99: "ascending", tail: "ascending", rate: "descending", cost: "ascending", runs: "descending" });
+		expect(OP_FIRST.lead).toBe("ascending");
+		expect(OP_FIRST.variant).toBe("ascending");
+		expect(OP_FIRST.machine).toBe("ascending");
+	});
+
+	test("a sweep's steps by number, not as words", () => {
+		const disk = series.filter((r) => r.benchmark === "disk_read_io_uring");
+		const depths = [1, 64, 8, 16].map((qd, i) => {
+			const row = withOps(disk[0]!, 1e7 + i);
+			row.id = `qd${qd}`;
+			row.params = { ...row.params, queue_depth: qd };
+			return row;
+		});
+		const op = opData("disk_read_io_uring", depths, "us-east-2");
+		if (op.kind !== "sweep") return;
+		const sorted = sortRows(op.rows, { key: "lead", dir: "ascending" }, (row, key) => opSortValue(op, row, key, []));
+		expect(sorted.map((r) => r.id)).toEqual(["qd1", "qd8", "qd16", "qd64"]);
+	});
+
+	test("its badges as words, no badges last", () => {
+		const op = opData("mutex", series, "us-east-2");
+		const row = op.rows[0]!;
+		expect(opSortValue(op, row, "variant", [])).toBe(row.note ?? null);
+		expect(opSortValue(op, row, "machine", [])).toBe(row.type);
 	});
 });

@@ -762,7 +762,7 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
 .sorter:hover .sorter-arrow, .sorter:focus-visible .sorter-arrow { opacity: .45; }
 th[aria-sort] > .sorter { color: var(--fg); }
 th[aria-sort] > .sorter .sorter-arrow { opacity: 1; }
-.mctbl thead th:not(:first-child):not(.variant) .sorter { flex-direction: row-reverse; }
+th.sorts-end > .sorter { flex-direction: row-reverse; }
 @media (prefers-reduced-motion: reduce) { .sorter, .sorter-arrow { transition: none; } }
 .mc-caption { margin-top: .9rem; font-size: .75rem; overflow-wrap: anywhere; }
 .mc-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: .9rem 2rem; margin: 1.75rem 0 0; font-size: .875rem; }

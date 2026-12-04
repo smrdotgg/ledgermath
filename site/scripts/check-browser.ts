@@ -120,12 +120,25 @@
  * 18. At 1280×800 and 1440×900, on a documentation page (DOCS_PAGE, else /docs/): at the top of the
  *     page, the list of pages scrolled to its end shows its last link whole, above the fold; and
  *     with the page scrolled down, the list stuck to the top of the window, its last link whole too.
+ * 19. At both sizes, the other sortable tables (src/tables/SortHead.tsx): every showdown section's
+ *     on /compare/nvme-vs-ebs, the Series table of /op/http_get, every subsystem table of
+ *     /machines/c8i.2xlarge, the Reciprocity and Given vs received tables of /regions, and (on a
+ *     desktop, where it is a table and not cards) every group of /math's catalog. Each loads in
+ *     its own order, no head saying it is sorted by it, but Reciprocity's (the most uneven pair
+ *     first); then for each head, two clicks at one point of it: the first sorts by it in the
+ *     direction its arrow showed (or turns round the order it loaded in), the second turns it
+ *     round, the head alone saying so (aria-sort) with its arrow shown, no head's button or label
+ *     moving by any amount, the column's dashes (and empty cells) last both ways, and the same
+ *     rows turned round. Then from the keyboard: each head's button, focused, is on top where it
+ *     is (no sticky column over it, at 390 px too), and Enter sorts by it. And on
+ *     /compare/nvme-vs-ebs, every table showing a P50 and a P99 shows P99/P50, each row's the
+ *     ratio ("×1.4", its title "P99/P50 = 1.43") wherever its P50 and P99 are both figures.
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { chromium, type Page } from "playwright";
+import { chromium, type Locator, type Page } from "playwright";
 import { MATH_PATH, PRESETS } from "../src/math/math";
 import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../../infra/site/site-functions";
 import { COPY_LABELS, COPY_SHOWN_FOR } from "../src/docs/sections";
@@ -347,6 +360,107 @@ function watchRuns(page: Page, origin: string): string[] {
 	page.on("pageerror", (e) => problems.push(`uncaught error: ${e.message}`));
 	page.on("requestfailed", (r) => new URL(r.url()).origin === origin && problems.push(`request failed: ${r.url()} (${r.failure()?.errorText})`));
 	page.on("response", (r) => new URL(r.url()).origin === origin && r.status() >= 400 && problems.push(`${r.status()} for ${r.url()}`));
+	return problems;
+}
+
+/**
+ * The problems of one sortable table (TABLE, on PAGE): see 19. in this file's head. LOADED is the
+ * order it must load in ("key direction"), or "" for its own. Leaves the table sorted.
+ */
+async function sortableTableProblems(page: Page, table: Locator, where: string, loaded = ""): Promise<string[]> {
+	const problems: string[] = [];
+	const said = (what: string) => problems.push(`${where}: ${what}`);
+	const keys = await table.locator("thead th[data-sort]").evaluateAll((ths) => ths.map((th) => th.getAttribute("data-sort")!));
+	if (keys.length === 0) return [`${where}: no head sorts`];
+	const sorted = () => table.locator("thead th[aria-sort]").evaluateAll((ths) => ths.map((th) => `${th.getAttribute("data-sort")} ${th.getAttribute("aria-sort")}`).join());
+	const at = await sorted();
+	if (at !== loaded) said(`it loads with ${JSON.stringify(at)} sorted; expected ${JSON.stringify(loaded)}`);
+	/** Every head's button and label, where they are on the page, to 1/100 px. */
+	const boxes = () =>
+		table.locator("thead .sorter, thead .sorter-label").evaluateAll((els) =>
+			els.map((el) => {
+				const r = el.getBoundingClientRect();
+				return [r.left, r.top, r.width, r.height].map((n) => Math.round(n * 100) / 100).join(",");
+			}),
+		);
+	/** The column's cells, body by body (a sweep's groups each sort apart), row by row: each one's text, and whether it is a dash or empty (which sorts last). */
+	const column = (key: string) =>
+		table.evaluate((t, key) => {
+			const heads = [...t.querySelectorAll("thead tr:first-child > *")];
+			const i = heads.findIndex((th) => th.getAttribute("data-sort") === key);
+			return [...t.querySelectorAll("tbody")].map((body) =>
+				[...body.querySelectorAll("tr")]
+					.filter((tr) => !tr.classList.contains("section"))
+					.map((tr) => {
+						const cell = tr.children[i];
+						const text = (cell?.textContent ?? "").replace(/\s+/g, " ").trim();
+						return { text, last: !cell || !!cell.querySelector(".dash") || text === "—" || text === "" };
+					}),
+			);
+		}, key);
+	const flip = (d: string) => (d === "ascending" ? "descending" : "ascending");
+	for (const key of keys) {
+		const th = table.locator(`thead th[data-sort="${key}"]`);
+		const button = th.locator("> button.sorter");
+		await button.scrollIntoViewIfNeeded();
+		const before = await boxes();
+		const box = await button.boundingBox();
+		if (!box) {
+			said(`the ${key} head's button is not on the page`);
+			continue;
+		}
+		const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+		const now = await th.getAttribute("aria-sort");
+		const shown = (await button.locator(".sorter-arrow").textContent())?.trim();
+		const first = now ? flip(now) : shown === "↑" ? "ascending" : "descending";
+		const runs: { text: string; last: boolean }[][][] = [];
+		for (const want of [first, flip(first)]) {
+			await page.mouse.click(x, y);
+			const after = await sorted();
+			if (after !== `${key} ${want}`) said(`a click on ${key} at (${x}, ${y}) left ${JSON.stringify(after)} sorted; expected ${key} ${want}, alone`);
+			const arrow = await button.locator(".sorter-arrow").evaluate((el) => ({ text: el.textContent, opacity: getComputedStyle(el).opacity }));
+			if (arrow.text !== (want === "ascending" ? "↑" : "↓") || arrow.opacity !== "1") said(`${key}, ${want}, shows the arrow ${JSON.stringify(arrow.text)} at opacity ${arrow.opacity}`);
+			const moved = (await boxes()).map((b, i) => (b === before[i] ? null : `${before[i]} → ${b}`)).filter(Boolean);
+			if (moved.length) said(`a click on ${key} (${want}) moved ${moved.length} head buttons or labels: ${moved.slice(0, 3).join("; ")}`);
+			const cells = await column(key);
+			for (const body of cells) {
+				const firstLast = body.findIndex((c) => c.last);
+				if (firstLast >= 0 && body.slice(firstLast).some((c) => !c.last)) said(`${key}, ${want}: a dash sorts above a figure (${body.map((c) => c.text).join(", ")})`);
+			}
+			runs.push(cells);
+		}
+		const figures = (body: { text: string; last: boolean }[]) => body.filter((c) => !c.last).map((c) => c.text);
+		runs[0]!.forEach((body, b) => {
+			const [up, down] = [figures(body), figures(runs[1]![b] ?? [])];
+			if ([...up].sort().join(" | ") !== [...down].sort().join(" | ")) said(`${key}: the second click changed which rows have figures (${up.join(", ")} then ${down.join(", ")})`);
+			else if (new Set(up).size > 1 && up[0] === down[0]) said(`${key}: the second click did not turn the order round (${up.join(", ")} then ${down.join(", ")})`);
+		});
+	}
+	// From the keyboard: Tab from head to head, each button focused (and so shown whole) the element on top at its middle; Enter on the first sorts by it.
+	const firstButton = table.locator(`thead th[data-sort="${keys[0]}"] > button.sorter`);
+	await firstButton.focus();
+	await page.keyboard.press("Shift+Tab");
+	await page.keyboard.press("Tab");
+	for (const [i, key] of keys.entries()) {
+		if (i > 0) await page.keyboard.press("Tab");
+		const top = await table.locator(`thead th[data-sort="${key}"] > button.sorter`).evaluate((b) => {
+			const r = b.getBoundingClientRect();
+			const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+			const box = b.closest(".scroll")?.getBoundingClientRect();
+			const whole = !box || (r.left >= box.left - 0.5 && r.right <= box.right + 0.5);
+			return { focused: document.activeElement === b, onTop: !!el && (el === b || b.contains(el)), whole, over: el ? `${el.tagName.toLowerCase()}.${el.getAttribute("class") ?? ""}` : "nothing" };
+		});
+		if (!top.focused) said(`Tab does not reach the ${key} head's button next`);
+		else if (!top.onTop) said(`the ${key} head's button, reached by Tab, is under ${top.over}`);
+		else if (!top.whole) said(`the ${key} head's button, reached by Tab, is cut by its table's box`);
+	}
+	const firstKey = keys[0]!;
+	const was = await table.locator(`thead th[data-sort="${firstKey}"]`).getAttribute("aria-sort");
+	const arrowNow = (await table.locator(`thead th[data-sort="${firstKey}"] .sorter-arrow`).textContent())?.trim();
+	await table.locator(`thead th[data-sort="${firstKey}"] > button.sorter`).focus();
+	await page.keyboard.press("Enter");
+	const want = was ? flip(was) : arrowNow === "↑" ? "ascending" : "descending";
+	if ((await sorted()) !== `${firstKey} ${want}`) said(`Enter on the focused ${firstKey} head left ${JSON.stringify(await sorted())} sorted; expected ${firstKey} ${want}`);
 	return problems;
 }
 
@@ -1262,6 +1376,85 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				}
 				results.push({ name: `/machines: each head sorts, a second click at the same point turns it round, nothing moves, dashes last, at ${size.name} size`, problems: seen.problems });
 				await context.close();
+			}
+		}
+
+		// The other sortable tables, at both sizes: each head sorts, a second click turns it round, nothing moves, dashes last, the keyboard works.
+		{
+			const op = opPaths(root).includes("/op/http_get") ? "/op/http_get" : opPaths(root)[0];
+			const profile = existsSync(join(root, "machines", "c8i.2xlarge", "index.html")) ? "/machines/c8i.2xlarge" : undefined;
+			const targets = [
+				...(existsSync(join(root, "compare", "nvme-vs-ebs", "index.html")) ? [{ path: "/compare/nvme-vs-ebs", tables: "table.cmptbl" }] : []),
+				...(op ? [{ path: op, tables: "table.optbl" }] : []),
+				...(profile ? [{ path: profile, tables: "table.mcprof" }] : []),
+				...(existsSync(join(root, "regions", "index.html")) ? [{ path: "/regions", tables: "" }] : []),
+				...(existsSync(join(root, "math", "index.html")) ? [{ path: MATH_PATH, tables: "table.nm-cat" }] : []),
+			];
+			for (const size of SIZES) {
+				for (const target of targets) {
+					if (target.path === MATH_PATH && size.name === "phone") continue;
+					const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
+					const page = await context.newPage();
+					const seen = await watch(page, origin, API);
+					try {
+						await page.goto(origin + target.path);
+						await hydrated(page);
+						if (target.path === "/compare/nvme-vs-ebs") {
+							// P99/P50 beside every P50 and P99, each row's the ratio of its two figures.
+							const tails = await page.locator("table.cmptbl").evaluateAll((tables) =>
+								tables.map((t) => {
+									const heads = [...t.querySelectorAll("thead tr:first-child > *")].map((th) => (th.querySelector(".sorter-label") ?? th).textContent?.trim() ?? "");
+									const at = (h: string) => heads.indexOf(h);
+									const rows = [...t.querySelectorAll("tbody tr")].map((tr) => {
+										const cell = (i: number) => (i < 0 ? null : (tr.children[i] ?? null));
+										const fig = (el: Element | null) => !!el && !el.querySelector(".dash");
+										const tailCell = cell(at("P99/P50"));
+										return { both: fig(cell(at("P50"))) && fig(cell(at("P99"))), text: tailCell?.textContent?.trim() ?? null, title: tailCell?.querySelector("[title]")?.getAttribute("title") ?? null };
+									});
+									return { heads, both: at("P50") >= 0 && at("P99") >= 0, tail: at("P99/P50") >= 0, rows };
+								}),
+							);
+							const withBoth = tails.filter((t) => t.both);
+							if (withBoth.length === 0) seen.problems.push(`${target.path} at ${size.name}: no table shows both a P50 and a P99`);
+							for (const [i, t] of tails.entries()) {
+								if (t.both && !t.tail) seen.problems.push(`${target.path} at ${size.name}: table ${i + 1} shows P50 and P99 without P99/P50 (${t.heads.join(", ")})`);
+								if (!t.both || !t.tail) continue;
+								for (const r of t.rows) {
+									if (!r.both) continue;
+									const m = /^P99\/P50 = (\d+\.\d\d)$/.exec(r.title ?? "");
+									// The title says the ratio to two places, the cell to one: they agree within the title's rounding.
+									const shown = Number((r.text ?? "").replace(/^×/, ""));
+									if (!m || !/^×\d+\.\d$/.test(r.text ?? "") || Math.abs(shown - Number(m[1])) > 0.0501) seen.problems.push(`${target.path} at ${size.name}: table ${i + 1} has a row with a P50 and a P99 whose P99/P50 says ${JSON.stringify(r.text)} (${JSON.stringify(r.title)})`);
+								}
+							}
+						}
+						if (target.path === "/regions") {
+							for (const view of [
+								{ id: "reciprocity", loaded: "apart descending" },
+								{ id: "given", loaded: "" },
+							]) {
+								const pill = VIEWS.find((v) => v.id === view.id)!.pill;
+								await page.locator('.pills[aria-labelledby="rg-view"]').getByRole("button", { name: pill, exact: true }).click();
+								const table = page.locator(`.rg-chart[data-view="${view.id}"] table`);
+								await table.first().waitFor({ timeout: 5000 });
+								seen.problems.push(...(await sortableTableProblems(page, table.first(), `/regions, ${pill}, at ${size.name}`, view.loaded)));
+							}
+						} else {
+							const tables = page.locator(target.tables);
+							const n = await tables.count();
+							if (n === 0) seen.problems.push(`${target.path} at ${size.name}: no ${target.tables}`);
+							for (let i = 0; i < n; i++) seen.problems.push(...(await sortableTableProblems(page, tables.nth(i), `${target.path} at ${size.name}, ${target.tables} ${i + 1} of ${n}`)));
+						}
+						if (size.name === "phone") {
+							const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
+							if (over > 0) seen.problems.push(`${target.path} at ${size.name}: scrolls sideways by ${over} px at 390 px wide`);
+						}
+					} catch (error) {
+						seen.problems.push(`${target.path} at ${size.name}: ${error instanceof Error ? error.message : String(error)}`);
+					}
+					results.push({ name: `${target.path}: each table's heads sort, a second click at the same point turns it round, nothing moves, dashes last, the keyboard sorts${target.path === "/compare/nvme-vs-ebs" ? ", P99/P50 beside every P50 and P99" : ""}, at ${size.name} size`, problems: seen.problems });
+					await context.close();
+				}
 			}
 		}
 

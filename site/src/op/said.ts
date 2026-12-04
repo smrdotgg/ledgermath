@@ -3,7 +3,8 @@
 // scripts/check-figures.ts says the same things the same way and holds the page to them.
 import { COST_UNITS, formatBytes, formatCount, formatDuration, formatUsd, type Shown } from "../data";
 import { dimValue, type OpData, type OpRow } from "../data/ops";
-import { costSaid, duration, exactly, rate, said } from "../home/format";
+import { costSaid, duration, exactly, rate, said, tail } from "../home/format";
+import { type Direction, runsSortValue, type SortValue } from "../tables/sort";
 
 type Scalar = string | number | boolean;
 
@@ -33,10 +34,23 @@ export const perLabel = (op: Pick<OpData, "per" | "perCount">, row: OpRow) =>
 /** A duration the way the row's benchmark says it: per operation, or per one of a repetition's parts (mutex). */
 export const time = (op: Pick<OpData, "perCount">, ns: number, significant = 4): Shown => duration(ns, { perCount: op.perCount ?? undefined }, significant);
 
-/** The cells of a row: P50, P99, rate, unit cost, Runs. */
-export function rowCells(op: Pick<OpData, "cost" | "per" | "perCount">, row: OpRow): { p50: Cell; p99: Cell; rate: Cell; cost: Cell; runs: Fig } {
+/** The time a row's P50 cell shows, in nanoseconds: the P50 per operation, else (runs v1) the median Run's time per repetition. */
+const p50Of = (row: OpRow) => row.q?.[0] ?? (row.method === "runs_v1" ? (row.runs?.[1] ?? null) : null);
+
+/**
+ * P99 ÷ P50 as the home timetable says it ("×2.3", every digit in its title), of the two percentiles
+ * one Method published for the same Series, both finite and above zero; else a dash, saying why:
+ * the P99's reason, else the P50's.
+ */
+export function tailCell(row: Pick<OpRow, "q">, p50: Cell, p99: Cell): Cell {
+	const t = tail(row.q?.[0] ?? null, row.q?.[3] ?? null);
+	return t ? { short: t.text, unit: "", title: `P99/P50 = ${t.ratio.toFixed(2)}` } : { why: !isFig(p99) ? p99.why : !isFig(p50) ? p50.why : "no P99/P50" };
+}
+
+/** The cells of a row: P50, P99, P99/P50, rate, unit cost, Runs. */
+export function rowCells(op: Pick<OpData, "cost" | "per" | "perCount">, row: OpRow): { p50: Cell; p99: Cell; tail: Cell; rate: Cell; cost: Cell; runs: Fig } {
 	const per = perLabel(op, row);
-	const p50ns = row.q?.[0] ?? (row.method === "runs_v1" ? (row.runs?.[1] ?? null) : null);
+	const p50ns = p50Of(row);
 	const noRun = row.counted === 0 ? "no Run of this Series counts yet" : null;
 	const p50: Cell =
 		p50ns !== null
@@ -70,7 +84,36 @@ export function rowCells(op: Pick<OpData, "cost" | "per" | "perCount">, row: OpR
 		unit: row.failed > 0 ? `+${formatCount(row.failed).full} failed` : "",
 		title: `${formatCount(row.counted).full} counted Runs, ${formatCount(row.failed).full} failed (${row.method.replace("_v", " v")})`,
 	};
-	return { p50, p99, rate: r, cost: c, runs };
+	return { p50, p99, tail: tailCell(row, p50, p99), rate: r, cost: c, runs };
+}
+
+/** A figure column of a table of Series (an operation page's, a showdown's) that sorts. */
+export type FigureSort = "p50" | "p99" | "tail" | "rate" | "cost" | "runs";
+
+/** Each figure column's first direction: the best first (the fastest, the narrowest tail, the most throughput, the cheapest, the most Runs and the fewest failed). */
+export const FIGURE_FIRST: Record<FigureSort, Direction> = { p50: "ascending", p99: "ascending", tail: "ascending", rate: "descending", cost: "ascending", runs: "descending" };
+
+/**
+ * The value a row sorts by in a figure column: what the cell shows, a time per operation (or per
+ * one of a repetition's parts, as it is shown), the ratio, the rate, the cost or the count; null
+ * where the cell shows a dash, which sorts last.
+ */
+export function figureSortValue(op: Pick<OpData, "cost" | "per" | "perCount">, row: OpRow, key: FigureSort, cells = rowCells(op, row)): number | null {
+	if (key === "runs") return runsSortValue(row.counted, row.failed);
+	if (!isFig(cells[key])) return null;
+	const per = op.perCount?.count ?? 1;
+	switch (key) {
+		case "p50":
+			return (p50Of(row) ?? Number.NaN) / per;
+		case "p99":
+			return (row.q?.[3] ?? Number.NaN) / per;
+		case "tail":
+			return tail(row.q?.[0] ?? null, row.q?.[3] ?? null)?.ratio ?? null;
+		case "rate":
+			return row.rate;
+		case "cost":
+			return row.cost;
+	}
 }
 
 const SERVICES: Record<string, string> = {
@@ -283,3 +326,32 @@ export function configLines(op: OpData, row: OpRow): [string, string][] {
 }
 
 export { COST_UNITS, said };
+
+/** A column of an operation page's table that sorts: every one but the checkbox's. */
+export type OpSort = "lead" | "variant" | "machine" | FigureSort;
+
+/** Each column's first direction: words (and a sweep's steps) from the first, figures the best first. */
+export const OP_FIRST: Record<OpSort, Direction> = { lead: "ascending", variant: "ascending", machine: "ascending", ...FIGURE_FIRST };
+
+/**
+ * The value a row sorts by in KEY's column: its machine type, its Service or its step of the sweep
+ * (a number); its badges (BADGES as the filter names them); or what its figure cell shows. Null for
+ * a dash, or no badges, which sorts last.
+ */
+export function opSortValue(op: OpData, row: OpRow, key: OpSort, badges: readonly string[]): SortValue {
+	switch (key) {
+		case "lead": {
+			if (op.kind === "machine") return row.type;
+			if (op.kind === "sweep" && op.sweep) {
+				const v = Number(row.p[op.sweep] ?? op.fixed[op.sweep]);
+				return Number.isFinite(v) ? v : leadLabel(op, row);
+			}
+			return leadLabel(op, row);
+		}
+		case "variant":
+			return rowBadges(op, row, badges).join(" ") || null;
+		case "machine":
+			return row.type;
+	}
+	return figureSortValue(op, row, key);
+}

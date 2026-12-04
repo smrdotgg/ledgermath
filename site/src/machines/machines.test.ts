@@ -6,10 +6,11 @@ import { join } from "node:path";
 import { siteData } from "../data/index";
 import { DIRECTORY_FIGURES, type DirectoryEntry, machinesData } from "../data/machines";
 import { readTree } from "../data/tree";
-import { DEFAULT_ORDER, DIRECTORY_SORTS, type DirectorySort, nextOrder, type Order, sortEntries, sortValue } from "./said";
+import { sortRows } from "../tables/sort";
+import { DEFAULT_ORDER, DIRECTORY_SORTS, type DirectorySort, isFig, nextOrder, type Order, PROFILE_SORTS, profileBadges, profileCells, profileSortValue, sortEntries, sortValue } from "./said";
 
 const tree = readTree(join(import.meta.dir, "..", "..", "fixtures", "tree"));
-const { entries } = machinesData(siteData(tree));
+const { entries, profiles } = machinesData(siteData(tree));
 const names = (list: readonly DirectoryEntry[]) => list.map((e) => e.facts.instanceType);
 
 /** An entry like the fixture's first, with these facts. */
@@ -104,5 +105,33 @@ describe("sortEntries", () => {
 		const list = [like("small", { memory: "512 MiB" }), like("mid", { memory: "64 GiB" }), like("big", { memory: "1 TiB" })];
 		expect(names(sortEntries(list, { key: "ram", dir: "descending" }))).toEqual(["big", "mid", "small"]);
 		expect(names(sortEntries(list, { key: "ram", dir: "ascending" }))).toEqual(["small", "mid", "big"]);
+	});
+});
+
+describe("a profile's tables", () => {
+	const rows = profiles.flatMap((p) => p.groups.flatMap((g) => g.rows));
+	test("every column sorts, in the table's order, words from A and figures the best first", () => {
+		expect(PROFILE_SORTS.map((s) => s.head)).toEqual(["Operation", "Variant", "P50", "P99 (tail)", "Rate", "Unit cost", "Runs"]);
+		expect(Object.fromEntries(PROFILE_SORTS.map((s) => [s.key, s.first]))).toEqual({ op: "ascending", variant: "ascending", p50: "ascending", p99: "ascending", rate: "descending", cost: "ascending", runs: "descending" });
+	});
+	test("a figure column sorts by what its cell shows, a dash by null", () => {
+		expect(rows.length).toBeGreaterThan(0);
+		for (const row of rows) {
+			const cells = profileCells(row);
+			for (const key of ["p50", "p99", "rate", "cost"] as const) expect(profileSortValue(row, key) === null).toBe(!isFig(cells[key]));
+			expect(profileSortValue(row, "op")).toBe(row.label);
+			expect(profileSortValue(row, "variant")).toBe(profileBadges(row).join(" ") || null);
+		}
+	});
+	test("a P50 per critical section where the profile says so", () => {
+		const mutex = rows.find((r) => r.perCount && "p50" in r.cell && r.cell.p50 !== null);
+		if (!mutex || !("p50" in mutex.cell)) return;
+		expect(profileSortValue(mutex, "p50")).toBe(mutex.cell.p50! / mutex.perCount!.count);
+	});
+	test("the dashes last both ways, the rest turned round", () => {
+		const group = profiles.flatMap((p) => p.groups).find((g) => g.rows.some((r) => profileSortValue(r, "p50") === null) && g.rows.filter((r) => profileSortValue(r, "p50") !== null).length > 1);
+		if (!group) return;
+		const dashed = group.rows.filter((r) => profileSortValue(r, "p50") === null).map((r) => r.key);
+		for (const dir of ["ascending", "descending"] as const) expect(sortRows(group.rows, { key: "p50", dir }, profileSortValue).slice(-dashed.length).map((r) => r.key)).toEqual(dashed);
 	});
 });

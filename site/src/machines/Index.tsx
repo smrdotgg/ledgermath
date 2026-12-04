@@ -11,7 +11,8 @@ import { Footer, Header } from "../chrome";
 import type { PageData } from "../data";
 import { type Arch, DIRECTORY_FIGURES, type DirectoryEntry, machinePath } from "../data/machines";
 import { Figure } from "./Figure";
-import { archLabel, DEFAULT_ORDER, DIRECTORY_CAPTION, DIRECTORY_SORTS, type DirectorySort, directoryCell, nextOrder, type Order, priceFig, sortEntries, spotWhy } from "./said";
+import { SortHead } from "../tables/SortHead";
+import { archLabel, DEFAULT_ORDER, DIRECTORY_CAPTION, DIRECTORY_SORTS, type DirectorySort, directoryCell, type Order, priceFig, sortEntries, spotWhy } from "./said";
 
 export default function MachinesIndex(props: { data: PageData; entries: readonly DirectoryEntry[] }) {
 	const data = props.data;
@@ -20,20 +21,12 @@ export default function MachinesIndex(props: { data: PageData; entries: readonly
 	const [disk, setDisk] = createSignal<"all" | "nvme">("all");
 	const [order, setOrder] = createSignal<Order>(DEFAULT_ORDER);
 	const shown = createMemo(() => sortEntries(props.entries.filter((e) => (arch() === "all" || e.facts.arch === arch()) && (disk() === "all" || e.facts.localDisk)), order()));
-	// A sortable head: its button holds the label and an arrow, always there (hidden until the column
-	// is sorted by, or the head pointed at), so a click moves nothing under the pointer.
 	const head = (key: DirectorySort, cls?: string) => {
 		const sort = DIRECTORY_SORTS.find((s) => s.key === key)!;
-		const dir = () => (order().key === key ? order().dir : undefined);
 		return (
-			<th scope="col" class={cls} data-sort={key} aria-sort={dir()}>
-				<button type="button" class="sorter" onClick={() => setOrder(nextOrder(order(), key))}>
-					<span class="sorter-label">{sort.head}</span>
-					<span class="sorter-arrow" aria-hidden="true">
-						{(dir() ?? sort.first) === "ascending" ? "↑" : "↓"}
-					</span>
-				</button>
-			</th>
+			<SortHead col={key} first={sort.first} order={order} onSort={setOrder} class={cls} end={key !== "name" && !cls}>
+				{sort.head}
+			</SortHead>
 		);
 	};
 	const pill = <T,>(value: T, now: () => T, set: (v: T) => void, label: string) => (

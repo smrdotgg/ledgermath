@@ -21,7 +21,7 @@
  *    - Header note: the matrix machine type and AWS.
  *    - Matrix (`table.mx`): all 7×7 AWS Region pairs for the default view (S3 throughput,
  *      16 connections), every figure and dash title matching the tree's Series.
- *    - Same AZ vs cross AZ (`table.az-table`): its two column headers, Same AZ then Cross AZ; every row (RTT P50 and P99, throughput by
+ *    - Same AZ vs cross AZ (`table.az-table`): its two column headers, Same AZ then Cross AZ; every row (RTT P50, P99 and P99/P50, throughput by
  *      streams, the transfer price) linking to its operation page, each scope's figure and title
  *      (or dash and its reason) the tree's, and the note's Region and machine types.
  *  - Each operation page (`op/<benchmark>/index.html`, checkOpFigures): one for each benchmark of
@@ -56,6 +56,11 @@
  *    of its Series, with its link, machine, figures and titles (or dashes and their reasons); every
  *    estimate (data-est) exactly what src/math/math.ts computes for the default workload from that
  *    catalog, and nothing else computed; its inputs and presets that workload's.
+ *  - Every table of every page (tableProblems): each column head a button that sorts by its column,
+ *    with its arrow, but the home timetable's, the inter-Region matrix's and the Same-AZ vs
+ *    cross-AZ card's (UNSORTED_TABLES) and a checkbox's, a colour's or the Spot price's column
+ *    (UNSORTED_HEADS); no table but the machine directory loading sorted by a column; and every
+ *    table that shows a P50 and a P99 (in its heads, or its rows' names) showing their ratio too.
  *  - Anything else on a page that holds a digit, in its text or in a `title`, must be one of the
  *    page's fixed words (row labels, badges, subsystem titles, region names): otherwise it is a
  *    figure this check does not know, and fails.
@@ -602,12 +607,66 @@ export function checkFigures(
 	return { problems, figures, prices: priceCount, rounds: roundCount, dashes };
 }
 
+// ---------------------------------------------------------------- every table: its heads sort, and a P50 and a P99 come with their ratio
+
+/** A column head's words: a sortable head's label's (its arrow, aria-hidden, says only the direction), else its own. */
+const headLabel = (th: Element) => normalizeSpace(textOf(elements(th, (e) => hasClass(e, "sorter-label"))[0] ?? th));
+
+/** The tables whose heads do not sort, each for its reason: the home timetable (each row opens a drawer, and its rows are the timetable's order), the inter-Region matrix (a grid: its rows and columns are the same Regions), and the Same-AZ vs cross-AZ card (each row a different quantity, in its own unit, so no column orders them). */
+export const UNSORTED_TABLES = ["tt", "mx", "az-table"] as const;
+/** Heads that do not sort, in a table whose others do: a checkbox's or a colour swatch's column, and the directory's Spot price (always a dash). */
+export const UNSORTED_HEADS = ["Compare", "Colour", "Spot"] as const;
+
+/**
+ * The problems of every table on PAGE (its HTML): each column head of a sortable table (all but
+ * UNSORTED_TABLES) a button that sorts by its column (data-sort), with its arrow (↑ or ↓,
+ * aria-hidden) always there, but UNSORTED_HEADS; at most one head saying the table is sorted by it
+ * (aria-sort), and that only on the machine directory, which loads cheapest first: every other table
+ * loads in its own order. And wherever a table shows both a P50 and a P99, in its heads or its rows'
+ * names, it shows their ratio too: a P99/P50 column (or row), or the tail's badge in the P99 cell
+ * (the heads say "P99 (tail)", and the page's own check holds each badge to the tree).
+ */
+export function tableProblems(html: string, page: string): string[] {
+	const problems: string[] = [];
+	const body = elements(parseHtml(html), (e) => e.tag === "body")[0];
+	if (!body) return problems;
+	elements(body, (e) => e.tag === "table").forEach((table, n) => {
+		const where = `${page}: table ${n + 1} (${table.attributes.get("class") ?? "no class"})`;
+		const heads = elements(table, (e) => e.tag === "th" && e.attributes.get("scope") === "col");
+		const labels = heads.map(headLabel);
+		if (!UNSORTED_TABLES.some((c) => hasClass(table, c)) && heads.length > 1) {
+			for (const [i, th] of heads.entries()) {
+				const button = children(th, "button").find((b) => hasClass(b, "sorter"));
+				const arrow = button ? elements(button, (e) => hasClass(e, "sorter-arrow"))[0] : undefined;
+				if ((UNSORTED_HEADS as readonly string[]).includes(labels[i]!)) {
+					if (button || th.attributes.has("aria-sort")) problems.push(`${where}: its ${labels[i]} head sorts, though nothing in its column can be ordered`);
+					continue;
+				}
+				if (!button || !th.attributes.get("data-sort")) problems.push(`${where}: its ${JSON.stringify(labels[i])} head is not a button that sorts by its column`);
+				else if (!arrow || arrow.attributes.get("aria-hidden") !== "true" || !["↑", "↓"].includes(normalizeSpace(textOf(arrow)))) problems.push(`${where}: its ${JSON.stringify(labels[i])} head has no arrow (↑ or ↓, aria-hidden) to keep its room`);
+			}
+			const sorted = heads.filter((th) => th.attributes.has("aria-sort"));
+			if (sorted.length > (hasClass(table, "mctbl") ? 1 : 0)) problems.push(`${where}: it loads saying it is sorted by ${sorted.map((th) => `${headLabel(th)} (${th.attributes.get("aria-sort")})`).join(", ")}; it loads in its own order`);
+		}
+		const has = (words: readonly string[], want: string) => words.includes(want);
+		if (has(labels, "P50") && (has(labels, "P99") || has(labels, "P99 (tail)")) && !has(labels, "P99/P50") && !has(labels, "P99 (tail)")) problems.push(`${where}: it shows P50 and P99 without P99/P50`);
+		const names = elements(table, (e) => e.tag === "th" && e.attributes.get("scope") === "row").map((th) => normalizeSpace(textOf(th)));
+		for (const name of names) {
+			if (!name.endsWith(" P50")) continue;
+			const stem = name.slice(0, -" P50".length);
+			if (has(names, `${stem} P99`) && !has(names, `${stem} P99/P50`)) problems.push(`${where}: it shows ${stem} P50 and P99 without ${stem} P99/P50`);
+		}
+	});
+	return problems;
+}
+
 // ---------------------------------------------------------------- an operation page (/op/<benchmark>)
 
 /** The words of an operation page's chrome that hold a digit: its headings and notes. */
 const OP_FIXED = new Set([
 	"P50",
 	"P99",
+	"P99/P50",
 	"Tail: P50 → P99.9",
 	"Saturation: throughput against P99",
 	"each phase's own P50, one scale",
@@ -707,7 +766,10 @@ export function checkOpFigures(html: string, tree: Tree, benchmark: string, repo
 			}
 			const where = `row ${row.id}`;
 			const cells = rowCells(op, row);
-			const expected = [cells.p50, cells.p99, ...(hasRate ? [cells.rate] : []), ...(op.cost ? [cells.cost] : [])];
+			// P99/P50 independently of the page's helpers: the timetable's ratio of the row's own P50 and P99.
+			const t = tail(row.q?.[0] ?? null, row.q?.[3] ?? null);
+			if (isFig(cells.tail) !== !!t || (t && isFig(cells.tail) && (cells.tail.short !== t.text || cells.tail.title !== `P99/P50 = ${t.ratio.toFixed(2)}`))) say(`${where}'s P99/P50 is ${JSON.stringify(cells.tail)}; its P50 and P99 give ${JSON.stringify(t)}`);
+			const expected = [cells.p50, cells.p99, cells.tail, ...(hasRate ? [cells.rate] : []), ...(op.cost ? [cells.cost] : [])];
 			const nums = children(tr, "td").filter((td) => hasClass(td, "num"));
 			if (nums.length !== expected.length + 1) {
 				say(`${where} has ${nums.length} figure cells; expected ${expected.length + 1}`);
@@ -718,7 +780,7 @@ export function checkOpFigures(html: string, tree: Tree, benchmark: string, repo
 				const span = children(td, "span")[0];
 				const title = span?.attributes.get("title") ?? "";
 				if (isFig(cell)) {
-					const text = `${cell.short} ${cell.unit}`;
+					const text = normalizeSpace(`${cell.short} ${cell.unit}`);
 					if (!span || normalizeSpace(textOf(span)) !== text || title !== cell.title) say(`${where} cell ${i + 1} shows ${JSON.stringify(normalizeSpace(textOf(td)))} (${JSON.stringify(title)}); expected ${JSON.stringify(text)} (${JSON.stringify(cell.title)})`);
 					else figures += 1;
 				} else {
@@ -892,7 +954,7 @@ export function checkCompareFigures(html: string, tree: Tree, slug: string | nul
 		const want = show.sections.flatMap((section) => section.entries.map((_, i) => `${section.key}/${i}`));
 		const have = trs.map((tr) => tr.attributes.get("data-entry")!);
 		if (have.join() !== want.join()) say(`the tables show entries ${have.join(", ")}; expected ${want.join(", ")}`);
-		const heads = elements(body, (e) => e.tag === "table" && hasClass(e, "cmptbl")).map((t) => elements(t, (e) => e.tag === "th" && e.attributes.get("scope") === "col").map((th) => normalizeSpace(textOf(th))));
+		const heads = elements(body, (e) => e.tag === "table" && hasClass(e, "cmptbl")).map((t) => elements(t, (e) => e.tag === "th" && e.attributes.get("scope") === "col").map(headLabel));
 		show.sections.forEach((section, k) => {
 			const expected = ["Colour", "Setup", "Variant", "Machine", ...section.columns.map((c) => COLUMN_HEAD[c]), "Runs"];
 			if ((heads[k] ?? []).join(" | ") !== expected.join(" | ")) say(`section ${section.key}'s columns are ${JSON.stringify(heads[k])}; expected ${JSON.stringify(expected)}`);
@@ -1530,6 +1592,14 @@ export function checkMathFigures(html: string, tree: Tree): FiguresResult & { es
 		const want = [
 			{ name: "P50", fig: time(op.p50), dash: op.absent ?? "the Method publishes none" },
 			{ name: "P99", fig: time(op.p99), dash: op.absent ?? "runs v1 publishes no P99: it times a loop, not single operations" },
+			{
+				name: "P99/P50",
+				fig: (() => {
+					const t = tail(op.p50, op.p99);
+					return t ? { text: t.text, title: `P99/P50 = ${t.ratio.toFixed(2)}` } : null;
+				})(),
+				dash: op.absent ?? (op.p99 === null ? "runs v1 publishes no P99: it times a loop, not single operations" : op.p50 === null ? "the Method publishes none" : "no P99/P50: the P50 is not above zero"),
+			},
 			{ name: "Rate", fig: op.rate === null ? null : { text: said(rate(op.rate)), title: exactly(rate(op.rate)) }, dash: "no rate: the operation moves no bytes at a measured rate" },
 			{ name: "Unit cost", fig: costShown ? { text: `${costShown.short} ${costShown.unit}`, title: costShown.title } : null, dash: "economics v1 gives this operation no price" },
 		];
@@ -1590,6 +1660,7 @@ export function checkMathFigures(html: string, tree: Tree): FiguresResult & { es
 		`${FRAME_LEAD} ${FRAME_TEXT}`,
 		"P50",
 		"P99",
+		"P99/P50",
 		"Sum of P50s",
 		"Sum of P99s",
 	]);
@@ -1700,6 +1771,19 @@ if (import.meta.main) {
 			problems.push(...result.problems);
 			lines.push(`${MATH.file}: ${result.figures} catalog figures, ${result.prices} unit costs, ${result.dashes} dashes, ${result.estimates} estimates of the default workload`);
 		}
+	}
+	// Every table of every page: its heads sort, and a P50 and a P99 come with their ratio.
+	{
+		const files = new Set<string>([...PAGES.map((p) => p.file), ...built.map((b) => `op/${b}/index.html`), COMPARE.file, ...SHOWDOWN_PAGES.map((p) => p.file), MACHINES.file, ...builtTypes.map((t) => `machines/${t}/index.html`), FINDINGS.file, MATH.file]);
+		let tables = 0;
+		for (const file of files) {
+			const path = join(dir, file);
+			if (!existsSync(path)) continue;
+			const html = readFileSync(path, "utf8");
+			tables += (html.match(/<table\b/g) ?? []).length;
+			problems.push(...tableProblems(html, file));
+		}
+		lines.push(`${tables} tables on ${files.size} pages: each sortable but ${UNSORTED_TABLES.join(", ")}, and every P50 and P99 with their ratio`);
 	}
 	if (problems.length > 0) {
 		for (const problem of problems) console.error(problem);

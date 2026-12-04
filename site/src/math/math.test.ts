@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { tallyOf as methodTally, tallyStats } from "../../../methods/requests/v1/numbers";
+import { type Order, sortRows } from "../tables/sort";
 import {
+	CATALOG_SORTS,
 	catalogCells,
+	catalogDash,
+	type CatalogSort,
+	catalogSortValue,
 	AWS_TRANSFER_GB,
 	cdf,
 	DEFAULT_WORKLOAD,
@@ -361,7 +366,27 @@ describe("saying a computed figure", () => {
 		expect(c.cost).toEqual({ text: "$0.4 /1M req", title: "$0.39999999999999997 USD per 10^6 requests" });
 		expect(c.rate).toBeNull();
 		expect(catalogCells(CATALOG[2]!).rate?.text).toBe("1.148 GB/s");
-		expect(catalogCells(CATALOG.at(-1)!)).toEqual({ p50: null, p99: null, rate: null, cost: null });
+		expect(catalogCells(CATALOG.at(-1)!)).toEqual({ p50: null, p99: null, tail: null, rate: null, cost: null });
+	});
+	test("the catalog's P99/P50: the timetable's ratio wherever both percentiles are, else a dash saying why", () => {
+		expect(catalogCells(CATALOG[0]!).tail).toEqual({ text: "×1.5", title: "P99/P50 = 1.46" });
+		expect(catalogCells(CATALOG[2]!).tail).toBeNull();
+		expect(catalogDash(CATALOG[2]!).tail).toBe("runs v1 publishes no P99: it times a loop, not single operations");
+		expect(catalogCells({ ...CATALOG[0]!, p50: 0 }).tail).toBeNull();
+		expect(catalogDash({ ...CATALOG[0]!, p50: 0 }).tail).toBe("no P99/P50: the P50 is not above zero");
+		expect(catalogDash({ ...CATALOG[0]!, absent: "no Series yet" }).tail).toBe("no Series yet");
+	});
+	test("the catalog sorts by any column: the best first, a dash last both ways, ties in the catalog's order", () => {
+		const keys = (o: Order<CatalogSort> | null) => sortRows(CATALOG, o, catalogSortValue).map((x) => x.key);
+		expect(keys(null)).toEqual(CATALOG.map((o) => o.key));
+		expect(keys({ key: "p50", dir: "ascending" })[0]).toBe("hash-sha256");
+		const tails = keys({ key: "tail", dir: "ascending" });
+		const noTail = CATALOG.filter((o) => catalogCells(o).tail === null).map((o) => o.key);
+		expect(tails.slice(-noTail.length)).toEqual(noTail);
+		expect(keys({ key: "tail", dir: "descending" }).slice(-noTail.length)).toEqual(noTail);
+		expect(keys({ key: "tail", dir: "descending" })[0]).toBe("s3-throughput-64");
+		expect(CATALOG_SORTS.map((s) => s.head)).toEqual(["Operation", "Machine", "P50", "P99", "P99/P50", "Rate", "Unit cost"]);
+		expect(Object.fromEntries(CATALOG_SORTS.map((s) => [s.key, s.first]))).toEqual({ op: "ascending", machine: "ascending", p50: "ascending", p99: "ascending", tail: "ascending", rate: "descending", cost: "ascending" });
 	});
 });
 
