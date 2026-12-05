@@ -225,6 +225,9 @@ export function RaceChart(props: {
 		});
 	});
 	createEffect(layout, () => draw());
+	createEffect(race, (r) => {
+		if (!r) setPlaying(false);
+	});
 	createEffect(playing, (on) => {
 		if (on) {
 			started = true;

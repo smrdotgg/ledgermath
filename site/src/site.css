@@ -173,6 +173,7 @@ h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
 .seg { display: inline-flex; flex-wrap: wrap; }
 .seg button { font-size: .75rem; padding: .15rem .5rem; }
 .seg button + button { margin-left: -1px; }
+.seg button:focus-visible:not(:disabled) { outline: 1px solid var(--fg); outline-offset: 2px; position: relative; z-index: 1; }
 /* A switch with nothing to switch (/regions' race controls, held in place with no race): muted, whatever it was pressed to or pointed at. */
 .seg button:disabled, .seg button:disabled:is(:hover, :focus-visible, [aria-pressed="true"]) { color: var(--muted); background: none; border-color: var(--off); cursor: default; }
 
