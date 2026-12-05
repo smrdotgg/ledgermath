@@ -125,8 +125,15 @@ export default function HomePage(props: { data: PageData; timetable: readonly Ti
 		</>
 	);
 
+	const staticShell = () => (
+		<>
+			<div class="pv-bar" aria-hidden="true" />
+			<div class="pv-wrap">{baseline()}</div>
+		</>
+	);
+
 	return (
-		<Show when={mounted()} fallback={baseline()}>
+		<Show when={mounted()} fallback={staticShell()}>
 			<PreviewShell data={data} timetable={props.timetable} drawers={props.drawers ?? null} baseline={baseline} />
 		</Show>
 	);

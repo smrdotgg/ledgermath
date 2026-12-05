@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, onSettled } from "solid-js";
+import { createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { HomeVariantProps } from "./pool-a";
 import { SLOTS } from "./registry";
@@ -9,10 +9,10 @@ const TABS = Array.from({ length: TOTAL + 1 }, (_, i) => i);
 function readSlot(): number {
 	if (typeof window === "undefined") return 0;
 	const raw = new URLSearchParams(window.location.search).get("v");
-	if (raw === null) return 1;
+	if (raw === null) return 0;
 	const n = Number(raw);
 	if (Number.isInteger(n) && n >= 0 && n <= TOTAL) return n;
-	return 1;
+	return 0;
 }
 
 function writeSlot(n: number) {
@@ -35,10 +35,6 @@ export default function PreviewShell(props: HomeVariantProps & { baseline: () =>
 		writeSlot(clamped);
 		if (typeof window !== "undefined") window.scrollTo({ top: 0 });
 	};
-
-	createEffect(slot, (n) => {
-		writeSlot(n);
-	});
 
 	onSettled(() => {
 		const onKey = (e: KeyboardEvent) => {
