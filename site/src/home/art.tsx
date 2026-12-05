@@ -1,4 +1,4 @@
-// The art beside the headline's second line, which fills the line to the end of the first, as the
+// The art beside the headline's first line, which fills the line to the end of the second, as the
 // daisies and the church fill the last line on smr.gg: a strip chart feeding past over a ruler,
 // drawn on the font's grid (see ./dots.ts). The chart is in round dots in both schemes; the ruler
 // is in squares in the light one, as the font is (.art and .strip in site.css). It is a drawing,
@@ -6,11 +6,13 @@
 import { Dots } from "./dots";
 
 /**
- * The art's width in dots. The headline's first line is 233 dots wide and "Math" 60; a gap of
- * 7 dots (the margin in site.css), then the art, then 2 dots beside it bring the second line to the
- * same 233, with the art's last dot under the last dot of the "n" above.
+ * The art's width in dots, the same in both pixel faces. The headline's second line, "Cloud
+ * Benchmarks", is 230 dots wide, its last dot in the 229th; "Daily" is 67, its last dot in the 66th.
+ * A margin of 8 dots (site.css), so that 9 dots stand between the "y" and the art, then the art,
+ * then 1 dot beside it bring the first line to the same 230, with the art's last dot over the last
+ * dot of the "s" below.
  */
-const W = 164;
+const W = 154;
 
 /** The ruler along the baseline: a line, a mark on every second dot, a longer mark on every tenth. */
 const rule = new Dots().fill(0, 0, W, 1);

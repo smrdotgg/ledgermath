@@ -115,7 +115,7 @@ footer.wrap { display: flex; justify-content: center; flex-wrap: wrap; gap: .5re
 
 /* The headline is one column as wide as its longer line; the shorter line ends in dot art that
    runs to the same edge, as the daisies and the church fill the last line on smr.gg. The longer
-   line is 233 dots wide, 8.854em: at 10.1vw it fits between the margins of a screen 320px wide. */
+   line is 230 dots wide, 8.74em: at 10.1vw it fits between the margins of a screen 320px wide. */
 h1 { display: grid; grid-template-columns: fit-content(100%); font-size: clamp(2rem, 8.8vw, 4.1rem); font-weight: 500; letter-spacing: -.03em; line-height: 1.12; }
 .hero h1 { font-family: var(--pixel), ui-monospace, Menlo, monospace; font-feature-settings: "ss09"; font-size: clamp(2rem, 10.1vw, 4.5rem); font-weight: 400; letter-spacing: 0; }
 h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
@@ -129,7 +129,7 @@ h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
 .art, .nap { display: block; flex: none; overflow: visible; fill: none; stroke: currentColor; stroke-width: 1; stroke-linecap: round; stroke-dasharray: 0 1; stroke-dashoffset: .5; }
 @media (prefers-color-scheme: light) { .art, .nap { stroke-linecap: butt; stroke-dasharray: none; } }
 .strip { stroke-linecap: round; stroke-dasharray: 0 1; }
-.art { height: calc(var(--dot) * 19); margin: 0 calc(var(--dot) * 2) 0 calc(var(--dot) * 7); }
+.art { height: calc(var(--dot) * 19); margin: 0 var(--dot) 0 calc(var(--dot) * 8); }
 .far { stroke: var(--far); }
 /* The motion, for those who have not asked for less of it; without it the picture stands as drawn.
    The chart feeds to the left, one dot at a time so that every dot stays on the grid, a dot every
