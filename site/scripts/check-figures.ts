@@ -274,22 +274,13 @@ export function checkFigures(
 			});
 		}
 
-		// 2. Timetable header note: AWS <region> · <newestRunStartedAt> · prices <priceDate>
+		// 2. Selected numbers header note: AWS <region> · click any row to explore more
 		const ttNotes = elements(body, (e) => hasClass(e, "note"));
 		if (ttNotes.length !== 1) say(`expected 1 timetable note, found ${ttNotes.length}`);
 		for (const note of ttNotes) {
 			const text = normalizeSpace(textOf(note));
-			const newest = data.newestRunStartedAt ? formatMoment(data.newestRunStartedAt) : null;
-			const expected = newest ? `AWS ${data.region} · ${newest.longDate}, ${newest.minute} UTC · prices ${data.priceDate}` : `AWS ${data.region}`;
+			const expected = `AWS ${data.region} · click any row to explore more`;
 			if (text !== expected) say(`the timetable note says ${JSON.stringify(text)}; expected ${JSON.stringify(expected)}`);
-			const time = elements(note, (e) => e.tag === "time")[0];
-			if (newest) {
-				if (!time || time.attributes.get("datetime") !== newest.iso || time.attributes.get("title") !== newest.full) {
-					say(`the timetable note's <time> does not match newest_run_started_at (${newest.iso})`);
-				} else {
-					claimedTitles.add(time);
-				}
-			}
 			claim(note);
 		}
 

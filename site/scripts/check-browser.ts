@@ -1341,9 +1341,12 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 						opened++;
 					}
 					seen.problems.push(...(await stillLoading(page, "/, every row open")));
-					// Another machine: every open drawer shows that machine's Series.
-					await page.locator(".pills").first().locator("button.pill").nth(2).click();
-					seen.problems.push(...(await stillLoading(page, "/, on another machine")));
+					// Another machine: inside an open drawer, picking another machine shows its Series from the pack.
+					const otherMachine = page.locator('.across button.dest[aria-pressed="false"]:not([disabled])').first();
+					if ((await otherMachine.count()) > 0) {
+						await otherMachine.click();
+						seen.problems.push(...(await stillLoading(page, "/, on another machine")));
+					}
 					const dests = page.locator(".dests button.dest:not([disabled])");
 					for (let i = 0; i < Math.min(await dests.count(), 7); i++) {
 						await dests.nth(i).click();

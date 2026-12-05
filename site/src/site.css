@@ -160,7 +160,8 @@ h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
 .small { font-size: .75rem; line-height: 1.4; }
 .numbers { padding-top: 0; }
 .numbers h2 { font-size: 1.5rem; line-height: 2rem; }
-.tt-top .note { margin-top: .4rem; max-width: 54rem; }
+.tt-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem 1rem; }
+.tt-top .note { margin-top: 0; font-size: .8125rem; }
 
 /* The controls: rows of pills, the one chosen filled. */
 .controls { margin-top: 1.5rem; display: grid; gap: .75rem; }
