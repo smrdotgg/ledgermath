@@ -36,6 +36,7 @@ import DocsShell from "./docs/Page";
 import type { DocMeta } from "./docs/sections";
 import { COMPARE_PAGES, FINDINGS, HOME, machinePage, MACHINES, MATH, opPage, PAGES, REGIONS, RUNS, SITE_ORIGIN, type SitePage } from "./pages.text";
 import { SHARE_ORIGIN } from "./share";
+import DarkColorTuner from "./tuner/DarkColorTuner";
 
 /** What the pages render: scripts/build.ts compiles it in (Vite's `define`) from the tree the site is built from. */
 declare const __PAGE_DATA__: PageData;
@@ -273,6 +274,7 @@ function Layout(props: { children?: JSX.Element }) {
 		<>
 			{props.children}
 			<p class="announcer" aria-live="polite" ref={announcer} />
+			<DarkColorTuner />
 		</>
 	);
 }

@@ -1067,3 +1067,21 @@ th.sorts-end > .sorter { flex-direction: row-reverse; }
 .rn-src + .rn-src { margin-top: .8rem; }
 .rn-src-name { display: flex; flex-wrap: wrap; gap: .25rem .6rem; align-items: baseline; font-size: .75rem; color: var(--muted); overflow-wrap: anywhere; }
 .rn-src-name code { color: var(--fg); min-width: 0; }
+
+/* ---------------------------------------------------------------- the dark text tuner (tuner/DarkColorTuner.tsx)
+   A panel fixed in the bottom-right corner, in the dark scheme only, folding to a chip that shows the
+   text's grey. Its controls are the race charts' (.seg, .rc-btn, .rc-speed). */
+.fg-tuner { position: fixed; right: 1rem; bottom: 1rem; z-index: 50; display: grid; gap: .6rem; width: 17.5rem; max-width: calc(100vw - 2rem); padding: .75rem; font-family: var(--mono), ui-monospace, Menlo, monospace; font-size: .75rem; line-height: 1.25; color: var(--fg); background: var(--bg); border: 1px solid var(--rule); }
+.fg-tuner-head { display: flex; align-items: center; justify-content: space-between; color: var(--muted); }
+.fg-tuner-head .rc-btn { padding: 0 .45rem; }
+.fg-tuner-row { display: flex; align-items: center; gap: .5rem; }
+.fg-tuner-row > span:first-child, .fg-tuner-label { width: 2.5rem; flex: none; color: var(--muted); }
+.fg-tuner .rc-speed input { width: auto; flex: 1 1 auto; min-width: 0; background: linear-gradient(var(--rule), var(--rule)) center / 100% 1px no-repeat; }
+.fg-tuner .rc-speed output { min-width: 0; flex: none; }
+.fg-tuner .rc-speed output + output { min-width: 5ch; text-align: right; color: var(--muted); }
+.fg-tuner-reset { justify-self: start; }
+.fg-tuner-chip { display: flex; gap: .4rem; align-items: center; width: auto; padding: .3rem .55rem; cursor: pointer; font-variant-numeric: tabular-nums; }
+.fg-tuner-chip:hover, .fg-tuner-chip:focus-visible { border-color: var(--fg); outline: none; }
+.fg-tuner-swatch { width: .7rem; height: .7rem; border: 1px solid var(--rule); }
+@media (prefers-color-scheme: light) { .fg-tuner { display: none; } }
+@media print { .fg-tuner { display: none; } }
