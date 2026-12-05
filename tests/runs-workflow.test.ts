@@ -312,16 +312,14 @@ describe("the runs workflow", () => {
 		expect(reaper).toBe(5);
 		const latestEnd = (last: number) => last + (LATEST_START_MS + MAX_AGE_MS) / 60_000 + reaper;
 		const rounds = bootRounds();
-		// Four non-overlapping waves every six hours:
-		//   Wave 1: :15 to :25 at 00, 06, 12, 18 UTC (c8gn.24xlarge, i8g.4xlarge, i7i.4xlarge)
-		//   Wave 2: :35 to :50 (to :55 at 01 UTC for m6id.2xlarge) at 01, 07, 13, 19 UTC
-		//   Wave 3: :05 at 03, 09, 15, 21 UTC (c8gn.16xlarge + peers)
-		//   Wave 4: :20 to :40 at 04, 10, 16, 22 UTC (v1 wave 1)
+		// Three rounds every six hours:
+		//   Waves 1 and 4: :15 to :50 at 00, 06, 12, 18 UTC (c8gn.24xlarge, i8g.4xlarge, i7i.4xlarge, then the five v1 types)
+		//   Wave 2: :30 to :45 (to :50 at 02 UTC for m6id.2xlarge) at 02, 08, 14, 20 UTC
+		//   Wave 3: :30 at 04, 10, 16, 22 UTC (c8gn.16xlarge + peers)
 		const expectedRounds = [0, 6, 12, 18].flatMap((base) => [
-			{ first: base * 60 + 15, last: base * 60 + 25 },
-			{ first: (base + 1) * 60 + 35, last: (base + 1) * 60 + (base === 0 ? 55 : 50) },
-			{ first: (base + 3) * 60 + 5, last: (base + 3) * 60 + 5 },
-			{ first: (base + 4) * 60 + 20, last: (base + 4) * 60 + 40 },
+			{ first: base * 60 + 15, last: base * 60 + 50 },
+			{ first: (base + 2) * 60 + 30, last: (base + 2) * 60 + (base === 0 ? 50 : 45) },
+			{ first: (base + 4) * 60 + 30, last: (base + 4) * 60 + 30 },
 		]);
 		expect(rounds).toEqual(expectedRounds);
 		const starts = scheduledMinutes();
@@ -338,8 +336,9 @@ describe("the runs workflow", () => {
 			const next = Math.min(...starts.map((start) => (start > latestEnd(round.last) % 1_440 ? start : start + 1_440)).map((start) => start - (latestEnd(round.last) % 1_440)));
 			expect({ round, within: next > 0 && next <= 6 * 60 }).toEqual({ round, within: true });
 		});
-		expect(latestEnd(4 * 60 + 40)).toBe(5 * 60 + 45);
-		expect(latestEnd(1 * 60 + 55)).toBe(3 * 60);
+		// 10 minutes late, 70 to the reaper, 5 between its runs: the last round of a cycle has ended by 05:55, ten minutes before the cut.
+		expect(latestEnd(4 * 60 + 30)).toBe(5 * 60 + 55);
+		expect(latestEnd(2 * 60 + 50)).toBe(4 * 60 + 15);
 	});
 
 	test("the words claim no more than the schedule gives: no tree is said to hold whole rounds, and each place names when one can still hold part of a round", () => {
@@ -351,7 +350,7 @@ describe("the runs workflow", () => {
 		for (const [place, raw] of Object.entries(places)) {
 			const text = raw.replace(/\s*#\s*/g, " ").replace(/\s+/g, " ");
 			expect({ place, claims: /holds? whole rounds/.test(text) }).toEqual({ place, claims: false });
-			for (const said of ["started by hand", "more than four hours late", "does not confirm", "arrives late"]) expect({ place, said, found: text.includes(said) }).toEqual({ place, said, found: true });
+			for (const said of ["started by hand", "more than ten minutes late", "does not confirm", "arrives late"]) expect({ place, said, found: text.includes(said) }).toEqual({ place, said, found: true });
 		}
 	});
 

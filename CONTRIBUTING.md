@@ -94,7 +94,7 @@ every Series on, so say so in the pull request.
 under `params`, and optionally `instance_types` to run it on some targets only. The operator manual's
 section ["Targets, boot times, and which types an entry runs on"](docs/operations.md#targets-boot-times-and-which-types-an-entry-runs-on)
 has the format and everything the check (`infra/runs/schedule.ts`) refuses. Each boot has a
-35-minute budget for the whole schedule, so say how long one execution takes.
+55-minute budget for the whole schedule, so say how long one execution takes.
 
 A benchmark that needs something prepared at boot, such as a Fixture on a disk, needs
 [`runner/provision.py`](runner/provision.py) to make it; see the operator manual's section
@@ -179,7 +179,7 @@ GitHub runs `bun test` and `check-scratch.py` on every push (`.github/workflows/
 - **The evidence**: the checks above that you ran and what they printed, a stream from a
   full-length execution with the schedule's parameters, and the numbers you saw with the
   machine you saw them on. A number a thousand times off is elision or a unit.
-- **What it costs a boot**: seconds per execution, against the 35-minute budget.
+- **What it costs a boot**: seconds per execution, against the 55-minute budget.
 - **For a Method or a rule set**: the new version, and that no published version changed.
 
 Never edit a Run, a boot summary or a price file: they are added once and kept as they

@@ -64,13 +64,13 @@ describe("schedule.json", () => {
 		expect(scheduleProblems(FILE)).toEqual([]);
 	});
 
-	test("launches the five v1 wave-4 types in us-east-2c four times a day each", () => {
+	test("launches the five v1 wave-4 types in us-east-2c four times a day each, beside wave 1", () => {
 		expect(FILE.targets.slice(0, 5)).toEqual([
-			{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["04:20", "10:20", "16:20", "22:20"] },
-			{ instance_type: "m5.large", vcpus: 2, zone: "us-east-2c", boots_utc: ["04:25", "10:25", "16:25", "22:25"] },
-			{ instance_type: "c8i.2xlarge", vcpus: 8, zone: "us-east-2c", boots_utc: ["04:30", "10:30", "16:30", "22:30"] },
-			{ instance_type: "c8a.2xlarge", vcpus: 8, zone: "us-east-2c", boots_utc: ["04:35", "10:35", "16:35", "22:35"] },
-			{ instance_type: "i4i.2xlarge", vcpus: 8, zone: "us-east-2c", boots_utc: ["04:40", "10:40", "16:40", "22:40"] },
+			{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["00:30", "06:30", "12:30", "18:30"] },
+			{ instance_type: "m5.large", vcpus: 2, zone: "us-east-2c", boots_utc: ["00:35", "06:35", "12:35", "18:35"] },
+			{ instance_type: "c8i.2xlarge", vcpus: 8, zone: "us-east-2c", boots_utc: ["00:40", "06:40", "12:40", "18:40"] },
+			{ instance_type: "c8a.2xlarge", vcpus: 8, zone: "us-east-2c", boots_utc: ["00:45", "06:45", "12:45", "18:45"] },
+			{ instance_type: "i4i.2xlarge", vcpus: 8, zone: "us-east-2c", boots_utc: ["00:50", "06:50", "12:50", "18:50"] },
 		]);
 	});
 
@@ -81,15 +81,15 @@ describe("schedule.json", () => {
 			{ name: "io2_32k", device: "/dev/sdh", type: "io2", size_gib: 64, iops: 32000 },
 		];
 		expect(FILE.targets.slice(5)).toEqual([
-			{ instance_type: "c8g.2xlarge", vcpus: 8, zone: "us-east-2c", arch: "arm64", boots_utc: ["01:45", "07:45", "13:45", "19:45"] },
-			{ instance_type: "i4g.2xlarge", vcpus: 8, zone: "us-east-2c", arch: "arm64", boots_utc: ["01:50", "07:50", "13:50", "19:50"] },
-			{ instance_type: "m6id.2xlarge", vcpus: 8, zone: "us-east-2c", arch: "x86_64", boots_utc: ["01:55"], volumes },
+			{ instance_type: "c8g.2xlarge", vcpus: 8, zone: "us-east-2c", arch: "arm64", boots_utc: ["02:40", "08:40", "14:40", "20:40"] },
+			{ instance_type: "i4g.2xlarge", vcpus: 8, zone: "us-east-2c", arch: "arm64", boots_utc: ["02:45", "08:45", "14:45", "20:45"] },
+			{ instance_type: "m6id.2xlarge", vcpus: 8, zone: "us-east-2c", arch: "x86_64", boots_utc: ["02:50"], volumes },
 			{ instance_type: "c8gn.24xlarge", vcpus: 96, zone: "us-east-2c", arch: "arm64", boots_utc: ["00:15", "06:15", "12:15", "18:15"], volumes },
 			{ instance_type: "i8g.4xlarge", vcpus: 16, zone: "us-east-2c", arch: "arm64", boots_utc: ["00:20", "06:20", "12:20", "18:20"] },
 			{ instance_type: "i7i.4xlarge", vcpus: 16, zone: "us-east-2c", boots_utc: ["00:25", "06:25", "12:25", "18:25"] },
-			{ instance_type: "c8i.24xlarge", vcpus: 96, zone: "us-east-2c", boots_utc: ["01:35", "07:35", "13:35", "19:35"] },
-			{ instance_type: "c8a.24xlarge", vcpus: 96, zone: "us-east-2c", boots_utc: ["01:40", "07:40", "13:40", "19:40"] },
-			{ instance_type: "c8gn.16xlarge", vcpus: 64, zone: "us-east-2c", arch: "arm64", boots_utc: ["03:05", "09:05", "15:05", "21:05"] },
+			{ instance_type: "c8i.24xlarge", vcpus: 96, zone: "us-east-2c", boots_utc: ["02:30", "08:30", "14:30", "20:30"] },
+			{ instance_type: "c8a.24xlarge", vcpus: 96, zone: "us-east-2c", boots_utc: ["02:35", "08:35", "14:35", "20:35"] },
+			{ instance_type: "c8gn.16xlarge", vcpus: 64, zone: "us-east-2c", arch: "arm64", boots_utc: ["04:30", "10:30", "16:30", "22:30"] },
 		]);
 		expect(FILE.peer_zone).toBe("us-east-2b");
 		// S3 Express One Zone is in use2-az1 and use2-az2 of us-east-2; us-east-2c is use2-az3 in both of the project's accounts.
@@ -101,14 +101,14 @@ describe("schedule.json", () => {
 		const peak = peakVcpus(FILE);
 		expect(peak.vcpus).toBe(232);
 		expect(peak.vcpus + FILE.vcpu_quota.reserved_outside_schedule).toBe(232);
-		const wave1 = FILE.targets.filter((target) => target.boots_utc.some((t) => t.startsWith("00:")));
-		const wave2 = FILE.targets.filter((target) => target.boots_utc.some((t) => t.startsWith("01:")));
-		const wave3 = FILE.targets.filter((target) => target.boots_utc.some((t) => t.startsWith("03:")));
-		const wave4 = FILE.targets.filter((target) => target.boots_utc.some((t) => t.startsWith("04:")));
+		// Waves 1 (00:15 to 00:25) and 4 (00:30 to 00:50) share the hour: 128 + 58 = 186 vCPUs up at once at most.
+		const inWave = (from: string, to: string) => FILE.targets.filter((target) => target.boots_utc.some((t) => t >= from && t < to));
+		const [wave1, wave4, wave2, wave3] = [inWave("00:00", "00:30"), inWave("00:30", "01:00"), inWave("02:00", "03:00"), inWave("04:00", "05:00")];
 		expect(wave1.reduce((sum, t) => sum + bootVcpus(FILE, t), 0)).toBe(128);
 		expect(wave2.reduce((sum, t) => sum + bootVcpus(FILE, t), 0)).toBe(232);
 		expect(wave3.reduce((sum, t) => sum + bootVcpus(FILE, t), 0)).toBe(192);
 		expect(wave4.reduce((sum, t) => sum + bootVcpus(FILE, t), 0)).toBe(58);
+		expect(new Set([...wave1, ...wave2, ...wave3, ...wave4]).size).toBe(FILE.targets.length);
 		for (const peerHost of ["c8g.2xlarge", "c8gn.16xlarge"]) {
 			expect(peerScopes(FILE, peerHost)).toEqual(["same_az", "cross_az"]);
 			expect(peerPorts(FILE, peerHost)).toEqual([
@@ -327,7 +327,7 @@ describe("the schedule's check", () => {
 					`targets[1]: boots_utc holds ${JSON.stringify(time)}, which is not a time of day as HH:MM, 00:00 to 23:59`,
 				]);
 			}
-			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["00:00", "22:50"]))).toEqual([]);
+			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["00:00", "22:30"]))).toEqual([]);
 		});
 
 		test("lists each of its times once", () => {
@@ -462,17 +462,17 @@ describe("the schedule's check", () => {
 		};
 
 		test("rule A: refuses boxes that, up at once, hold more vCPUs than the quota leaves beside what is reserved", () => {
-			// Wave A: 58 + 4 = 62 of 64 fits; a sixth target of 4 vCPUs in the same hour makes 66.
+			// Wave 4: 58 + 4 = 62 of 64 fits; a sixth target of 4 vCPUs in the same hour makes 66.
 			expect(problemsAfter(five)).toEqual([]);
 			expect(
 				problemsAfter((s) => {
 					five(s);
-					s.targets.push({ instance_type: "c6i.xlarge", vcpus: 4, zone: "us-east-2c", boots_utc: ["05:00"] });
+					s.targets.push({ instance_type: "c6i.xlarge", vcpus: 4, zone: "us-east-2c", boots_utc: ["01:00"] });
 				}),
 			).toEqual([
-				`targets: at 05:00 UTC the boxes up (c6i.8xlarge at 04:20, m5.large at 04:25, c8i.2xlarge at 04:30, c8a.2xlarge at 04:35, i4i.2xlarge at 04:40, c6i.xlarge at 05:00, each with its peers, each counted for ${BOX_WINDOW_MINUTES} minutes from its boot) hold 62 vCPUs; with the 4 reserved outside the schedule that makes 66, over the quota of 64, so a launch would be refused`,
+				`targets: at 01:00 UTC the boxes up (c6i.8xlarge at 00:30, m5.large at 00:35, c8i.2xlarge at 00:40, c8a.2xlarge at 00:45, i4i.2xlarge at 00:50, c6i.xlarge at 01:00, each with its peers, each counted for ${BOX_WINDOW_MINUTES} minutes from its boot) hold 62 vCPUs; with the 4 reserved outside the schedule that makes 66, over the quota of 64, so a launch would be refused`,
 			]);
-			// Exactly the quota fits: c6i.8xlarge and m5.large overlap from 04:20 to 05:20.
+			// Exactly the quota fits: c6i.8xlarge and m5.large overlap from 04:20 to 05:40.
 			expect(problemsAfter((s) => (s.vcpu_quota.limit = 38))).toEqual([]);
 			expect(problemsAfter((s) => (s.vcpu_quota.limit = 37))[0]).toStartWith("targets: at 04:20 UTC the boxes up (c6i.8xlarge at 04:10, m5.large at 04:20,");
 		});
@@ -487,27 +487,27 @@ describe("the schedule's check", () => {
 				s.benchmarks = [s.benchmarks[0] as Schedule["benchmarks"][number]];
 			};
 			expect(problemsAfter(apart)).toEqual([]);
-			// Sixty-nine minutes apart is still inside one box's window: 64 + 4 = 68.
+			// Eighty-nine minutes apart is still inside one box's window: 64 + 4 = 68.
 			expect(
 				problemsAfter((s) => {
 					apart(s);
-					target(s, 1).boots_utc = ["05:19", "13:10"];
+					target(s, 1).boots_utc = ["05:39", "13:10"];
 				}),
 			).toEqual([
-				"targets: at 05:19 UTC the boxes up (c6i.8xlarge at 04:10, c7i.8xlarge at 05:19, each with its peers, each counted for 70 minutes from its boot) hold 64 vCPUs; with the 4 reserved outside the schedule that makes 68, over the quota of 64, so a launch would be refused",
+				"targets: at 05:39 UTC the boxes up (c6i.8xlarge at 04:10, c7i.8xlarge at 05:39, each with its peers, each counted for 90 minutes from its boot) hold 64 vCPUs; with the 4 reserved outside the schedule that makes 68, over the quota of 64, so a launch would be refused",
 			]);
-			// Seventy minutes apart: the first box's window has closed.
+			// Ninety minutes apart: the first box's window has closed.
 			expect(
 				problemsAfter((s) => {
 					apart(s);
-					target(s, 1).boots_utc = ["05:20", "13:10"];
+					target(s, 1).boots_utc = ["05:40", "13:10"];
 				}),
 			).toEqual([]);
 		});
 
-		test("rule A's window is the latest a box can still hold its vCPUs: 10 minutes late + 50 to the reaper + 5 between its runs + 5 to stop counting", () => {
-			expect([MAX_LATENESS_MINUTES, MAX_BOX_AGE_MINUTES, REAPER_INTERVAL_MINUTES, TERMINATION_MARGIN_MINUTES]).toEqual([10, 50, 5, 5]);
-			expect(BOX_WINDOW_MINUTES).toBe(70);
+		test("rule A's window is the latest a box can still hold its vCPUs: 10 minutes late + 70 to the reaper + 5 between its runs + 5 to stop counting", () => {
+			expect([MAX_LATENESS_MINUTES, MAX_BOX_AGE_MINUTES, REAPER_INTERVAL_MINUTES, TERMINATION_MARGIN_MINUTES]).toEqual([10, 70, 5, 5]);
+			expect(BOX_WINDOW_MINUTES).toBe(90);
 			expect(MIN_BOOT_GAP_MINUTES).toBe(BOX_WINDOW_MINUTES);
 			// Each constant is the one the code it names acts on.
 			expect(LATEST_START_MS).toBe(MAX_LATENESS_MINUTES * 60_000);
@@ -516,39 +516,38 @@ describe("the schedule's check", () => {
 			expect(stack).toContain(`const REAP_SCHEDULE = "rate(${REAPER_INTERVAL_MINUTES} minutes)";`);
 		});
 
-		test("rule A: starts 60 minutes apart (01:10 and 02:10) overlap: a box launched 10 minutes late lives until 02:20", () => {
-			const sixtyApart = (s: Schedule) => {
+		test("rule A: starts 80 minutes apart (01:10 and 02:30) overlap: a box launched 10 minutes late may hold its vCPUs until 02:40", () => {
+			const eightyApart = (s: Schedule) => {
 				s.targets = [
 					{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["01:10"] },
-					{ instance_type: "c7i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["02:10"] },
+					{ instance_type: "c7i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["02:30"] },
 				];
 				s.benchmarks = [s.benchmarks[0] as Schedule["benchmarks"][number]];
 			};
 			const peak = peakVcpus({ benchmarks: [], targets: [
 				{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["01:10"] },
-				{ instance_type: "c7i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["02:10"] },
+				{ instance_type: "c7i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["02:30"] },
 			] });
-			expect(peak).toEqual({ vcpus: 64, minute: 2 * 60 + 10, boots: ["c6i.8xlarge at 01:10", "c7i.8xlarge at 02:10"] });
-			expect(problemsAfter(sixtyApart)).toEqual([
-				"targets: at 02:10 UTC the boxes up (c6i.8xlarge at 01:10, c7i.8xlarge at 02:10, each with its peers, each counted for 70 minutes from its boot) hold 64 vCPUs; with the 4 reserved outside the schedule that makes 68, over the quota of 64, so a launch would be refused",
+			expect(peak).toEqual({ vcpus: 64, minute: 2 * 60 + 30, boots: ["c6i.8xlarge at 01:10", "c7i.8xlarge at 02:30"] });
+			expect(problemsAfter(eightyApart)).toEqual([
+				"targets: at 02:30 UTC the boxes up (c6i.8xlarge at 01:10, c7i.8xlarge at 02:30, each with its peers, each counted for 90 minutes from its boot) hold 64 vCPUs; with the 4 reserved outside the schedule that makes 68, over the quota of 64, so a launch would be refused",
 			]);
 		});
 
-		test("schedule.json's four waves keep their 70-minute windows strictly apart across every six-hour cycle", () => {
+		test("schedule.json's waves keep their 90-minute windows apart across every six-hour cycle, but for waves 1 and 4, which fit the quota together", () => {
 			const boots = FILE.targets.flatMap((t) => t.boots_utc).map((time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3)));
-			const waveBounds = [
-				{ last: Math.max(...boots.filter((m) => m >= 0 && m < 60)), next: Math.min(...boots.filter((m) => m >= 60 && m < 120)) },
-				{ last: Math.max(...boots.filter((m) => m >= 60 && m < 120)), next: Math.min(...boots.filter((m) => m >= 180 && m < 240)) },
-				{ last: Math.max(...boots.filter((m) => m >= 180 && m < 240)), next: Math.min(...boots.filter((m) => m >= 240 && m < 300)) },
-				{ last: Math.max(...boots.filter((m) => m >= 240 && m < 300)), next: Math.min(...boots.filter((m) => m >= 360 && m < 420)) },
-			];
-			expect(waveBounds).toEqual([
-				{ last: 25, next: 95 },
-				{ last: 115, next: 185 },
-				{ last: 185, next: 260 },
-				{ last: 280, next: 375 },
+			const wave = (from: number, to: number) => boots.filter((m) => m % 360 >= from && m % 360 < to);
+			// Waves 1 and 4 (00:15 to 00:50, 128 + 58 = 186 vCPUs), then 2 (02:30 to 02:50, 232), then 3 (04:30, 192).
+			const waves = [wave(0, 60), wave(120, 180), wave(240, 300)].map((minutes) => ({ first: Math.min(...minutes.map((m) => m % 360)), last: Math.max(...minutes.map((m) => m % 360)) }));
+			expect(waves).toEqual([
+				{ first: 15, last: 50 },
+				{ first: 150, last: 170 },
+				{ first: 270, last: 270 },
 			]);
-			for (const { last, next } of waveBounds) expect(next - (last + BOX_WINDOW_MINUTES)).toBeGreaterThanOrEqual(0);
+			expect(boots.every((m) => [0, 2, 4].includes(Math.floor((m % 360) / 60)))).toBe(true);
+			// Each wave's last window closes before the next wave's first boot, the third's before the next cycle's first: 10, 10 and 15 minutes to spare.
+			const spare = waves.map((w, i) => (i + 1 < waves.length ? (waves[i + 1] as { first: number }).first : (waves[0] as { first: number }).first + 360) - (w.last + BOX_WINDOW_MINUTES));
+			expect(spare).toEqual([10, 10, 15]);
 			expect(scheduleProblems(FILE)).toEqual([]);
 		});
 
@@ -579,25 +578,25 @@ describe("the schedule's check", () => {
 		});
 
 		test(`rule B: refuses two boots of one target less than ${MIN_BOOT_GAP_MINUTES} minutes apart`, () => {
-			expect(MIN_BOOT_GAP_MINUTES).toBe(70);
+			expect(MIN_BOOT_GAP_MINUTES).toBe(90);
 			expect(problemsAfter((s) => (target(s, 0).boots_utc = ["04:10", "04:11"]))).toEqual([
-				"targets: c6i.8xlarge boots at 04:10 and 04:11, 1 minute apart; a target's boots must be at least 70 minutes apart, across midnight too, so one box has ended before the next starts",
+				"targets: c6i.8xlarge boots at 04:10 and 04:11, 1 minute apart; a target's boots must be at least 90 minutes apart, across midnight too, so one box has ended before the next starts",
 			]);
 			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["10:20", "04:20", "10:50"]))).toEqual([
-				"targets: m5.large boots at 10:20 and 10:50, 30 minutes apart; a target's boots must be at least 70 minutes apart, across midnight too, so one box has ended before the next starts",
+				"targets: m5.large boots at 10:20 and 10:50, 30 minutes apart; a target's boots must be at least 90 minutes apart, across midnight too, so one box has ended before the next starts",
 			]);
 			// Sixty minutes apart: a box launched ten minutes late could still be up when the next starts.
 			expect(problemsAfter((s) => (target(s, 0).boots_utc = ["04:10", "05:10"]))).toEqual([
-				"targets: c6i.8xlarge boots at 04:10 and 05:10, 60 minutes apart; a target's boots must be at least 70 minutes apart, across midnight too, so one box has ended before the next starts",
+				"targets: c6i.8xlarge boots at 04:10 and 05:10, 60 minutes apart; a target's boots must be at least 90 minutes apart, across midnight too, so one box has ended before the next starts",
 			]);
-			expect(problemsAfter((s) => (target(s, 0).boots_utc = ["04:10", "05:20"]))).toEqual([]); // exactly 70
+			expect(problemsAfter((s) => (target(s, 0).boots_utc = ["04:10", "05:40"]))).toEqual([]); // exactly 90
 		});
 
 		test("rule B: across midnight too", () => {
 			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["23:30", "00:10"]))).toEqual([
-				"targets: m5.large boots at 23:30 and 00:10, 40 minutes apart; a target's boots must be at least 70 minutes apart, across midnight too, so one box has ended before the next starts",
+				"targets: m5.large boots at 23:30 and 00:10, 40 minutes apart; a target's boots must be at least 90 minutes apart, across midnight too, so one box has ended before the next starts",
 			]);
-			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["23:30", "00:40"]))).toEqual([]);
+			expect(problemsAfter((s) => (target(s, 1).boots_utc = ["23:30", "01:00"]))).toEqual([]);
 		});
 	});
 

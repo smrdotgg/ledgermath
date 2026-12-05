@@ -40,13 +40,21 @@
  * other bytes, and as x-amz-checksum-sha256, which S3 also verifies and then
  * keeps with the object; a HEAD with x-amz-checksum-mode: ENABLED returns it.
  * The listing goes through Bun's client (scripts/lib/bucket.ts).
+ *
+ * A HEAD, a PUT or a listing that fails for a reason that may pass (no
+ * readable answer: the connection was reset, refused or closed, as on
+ * 2026-12-05, when a check's socket was closed under it; or S3's 500, 502, 503
+ * or 504) is made again, up to REQUEST_TRIES times in all, after a short pause
+ * that doubles (S3ApiStore.withRetries). Each is safe to repeat: a PUT writes the
+ * same bytes, signed, to the same key. Any other answer is final at once.
  */
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
 import { TREE_PREFIX, treeObject, UPLOAD_PHASES } from "../../infra/runs/api-bucket";
-import { S3Bucket } from "./bucket";
+import { mayPass } from "./blobs";
+import { describeS3Error, S3Bucket } from "./bucket";
 import { credentialsFromEnvironment, type Fetch, hasDotSegment, type S3Credentials } from "./s3-create";
 import { amzDate, encodeUriPath, sha256Hex, signV4 } from "./sigv4";
 
@@ -158,6 +166,33 @@ export interface S3ApiStoreOptions {
 	now?: () => Date;
 	/** How long lastWritten reads an error answer's body: ERROR_BODY_MS unless given (tests give less). */
 	errorBodyMs?: number;
+	/** Tries in all of a HEAD, a PUT or a listing that fails for a reason that may pass: REQUEST_TRIES unless given. */
+	tries?: number;
+	/** The pause before the second try, in ms, doubled before each later one: REQUEST_FIRST_PAUSE_MS unless given (tests give 0). */
+	firstPauseMs?: number;
+	/** For tests: the wait, and a number in [0, 1) that sets each pause between half and all of its length. */
+	sleep?: (ms: number) => Promise<void>;
+	random?: () => number;
+	/** Told of each failed try that will be made again: standard error unless given. */
+	log?: (line: string) => void;
+}
+
+/** Tries in all of a HEAD, a PUT or a listing whose failure may pass. */
+export const REQUEST_TRIES = 4;
+/** The pause before a request's second try, in ms, at most; at most 500 and 1,000 before the third and fourth (each drawn between half and all of that). */
+export const REQUEST_FIRST_PAUSE_MS = 250;
+/** The answers of S3's to a request that it asks to be made again: its own fault or load, or a gateway's. */
+const MAY_PASS_STATUSES: ReadonlySet<number> = new Set([500, 502, 503, 504]);
+
+/**
+ * Whether a failed request may succeed if made again: no readable answer (a
+ * connection reset, refused or closed, as the error's code says, or its
+ * cause's, as Node's fetch puts it), or an answer S3 asks to be tried again
+ * (mayPass, scripts/lib/blobs.ts). Not a TypeError with no such code: that is
+ * a request that could not be made.
+ */
+export function requestMayPass(error: unknown): boolean {
+	return mayPass(error) || (typeof error === "object" && error !== null && mayPass((error as { cause?: unknown }).cause));
 }
 
 /** The SHA-256 of nothing, for the signed requests without a body. */
@@ -282,6 +317,54 @@ export class S3ApiStore implements ApiStore {
 		return this.options.credentials?.() ?? credentialsFromEnvironment();
 	}
 
+	/**
+	 * Makes a request until it is answered, or fails for a reason that will
+	 * not pass, or REQUEST_TRIES tries have failed. `attempt` makes it once:
+	 * it gives the answer, or, on any try but the last, why to try again (an
+	 * answer that may pass), and throws when there is no answer. A thrown error
+	 * that may pass (requestMayPass) is tried again too, and on the last try is
+	 * thrown naming the request and how many tries were made; any other is
+	 * thrown at once. Between tries a pause of firstPauseMs, doubled each time
+	 * and drawn between half and all of it, so requests that failed together
+	 * do not all come back together.
+	 */
+	private async withRetries<T>(what: string, attempt: (last: boolean) => Promise<{ answer: T } | { retry: string }>): Promise<T> {
+		const tries = this.options.tries ?? REQUEST_TRIES;
+		const firstPause = this.options.firstPauseMs ?? REQUEST_FIRST_PAUSE_MS;
+		const sleep = this.options.sleep ?? ((ms: number) => Bun.sleep(ms));
+		const random = this.options.random ?? Math.random;
+		const log = this.options.log ?? ((line: string) => console.error(line));
+		if (!(Number.isInteger(tries) && tries >= 1)) throw new Error(`tries must be a whole number of at least 1, not ${tries}`);
+		for (let n = 1; ; n++) {
+			const last = n >= tries;
+			let why: string;
+			try {
+				const result = await attempt(last);
+				if ("answer" in result) return result.answer;
+				why = result.retry;
+			} catch (error) {
+				if (!requestMayPass(error)) throw error;
+				// Bun's fetch puts the code at the head of its words too ("ECONNRESET: The socket connection was closed unexpectedly…"): said once.
+				why = describeS3Error(error).replace(/^([\w.-]+): \1: /, "$1: ");
+				if (last) throw new Error(`${what}: ${why}${tries === 1 ? "" : ` (the last of ${tries} tries)`}`, { cause: error });
+			}
+			const pause = firstPause * 2 ** (n - 1);
+			const wait = Math.round(pause / 2 + (random() * pause) / 2);
+			log(`${what}: ${why}; try ${n + 1} of ${tries} in ${wait} ms`);
+			await sleep(wait);
+		}
+	}
+
+	/** send(), made again as withRetries says; an answer that will be tried again has its body read and dropped, which frees its connection. */
+	private async sendWithRetries(method: "HEAD" | "PUT", key: string, extra: Array<[string, string]>, payloadSha256: string, body?: Uint8Array): Promise<Response> {
+		return this.withRetries<Response>(`${method} ${this.name}/${key}`, async (last) => {
+			const response = await this.send(method, key, extra, payloadSha256, body);
+			if (last || !MAY_PASS_STATUSES.has(response.status)) return { answer: response };
+			const code = xmlElement(await response.text().catch(() => ""), "Code");
+			return { retry: `answered ${response.status}${code === null ? "" : ` ${clipText(code, 64)}`}` };
+		});
+	}
+
 	private async send(
 		method: "GET" | "HEAD" | "PUT",
 		key: string,
@@ -322,7 +405,7 @@ export class S3ApiStore implements ApiStore {
 	}
 
 	async head(key: string): Promise<StoredObject | null> {
-		const response = await this.send("HEAD", key, [["x-amz-checksum-mode", "ENABLED"]], EMPTY_SHA256);
+		const response = await this.sendWithRetries("HEAD", key, [["x-amz-checksum-mode", "ENABLED"]], EMPTY_SHA256);
 		await response.arrayBuffer().catch(() => undefined);
 		if (response.status === 404) return null;
 		if (response.status !== 200) {
@@ -449,7 +532,7 @@ export class S3ApiStore implements ApiStore {
 
 	async put(file: TreeFile, run: number): Promise<void> {
 		if (parseRun(String(run)) === null) throw new Error(`${run} is not a run id: a positive whole number`);
-		const response = await this.send(
+		const response = await this.sendWithRetries(
 			"PUT",
 			file.key,
 			[
@@ -473,7 +556,8 @@ export class S3ApiStore implements ApiStore {
 			credentials: () => this.credentials(),
 			...(this.options.endpoint === undefined ? {} : { endpoint: this.options.endpoint }),
 		});
-		return (await lister.list(prefix)).map((object) => object.key);
+		const objects = await this.withRetries(`LIST ${this.name}/${prefix}`, async () => ({ answer: await lister.list(prefix) }));
+		return objects.map((object) => object.key);
 	}
 }
 

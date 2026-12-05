@@ -61,24 +61,24 @@ name: runs
 
 on:
   schedule:
-    # Between rounds of boots, never during one. The first wave's rounds start
-    # at 04:10, 10:10, 16:10 and 22:10 UTC, a box every ten minutes to :50; the
-    # second wave's at 01:10 (to 01:30), 07:10, 13:10 and 19:10 (to :20) (schedule.json), so
-    # a tree holds the second wave's round and the first's that follows it, both
-    # ended. A launch more than ten minutes late is refused
+    # Between rounds of boots, never during one. Every six hours from 00:00 UTC
+    # three rounds start (schedule.json): waves 1 and 4 at HH:15, a box every
+    # five minutes to :50; wave 2 at HH+2:30 (to :45, :50 at 02 UTC); wave 3 at
+    # HH+4:30. A launch more than ten minutes late is refused
     # (infra/runs/launch-event.ts), and the reaper, every five minutes, asks EC2
-    # to end any box older than 50 minutes (infra/runs/reap-boxes.ts), so by
-    # those limits the last box of a round has ended by HH+1:55; the run is
-    # scheduled ten minutes after. A test holds the times to schedule.json and
-    # those limits (tests/runs-workflow.test.ts). What that does not promise: a
-    # tree can still hold part of a round when a run starts during one (started
-    # by hand, or a scheduled run started, or left waiting for its runner, more
-    # than four hours late), or when a box outlives the limits (the reaper asks
-    # for a box to be ended and does not confirm it was). The API's own words
-    # allow for that: a month file changes when a Run or a missing boot summary
-    # arrives late. GitHub often starts a scheduled run
-    # late (7 to 15 minutes at the top of the hour on 2026-11-24): a late start
-    # of under four hours cuts the same round, later.
+    # to end any box older than 70 minutes (infra/runs/reap-boxes.ts), so by
+    # those limits the cycle's last box has ended by HH+5:55; the run is
+    # scheduled ten minutes after, and ten minutes before the next cycle's first
+    # boot. A test holds the times to schedule.json and those limits
+    # (tests/runs-workflow.test.ts). What that does not promise: a tree can
+    # still hold part of a round when a run starts during one (started by hand,
+    # or a scheduled run started, or left waiting for its runner, more than ten
+    # minutes late), or when a box outlives the limits (the reaper asks for a
+    # box to be ended and does not confirm it was). The API's own words allow
+    # for that: a month file changes when a Run or a missing boot summary
+    # arrives late. GitHub often starts a scheduled run late (7 to 15 minutes at
+    # the top of the hour on 2026-11-24); a box uploads only as its boot ends,
+    # so such a start still finds none of the next round's Runs.
     - cron: "5 0,6,12,18 * * *"
   # new_baseline is a human's declaration, by hand, that this run's data API
   # tree is a new baseline: there is no earlier tree of its layout to compare
