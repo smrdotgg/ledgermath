@@ -27,14 +27,18 @@
  *  - Each operation page (`op/<benchmark>/index.html`, checkOpFigures): one for each benchmark of
  *    the tree and no other; its table's rows the Series its default filter shows, each figure
  *    and title as the tree gives it; the charts' marks' titles, the checked rows' labels, the
- *    README's words and the code and configuration of the row checked last.
+ *    README's words and the code and configuration of the row checked last; and its race
+ *    (src/race/lanes.ts's opRace, raceProblems), when the checked rows make one: a lane a row,
+ *    each lane's name whole, its figure and its title the tree's, each ball at the freeze-frame's
+ *    place on its track, and no crossing counted.
  *  - The showdowns' index (`compare/index.html`, checkCompareFigures): one card per showdown, in
  *    order, each headline figure (or dash, with its reason) as the showdown's table says it, and
  *    its state (how many figures are live, and why the others are not).
  *  - Each showdown (`compare/<slug>/index.html`, checkCompareFigures): every entry of every
  *    section, in order, its label, its machine (with its facts and price) and each column's figure
- *    or dash as the tree gives it; the charts' marks' titles; the code and configuration of its
- *    first entry.
+ *    or dash as the tree gives it; the charts' marks' titles; each section's race as for an
+ *    operation page (src/compare/said.ts's sectionRace), and none where the showdown races
+ *    nothing; the code and configuration of its first entry.
  *  - The machine directory (`machines/index.html`, checkMachineFigures): every type the newest price
  *    file names, cheapest first, its facts as AWS writes them, its price, its Spot price's dash
  *    (with why), and its memory, NVMe and S3 figures or dashes as the timetable's cells give them;
@@ -101,7 +105,9 @@ import { treeFindings } from "./findings-page";
 import { DIRECTORY_FIGURES, isMachineCell, machinePath, machinesData, PROFILE_GROUPS, type ProfileRow, type SpotProbe, tierOf } from "../src/data/machines";
 import { archLabel, type Cell as MachineSaidCell, dashTitle, DEFAULT_ORDER, DIRECTORY_CAPTION, DIRECTORY_SORTS, directoryCell, isFig as isMachineFig, knownDirectoryWords, knownProfileWords, priceFig, probeFig, probeLine, profileCells, seriesCount, spotWhy } from "../src/machines/said";
 import { compareCards, compareData, entryRow } from "../src/data/compare";
-import { COLUMN_HEAD, entryCells, knownIndexWords, knownWords, ladderTitle, ladderValues, primaryOf, sectionRows, statusWords, sweepChecked, sweepFilter } from "../src/compare/said";
+import { COLUMN_HEAD, entryCells, knownIndexWords, knownWords, ladderTitle, ladderValues, primaryOf, sectionRace, sectionRows, statusWords, sweepChecked, sweepFilter } from "../src/compare/said";
+import { colorOf, opRace, type Race, raceTexts, raceTiming } from "../src/race/lanes";
+import { BALL_R, staticPosition } from "../src/race/math";
 import { azNote, azRows, caption, cellTitle, CONTROL_WORDS } from "../src/regions/said";
 import { docsTableUnsorted } from "../src/docs/tables";
 import { NO_TREE, REPOSITORY, treeArgument } from "./build";
@@ -717,6 +723,48 @@ const TICK = /^\d+(\.\d+)? (ns|µs|ms|s|B\/s|kB\/s|MB\/s|GB\/s|TB\/s)$/;
  */
 const squash = (text: string) => text.replace(/\s+/g, "");
 
+/**
+ * What is wrong with the race charts (src/race) inside EL, against RACE, the race the build draws
+ * there (null: none): one chart, one ball per lane, each lane named by its label and titled with
+ * every digit of its figure, every ball standing on the freeze-frame (the built page shows the race
+ * still), and no crossing counted (the counters are the browser's alone).
+ */
+export function raceProblems(el: Element | undefined, race: Race | null, where: string): string[] {
+	const charts = el ? elements(el, (e) => hasClass(e, "rc")) : [];
+	if (!race) return charts.length ? [`${where} draws a race, but its figures make none`] : [];
+	if (charts.length !== 1) return [`${where} draws ${charts.length} races; its figures make one`];
+	const chart = charts[0]!;
+	const out: string[] = [];
+	const lanes = elements(chart, (e) => hasClass(e, "rc-lane"));
+	const periods = raceTiming(race, "main", false).periods;
+	const fastest = Math.min(...periods);
+	if (lanes.length !== race.lanes.length) out.push(`${where}'s race has ${lanes.length} lanes; its figures make ${race.lanes.length}`);
+	race.lanes.forEach((lane, i) => {
+		const g = lanes[i];
+		if (!g) return;
+		const title = elements(g, (e) => e.tag === "title")[0];
+		const name = elements(g, (e) => hasClass(e, "rc-name"))[0];
+		const fig = elements(g, (e) => hasClass(e, "rc-fig"))[0];
+		if (!title || normalizeSpace(textOf(title)) !== lane.main.title) out.push(`${where}'s race lane ${i + 1} is titled ${JSON.stringify(title ? textOf(title) : "")}; expected ${JSON.stringify(lane.main.title)}`);
+		if (!name || textOf(name) !== lane.label) out.push(`${where}'s race lane ${i + 1} is named ${JSON.stringify(name ? textOf(name) : "")}; expected ${JSON.stringify(lane.label)}, whole`);
+		if (!fig || normalizeSpace(textOf(fig)) !== lane.main.text) out.push(`${where}'s race lane ${i + 1} says ${JSON.stringify(fig ? textOf(fig) : "")}; expected ${JSON.stringify(lane.main.text)}`);
+		const ball = elements(g, (e) => hasClass(e, "rc-ball"));
+		const track = elements(g, (e) => hasClass(e, "rc-track"))[0];
+		if (ball.length !== 1 || !track) out.push(`${where}'s race lane ${i + 1} has no ball on a track`);
+		else {
+			// Where the ball stands, as a share of its track: the freeze-frame's, the fastest lane at wall B.
+			const x = Number(/translate\(([-\d.]+)/.exec(ball[0]!.attributes.get("transform") ?? "")?.[1]);
+			const [x0, x1] = [Number(track.attributes.get("x1")), Number(track.attributes.get("x2"))];
+			const share = (x - x0 - BALL_R) / (x1 - x0 - 2 * BALL_R);
+			const want = staticPosition(periods[i]!, fastest);
+			if (!(Math.abs(share - want) < 0.005)) out.push(`${where}'s race lane ${i + 1} stands ${share.toFixed(3)} of the way across its track in the built page; the freeze-frame puts it at ${want.toFixed(3)}`);
+		}
+		const n = elements(g, (e) => hasClass(e, "rc-n"))[0];
+		if (n && normalizeSpace(textOf(n)) !== "") out.push(`${where}'s race lane ${i + 1} counts ${JSON.stringify(textOf(n))} crossings in the built page; its counter is the browser's`);
+	});
+	return out;
+}
+
 export function checkOpFigures(html: string, tree: Tree, benchmark: string, repository: string): FiguresResult {
 	const page = `op/${benchmark}/index.html`;
 	const problems: string[] = [];
@@ -754,6 +802,10 @@ export function checkOpFigures(html: string, tree: Tree, benchmark: string, repo
 	}
 	texts.add(spreadSubtitle(op));
 	for (const row of checkedRows) texts.add(historySubtitle(op, row.method));
+	// The race of the checked rows, coloured as the page colours them (src/op/Page.tsx).
+	const race = opRace(op, checkedRows, label, (row) => colorOf(Math.max(0, op.checked.indexOf(row.id))));
+	if (race) for (const t of raceTexts(race)) texts.add(t);
+	problems.push(...raceProblems(body, race, page));
 	if (op.kind === "sweep") {
 		const { curves, total } = sweepCurves(op, shown, op.checked);
 		if (total > curves.length) texts.add(omittedNote(curves.length, total));
@@ -1057,6 +1109,7 @@ export function checkCompareFigures(html: string, tree: Tree, slug: string | nul
 				const { curves } = sweepCurves(op, op.rows, sweepChecked(show, section));
 				marks.push(["sweep", curves.flatMap((c) => c.points.map((row) => sweepTitle(op, row, sweepFilter(op))))]);
 			}
+			problems.push(...raceProblems(el, sectionRace(show, section), `${page}: section ${section.key}`));
 			for (const [chart, want] of marks) {
 				const missing = want.filter((t) => !drawn.has(t));
 				if (missing.length) say(`section ${section.key}'s ${chart} chart lacks ${missing.length} of its ${want.length} marks, the first ${JSON.stringify(missing[0])}`);

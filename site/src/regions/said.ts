@@ -27,7 +27,7 @@ export const PCTS: readonly { id: Pct; pill: string }[] = [
 	{ id: "p99_9", pill: "P99.9" },
 ];
 
-export type View = "heatmap" | "reciprocity" | "given" | "diagonal";
+export type View = "heatmap" | "reciprocity" | "given" | "diagonal" | "race";
 
 /** The views of the matrix, as their pills say them: the heatmap first, and the default. */
 export const VIEWS: readonly { id: View; pill: string }[] = [
@@ -35,6 +35,7 @@ export const VIEWS: readonly { id: View; pill: string }[] = [
 	{ id: "reciprocity", pill: "Reciprocity" },
 	{ id: "given", pill: "Given vs received" },
 	{ id: "diagonal", pill: "Same vs cross" },
+	{ id: "race", pill: "Race" },
 ];
 
 /** Every word of the controls: what check-figures holds to be the page's own. */

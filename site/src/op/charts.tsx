@@ -7,14 +7,14 @@ import { formatCount, formatDuration, formatMoment } from "../data";
 import { type OpData, type OpRow } from "../data/ops";
 import { logShare, rate, said } from "../home/format";
 import { barsOf, clip, cutOf, decadeTicks, linearTicks, type Mark, RANGES, range, rangesOf, setRange } from "../home/histogram";
+import { colorOf, tallyOf as tally } from "../race/lanes";
 import { groupName, historyTitle, leadLabel, noP99Note, omittedNote, PERCENTILES, phaseTitle, SPREAD, spreadSubtitle, historySubtitle, spreadTitle, sweepCurves, sweepTitle, tailTitle } from "./said";
 
 type Scalar = string | number | boolean;
 
 type Loose = Record<string, any>;
 
-/** The colour of the Nth checked row: the timetable's machine palette and a ninth, which only charts use. */
-export const colorOf = (n: number) => `var(--mc-${n % 9})`;
+export { colorOf } from "../race/lanes";
 
 /** A log axis padded around [LO, HI], and at most about six of its ticks; round linear ones on an axis too narrow for two. */
 function logAxis(lo: number, hi: number) {
@@ -318,11 +318,7 @@ export function PhaseBars(props: { op: OpData; rows: () => OpRow[]; color: (row:
 // ---------------------------------------------------------------- what needs a Series' own file
 
 /** The tally a Series file pools for the row's figure, with a histogram: ops v1's metric, or requests' total. */
-function tallyOf(op: OpData, row: OpRow, file: Loose): Loose | null {
-	const d = file.derivations?.[row.method] as Loose | undefined;
-	const t = (row.method === "ops_v1" ? d?.pool?.metrics?.[op.metric ?? Object.keys(d?.pool?.metrics ?? {}).sort()[0] ?? ""] : d?.pool?.phases?.total) as Loose | undefined;
-	return Array.isArray(t?.histogram) && t.histogram.length ? t : null;
-}
+const tallyOf = (op: OpData, row: OpRow, file: Loose): Loose | null => tally(row.method, op.metric, file);
 
 /** A tally's P99 and P99.9, those it publishes, as ops v1 (`p99_ns`) or requests (`p99`) name them. */
 const tailMarks = (t: Loose): Mark[] =>

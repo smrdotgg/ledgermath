@@ -12,10 +12,13 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, type PageData } from "../data";
-import { benchmarksOf, type CompareSection, COMPARE_PATH, type ShowdownData, statusOf } from "../data/compare";
+import { benchmarksOf, type CompareSection, COMPARE_PATH, entryRow, type ShowdownData, statusOf } from "../data/compare";
 import { type OpData, type OpRow, opPath } from "../data/ops";
 import { logShare } from "../home/format";
 import { createLoader, type Load } from "../home/Inspector";
+import { barsOf } from "../home/histogram";
+import { RaceChart } from "../race/RaceChart";
+import { tallyOf } from "../race/lanes";
 import { CodeExcerpt } from "../home/Provenance";
 import { excerptId, isArm } from "../home/excerpts";
 import { colorOf, type Held, LatencyHistogramOverlay, PhaseBars, SaturationSweepChart, TailPercentileCurve } from "../op/charts";
@@ -24,7 +27,7 @@ import { CODE } from "virtual:ledgermath-excerpts";
 import { REPOSITORY_FILES } from "../pages.text";
 import { SortHead } from "../tables/SortHead";
 import { type Order, sortRows } from "../tables/sort";
-import { COLUMN_HEAD, COMPARE_FIRST, type CompareSort, entryBadges, entryItems, entrySortValue, LADDER_SUBTITLE, ladderCaption, ladderTitle, ladderValues, opLinkText, opOfRow, primaryOf, sectionRows, statusWords, sweepChecked, sweepFilter } from "./said";
+import { COLUMN_HEAD, COMPARE_FIRST, type CompareSort, entryBadges, entryItems, entrySortValue, LADDER_SUBTITLE, ladderCaption, ladderTitle, ladderValues, opLinkText, opOfRow, primaryOf, sectionRace, sectionRows, statusWords, sweepChecked, sweepFilter } from "./said";
 
 export default function ShowdownPage(props: { data: PageData; show: ShowdownData }) {
 	const data = props.data;
@@ -93,7 +96,9 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 	const color = (row: OpRow) => colorOf(indexOf.get(row.id) ?? 0);
 	const label = (row: OpRow) => labelOf.get(row.id) ?? row.type ?? "";
 	const opOf = (row: OpRow): OpData => opOfRow(show, row) ?? rows[0]!.op;
-	const drawn = section.charts.some((c) => c === "tail" || c === "histogram" || c === "phases");
+	const race = sectionRace(show, section);
+	// The swatches name each entry's colour wherever a chart draws the entries in it.
+	const drawn = section.charts.some((c) => c === "tail" || c === "histogram" || c === "phases") || race !== null;
 	const [asked, setAsked] = createSignal(false);
 	const histRows = rows.filter(({ row }) => row.method !== "runs_v1").map(({ row }) => row);
 	createEffect(
@@ -109,6 +114,20 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 			if (l?.state === "error") return { row, file: null, state: "error", message: l.message };
 			return { row, file: null, state: l?.state === "loading" || asked() ? "loading" : "idle" };
 		});
+	/** A race lane's pooled histogram (the lane's key is its entry's place in the section), once its Series file is held: what Live tail draws from. */
+	const rowAt = (key: string) => entryRow(show, section.entries[Number(key)]!);
+	const raceTail = histRows.length === 0
+		? undefined
+		: {
+				bins: (key: string) => {
+					const row = rowAt(key);
+					const h = row ? held().find((x) => x.row === row) : undefined;
+					const t = h?.file ? tallyOf(row!.method, opOf(row!).metric, h.file) : null;
+					return t ? barsOf(t.histogram) : null;
+				},
+				ask: () => setAsked(true),
+				waiting: () => held().some((h) => h.state === "loading"),
+			};
 	// The table: in the section's own order until a head is clicked; each entry keeps its colour and its data-entry whatever the order.
 	const items = entryItems(show, section);
 	const [order, setOrder] = createSignal<Order<CompareSort> | null>(null);
@@ -211,8 +230,9 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 					</tbody>
 				</table>
 			</div>
-			<Show when={section.charts.length > 0 || section.sweep}>
+			<Show when={section.charts.length > 0 || section.sweep || race}>
 				<div class="op-charts">
+					<Show when={race}>{(r) => <RaceChart race={r} percentiles tail={race!.kind === "latency" ? raceTail : undefined} />}</Show>
 					<Show when={section.sweep}>
 						{(s) => (
 							<div class="op-wide cmp-sweep">

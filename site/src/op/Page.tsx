@@ -14,6 +14,9 @@ import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, formatCount, type PageData } from "../data";
 import { type About, dimValue, type OpData, type OpRow, speedOf } from "../data/ops";
 import { createLoader, type Load } from "../home/Inspector";
+import { barsOf } from "../home/histogram";
+import { RaceChart } from "../race/RaceChart";
+import { opRace, tallyOf } from "../race/lanes";
 import { CodeExcerpt } from "../home/Provenance";
 import { excerptId, isArm } from "../home/excerpts";
 import { CODE } from "virtual:ledgermath-excerpts";
@@ -96,6 +99,18 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 			if (l?.state === "error") return { row, file: null, state: "error", message: l.message };
 			return { row, file: null, state: l?.state === "loading" || asked() ? "loading" : "idle" };
 		});
+	/** The checked rows as a race (src/race): where the page races and two or more have a figure within a linear spread. */
+	const race = createMemo(() => opRace(op, checkedRows(), label, color));
+	/** A race lane's pooled histogram (its key is its row's id), once its Series file is held: what Live tail draws from. Asking loads the checked rows' files, as the histograms' button does. */
+	const raceTail = {
+		bins: (key: string) => {
+			const h = held().find((x) => x.row.id === key);
+			const t = h?.file ? tallyOf(h.row.method, op.metric, h.file) : null;
+			return t ? barsOf(t.histogram) : null;
+		},
+		ask: () => setAsked(true),
+		waiting: () => held().some((h) => h.state === "loading"),
+	};
 	/** The row Code & config shows: the one checked last, else the first the filter shows. */
 	const primary = (): OpRow | undefined => checkedRows().at(-1) ?? sorted()[0];
 
@@ -290,6 +305,9 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 						</For>
 					</div>
 					<div class="op-charts">
+						<Show when={race()}>
+							<RaceChart race={race} percentiles tail={hasHistogram ? raceTail : undefined} />
+						</Show>
 						<Show when={op.kind === "sweep" && op.sweep}>
 							<SaturationSweepChart op={op} rows={shown} filter={filter} checked={checked} onToggle={toggle} />
 						</Show>

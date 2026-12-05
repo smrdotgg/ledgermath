@@ -52,6 +52,25 @@
  *     the first card's showdown → its first entry's operation page, with no new document, and no
  *     request to the data API before the operation page (where the pointer, resting on a row after
  *     the click, may prefetch its Series file: refused without counting, as in 5).
+ *  8b. The race charts (src/race/RaceChart.tsx), with the data API answered by a made-up Series
+ *     (RACE_FILE): on the showdowns that race and RACE_OPS, at both sizes, each race's freeze-frame
+ *     (each ball where the built page put it), its lanes within its box and not overlapping, and
+ *     axe-core's WCAG 2.1 A and AA rules on it; at desktop size, Play, Pause, Reset, P99, 1× real
+ *     time and Live tail, with no request to the data API before Live tail is pressed. RACE_NONE
+ *     draw no race. On /regions' Race view, at both sizes, from each Region at TCP RTT: a lane a
+ *     destination, each named from its Region, a click and Enter opening its pair's drawer, Close
+ *     giving the focus back to the lane, and to it still when P99 is chosen with its drawer open;
+ *     one slow motion for P50, P99 and P99.9 of each latency matrix; a throughput race offers no
+ *     Live tail and runs in real time. With motion allowed, /compare/s3#small plays on screen and
+ *     runs no frames off it. A live tail whose histograms arrive late and one at a time sends no
+ *     lane's counter back. The speed slider: at desktop size, with every race's controls, a slider
+ *     named Speed at 1×, its keys hopping to 2×, 10× and 0.1×, the caption and the streaks following,
+ *     no paused ball moved by it, a double click on its readout, 1× real time and Slow-mo bringing it
+ *     back to 1×; on an operation page, at P50 and in a live tail, 10× counting many times the
+ *     crossings of 0.1× in the same time, no counter going back as the speed changes. The race's
+ *     controls at 1280 and 390 px, dark and light, within the chart and passing axe-core. On
+ *     /compare/s3 in both schemes, a race lane's name and figure, selected, show their glyphs on
+ *     the selection (an SVG text's fill turns with ::selection).
  *  9. At desktop size, the machine pages change the page in place: / → the header's "Machines" →
  *     a click on c8i.2xlarge's row (not its link: the row itself leads there) → its profile's first
  *     operation's page, with no new document and no request to the data API before the operation
@@ -165,6 +184,10 @@ import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../../infra/site/site-functions";
 import { COPY_LABELS, COPY_SHOWN_FOR } from "../src/docs/sections";
 import { DIRECTORY_SORTS } from "../src/machines/said";
 import { MEASURES, PCTS, VIEWS } from "../src/regions/said";
+import { SHOWDOWNS } from "../src/data/compare";
+import { OP_META } from "../src/data/ops";
+import { BALL_R } from "../src/race/math";
+import { binOf } from "../../methods/requests/v1/numbers";
 
 const PATHS = ["/", "/regions", "/docs/"];
 /** Every choice of the /regions controls: each measure, its option (the group and the pill) and its percentile. */
@@ -662,6 +685,236 @@ const ratioProblems = (table: Locator, where: string) =>
 		}
 		return out;
 	}, where);
+
+// ---------------------------------------------------------------- the race charts (src/race)
+
+/** The showdowns, the operation pages and the /regions view that race, and the pages that must not. */
+const RACE_COMPARE = ["/compare/nvme-vs-ebs", "/compare/s3", "/compare/network"];
+const RACE_NONE = ["/compare/x86-vs-arm", "/op/hash"];
+const RACE_OPS = ["/op/http_get", "/op/disk_read_io_uring"];
+const AXE = join(import.meta.dir, "..", "node_modules", "axe-core", "axe.min.js");
+
+/**
+ * A Series file the data API is played to answer for a live tail: one pooled histogram, for every
+ * metric an operation page may show and for the requests Methods' total, so that whichever the race
+ * reads, it has one. A long tail: most observations near 1 ms, a few at 5 to 40 ms.
+ */
+const RACE_FILE = (() => {
+	const histogram = [
+		[binOf(900_000), 40],
+		[binOf(1_000_000), 120],
+		[binOf(1_200_000), 60],
+		[binOf(5_000_000), 6],
+		[binOf(40_000_000), 2],
+	];
+	const tally = { histogram, count: 228, p50_ns: 1_000_000, p99_ns: 40_000_000, p50: 1_000_000, p99: 40_000_000 };
+	const metrics = Object.fromEntries(OP_META.flatMap((m) => (m.metric ? [[m.metric, tally]] : [])));
+	return JSON.stringify({ derivations: { ops_v1: { pool: { metrics } }, requests_v1: { pool: { phases: { total: tally } } }, requests_v2: { pool: { phases: { total: tally } } } } });
+})();
+
+/** Each ball of the race CHART: how far across its track it stands (0 wall A, 1 wall B), and its lane's crossing counter. */
+const raceBalls = (chart: Locator) =>
+	chart.evaluate((el, r) => {
+		return [...el.querySelectorAll(".rc-lane")].map((g) => {
+			const t = g.querySelector(".rc-track")!;
+			const x = Number(/translate\(([-\d.]+)/.exec(g.querySelector(".rc-ball")?.getAttribute("transform") ?? "")?.[1]);
+			const [x0, x1] = [Number(t.getAttribute("x1")), Number(t.getAttribute("x2"))];
+			return { share: (x - x0 - r) / (x1 - x0 - 2 * r), count: g.querySelector(".rc-n")?.textContent ?? "" };
+		});
+	}, BALL_R);
+
+/** What is wrong with the layout of the race CHART: an SVG wider than its box, two lanes over one another, a name not clipped short of its figure, a figure over the track or the counter. */
+const raceLayoutProblems = (chart: Locator) =>
+	chart.evaluate((el) => {
+		const out: string[] = [];
+		const svg = el.querySelector(".rc-plot svg") as SVGSVGElement | null;
+		if (!svg) return ["no SVG"];
+		const box = el.querySelector(".rc-plot")!.getBoundingClientRect();
+		const w = svg.getBoundingClientRect().width;
+		if (w > box.width + 0.5) out.push(`the race is ${w} px wide in a box of ${box.width}`);
+		const narrow = svg.classList.contains("narrow");
+		let last = -Infinity;
+		for (const [i, g] of [...svg.querySelectorAll(".rc-lane")].entries()) {
+			const hit = g.querySelector(".rc-hit")!;
+			const top = Number(hit.getAttribute("y"));
+			if (top < last - 0.5) out.push(`lane ${i + 1} overlaps the lane above it`);
+			last = top + Number(hit.getAttribute("height"));
+			const name = g.querySelector(".rc-name") as SVGTextElement;
+			const id = /url\(#(.+)\)/.exec(name.getAttribute("clip-path") ?? "")?.[1] ?? "";
+			const clip = id ? document.getElementById(id)?.querySelector("rect") : null;
+			if (!clip) {
+				out.push(`lane ${i + 1}'s name is not clipped`);
+				continue;
+			}
+			const clipEnd = Number(clip.getAttribute("x")) + Number(clip.getAttribute("width"));
+			const fig = (g.querySelector(".rc-fig") as SVGTextElement).getBBox();
+			const n = (g.querySelector(".rc-n") as SVGTextElement).getBBox();
+			const t = g.querySelector(".rc-track")!;
+			const [x0, x1] = [Number(t.getAttribute("x1")), Number(t.getAttribute("x2"))];
+			if (clipEnd > fig.x - 2) out.push(`lane ${i + 1}'s name runs to ${clipEnd.toFixed(1)}, into its figure at ${fig.x.toFixed(1)}`);
+			if (fig.x < -0.5 || n.x + n.width > svg.viewBox.baseVal.width + 0.5) out.push(`lane ${i + 1}'s figure or counter is outside the chart`);
+			if (!narrow && fig.x + fig.width > x0 - 2) out.push(`lane ${i + 1}'s figure runs onto its track`);
+			if (!narrow && n.width > 0 && n.x < x1 + 2) out.push(`lane ${i + 1}'s counter runs onto its track`);
+			if (narrow && n.width > 0 && n.x < fig.x + fig.width + 2) out.push(`lane ${i + 1}'s counter runs into its figure`);
+		}
+		return out;
+	});
+
+/** Accessibility violations axe-core finds in the race CHART (WCAG 2.1 A and AA). */
+async function raceAxe(page: Page, chart: Locator): Promise<string[]> {
+	if (!(await page.evaluate(() => "axe" in window))) await page.addScriptTag({ path: AXE });
+	const handle = await chart.elementHandle();
+	return page.evaluate(async (el) => {
+		const axe = (window as unknown as { axe: { run: (c: Element, o: object) => Promise<{ violations: { id: string; help: string; nodes: unknown[] }[] }> } }).axe;
+		const r = await axe.run(el as Element, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] } });
+		return r.violations.map((v) => `axe: ${v.id} (${v.help}) on ${v.nodes.length} elements`);
+	}, handle);
+}
+
+/**
+ * What is wrong with the race CHART on PAGE, reached with reduced motion: it stands still on its
+ * freeze-frame (the fastest ball at wall B, every other short of it, no crossing counted); its layout
+ * (raceLayoutProblems); axe-core's findings; and, when FULL, its controls: Play moves the balls and
+ * counts crossings, Pause holds them, Reset puts every ball at wall A, the P99 says its figures, real
+ * time says so, and Live tail draws from histograms (API counts the data API's requests: none before
+ * Live tail is pressed; LIVE_API says whether Live tail may ask it for them).
+ */
+async function raceProblems(page: Page, chart: Locator, where: string, full: boolean, api: () => number, liveApi: boolean): Promise<string[]> {
+	const out: string[] = [];
+	const say = (what: string) => out.push(`${where}: ${what}`);
+	await chart.scrollIntoViewIfNeeded();
+	if ((await chart.getAttribute("data-state")) !== "paused") say(`with reduced motion the race is ${await chart.getAttribute("data-state")}, not paused`);
+	const still = await raceBalls(chart);
+	if (still.length < 2) say(`${still.length} lanes`);
+	const most = Math.max(...still.map((b) => b.share));
+	if (Math.abs(most - 1) > 0.01) say(`on the freeze-frame the fastest ball stands ${most.toFixed(3)} of the way across, not at wall B`);
+	if (still.some((b) => !(b.share >= -0.001 && b.share <= 1.001))) say("a ball stands off its track");
+	if (still.some((b) => b.count !== "")) say(`the freeze-frame counts crossings: ${still.map((b) => b.count).join(", ")}`);
+	for (const p of await raceLayoutProblems(chart)) say(p);
+	for (const p of await raceAxe(page, chart)) say(p);
+	if (!full) return out;
+	const button = (name: string) => chart.locator(".rc-bar").getByRole("button", { name, exact: true });
+	await button("Play").click();
+	if ((await chart.getAttribute("data-state")) !== "playing") say("Play did not start the race");
+	await page.waitForTimeout(400);
+	const moved = await raceBalls(chart);
+	if (!moved.some((b, i) => Math.abs(b.share - still[i]!.share) > 0.01)) say("no ball moved once Play was pressed");
+	if (!moved.every((b) => /^×\d+$/.test(b.count))) say(`once playing, the counters say ${JSON.stringify(moved.map((b) => b.count))}`);
+	await button("Pause").click();
+	const held = await raceBalls(chart);
+	await page.waitForTimeout(250);
+	if (JSON.stringify(await raceBalls(chart)) !== JSON.stringify(held)) say("the balls moved while paused");
+	await button("Reset").click();
+	const reset = await raceBalls(chart);
+	if (!reset.every((b) => Math.abs(b.share) < 0.005 && b.count === "×0")) say(`Reset left the balls at ${reset.map((b) => b.share.toFixed(3)).join(", ")} (${reset.map((b) => b.count).join(", ")}), not at wall A, uncounted`);
+	const figs = () => chart.locator(".rc-fig").allTextContents();
+	const caption = async () => ((await chart.locator(".rc-scale").textContent()) ?? "").trim();
+	if ((await button("P99").count()) > 0) {
+		const before = await figs();
+		await button("P99").click();
+		if ((await button("P99").getAttribute("aria-pressed")) !== "true") say("P99 is not pressed once chosen");
+		if (JSON.stringify(await figs()) === JSON.stringify(before)) say("P99 shows the same figures as P50");
+		if (!(await caption()).includes("P99")) say(`at P99 the caption says ${JSON.stringify(await caption())}`);
+		await button("P50").click();
+	}
+	if ((await button("1× real time").count()) > 0 && (await button("1× real time").isVisible())) {
+		await button("1× real time").click();
+		if (!(await caption()).endsWith("real time")) say(`in real time the caption says ${JSON.stringify(await caption())}`);
+		await button("Slow-mo").click();
+		if (!(await caption()).endsWith("slow motion")) say(`back in slow motion the caption says ${JSON.stringify(await caption())}`);
+	}
+	for (const p of await speedProblems(page, chart, button, caption)) say(p);
+	if (api() > 0) say(`${api()} requests to the data API before Live tail was pressed`);
+	const live = button("Live tail");
+	if ((await live.count()) > 0 && (await live.isVisible())) {
+		await live.click();
+		if ((await chart.getAttribute("data-mode")) !== "live") say("Live tail did not start the live tail");
+		await chart.locator(".rc-note").waitFor({ state: "detached", timeout: 5000 }).catch(() => say("Live tail: not every lane had its histogram within 5 s"));
+		if (!liveApi && api() > 0) say(`Live tail asked the data API ${api()} times, when the page holds the histograms`);
+		if (liveApi && api() === 0) say("Live tail asked the data API for nothing, though the page held no histogram");
+		await button("Play").click();
+		await page.waitForTimeout(500);
+		if (!(await raceBalls(chart)).every((b) => /^×\d+$/.test(b.count))) say("a live tail counts no crossings");
+		await button("Pause").click();
+	}
+	return out;
+}
+
+/** The race CHART's speed slider and its readout. */
+const speedOf = (chart: Locator) => ({ slider: chart.getByRole("slider", { name: "Speed", exact: true }), readout: async () => ((await chart.locator(".rc-speed output").textContent()) ?? "").trim() });
+
+/**
+ * What is wrong with the speed slider of the race CHART, paused: it is a slider named Speed at 1×
+ * (readout and aria-valuetext), its arrow keys hop 1× → 2× and End and Home go to 10× and 0.1×, the
+ * caption changing with it, no lane streaking at 0.1× that does not at 1×, nor at 1× that does not at
+ * 10×; no change of speed moves a paused ball or touches its counter; a double click on the readout
+ * brings it back to 1×; and, where the race offers it, 1× real time and Slow-mo each bring it back
+ * to 1×, the caption saying real time.
+ */
+async function speedProblems(page: Page, chart: Locator, button: (name: string) => Locator, caption: () => Promise<string>): Promise<string[]> {
+	const out: string[] = [];
+	const { slider, readout } = speedOf(chart);
+	if ((await slider.count()) !== 1) return [`${await slider.count()} sliders named Speed`];
+	if (await slider.isDisabled()) out.push("the Speed slider is disabled");
+	const at = async (want: string, how: string) => {
+		const [r, v, d] = [await readout(), await slider.getAttribute("aria-valuetext"), await chart.getAttribute("data-speed")];
+		if (r !== want || v !== `${want} speed`) out.push(`${how}: the Speed readout says ${JSON.stringify(r)} and its aria-valuetext ${JSON.stringify(v)}; expected ${JSON.stringify(want)}`);
+		return Number(d);
+	};
+	await at("1×", "on load");
+	const balls = JSON.stringify(await raceBalls(chart));
+	const home = await caption();
+	const fast = () => chart.locator(".rc-lane.fast").count();
+	const f1 = await fast();
+	await slider.focus();
+	await page.keyboard.press("ArrowRight");
+	if ((await at("2×", "ArrowRight from 1×")) !== 2) out.push(`at 2× the chart says it plays at ${await chart.getAttribute("data-speed")}`);
+	if ((await caption()) === home) out.push(`at 2× the caption still says ${JSON.stringify(home)}`);
+	await page.keyboard.press("End");
+	await at("10×", "End");
+	const f10 = await fast();
+	await page.keyboard.press("Home");
+	await at("0.1×", "Home");
+	const f01 = await fast();
+	if (!(f01 <= f1 && f1 <= f10)) out.push(`lanes streaking: ${f01} at 0.1×, ${f1} at 1×, ${f10} at 10×; slower should streak no more`);
+	if (JSON.stringify(await raceBalls(chart)) !== balls) out.push("a change of speed moved a paused ball or changed its counter");
+	await page.keyboard.press("End");
+	await chart.locator(".rc-speed output").dblclick();
+	await at("1×", "a double click on the readout");
+	if ((await caption()) !== home) out.push(`back at 1× the caption says ${JSON.stringify(await caption())}, not ${JSON.stringify(home)}`);
+	if ((await button("1× real time").count()) > 0 && (await button("1× real time").isVisible())) {
+		await slider.focus();
+		await page.keyboard.press("End");
+		await button("1× real time").click();
+		await at("1×", "1× real time, from 10×");
+		if (!(await caption()).endsWith(" · real time")) out.push(`1× real time, from 10×: the caption says ${JSON.stringify(await caption())}`);
+		await slider.focus();
+		await page.keyboard.press("Home");
+		await button("Slow-mo").click();
+		await at("1×", "Slow-mo, from 0.1×");
+		if ((await caption()) !== home) out.push(`Slow-mo, from 0.1×: the caption says ${JSON.stringify(await caption())}, not ${JSON.stringify(home)}`);
+	}
+	return out;
+}
+
+/** What is wrong with the layout of the race CHART's controls: a control past the chart's edge, the slider's name, track and readout over one another, or the page scrolling sideways. */
+const raceBarProblems = (chart: Locator) =>
+	chart.evaluate((el) => {
+		const out: string[] = [];
+		const box = el.getBoundingClientRect();
+		for (const c of el.querySelectorAll(".rc-bar > *")) {
+			const r = c.getBoundingClientRect();
+			if (r.width > 0 && (r.left < box.left - 0.5 || r.right > box.right + 0.5)) out.push(`${c.className || c.tagName} runs from ${r.left.toFixed(0)} to ${r.right.toFixed(0)}, outside the chart (${box.left.toFixed(0)} to ${box.right.toFixed(0)})`);
+		}
+		const parts = [...el.querySelectorAll(".rc-speed > *")].map((c) => c.getBoundingClientRect());
+		if (parts.length !== 3) out.push(`the speed control has ${parts.length} parts, not its name, slider and readout`);
+		for (let i = 1; i < parts.length; i++) if (parts[i]!.left < parts[i - 1]!.right - 0.5) out.push(`the speed control's part ${i + 1} overlaps part ${i}`);
+		const input = el.querySelector(".rc-speed input") as HTMLInputElement | null;
+		if (input && getComputedStyle(input).appearance !== "none") out.push("the slider keeps the browser's own look");
+		const over = document.documentElement.scrollWidth - window.innerWidth;
+		if (over > 0) out.push(`the page scrolls sideways by ${over} px`);
+		return out;
+	});
 
 const hydrated = (page: Page) => page.waitForFunction(() => performance.getEntriesByName("hydrated", "mark").length > 0, undefined, { timeout: 15000 });
 
@@ -1460,6 +1713,351 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				seen.problems.push(`/regions layout failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			results.push({ name: `/regions at ${size.name}: no view or choice of the controls, and no mark pointed at, moves what is below them`, problems: seen.problems });
+			await context.close();
+		}
+
+		// The race charts: on the showdowns' sections that race, the operation pages that race, and
+		// /regions' Race view; at both sizes, each standing on its freeze-frame with reduced motion, laid
+		// out within its box (at 390 px, a lane on two lines), passing axe-core; at desktop size (dark)
+		// each control doing what it says, Live tail drawing from histograms the API is played to give
+		// (only once asked) or, on /regions, from the drawers pack (nothing asked of the API).
+		for (const size of SIZES) {
+			const full = size.name === "desktop";
+			const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce", colorScheme: full ? "dark" : "light" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, API);
+			let api = 0;
+			await page.route(`${API}/**`, (route) => {
+				api++;
+				return route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: RACE_FILE });
+			});
+			try {
+				for (const path of [...RACE_COMPARE, ...RACE_OPS, ...RACE_NONE].filter((p) => existsSync(join(root, p.slice(1), "index.html")))) {
+					await page.waitForLoadState("networkidle");
+					await page.goto(origin + path);
+					await hydrated(page);
+					const charts = page.locator(".rc");
+					const n = await charts.count();
+					if (RACE_NONE.includes(path)) {
+						if (n > 0) seen.problems.push(`${path} draws ${n} races; it races nothing`);
+						continue;
+					}
+					if (n === 0) seen.problems.push(`${path} draws no race`);
+					const slug = path.startsWith("/compare/") ? path.slice("/compare/".length) : null;
+					const def = slug ? SHOWDOWNS.find((d) => d.slug === slug) : undefined;
+					for (const section of def?.sections ?? []) if (!section.race && (await page.locator(`section#${section.key} .rc`).count()) > 0) seen.problems.push(`${path}#${section.key} draws a race; the showdown races nothing there`);
+					for (let i = 0; i < n; i++) {
+						const chart = charts.nth(i);
+						const at = slug ? `${path}#${await chart.evaluate((el) => el.closest("section.cmp-section")?.id ?? "?")}` : path;
+						api = 0;
+						seen.problems.push(...(await raceProblems(page, chart, `${at} at ${size.name} size`, full, () => api, true)));
+						const out = await chart.evaluate((el) => Math.ceil(el.getBoundingClientRect().right - window.innerWidth));
+						if (out > 0) seen.problems.push(`${at} at ${size.name} size: the race runs ${out} px past the window's edge`);
+					}
+				}
+			} catch (error) {
+				seen.problems.push(`the races failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: `the race charts of the showdowns and operation pages: freeze-frame, layout, axe-core${full ? ", every control, Live tail only once asked" : ""}, at ${size.name} size`, problems: seen.problems });
+			await context.close();
+		}
+		// /regions' Race view, at both sizes: from each Region, for TCP RTT, a lane a destination, each opening its pair's drawer and Close giving the focus back to it; Live tail from the drawers pack.
+		for (const size of SIZES) {
+			const full = size.name === "desktop";
+			const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce", colorScheme: full ? "light" : "dark" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, pack ? undefined : API);
+			let api = 0;
+			page.on("request", (r) => r.url().startsWith(`${API}/`) && api++);
+			try {
+				await page.goto(`${origin}/regions`);
+				await hydrated(page);
+				if (pack) await packIn(page, seen);
+				const pill = (group: string, name: string) => page.locator(`.pills[aria-labelledby="${group}"]`).getByRole("button", { name, exact: true });
+				await pill("rg-view", "Race").click();
+				await pill("rg-measure", MEASURES.find((m) => m.id === "tcp")!.pill).click();
+				const view = page.locator('.rg-chart[data-view="race"]');
+				const chart = view.locator(".rc");
+				const from = view.locator('.pills[aria-labelledby="rg-from"] button');
+				if ((await from.count()) !== 7) seen.problems.push(`/regions, Race: ${await from.count()} Regions to race from, not 7`);
+				if (((await view.locator('.pills[aria-labelledby="rg-from"] button[aria-pressed="true"]').textContent()) ?? "").trim() !== "us-east-2") seen.problems.push("/regions, Race: the race does not start from us-east-2");
+				for (let i = 0; i < (await from.count()); i++) {
+					const name = ((await from.nth(i).textContent()) ?? "").trim();
+					await from.nth(i).click();
+					const where = `/regions, Race, TCP RTT from ${name}, at ${size.name} size`;
+					if ((await chart.count()) === 0) {
+						if ((await view.locator(".rg-none").count()) === 0) seen.problems.push(`${where}: no race and no word why`);
+						continue;
+					}
+					seen.problems.push(...(await raceProblems(page, chart, where, false, () => api, false)));
+					const lanes = chart.locator("svg .rc-lane[data-open]");
+					const labels = await lanes.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? ""));
+					if (labels.some((l) => !l.startsWith(`${name} → `))) seen.problems.push(`${where}: a lane's name does not say it is from ${name}: ${JSON.stringify(labels[0])}`);
+					// A lane by the pointer and by the keyboard opens its pair's drawer, and Close gives the focus back to that very lane.
+					const k = (await lanes.count()) - 1;
+					const lane = lanes.nth(k);
+					const to = labels[k]?.split(" → ")[1]?.split(" ")[0] ?? "";
+					for (const how of ["click", "Enter"] as const) {
+						if (how === "click") await lane.click();
+						else {
+							await lane.focus();
+							await page.keyboard.press("Enter");
+						}
+						await page.locator(".rg-detail .inspector").waitFor({ timeout: 10000 });
+						const head = ((await page.locator(".rg-detail-head h2").textContent()) ?? "").replace(/\s+/g, " ").trim();
+						if (head !== `${name} → ${to}`) seen.problems.push(`${where}: a ${how} on the lane to ${to} opened ${JSON.stringify(head)}`);
+						await page.locator(".rg-detail-head button.rg-close").click();
+						if (!(await lane.evaluate((el) => el === document.activeElement))) seen.problems.push(`${where}: Close, after a ${how} on the lane to ${to}, did not give the focus back to it`);
+					}
+					if (size.name === "phone") {
+						const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
+						if (over > 0) seen.problems.push(`${where}: the page scrolls sideways by ${over} px at 390 px wide`);
+					}
+				}
+				// Back to us-east-2: the controls, and a live tail from the pack.
+				await from.first().click();
+				if (full && pack && (await chart.count()) > 0) seen.problems.push(...(await raceProblems(page, chart, `/regions, Race, TCP RTT from us-east-2, at ${size.name} size`, true, () => api, !pack)));
+				// The percentile changed while a lane's drawer is open: the lane keeps its element, and Close still gives the focus back to it.
+				if ((await chart.count()) > 0) {
+					const where = `/regions, Race, TCP RTT from us-east-2, at ${size.name} size`;
+					const lane = chart.locator("svg .rc-lane[data-open]").first();
+					const el = await lane.elementHandle();
+					await lane.focus();
+					await page.keyboard.press("Enter");
+					await page.locator(".rg-detail .inspector").waitFor({ timeout: 10000 });
+					await pill("rg-pct", "P99").click();
+					if (!(await el!.evaluate((e) => e.isConnected))) seen.problems.push(`${where}: P99, with a lane's drawer open, replaced the lane's element`);
+					await page.locator(".rg-detail-head button.rg-close").click();
+					if (!(await el!.evaluate((e) => e === document.activeElement))) seen.problems.push(`${where}: Close, after P99 was chosen with a lane's drawer open, did not give the focus back to the lane`);
+					await pill("rg-pct", "P50").click();
+				}
+				// One slow-motion factor for P50, P99 and P99.9 of each latency matrix, so that a higher percentile is always slower on screen.
+				for (const m of MEASURES.filter((m) => m.id !== "throughput")) {
+					await pill("rg-measure", m.pill).click();
+					const factors: string[] = [];
+					for (const p of PCTS) {
+						await pill("rg-pct", p.pill).click();
+						if ((await chart.count()) === 0) continue;
+						const said = /([\d,.]+)× slow motion/.exec(((await chart.locator(".rc-scale").textContent()) ?? "").trim())?.[1];
+						if (said) factors.push(`${p.pill} ${said}×`);
+					}
+					if (new Set(factors.map((f) => f.split(" ")[1])).size > 1) seen.problems.push(`/regions, Race, ${m.pill} from us-east-2, at ${size.name} size: the slow motion changes with the percentile (${factors.join(", ")})`);
+				}
+				await pill("rg-pct", "P50").click();
+				// A throughput race keeps the live tail's place, unseen, and runs in real time.
+				await pill("rg-measure", MEASURES.find((m) => m.id === "throughput")!.pill).click();
+				if ((await chart.count()) > 0) {
+					if (await chart.locator(".rc-live").isVisible()) seen.problems.push("/regions, Race, S3 Throughput: Live tail is offered on a throughput race");
+					if (!/ per crossing · real time$/.test(((await chart.locator(".rc-scale").textContent()) ?? "").trim())) seen.problems.push("/regions, Race, S3 Throughput: the caption does not say a chunk a crossing, in real time");
+				}
+			} catch (error) {
+				seen.problems.push(`/regions, Race failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: `/regions, Race: from each Region, a lane a destination opening its drawer, Close back to the lane, Live tail from the pack, at ${size.name} size`, problems: seen.problems });
+			await context.close();
+		}
+		// With motion: a race plays once on screen, and its frames stop while it is off screen.
+		if (existsSync(join(root, "compare", "s3", "index.html"))) {
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "no-preference" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, API);
+			try {
+				await page.goto(`${origin}/compare/s3`);
+				await hydrated(page);
+				const chart = page.locator("section#small .rc");
+				await chart.scrollIntoViewIfNeeded();
+				await page.waitForTimeout(300);
+				if ((await chart.getAttribute("data-state")) !== "playing" || (await chart.getAttribute("data-running")) !== "true") seen.problems.push(`/compare/s3#small, on screen with motion allowed: ${await chart.getAttribute("data-state")}, frames ${await chart.getAttribute("data-running") ?? "never run"}`);
+				await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+				await page.waitForTimeout(300);
+				if ((await chart.getAttribute("data-running")) !== "false") seen.problems.push("/compare/s3#small: its frames run while it is off screen");
+			} catch (error) {
+				seen.problems.push(`the race with motion failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: "/compare/s3#small with motion allowed: plays on screen, stops its frames off screen", problems: seen.problems });
+			await context.close();
+		}
+		// The speed slider changes how fast the balls run, where they are: at 10× a race counts many
+		// times the crossings it counts at 0.1× in the same time, no counter going back as the speed
+		// changes, at P50 and in a live tail alike.
+		const speedAt = [...RACE_OPS, ...RACE_COMPARE].find((p) => existsSync(join(root, p.slice(1), "index.html")));
+		if (speedAt) {
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, API);
+			await page.route(`${API}/**`, (route) => route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: RACE_FILE }));
+			try {
+				await page.goto(origin + speedAt);
+				await hydrated(page);
+				const chart = page.locator(".rc").first();
+				await chart.scrollIntoViewIfNeeded();
+				const button = (name: string) => chart.locator(".rc-bar").getByRole("button", { name, exact: true });
+				const { slider } = speedOf(chart);
+				const counts = async () => (await raceBalls(chart)).map((b) => Number(/^×(\d+)$/.exec(b.count)?.[1] ?? Number.NaN));
+				const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+				const to = async (key: "Home" | "End") => {
+					await slider.focus();
+					await page.keyboard.press(key);
+				};
+				for (const mode of ["P50", "Live tail"] as const) {
+					const where = `${speedAt}, ${mode}`;
+					if (mode === "Live tail") {
+						await button("Live tail").click();
+						await chart.locator(".rc-note").waitFor({ state: "detached", timeout: 5000 }).catch(() => seen.problems.push(`${where}: not every lane had its histogram within 5 s`));
+					}
+					await to("Home");
+					await button("Play").click();
+					await page.waitForTimeout(300);
+					const c0 = await counts();
+					await page.waitForTimeout(1500);
+					const c1 = await counts();
+					await to("End");
+					const c2 = await counts();
+					await page.waitForTimeout(1500);
+					const c3 = await counts();
+					await button("Pause").click();
+					const slow = sum(c1) - sum(c0);
+					const fast = sum(c3) - sum(c2);
+					if (c2.some((c, i) => !(c >= c1[i]!))) seen.problems.push(`${where}: a counter went back as the speed went from 0.1× to 10× (${c1.join(", ")} → ${c2.join(", ")})`);
+					if (c3.some((c, i) => !(c >= c2[i]!))) seen.problems.push(`${where}: a counter went back at 10× (${c2.join(", ")} → ${c3.join(", ")})`);
+					if (!(fast >= Math.max(10, 5 * slow))) seen.problems.push(`${where}: in 1.5 s the lanes counted ${slow} crossings at 0.1× and ${fast} at 10×; 10× should count many times more`);
+					// Paused: a change of speed moves no ball and touches no counter.
+					const held = JSON.stringify(await raceBalls(chart));
+					await to("Home");
+					await to("End");
+					if (JSON.stringify(await raceBalls(chart)) !== held) seen.problems.push(`${where}: a change of speed while paused moved a ball or changed a counter`);
+					await chart.locator(".rc-speed output").dblclick();
+				}
+			} catch (error) {
+				seen.problems.push(`the speed slider failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: `${speedAt ?? "an operation page"}: the speed slider, at P50 and in a live tail, makes 10× count many times the crossings of 0.1×, no counter going back`, problems: seen.problems });
+			await context.close();
+		}
+		// The race's controls at 1280 and 390 px, dark and light: within the chart, the speed control's parts side by side, nothing scrolling sideways, axe-core content.
+		for (const width of [1280, 390])
+			for (const scheme of ["dark", "light"] as const) {
+				const phone = width === 390;
+				const context = await browser.newContext({ viewport: { width, height: phone ? 844 : 900 }, deviceScaleFactor: phone ? 2 : 1, isMobile: phone, reducedMotion: "reduce", colorScheme: scheme });
+				const page = await context.newPage();
+				const seen = await watch(page, origin, pack ? undefined : API);
+				try {
+					for (const path of [RACE_COMPARE[1]!, RACE_OPS[0]!, "/regions"].filter((p) => existsSync(join(root, p.slice(1), "index.html")))) {
+						await page.goto(origin + path);
+						await hydrated(page);
+						if (path === "/regions") await page.locator('.pills[aria-labelledby="rg-view"]').getByRole("button", { name: "Race", exact: true }).click();
+						const charts = page.locator(".rc");
+						for (let i = 0; i < (await charts.count()); i++) {
+							const chart = charts.nth(i);
+							await chart.scrollIntoViewIfNeeded();
+							const where = `${path} race ${i + 1} at ${width} px, ${scheme}`;
+							for (const p of await raceBarProblems(chart)) seen.problems.push(`${where}: ${p}`);
+							for (const p of await raceAxe(page, chart)) seen.problems.push(`${where}: ${p}`);
+						}
+					}
+				} catch (error) {
+					seen.problems.push(`the race controls at ${width} px, ${scheme}, failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				results.push({ name: `the race controls at ${width} px, ${scheme}: within the chart, the speed control's parts side by side, no sideways scroll, axe-core`, problems: seen.problems });
+				await context.close();
+			}
+		// Selected text in a chart's SVG turns over as the page's does: its glyphs painted in the background colour on the selection, so they show, in both schemes (Chromium ignores a ::selection fill of plain black).
+		if (existsSync(join(root, "compare", "s3", "index.html")))
+			for (const scheme of ["dark", "light"] as const) {
+				const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce", colorScheme: scheme });
+				const page = await context.newPage();
+				const seen = await watch(page, origin, API);
+				try {
+					await page.goto(`${origin}/compare/s3`);
+					await hydrated(page);
+					await page.evaluate(() => document.fonts.ready);
+					for (const sel of [".rc .rc-name", ".rc .rc-fig"]) {
+						const text = page.locator(sel).first();
+						await text.scrollIntoViewIfNeeded();
+						await text.evaluate((t) => {
+							const s = getSelection()!;
+							s.removeAllRanges();
+							const r = document.createRange();
+							r.selectNodeContents(t);
+							s.addRange(r);
+						});
+						await page.waitForTimeout(100);
+						const box = (await text.boundingBox())!;
+						const png = await page.screenshot({ clip: { x: box.x, y: box.y, width: Math.max(1, Math.min(box.width, 200)), height: Math.max(1, box.height) } });
+						// Each pixel's lightness, near black or near white: a selection whose glyphs show has a fair share of each.
+						const { dark, light, n } = await page.evaluate(async (b64) => {
+							const img = new Image();
+							img.src = `data:image/png;base64,${b64}`;
+							await img.decode();
+							const c = document.createElement("canvas");
+							[c.width, c.height] = [img.width, img.height];
+							const x = c.getContext("2d")!;
+							x.drawImage(img, 0, 0);
+							const d = x.getImageData(0, 0, c.width, c.height).data;
+							let [dark, light] = [0, 0];
+							for (let i = 0; i < d.length; i += 4) {
+								const l = (d[i]! + d[i + 1]! + d[i + 2]!) / 3;
+								if (l < 80) dark++;
+								else if (l > 176) light++;
+							}
+							return { dark, light, n: d.length / 4 };
+						}, png.toString("base64"));
+						// The selection is the foreground's colour, the glyphs on it the background's.
+						const [glyphs, selection] = scheme === "dark" ? [dark, light] : [light, dark];
+						if (selection < 0.4 * n) seen.problems.push(`${sel}, selected, in the ${scheme} scheme: ${selection} of ${n} pixels in the selection's colour; it does not look selected`);
+						if (glyphs < 0.03 * n) seen.problems.push(`${sel}, selected, in the ${scheme} scheme: ${glyphs} of ${n} pixels in the background's colour; its glyphs do not show on the selection`);
+					}
+				} catch (error) {
+					seen.problems.push(`selected SVG text in the ${scheme} scheme failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				results.push({ name: `/compare/s3, ${scheme}: selected SVG text shows on its selection`, problems: seen.problems });
+				await context.close();
+			}
+		// Live tail with histograms that arrive late and one at a time: each lane takes its own up where it stands, and no counter goes back.
+		const lateAt = [...RACE_OPS, ...RACE_COMPARE].find((p) => existsSync(join(root, p.slice(1), "index.html")));
+		if (lateAt) {
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, API);
+			let n = 0;
+			await page.route(`${API}/**`, async (route) => {
+				await new Promise((r) => setTimeout(r, 1500 + 1000 * (n++ % 2)));
+				await route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: RACE_FILE }).catch(() => {});
+			});
+			try {
+				await page.goto(origin + lateAt);
+				await hydrated(page);
+				const chart = page.locator(".rc").first();
+				await chart.scrollIntoViewIfNeeded();
+				const button = (name: string) => chart.locator(".rc-bar").getByRole("button", { name, exact: true });
+				await button("Play").click();
+				await button("Live tail").click();
+				const counts = async () => (await raceBalls(chart)).map((b) => Number(/^×(\d+)$/.exec(b.count)?.[1] ?? Number.NaN));
+				let last = await counts();
+				let before = 0;
+				let arrived = false;
+				for (let t = 0; t < 6000; t += 250) {
+					await page.waitForTimeout(250);
+					const now = await counts();
+					const back = now.findIndex((c, i) => !(c >= last[i]!));
+					if (back >= 0) {
+						seen.problems.push(`${lateAt}: lane ${back + 1}'s counter went from ×${last[back]} to ×${now[back]} as the histograms arrived`);
+						break;
+					}
+					last = now;
+					if ((await chart.locator(".rc-note").count()) > 0) before = Math.max(before, ...now);
+					else if (!arrived) {
+						arrived = true;
+						t = 5000;
+					}
+				}
+				if (!arrived) seen.problems.push(`${lateAt}: the histograms never arrived`);
+				if (before === 0) seen.problems.push(`${lateAt}: no crossing was counted before the histograms arrived, so their arrival proved nothing`);
+				if ((await chart.getAttribute("data-mode")) !== "live") seen.problems.push(`${lateAt}: the race left the live tail as the histograms arrived`);
+			} catch (error) {
+				seen.problems.push(`the live tail with late histograms failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: `${lateAt ?? "an operation page"}: Live tail, its histograms arriving late and one at a time, keeps every ball's place and count`, problems: seen.problems });
 			await context.close();
 		}
 
