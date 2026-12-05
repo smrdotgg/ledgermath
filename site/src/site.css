@@ -8,20 +8,21 @@
 @font-face { font-family: "Geist Pixel Square"; src: url("./fonts/GeistPixel-Square.woff2") format("woff2"); font-display: block; }
 @font-face { font-family: "Geist Serif"; src: url("./fonts/GeistSerif-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
 
-/* smr.gg's colours: white on black, one grey for what matters less, one darker grey for rules.
-   The light scheme is the same page turned over, in the Square pixel face. --dot is one dot of the
-   dot art: .038em. --far is the grey of the whiskers in the headline's art and of the napkin's embossing. */
+/* smr.gg's colours: light grey on black (#d4d4d4 rather than white, so the text stays crisp without
+   halating on pure black), one grey for what matters less, one darker grey for rules. The light
+   scheme is the same page turned over, in the Square pixel face. --dot is one dot of the dot art:
+   .038em. --far is the grey of the whiskers in the headline's art and of the napkin's embossing. */
 :root {
   color-scheme: dark light;
   --mono: "Geist Mono";
   --pixel: "Geist Pixel Circle";
   --serif: "Geist Serif";
   --bg: #000;
-  --fg: #fff;
+  --fg: #d4d4d4;
   --muted: #848484;
-  --hero-sub: #e5e5e5;
+  --hero-sub: #bdbdbd;
   --hero-muted: #a3a3a3;
-  --credit-underline: rgba(255, 255, 255, .35);
+  --credit-underline: rgba(212, 212, 212, .35);
   --rule: #444;
   --off: #262626;
   --far: #737373;
@@ -340,7 +341,7 @@ tbody:first-of-type .section th { padding-top: 0; }
 .rg-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .5rem 2rem; padding-top: 2.5rem; }
 .rg-top h1 { font-size: clamp(1.75rem, 5vw, 2.5rem); line-height: 1.15; letter-spacing: -.02em; }
 /* The heatmap's colours (regions/scale.ts) and the views' accents: cool for faster, warm for slower. */
-.regions { --mx-u: #c4c4c4; --fast: oklch(.74 .11 235); --slow: oklch(.78 .13 65); --asym: oklch(.7 .16 42); }
+.regions { --mx-u: #bdbdbd; --fast: oklch(.74 .11 235); --slow: oklch(.78 .13 65); --asym: oklch(.7 .16 42); }
 @media (prefers-color-scheme: light) { .regions { --mx-u: #3d3d3d; --fast: oklch(.52 .13 240); --slow: oklch(.62 .14 62); --asym: oklch(.55 .17 38); } }
 .rg-opts { display: flex; flex-wrap: wrap; gap: .75rem 2.5rem; min-height: 1.75rem; }
 .rg-what { margin-top: 2rem; color: var(--muted); font-size: .8125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
