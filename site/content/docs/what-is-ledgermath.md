@@ -2,7 +2,7 @@
 
 ## How LedgerMath came to be
 
-LedgerMath is an inspired project of NapkinMath. [NapkinMath](https://github.com/sirupsen/napkin-math) is an OpenSource project that publishes important latency and throughput numbers that would serve any infrastructure engineer well to remember. It is built and maintained by Simon Eskildsen, CEO of turbopuffer and co-host of the P99 podcast. LedgerMath came to fruition after Simon [brought up his desire for a project that "takes NapkinMath to the next level"](https://youtu.be/ucmZRn_Q6ks?t=425) on an episode with PlanetScale CEO [Sam Lambert](https://samlambert.com/) and Developer Educator [Ben Dicken](https://benjdd.com/). LedgerMath aims to be that project.
+LedgerMath is an inspired project of NapkinMath. [NapkinMath](https://github.com/sirupsen/napkin-math) is an OpenSource project that publishes important latency and throughput numbers that would serve any infrastructure engineer well to remember. It is built and maintained by [Simon Eskildsen](https://sirupsen.com/), CEO of turbopuffer and co-host of the p99 podcast. LedgerMath came to fruition after Simon [brought up his desire for a project that "takes NapkinMath to the next level"](https://youtu.be/ucmZRn_Q6ks?t=425) on an episode with PlanetScale CEO [Sam Lambert](https://samlambert.com/) and Developer Educator [Ben Dicken](https://benjdd.com/). LedgerMath aims to be that project.
 
 ## How LedgerMath works
 
@@ -22,4 +22,6 @@ I also would like to take this opportunity to mention 3 pieces of software that 
 
 Ofcourse there's so much more than just these three above that have helped build LedgerMath one way or another, but they have been so helpful and impactful to my work that I felt I had to mention them.
 
-I hope you like LedgerMath. If you have any questions or want to chat, feel free to DM me on X: [@smrdotgg](https://x.com/smrdotgg). Enjoy!
+I hope you like LedgerMath. If you have any questions or want to chat, feel free to DM me on X: [@smrdotgg](https://x.com/smrdotgg).
+
+Enjoy!
