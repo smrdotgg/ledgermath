@@ -203,7 +203,7 @@ const QUOTA_KEYS = new Set(["limit", "reserved_outside_schedule"]);
 /** A scheduled launch may start this late, and no later (infra/runs/launch-event.ts, LATEST_START_MS). */
 export const MAX_LATENESS_MINUTES = 10;
 /** A box (or peer) older than this is ended by the reaper (infra/runs/reap-boxes.ts, MAX_AGE_MS). */
-export const MAX_BOX_AGE_MINUTES = 50;
+export const MAX_BOX_AGE_MINUTES = 70;
 /** How often the reaper runs (infra/runs/stack.ts, REAP_SCHEDULE). */
 export const REAPER_INTERVAL_MINUTES = 5;
 /** From TerminateInstances until the instance no longer counts against the vCPU quota. */
@@ -211,11 +211,11 @@ export const TERMINATION_MARGIN_MINUTES = 5;
 /**
  * How long rule A counts a box, and its peers, as up from its scheduled boot:
  * the latest a launch may start, plus the longest it can then live (its own
- * 45-minute timer as a rule; the reaper ends it once it is older than
- * MAX_BOX_AGE_MINUTES, on a run up to REAPER_INTERVAL_MINUTES later), plus the
- * time a terminated instance still counts. 10 + 50 + 5 + 5 = 70 minutes: a box
- * scheduled at 01:10 may hold its vCPUs until 02:20, so a boot at 02:10 is
- * counted beside it. With rule A and rule B no box the schedule launches can
+ * 65-minute timer as a rule (runner/box.sh); the reaper ends it once it is
+ * older than MAX_BOX_AGE_MINUTES, on a run up to REAPER_INTERVAL_MINUTES later),
+ * plus the time a terminated instance still counts. 10 + 70 + 5 + 5 = 90
+ * minutes: a box scheduled at 01:10 may hold its vCPUs until 02:40, so a boot at
+ * 02:30 is counted beside it. With rule A and rule B no box the schedule launches can
  * be refused for the quota.
  */
 export const BOX_WINDOW_MINUTES = MAX_LATENESS_MINUTES + MAX_BOX_AGE_MINUTES + REAPER_INTERVAL_MINUTES + TERMINATION_MARGIN_MINUTES;

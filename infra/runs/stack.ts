@@ -36,7 +36,7 @@
  * members reach the peer ports and nothing else.
  *
  * A second Lambda terminates any box of this stage that outlives its own
- * 45-minute timer, and deletes this stage's detached volumes left behind.
+ * 65-minute timer, and deletes this stage's detached volumes left behind.
  *
  * GitHub's OIDC provider and a role that only this repository's workflows on
  * main can assume let .github/workflows/runs.yml read Runs, boot summaries

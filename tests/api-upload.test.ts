@@ -260,6 +260,9 @@ describe("reading a tree", () => {
 	});
 });
 
+/** A failure that may pass is still tried again, as REQUEST_TRIES says, but at once and without a word: these tests' faults stay. */
+const NO_PAUSE = { firstPauseMs: 0, log: () => {} } as const;
+
 describe("the upload, against a stand-in for S3", () => {
 	let standin: S3Standin;
 	let store: S3ApiStore;
@@ -271,7 +274,7 @@ describe("the upload, against a stand-in for S3", () => {
 		standin.start();
 		standin.bucket(BUCKET, { writers: [KEY_ID] });
 		standin.secrets.set(KEY_ID, SECRET);
-		store = new S3ApiStore(BUCKET, "us-east-2", { endpoint: standin.url, credentials: () => ({ accessKeyId: KEY_ID, secretAccessKey: SECRET, sessionToken: "token" }) });
+		store = new S3ApiStore(BUCKET, "us-east-2", { ...NO_PAUSE, endpoint: standin.url, credentials: () => ({ accessKeyId: KEY_ID, secretAccessKey: SECRET, sessionToken: "token" }) });
 	});
 	afterEach(() => standin.stop());
 
@@ -348,7 +351,7 @@ describe("the upload, against a stand-in for S3", () => {
 				fresh.secrets.set(KEY_ID, SECRET);
 				return fresh;
 			})();
-			store = new S3ApiStore(BUCKET, "us-east-2", { endpoint: standin.url, credentials: () => ({ accessKeyId: KEY_ID, secretAccessKey: SECRET }) });
+			store = new S3ApiStore(BUCKET, "us-east-2", { ...NO_PAUSE, endpoint: standin.url, credentials: () => ({ accessKeyId: KEY_ID, secretAccessKey: SECRET }) });
 			standin.put(BUCKET, extra, "{}", "application/json");
 			const refused = await uploadTree(store, readTree(writeTree(TREE)), RUN).catch((error: unknown) => error);
 			expect(refused).toBeInstanceOf(UnexpectedKeys);
@@ -619,7 +622,7 @@ describe("the check of the bucket, against a stand-in for S3", () => {
 		standin = new S3Standin();
 		standin.start();
 		standin.bucket(BUCKET, { writers: [KEY_ID] });
-		store = new S3ApiStore(BUCKET, "us-east-2", { endpoint: standin.url, credentials: () => ({ accessKeyId: KEY_ID, secretAccessKey: SECRET }) });
+		store = new S3ApiStore(BUCKET, "us-east-2", { ...NO_PAUSE, endpoint: standin.url, credentials: () => ({ accessKeyId: KEY_ID, secretAccessKey: SECRET }) });
 	});
 	afterEach(() => standin.stop());
 
@@ -827,7 +830,7 @@ describe("the scripts", () => {
 		mkdirSync(dirname(summary), { recursive: true });
 		writeFileSync(summary, "");
 		// A newer run, 44844744566, published first.
-		const newer = new S3ApiStore(BUCKET, "us-east-2", { endpoint: standin.url, credentials: () => ({ accessKeyId: KEY_ID, secretAccessKey: SECRET }) });
+		const newer = new S3ApiStore(BUCKET, "us-east-2", { ...NO_PAUSE, endpoint: standin.url, credentials: () => ({ accessKeyId: KEY_ID, secretAccessKey: SECRET }) });
 		await uploadTree(newer, readTree(tree), { run: RUN.run + 1 });
 		const writes = standin.requests.filter((request) => request.method === "PUT").length;
 		const older = await run("upload-api.ts", tree, summary);

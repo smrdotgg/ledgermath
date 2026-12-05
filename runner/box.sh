@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The box's user-data, on the pinned Amazon Linux 2023 image, run once as root
-# on an instance launched with shutdown behaviour "terminate": set a 45-minute
+# on an instance launched with shutdown behaviour "terminate": set a 65-minute
 # shutdown timer; install the tools; fetch and check the source archive (a
 # `git archive` of one commit); prepare the disks (runner/provision.py, whose
 # record every dump holds and whose failure never stops the boot); let
-# runner/run.py build, run and record until 35 minutes after the start; upload
-# blobs/, runs/, boots/ and this log; shut down. At 35 minutes run.py is sent
+# runner/run.py build, run and record until 55 minutes after the start; upload
+# blobs/, runs/, boots/ and this log; shut down. At 55 minutes run.py is sent
 # TERM (it records the execution in flight and the boot summary), and KILL 3
-# minutes later; the 45-minute timer is the backstop. A failure anywhere still
+# minutes later; the 65-minute timer is the backstop. A failure anywhere still
 # uploads what it can, and the log, and shuts down.
 #
 # A peer (LEDGERMATH_BOX_ROLE=peer) fetches and checks the source the same way,
@@ -19,17 +19,18 @@
 # runner/box.sh from that commit): LEDGERMATH_BUCKET, _STAGE, _SOURCE_KEY,
 # _SOURCE_COMMIT, AWS_DEFAULT_REGION, and the Services' and peers' values
 # (infra/runs/user-data.ts), which run.py reads. LEDGERMATH_RUN_SECONDS, the
-# budget from the box's start, is 2100 unless set (scripts/box-in-container/run.sh
+# budget from the box's start, is 3300 unless set (scripts/box-in-container/run.sh
 # sets it).
 set -euo pipefail
 
-# First, before anything can fail: end the box in 45 minutes.
+# First, before anything can fail: end the box in 65 minutes. That is the
+# 55-minute budget, then 10 minutes for run.py's TERM grace and the uploads.
 BOX_STARTED="$(date +%s)"
-if shutdown -h +45 "ledgermath: the box's 45-minute limit" 2>/dev/null; then
-  TIMER="shutdown -h +45"
+if shutdown -h +65 "ledgermath: the box's 65-minute limit" 2>/dev/null; then
+  TIMER="shutdown -h +65"
 else
-  nohup sh -c 'sleep 2700; poweroff -f' >/dev/null 2>&1 &
-  TIMER="sleep 2700; poweroff -f (shutdown -h +45 failed)"
+  nohup sh -c 'sleep 3900; poweroff -f' >/dev/null 2>&1 &
+  TIMER="sleep 3900; poweroff -f (shutdown -h +65 failed)"
 fi
 
 LOG=/var/log/ledgermath-box.log
@@ -129,7 +130,7 @@ on_exit() {
   exit "$code"
 }
 trap on_exit EXIT
-# A shutdown, the 45-minute one included, still uploads what exists.
+# A shutdown, the 65-minute one included, still uploads what exists.
 trap 'say "terminated by a signal"; exit 143' TERM INT
 
 say "start boot=$BOOT stage=${LEDGERMATH_STAGE:-?} role=${LEDGERMATH_BOX_ROLE:-box} timer: $TIMER"
@@ -174,10 +175,11 @@ if [ "$RUNNING" != "$COMMITTED" ]; then
 fi
 
 if [ "${LEDGERMATH_BOX_ROLE:-box}" = peer ]; then
-  # Until it has been idle 10 minutes after serving, or 43 minutes from the start.
+  # Until it has been idle 10 minutes after serving, or 63 minutes from the start
+  # (2 minutes before the 65-minute shutdown).
   say "serving as a peer at $COMMIT"
   STATUS=0
-  timeout --signal=TERM --kill-after=30 $((BOX_STARTED + 2580 - $(date +%s))) python3 -u "$SRC/runner/run.py" --serve-peers \
+  timeout --signal=TERM --kill-after=30 $((BOX_STARTED + 3780 - $(date +%s))) python3 -u "$SRC/runner/run.py" --serve-peers \
     --root "$SRC" --instance-type "$(imds instance-type)" --idle-seconds 600 || STATUS=$?
   exit "$STATUS"
 fi
@@ -217,7 +219,7 @@ else
   say "preparing the disks failed, refused a disk, or was stopped, with status $PROVISION_STATUS; $PROVISION_RECORD says what happened. The schedule runs all the same."
 fi
 
-BUDGET=$((BOX_STARTED + ${LEDGERMATH_RUN_SECONDS:-2100} - $(date +%s)))
+BUDGET=$((BOX_STARTED + ${LEDGERMATH_RUN_SECONDS:-3300} - $(date +%s)))
 if [ "$BUDGET" -lt 10 ]; then
   say "only ${BUDGET}s of the time budget is left; not starting the schedule"
   exit 1

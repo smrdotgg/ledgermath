@@ -316,7 +316,7 @@ a type that is not a target. A scheduled launch's EC2 client token comes from th
 the instance type and the scheduled time, so one slot of one target can start at most one
 box. Its user-data is `runner/box.sh`, which:
 
-1. sets a shutdown timer that ends the box 45 minutes after it started, whatever happens;
+1. sets a shutdown timer that ends the box 65 minutes after it started, whatever happens;
 2. installs `gcc`, `make`, `glibc-static`, `tar`, `gzip`, `util-linux`, `nvme-cli`,
    `xfsprogs` and `ethtool` from the image's own release (the image already has
    `ethtool`); then, in a step of their own that may fail without stopping the boot,
@@ -330,14 +330,14 @@ box. Its user-data is `runner/box.sh`, which:
 4. builds `runner/cpuid.c` and `runner/fixture.c`, and prepares the disks with
    `runner/provision.py` (below, "The disks"), which records everything it runs; nothing
    it does or fails to do stops the boot;
-5. runs `runner/run.py` until 35 minutes after the box
+5. runs `runner/run.py` until 55 minutes after the box
    started. `run.py` reads the box's instance type from IMDS and runs the entries of
    `schedule.json` for it: every entry without `instance_types`, and every entry whose
    `instance_types` names it. It builds each of their benchmarks once, in each build the
    schedule names (`memory_read` static and dynamic, the others static), and writes one
    Run per execution. On three Intel types `memory_read`'s two builds give different
    numbers on its `scalar` path because the scalar loop lands in a different place in each
-   binary, not because of how they are linked (`benchmarks/memory_read/README.md`). At 35 minutes it is sent TERM: it kills the binary it is running, still
+   binary, not because of how they are linked (`benchmarks/memory_read/README.md`). At 55 minutes it is sent TERM: it kills the binary it is running, still
    writes that execution's Run, starts nothing more, writes the boot summary, which lists
    what was not run, and exits. If it has not exited three minutes later, it is killed
    outright.
@@ -345,7 +345,7 @@ box. Its user-data is `runner/box.sh`, which:
    The budget is not always enough. The disk benchmarks run last, and each disk set may
    run until its timeout of 180 seconds: on an `i4i.2xlarge` the eleven disk sets'
    timeouts alone add up to 33 minutes (the six root-volume sets on the other types, 18
-   minutes), and provisioning, before `run.py`, may use up to 6 of the same 35 minutes.
+   minutes), and provisioning, before `run.py`, may use up to 6 of the same 55 minutes.
    So if a disk misbehaves and its sets run to their timeouts, the budget ends the boot:
    the execution in flight still gets its Run, the rest are listed under `not_run`, and
    what exists is uploaded. On the real boxes the whole boot took 13 and 10.5 minutes;
@@ -376,7 +376,7 @@ blob, for every Run, through one function, `readStream` in `methods/run.ts`:
 `scripts/check-disk-runs.ts`, the container checks, and Method version 1. The page reads
 Derivations, not events.
 
-A reaper runs every five minutes and terminates any box of the stage older than 50
+A reaper runs every five minutes and terminates any box of the stage older than 70
 minutes. It touches nothing else; July's reaper cannot touch these boxes either.
 
 The box's role reads its source and AWS-LC's archive, lists `blobs/`, writes `runs/`,
@@ -591,14 +591,17 @@ The check also keeps every box inside the account's vCPU quota.
 `"vcpu_quota": { "limit": 64, "reserved_outside_schedule": 4 }` declares the quota and
 the dev machine's share. Each boot holds its box's vCPUs, and its peers' (a target whose
 entries name `net_peer_same_az` or `net_peer_cross_az` boots with a peer of its own type
-for each), for 70 minutes from its time, across midnight too: the 10 a launch may start
-late, the 50 after which the reaper ends a box, the 5 between the reaper's runs, and 5 for
+for each), for 90 minutes from its time, across midnight too: the 10 a launch may start
+late, the 70 after which the reaper ends a box, the 5 between the reaper's runs, and 5 for
 a terminated instance to stop counting (`BOX_WINDOW_MINUTES` in `infra/runs/schedule.ts`).
-The most held at once, plus what is reserved, must fit the limit (58 + 4 = 62 of 64 today,
-from 04:50 to 05:19 UTC and the same in the other first-wave rounds; the second wave, from
-01:10, holds 40; the first wave's last window closes at 06:00, 70 minutes before the second
-wave's next boot at 07:10). Two boots of one target must be at least 70 minutes apart, by the
-same reckoning, so one box has ended before the next of its type starts.
+The most held at once, plus what is reserved, must fit the limit. schedule.json declares
+`{ "limit": 256, "reserved_outside_schedule": 0 }` and boots three rounds every six hours,
+at 00, 06, 12 and 18 UTC and two and four hours after: waves 1 and 4 together from :15 to
+:50 (128 + 58 = 186 vCPUs at most), wave 2 from HH+2:30 to HH+2:45 (to 02:50 with
+`m6id.2xlarge`, 232 vCPUs, the day's most), and wave 3 at HH+4:30 (192 vCPUs with its two
+peers). Each round's last window closes 10, 10 and 15 minutes before the next round's first
+boot. Two boots of one target must be at least 90 minutes apart, by the same reckoning, so
+one box has ended before the next of its type starts.
 A target may name its `arch` (`arm64` boots the arm64 image) and EBS `volumes` it is
 launched with (prepared by `runner/provision.py` at `/mnt/lm/<name>`). A new target's
 `vcpus` is AWS's `DefaultVCpus` for the type. Check every declared number against AWS,
@@ -649,7 +652,7 @@ Not guaranteed:
   execution in flight has no Run, and the boot summary may be missing.
 - Nothing leaves the box until the end of the boot. A box that dies before then, or cannot
   reach the bucket, leaves no Run, and possibly not even its log.
-- If the 45-minute shutdown ends a boot instead of the 35-minute budget, the upload goes on
+- If the 65-minute shutdown ends a boot instead of the 55-minute budget, the upload goes on
   only as long as systemd waits for it.
 - A Run is written only if its after-dump and blob writes succeed. If they fail, a full disk
   for example, `run.py` stops with an error, which the boot summary records as `error` if
@@ -851,11 +854,11 @@ In a stage that is not the scheduled one, which every stage in the development a
 been since the schedule moved on 2026-11-19, this is the only way a box starts.
 
 Mind the quota of the stage's account. A box that fails to end itself lives until the
-reaper finds it, up to 55 minutes. In the scheduled stage's account, a 2-vCPU type such as
-`c6i.large` fits at any time (the worst moment holds 62 of 64 vCPUs), and anything larger
-can meet the quota from HH:10 to HH+1:55 for HH = 04, 10, 16 and 22, when the first wave's
-boxes may be up (the last launches at HH:50, or up to ten minutes later); the second
-wave's, from HH:10 to HH+1:35 for HH = 01, 07, 13 and 19, leave 20 vCPUs free. In an account with no scheduled stage, the scheduled boxes take nothing:
+reaper finds it, up to 75 minutes. In the scheduled stage's account, a type of up to 24
+vCPUs fits at any time (the worst moment holds 232 of 256 vCPUs, wave 2 at 02:50 UTC), and
+anything larger can meet the quota while a round's boxes may be up: for HH = 00, 06, 12
+and 18, from HH:15 to HH+2:20 (waves 1 and 4), HH+2:30 to HH+4:20 (wave 2) and HH+4:30 to
+HH+6:00 (wave 3). In an account with no scheduled stage, the scheduled boxes take nothing:
 the development account, which has had none since 2026-11-19, holds only the dev machine's
 4 vCPUs. The production account's quota was 5 vCPUs until the increase to 64 was granted on
 2026-11-14; until then only a type of at most 5 vCPUs, such as the target `m5.large` (2),
@@ -1801,22 +1804,23 @@ again and comparing with `cmp`.
 ### The workflow
 
 `.github/workflows/runs.yml` runs at 00:05, 06:05, 12:05 and 18:05 UTC, once after each
-round of boots, and by hand (`workflow_dispatch`), its first job one at a time (the job
-holds the concurrency group `runs`, which `prices.yml` holds too). **The times.** Rounds
-start at 04:10, 10:10, 16:10 and 22:10, with a box every ten minutes to :50. A launch more
-than ten minutes late is refused, and the reaper, every five minutes, asks EC2 to end any
-box older than 50 minutes, so by those limits a round's last box has ended by HH+1:55; the
-run is scheduled ten minutes after that, and four hours before the next round.
+six-hour cycle of rounds, and by hand (`workflow_dispatch`), its first job one at a time (the job
+holds the concurrency group `runs`, which `prices.yml` holds too). **The times.** A cycle's
+rounds start at HH:15 (to :50), HH+2:30 (to :50) and HH+4:30 for HH = 00, 06, 12 and 18. A
+launch more than ten minutes late is refused, and the reaper, every five minutes, asks EC2
+to end any box older than 70 minutes, so by those limits a cycle's last box (HH+4:30) has
+ended by HH+5:55; the run is scheduled ten minutes after that, and ten minutes before the
+next cycle's first boot.
 `tests/runs-workflow.test.ts` holds the crons to `schedule.json` and those limits (ADR-0035).
 (Until 2026-11-25 a run at 22:40 also cut the 22:10 round while its last boxes were still
 running, and the tree showed it with only the boots that had ended.) What this does not
 promise: a tree can still hold part of a round when a run starts during one (one started
 by hand, or a scheduled run that GitHub starts, or that waits for its runner, more than
-four hours late), or when a box outlives those limits (the reaper asks for a box to be
+ten minutes late), or when a box outlives those limits (the reaper asks for a box to be
 ended and does not confirm that it was). The API's own words allow for that: a month file
 changes when a Run or a missing boot summary arrives late. GitHub often starts a scheduled
-run late (7 to 15 minutes at the top of the hour on 2026-11-24); a late start of under four
-hours cuts the same round, later. It checks out this
+run late (7 to 15 minutes at the top of the hour on 2026-11-24); a box uploads only as its
+boot ends, so such a start still finds none of the next round's Runs. It checks out this
 repository with its whole history (for the alarm's `--schedule-changed-at`), takes AWS
 credentials through OIDC, checks out `smrdotgg/ledgermath-runs` with the deploy key,
 runs the copy job, commits and pushes what it added, runs both Methods, builds the page,

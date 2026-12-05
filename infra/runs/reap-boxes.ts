@@ -12,8 +12,8 @@ import { MAX_BOX_AGE_MINUTES } from "./schedule";
 
 /**
  * Terminates boxes of this -runs stage that are still up long after they should
- * have ended themselves. A box sets a 45-minute shutdown timer as its first
- * act; one still up at 50 minutes has failed to end, and would otherwise bill
+ * have ended themselves. A box sets a 65-minute shutdown timer as its first
+ * act (runner/box.sh); one still up at 70 minutes has failed to end, and would otherwise bill
  * all day and still hold its vCPUs of the quota when its target's next boot
  * comes, which could then be refused. A peer box carries a box's tags, so it
  * is ended the same way.

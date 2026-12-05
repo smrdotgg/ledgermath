@@ -77,7 +77,7 @@ const others = executions(false);
 const planned = scheduled.length;
 
 // Every scenario: the timer first, a shutdown last, and the log in the bucket.
-expect(power[0]?.startsWith("shutdown -h +45") === true, "the 45-minute timer was not the first thing set");
+expect(power[0]?.startsWith("shutdown -h +65") === true, "the 65-minute timer was not the first thing set");
 expect(power.at(-1) === "shutdown -h now", "the box did not shut down at the end");
 expect(logs.length === 1, `expected one log in the bucket, found ${logs.length}`);
 
