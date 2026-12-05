@@ -45,7 +45,8 @@ function build(tree: string, name: string, env: Record<string, string> = {}): Bu
 	const out = join(work, `site-${name}`);
 	const run = Bun.spawnSync(["bun", "scripts/build.ts", "--tree", tree, "--out", out], {
 		cwd: SITE,
-		env: { ...process.env, LEDGERMATH_TREE: "", ...env },
+		// LEDGERMATH_SITE_ORIGIN cleared: these sites are checked as production's, whatever the shell says.
+		env: { ...process.env, LEDGERMATH_TREE: "", LEDGERMATH_SITE_ORIGIN: "", ...env },
 		stdout: "pipe",
 		stderr: "pipe",
 	});
@@ -144,13 +145,13 @@ describe("the build", () => {
 	});
 
 	test("with no tree given, fails and says so, never building from old numbers", () => {
-		const run = Bun.spawnSync(["bun", "scripts/build.ts", "--out", join(work, "site-none")], { cwd: SITE, env: { ...process.env, LEDGERMATH_TREE: "" }, stderr: "pipe" });
+		const run = Bun.spawnSync(["bun", "scripts/build.ts", "--out", join(work, "site-none")], { cwd: SITE, env: { ...process.env, LEDGERMATH_TREE: "", LEDGERMATH_SITE_ORIGIN: "" }, stderr: "pipe" });
 		expect(run.exitCode).toBe(2);
 		expect(run.stderr.toString()).toContain(NO_TREE);
 	});
 
 	test("from a directory that is not a tree, fails, saying why", () => {
-		const run = Bun.spawnSync(["bun", "scripts/build.ts", "--out", join(work, "site-nothing")], { cwd: SITE, env: { ...process.env, LEDGERMATH_TREE: join(work, "nothing") }, stderr: "pipe" });
+		const run = Bun.spawnSync(["bun", "scripts/build.ts", "--out", join(work, "site-nothing")], { cwd: SITE, env: { ...process.env, LEDGERMATH_TREE: join(work, "nothing"), LEDGERMATH_SITE_ORIGIN: "" }, stderr: "pipe" });
 		expect(run.exitCode).toBe(1);
 		expect(run.stderr.toString()).toContain("is not a directory");
 	});

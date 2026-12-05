@@ -82,14 +82,15 @@ import { IMMUTABLE_CACHE_CONTROL, NOT_FOUND_KEY, PAGE_CACHE_CONTROL, PREVIEW_ASS
 import { SITE_REGION } from "../../infra/site/stages";
 
 /**
- * A file of assets/ named for its content: <name>-<hash>.<js|css|woff2|json>,
- * the bundler's hash (8 or more characters of base64url) or the drawers
- * pack's (12 hex digits), over the address with its leading slash; the same
- * expression the Vercel deploy used, so the move to AWS changed no file's
- * caching (ADR-0040). Its runs are bounded, so it matches any address in a
- * bounded time.
+ * A file of assets/ named for its content: <name>-<hash>.<js|css|woff2|json|png>,
+ * the bundler's hash (8 or more characters of base64url), the drawers
+ * pack's (12 hex digits) or the social-share image's (assets/og-<10 hex
+ * digits>.png, site/scripts/share.ts), over the address with its leading
+ * slash; the expression the Vercel deploy used, so the move to AWS changed no
+ * file's caching (ADR-0040), with png added for the social-share image. Its
+ * runs are bounded, so it matches any address in a bounded time.
  */
-export const HASHED_ASSET = "^/assets/[^/]{1,200}-[A-Za-z0-9_-]{8,64}\\.(?:js|css|woff2|json)$";
+export const HASHED_ASSET = "^/assets/[^/]{1,200}-[A-Za-z0-9_-]{8,64}\\.(?:js|css|woff2|json|png)$";
 const HASHED = new RegExp(HASHED_ASSET);
 
 export const MARKDOWN_TYPE = "text/markdown; charset=utf-8";

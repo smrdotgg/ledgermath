@@ -3,6 +3,12 @@
  *
  *     bun run build --tree DIR [--out DIR]          (or LEDGERMATH_TREE=DIR bun run build)
  *
+ * LEDGERMATH_SITE_ORIGIN, when set, is the origin the build will be served at, if not
+ * https://ledgermath.com (a pull request's preview): the social-share tags name the page and its
+ * image there, and nothing else changes (scripts/share.ts). The image, public/og.png, is also
+ * written to assets/og-<hash>.png, named for its content, and the pages name that copy, so that a
+ * new image is a new URL to every crawler.
+ *
  * TREE is a directory in the API's own layout: v1/index.json, the Series list and the newest
  * price file at the places the table of contents' links give (src/data/tree.ts). Get one with
  * `bun run fetch-tree DIR` (scripts/fetch-tree.ts); in the `runs` workflow it will be the tree
@@ -39,6 +45,7 @@
  *   llms.txt                      the index of the documentation for agents
  *   assets/…                      the application's script, the documentation's chunks, the stylesheet and the two fonts, their names hashed
  *   assets/drawers-<hash>.json    the drawers pack: the Series files the drawers of / and /regions open, trimmed (scripts/drawers-pack.ts); none when the tree holds none
+ *   assets/og-<hash>.png          public/og.png's copy named for its content, the social-share image every page names (scripts/share.ts)
  *   third-party-notices.txt …     public/, copied as it is
  *   .ledgermath-site-build        BUILD_MARK: says a build of this script wrote the directory
  *
@@ -51,7 +58,8 @@
  * wrote (it holds BUILD_MARK). Anything else at OUT is left as it is, and the build fails before
  * writing anything.
  *
- * Exit 0 when it built, 1 when it did not (with why), 2 on a bad command line or no tree.
+ * Exit 0 when it built, 1 when it did not (with why), 2 on a bad command line, no tree, or a
+ * LEDGERMATH_SITE_ORIGIN that is not an https origin.
  */
 
 import solid from "@solidjs/vite-plugin";
@@ -62,6 +70,7 @@ import { build, type InlineConfig, type Plugin } from "vite";
 import { pageData, siteData } from "../src/data";
 import { readTree, type Tree } from "../src/data/tree";
 import type { RenderedSite } from "../src/entry-server";
+import { OG_IMAGE_PATH } from "../src/pages.text";
 import { buildDocs, chunkName, generateApiReference, llmsTxt, shownPages, SITE_ORIGIN, writeDocsModules } from "./docs";
 import { type DrawersPack, drawersPack } from "./drawers-pack";
 import { writeExcerptsModule } from "./excerpts";
@@ -71,6 +80,7 @@ import { writeMachineModules } from "./machine-pages";
 import { writeMathModule } from "./math-page";
 import { writeOpModules } from "./op-pages";
 import { writeRunsModule } from "./run-pages";
+import { assetVersion, ogImagePath, ogImageUrl, servedOrigin, SITE_ORIGIN_ENV } from "./share";
 
 // Real paths: Vite loads modules by their real path.
 export const SITE = realpathSync(resolve(import.meta.dir, ".."));
@@ -152,7 +162,7 @@ function filesUnder(dir: string): string[] {
 
 type Manifest = Record<string, { file: string; css?: string[]; imports?: string[] }>;
 
-export type BuildResult = { out: string; files: string[]; notes: readonly string[]; newestRunStartedAt: string | null; drawers: DrawersPack | null };
+export type BuildResult = { out: string; files: string[]; notes: readonly string[]; newestRunStartedAt: string | null; drawers: DrawersPack | null; share: { origin: string; image: string } };
 
 /** The name the application imports the documentation's module by (src/docs/content.d.ts). */
 const DOCS_MODULE = "virtual:ledgermath-docs";
@@ -234,11 +244,18 @@ function writePageModules(tree: Tree, data: ReturnType<typeof siteData>, dir: st
 export const AGENTS_COMMENT = `<!-- For agents: ${SITE_ORIGIN}/llms.txt lists this site's documentation as Markdown. Each documentation page is also Markdown at its address with .md added (index.md in it, for an address that ends in /), and at its own address when the request says Accept: text/markdown. -->`;
 
 /** Builds the site from the tree in TREE into OUT. Throws with the reason when it cannot, leaving OUT as it was. */
-export async function buildSite(options: { tree: string; out: string; quiet?: boolean }): Promise<BuildResult> {
+export async function buildSite(options: { tree: string; out: string; quiet?: boolean; origin?: string }): Promise<BuildResult> {
 	const tree = readTree(options.tree);
 	const problem = outputProblem(options.out, options.tree);
 	if (problem) throw new Error(problem);
 	const out = realPath(options.out);
+	// What the social-share tags name (src/share.ts): the origin the build is served at, and the
+	// image there with its content's version.
+	const origin = servedOrigin({ [SITE_ORIGIN_ENV]: options.origin });
+	const ogImage = join(PUBLIC, OG_IMAGE_PATH);
+	if (!existsSync(ogImage)) throw new Error(`${relative(SITE, ogImage)} is missing: every page names it as its social-share image`);
+	const ogVersion = assetVersion(readFileSync(ogImage));
+	const share = { origin, image: ogImageUrl(origin, ogVersion) };
 	// What the pages render, as the JSON both bundles hold (src/data's pageData).
 	const data = siteData(tree);
 	// The drawers pack, from the tree's Series files: a static file of its own, its address all the pages hold of it.
@@ -278,7 +295,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 			// plugin for both builds: Solid's hands the browser's manifest to the server's
 			// (virtual:solid-manifest, which src/entry-server.tsx renders with).
 			plugins: [docsPlugin, solid({ ssr: true })],
-			define: { __PAGE_DATA__: JSON.stringify(pageData(data)) },
+			define: { __PAGE_DATA__: JSON.stringify(pageData(data)), __SHARE__: JSON.stringify(share) },
 		};
 
 		// The browser's bundle: the application's script, and a chunk per documentation page (ADR-0036, ADR-0037).
@@ -364,6 +381,10 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 			mkdirSync(dirname(to), { recursive: true });
 			cpSync(file, to);
 		}
+		// The social-share image the pages name, a copy of public/og.png named for its content (scripts/share.ts).
+		const ogCopy = join(built, ...ogImagePath(ogVersion).split("/").filter(Boolean));
+		mkdirSync(dirname(ogCopy), { recursive: true });
+		cpSync(ogImage, ogCopy);
 		// A module script runs once the HTML is parsed, so the page paints as it would without it.
 		// And llms.txt, as its convention asks, for the agent that reads the HTML's <head>.
 		const head = css.map((file) => `<link rel="stylesheet" href="/${file}">`).join("") + `<script type="module" src="/${app}"></script><link rel="describedby" type="text/markdown" href="/llms.txt">`;
@@ -409,6 +430,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 			notes: [...data.notes, ...data.timetableNotes, ...drawers.notes],
 			newestRunStartedAt: tree.index.newest_run_started_at,
 			drawers: drawers.pack,
+			share,
 		};
 	} finally {
 		if (nodeEnv === undefined) delete process.env.NODE_ENV;
@@ -434,11 +456,19 @@ if (import.meta.main) {
 		process.exit(2);
 	}
 	const out = given ?? join(SITE, "dist", "client");
+	let origin: string;
+	try {
+		origin = servedOrigin();
+	} catch (error) {
+		console.error(error instanceof Error ? error.message : String(error));
+		process.exit(2);
+	}
 	const started = performance.now();
 	try {
-		const result = await buildSite({ tree, out });
+		const result = await buildSite({ tree, out, origin });
 		for (const note of result.notes) console.log(`note: ${note}`);
 		const pack = result.drawers;
+		console.log(`social-share image: ${result.share.image}`);
 		console.log(pack ? `drawers pack: ${pack.file}, ${pack.series} of the ${pack.wanted} Series the drawers open, ${Buffer.byteLength(pack.json).toLocaleString("en")} bytes` : "drawers pack: none (the tree holds no Series file a drawer opens)");
 		console.log(
 			`built the site from the tree at ${tree} (newest Run ${result.newestRunStartedAt ?? "none"}) in ${Math.round(performance.now() - started)} ms -> ${relative(process.cwd(), result.out) || "."}: ${result.files.join(", ")}`,

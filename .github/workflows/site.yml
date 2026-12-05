@@ -118,14 +118,26 @@ jobs:
         run: bun test
       - name: The data API's tree as published now, the files the pages read
         run: bun scripts/fetch-tree.ts "$RUNNER_TEMP/tree"
+      # LEDGERMATH_SITE_ORIGIN, on the build and its check alone: on a pull
+      # request, the origin its preview is served at. The build names each
+      # page's og:url and social-share image there, so that a crawler shown the
+      # preview fetches the preview's image, not production's, and the check
+      # holds the build to it (site/scripts/share.ts). Empty on a push or a run
+      # by hand, which means https://ledgermath.com; production is not deployed
+      # from this job's build anyway (deploy-production builds again, without
+      # it). The canonical link and llms.txt name ledgermath.com either way. Not
+      # on the job: `bun test` builds fixture sites and checks them as
+      # production's, and fails when it leaks in.
       - name: Build from that tree into dist/client
         run: bun run build
         env:
           LEDGERMATH_TREE: ${{ runner.temp }}/tree
+          LEDGERMATH_SITE_ORIGIN: ${{ github.event_name == 'pull_request' && format('https://pr-{0}.preview.ledgermath.com', github.event.pull_request.number) || '' }}
       - name: Each page holds its fixed words outside its scripts, links and loads stay inside the site or the API, the budget holds, and every figure is the tree's
         run: bun run check
         env:
           LEDGERMATH_TREE: ${{ runner.temp }}/tree
+          LEDGERMATH_SITE_ORIGIN: ${{ github.event_name == 'pull_request' && format('https://pr-{0}.preview.ledgermath.com', github.event.pull_request.number) || '' }}
       - name: Playwright's Chromium, at the version site/package.json pins, with the libraries it needs
         run: bunx playwright install --with-deps chromium
       - name: In a browser, /, /regions and /docs/ load cleanly and hydrate at desktop and phone size, without sideways scroll on a phone, and the header's links change the page in place

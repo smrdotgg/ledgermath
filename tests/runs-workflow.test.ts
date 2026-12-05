@@ -943,6 +943,26 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 		expect(siteDeployProblems(variant(RUNS_WORKFLOW, same))).toEqual([]);
 	});
 
+	test("site.yml's build job, whose artifact a preview deploys, names the social-share tags on the pull request's preview (LEDGERMATH_SITE_ORIGIN), on its build and check steps alone; no build production deploys sets it", () => {
+		const build = siteWorkflow.jobs.build as Job;
+		const origin = "${{ github.event_name == 'pull_request' && format('https://pr-{0}.preview.ledgermath.com', github.event.pull_request.number) || '' }}";
+		// Not the job's environment: `bun test` builds fixture sites and checks them as production's.
+		expect(build.env).toBeUndefined();
+		expect((siteWorkflow.jobs["deploy-preview"] as Job).env).toEqual({ PREVIEW: "pr-${{ github.event.pull_request.number }}" });
+		const setting = build.steps.filter((step) => JSON.stringify(step).includes("LEDGERMATH_SITE_ORIGIN"));
+		expect(setting.map((step) => step.run)).toEqual(["bun run build", "bun run check"]);
+		for (const step of setting) expect(step.env).toEqual({ LEDGERMATH_TREE: "${{ runner.temp }}/tree", LEDGERMATH_SITE_ORIGIN: origin });
+		expect(build.steps.find((step) => step.run === "bun test")?.env).toBeUndefined();
+		// Production's builds (deploy-production, and the runs workflow's site job) name ledgermath.com, the default.
+		for (const [label, built] of [
+			["site.yml deploy-production", siteWorkflow.jobs["deploy-production"]],
+			["runs.yml site", site],
+		] as const) {
+			expect({ label, names: JSON.stringify(built).includes("LEDGERMATH_SITE_ORIGIN") }).toEqual({ label, names: false });
+		}
+		expect(JSON.stringify(workflow)).not.toContain("LEDGERMATH_SITE_ORIGIN");
+	});
+
 	test("site.yml's preview: a pull request from a branch of this repository alone, the build job's artifact uploaded under pr-<number>/, its address in the job summary, its live pages checked; a fork's pull request skips both deploy jobs", () => {
 		const preview = siteWorkflow.jobs["deploy-preview"] as Job;
 		const production = siteWorkflow.jobs["deploy-production"] as Job;

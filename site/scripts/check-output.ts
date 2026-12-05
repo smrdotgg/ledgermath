@@ -14,6 +14,13 @@
  *    page's, and each page names that Markdown in its <head>;
  *  - no HTML, CSS or JavaScript file in DIR refers to a file DIR lacks, or loads anything from
  *    another origin;
+ *  - the social-share tags (scripts/share.ts, socialProblems): a page that has any names all of
+ *    og:image, og:image:secure_url and twitter:image, each exactly <ORIGIN>/assets/og-<VERSION>.png,
+ *    ORIGIN the origin the site will be served at (LEDGERMATH_SITE_ORIGIN, else
+ *    https://ledgermath.com) and VERSION og.png's content's version, so that a crawler that kept
+ *    an older image fetches the new one; that file is in the site, a copy of og.png; and og:url
+ *    names a page on ORIGIN. A social-share image is named, not loaded: it weighs nothing in a
+ *    first load;
  *  - every link a reader follows (href on <a> and <area>) goes inside the built site, to a file
  *    it has (and, with a fragment, to an id that file has); or under the data API
  *    (https://api.ledgermath.com/); or under the repository's files on GitHub (REPOSITORY_FILES:
@@ -41,6 +48,8 @@
  *
  *     bun scripts/check-output.ts [DIR]     (DIR defaults to dist/client)
  *
+ * Give it the LEDGERMATH_SITE_ORIGIN the build was given, if any.
+ *
  * References read:
  * - HTML: src, href, srcset, imagesrcset, poster and xlink:href on any element
  *   (comments skipped); url() in <style> blocks and style attributes; the
@@ -60,20 +69,21 @@
  * strings, URLs JavaScript builds at run time, and whether the HTML renders as
  * it reads (text inside a <template>, say, passes).
  *
- * Exit 0 when there is no problem, 1 when there is.
+ * Exit 0 when there is no problem, 1 when there is, 2 when LEDGERMATH_SITE_ORIGIN is not an https origin.
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../../infra/site/site-functions";
-import { API_ORIGIN, COMPARE_PAGES, FINDINGS, MATH, OUTSIDE_LINKS, PAGES, REPOSITORY_FILES, RUNS } from "../src/pages.text";
+import { API_ORIGIN, COMPARE_PAGES, FINDINGS, MATH, OG_IMAGE_PATH, OUTSIDE_LINKS, PAGES, REPOSITORY_FILES, RUNS } from "../src/pages.text";
 import { authorshipOf, pageFile, readLlmsTxt, SITE_ORIGIN } from "./docs";
+import { assetVersion, ogImagePath, ogImageUrl, servedOrigin } from "./share";
 import { docsPages, LLMS_TXT, machinePages, opPages } from "./site-pages";
 
 export { API_ORIGIN };
 
 export type Weight = { file: string; bytes: number; script: number };
-export type Result = { problems: string[]; checked: number; weights: Weight[]; application: number; chunks: { file: string; bytes: number }[]; ahead: number; drawers: { file: string; raw: number; bytes: number } | null };
+export type Result = { problems: string[]; checked: number; weights: Weight[]; application: number; chunks: { file: string; bytes: number }[]; ahead: number; drawers: { file: string; raw: number; bytes: number } | null; socialImage?: string | null };
 
 /** The repository's checkout, which a link to its files on GitHub must name a file of. */
 const REPOSITORY = resolve(import.meta.dir, "..", "..");
@@ -264,14 +274,6 @@ function htmlReferences(html: string): Reference[] {
 		const named =
 			canonical ||
 			(element === "link" && attributes.some(([name, value]) => name === "rel" && value.split(/\s+/).some((rel) => rel === "alternate" || rel === "describedby")));
-		if (element === "meta") {
-			const isSocialImage = attributes.some(
-				([name, value]) =>
-					(name === "property" && (value === "og:image" || value === "og:image:secure_url")) || (name === "name" && value === "twitter:image"),
-			);
-			const content = attributes.find(([name]) => name === "content")?.[1];
-			if (isSocialImage && content) found.push({ url: content, link: false, named: true, selfOrigin: true });
-		}
 		for (const [name, value] of attributes) {
 			if (REFERENCE_ATTRIBUTES.has(name)) {
 				found.push(name === "href" && LINK_ELEMENTS.has(element) ? { url: value, link: true, browser, newTab } : { url: value, link: false, named, selfOrigin: canonical });
@@ -280,6 +282,53 @@ function htmlReferences(html: string): Reference[] {
 		}
 	}
 	return found;
+}
+
+/** The social-share image tags, as a page names each: <meta property="og:image" content=…>, and so on. */
+const SOCIAL_IMAGES = [
+	["property", "og:image"],
+	["property", "og:image:secure_url"],
+	["name", "twitter:image"],
+] as const;
+
+/** Each social-share tag of an HTML page (og:url, and SOCIAL_IMAGES), with what it names: "" for no content. */
+function socialTags(html: string): { tag: string; content: string }[] {
+	const found: { tag: string; content: string }[] = [];
+	for (const { element, attributes } of htmlTags(html).tags) {
+		if (element !== "meta") continue;
+		const tag = [["property", "og:url"] as const, ...SOCIAL_IMAGES].find(([key, value]) => attributes.some(([name, given]) => name === key && given === value))?.[1];
+		if (tag) found.push({ tag, content: attributes.find(([name]) => name === "content")?.[1] ?? "" });
+	}
+	return found;
+}
+
+/**
+ * What is wrong with the social-share tags of the HTML page NAME holds, in the site at DIR served
+ * at ORIGIN: none when it has none. A page that has any names every SOCIAL_IMAGES tag, each exactly
+ * IMAGE (ORIGIN/assets/og-<og.png's version>.png; null when the site has no og.png), and an og:url
+ * on ORIGIN. Exact, not resolved: a crawler takes the address as it is, so a relative address, a
+ * fragment, a query or another name is a problem, though a browser would find the file.
+ */
+export function socialProblems(name: string, html: string, origin: string, image: string | null): string[] {
+	const tags = socialTags(html);
+	if (tags.length === 0) return [];
+	const problems: string[] = [];
+	for (const { tag, content } of tags) {
+		if (tag === "og:url") {
+			if (!content.startsWith(`${origin}/`)) problems.push(`${name} names its og:url ${JSON.stringify(content)}, not a page on ${origin}, where the site is served`);
+		} else if (image === null) {
+			problems.push(`${name} names its ${tag} ${JSON.stringify(content)}, but the site lacks og.png, the social-share image`);
+		} else if (content !== image) {
+			problems.push(
+				`${name} names its ${tag} ${JSON.stringify(content)}, not ${image}: the copy of og.png named for its content, on ${origin}, where the site is served, so that a crawler that kept an older image fetches this one`,
+			);
+		}
+	}
+	for (const [, tag] of SOCIAL_IMAGES) {
+		const count = tags.filter((found) => found.tag === tag).length;
+		if (count !== 1) problems.push(`${name} has ${count} ${tag} tags among its social-share tags, not 1`);
+	}
+	return problems;
 }
 
 /** The ids an HTML page's elements carry: what a link's fragment may name. */
@@ -409,6 +458,8 @@ export function checkOutput(
 	pages?: readonly { file: string; text: readonly string[] }[],
 	outside: readonly string[] = OUTSIDE_LINKS,
 	repository: string = REPOSITORY,
+	/** The origin the site will be served at, which its social-share tags name (scripts/share.ts). */
+	origin: string = SITE_ORIGIN,
 ): Result {
 	const dir = resolve(root);
 	const problems: string[] = [];
@@ -475,9 +526,20 @@ export function checkOutput(
 	};
 
 	let checked = 0;
+	// The social-share image every page names: og.png's copy named for its content (scripts/share.ts).
+	const og = join(dir, OG_IMAGE_PATH.slice(1));
+	const ogVersion = existsSync(og) ? assetVersion(readFileSync(og)) : null;
+	const ogImage = ogVersion === null ? null : ogImageUrl(origin, ogVersion);
+	let socialNamed = false;
 	for (const path of files(dir)) {
 		const name = relative(dir, path);
-		for (const { url, link, browser, newTab, selfOrigin } of references(path, readFileSync(path, "utf8"))) {
+		const text = readFileSync(path, "utf8");
+		if (extname(path) === ".html") {
+			const social = socialProblems(name, text, origin, ogImage);
+			problems.push(...social);
+			if (social.length > 0 || socialTags(text).length > 0) socialNamed = true;
+		}
+		for (const { url, link, browser, newTab, selfOrigin } of references(path, text)) {
 			let reference = url.trim();
 			if (reference === "") continue;
 			if (link) {
@@ -520,6 +582,7 @@ export function checkOutput(
 				continue;
 			}
 			if (reference.startsWith("#") || SELF_CONTAINED.test(reference)) continue;
+			// A canonical link names the page on ledgermath.com.
 			if (selfOrigin && reference.startsWith(`${SITE_ORIGIN}/`)) {
 				reference = reference.slice(SITE_ORIGIN.length);
 			}
@@ -533,6 +596,13 @@ export function checkOutput(
 			if (!found.file.startsWith(dir + sep)) problems.push(`${name} refers outside the site: ${reference}`);
 			else if (!existsSync(found.file)) problems.push(`${name} refers to ${reference}, which the site lacks`);
 		}
+	}
+	// The file the pages' social-share tags name: in the site, and a copy of og.png.
+	if (socialNamed && ogVersion !== null) {
+		const copy = ogImagePath(ogVersion).slice(1);
+		const at = join(dir, copy);
+		if (!existsSync(at)) problems.push(`the site lacks ${copy}, the social-share image its pages name (a copy of og.png)`);
+		else if (assetVersion(readFileSync(at)) !== ogVersion) problems.push(`${copy} is not a copy of og.png: its content's version is ${assetVersion(readFileSync(at))}`);
 	}
 	// The drawers pack: named by scripts only, and the one the site has.
 	const packs = files(dir).map((file) => relative(dir, file).split(sep).join("/")).filter((file) => /^assets\/drawers-[^/]*\.json$/.test(file))
@@ -554,7 +624,7 @@ export function checkOutput(
 		drawers = { file: packs[0]!, raw: statSync(file).size, bytes: weightOf(file) };
 		if (drawers.bytes >= DRAWERS_BUDGET_BYTES) problems.push(`${drawers.file} weighs ${drawers.bytes} bytes, compressed: over the budget of ${DRAWERS_BUDGET_BYTES} for the drawers pack`);
 	}
-	return { problems, checked, weights, application, chunks, ahead, drawers };
+	return { problems, checked, weights, application, chunks, ahead, drawers, socialImage: ogImage };
 }
 
 /**
@@ -616,7 +686,14 @@ export function checkDocs(root: string): string[] {
 if (import.meta.main) {
 	const root = process.argv[2] ?? join(import.meta.dir, "..", "dist", "client");
 	const { pages, problems: listing } = docsPages(resolve(root));
-	const { problems: found, checked, weights, application, chunks, ahead, drawers } = checkOutput(root);
+	let origin: string;
+	try {
+		origin = servedOrigin();
+	} catch (error) {
+		console.error(error instanceof Error ? error.message : String(error));
+		process.exit(2);
+	}
+	const { problems: found, checked, weights, application, chunks, ahead, drawers, socialImage } = checkOutput(root, undefined, OUTSIDE_LINKS, REPOSITORY, origin);
 	const problems = [...new Set([...listing, ...found, ...checkDocs(root)])];
 	if (problems.length > 0) {
 		for (const problem of problems) console.error(problem);
@@ -629,6 +706,6 @@ if (import.meta.main) {
 	const heaviest = [...weights].sort((a, b) => b.bytes - a.bytes).slice(0, 3);
 	const largest = [...chunks].sort((a, b) => b.bytes - a.bytes)[0];
 	console.log(
-		`${relative(process.cwd(), resolve(root)) || "."}: ${words} pages, each holding its fixed words, ${pages.length} of them documentation, each listed in ${LLMS_TXT} with its Markdown beside it and named in its <head>; ${checked} references and links, each to a file the site has, under ${API_ORIGIN}, to a file of the repository (${REPOSITORY_FILES.join(", ")}), or a link out that src/pages.text.ts names (${OUTSIDE_LINKS.join(", ")}), and each that is not a page change left to the browser (target). Weights, compressed: first loads ${weights.map((w) => w.bytes).reduce((a, b) => Math.min(a, b), Infinity).toLocaleString("en")} to ${heaviest[0]?.bytes.toLocaleString("en")} bytes (heaviest ${heaviest.map((w) => `${w.file} ${w.bytes.toLocaleString("en")}`).join(", ")}; budget ${BUDGET_BYTES.toLocaleString("en")}); the application ${application.toLocaleString("en")} (budget ${SCRIPT_BUDGET_BYTES.toLocaleString("en")}); ${chunks.length} chunks loaded ahead, ${ahead.toLocaleString("en")} together (budget ${AHEAD_BUDGET_BYTES.toLocaleString("en")}), the largest ${largest ? `${largest.file} ${largest.bytes.toLocaleString("en")}` : "none"} (budget ${CHUNK_BUDGET_BYTES.toLocaleString("en")} each); ${drawers ? `the drawers pack ${drawers.file} ${drawers.bytes.toLocaleString("en")} (${drawers.raw.toLocaleString("en")} raw; budget ${DRAWERS_BUDGET_BYTES.toLocaleString("en")}), fetched once a page has loaded, by no first load` : "no drawers pack"}`,
+		`${relative(process.cwd(), resolve(root)) || "."}: ${words} pages, each holding its fixed words, ${pages.length} of them documentation, each listed in ${LLMS_TXT} with its Markdown beside it and named in its <head>; ${checked} references and links, each to a file the site has, under ${API_ORIGIN}, to a file of the repository (${REPOSITORY_FILES.join(", ")}), or a link out that src/pages.text.ts names (${OUTSIDE_LINKS.join(", ")}), and each that is not a page change left to the browser (target); the social-share tags on ${origin}, the image ${socialImage ?? "(no og.png)"}. Weights, compressed: first loads ${weights.map((w) => w.bytes).reduce((a, b) => Math.min(a, b), Infinity).toLocaleString("en")} to ${heaviest[0]?.bytes.toLocaleString("en")} bytes (heaviest ${heaviest.map((w) => `${w.file} ${w.bytes.toLocaleString("en")}`).join(", ")}; budget ${BUDGET_BYTES.toLocaleString("en")}); the application ${application.toLocaleString("en")} (budget ${SCRIPT_BUDGET_BYTES.toLocaleString("en")}); ${chunks.length} chunks loaded ahead, ${ahead.toLocaleString("en")} together (budget ${AHEAD_BUDGET_BYTES.toLocaleString("en")}), the largest ${largest ? `${largest.file} ${largest.bytes.toLocaleString("en")}` : "none"} (budget ${CHUNK_BUDGET_BYTES.toLocaleString("en")} each); ${drawers ? `the drawers pack ${drawers.file} ${drawers.bytes.toLocaleString("en")} (${drawers.raw.toLocaleString("en")} raw; budget ${DRAWERS_BUDGET_BYTES.toLocaleString("en")}), fetched once a page has loaded, by no first load` : "no drawers pack"}`,
 	);
 }

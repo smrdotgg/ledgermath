@@ -35,6 +35,7 @@ import type { PageData } from "./data";
 import DocsShell from "./docs/Page";
 import type { DocMeta } from "./docs/sections";
 import { COMPARE_PAGES, FINDINGS, HOME, machinePage, MACHINES, MATH, opPage, PAGES, REGIONS, RUNS, SITE_ORIGIN, type SitePage } from "./pages.text";
+import { SHARE_ORIGIN } from "./share";
 
 /** What the pages render: scripts/build.ts compiles it in (Vite's `define`) from the tree the site is built from. */
 declare const __PAGE_DATA__: PageData;
@@ -148,13 +149,15 @@ function Layout(props: { children?: JSX.Element }) {
 	useHead(() => {
 		const p = page();
 		if (!p) return [];
+		// The canonical link names the page on ledgermath.com; og:url names it where this build is
+		// served (a preview's own address on a preview), as the image does (src/share.ts).
 		const url = `${SITE_ORIGIN}${p.path}`;
 		const socialTitle = p.ogTitle ?? p.title;
 		return [
 			{ tag: "title", props: { children: p.title } },
 			{ tag: "meta", props: { name: "description", content: p.description } },
 			{ tag: "link", props: { rel: "canonical", href: url } },
-			{ tag: "meta", props: { property: "og:url", content: url } },
+			{ tag: "meta", props: { property: "og:url", content: `${SHARE_ORIGIN}${p.path}` } },
 			{ tag: "meta", props: { property: "og:title", content: socialTitle } },
 			{ tag: "meta", props: { property: "og:description", content: p.description } },
 			{ tag: "meta", props: { name: "twitter:title", content: socialTitle } },
