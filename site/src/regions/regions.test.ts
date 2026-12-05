@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { MATRICES, regionMatrices } from "../data/regions";
 import { AWS_REGIONS, cellOf, type TimetableCell } from "../data/timetable";
 import type { SeriesRow } from "../data/tree";
@@ -219,10 +221,28 @@ describe("the heatmap's colour scale: by speed, on a log scale", () => {
 			expect(worst.fg).toBeGreaterThanOrEqual(4.5);
 			expect(worst.unit).toBeGreaterThanOrEqual(4.5);
 		}
-		// The page's own scheme colours behind a cell with no figure.
-		expect(contrast("#ffffff", "#000000")).toBeCloseTo(21, 6);
+		// The page's own scheme colours behind a cell with no figure: the figure at AAA (7:1), its unit at AA.
+		expect(contrast(TEXT.dark.fg, "#000000")).toBeGreaterThanOrEqual(7);
+		expect(contrast(TEXT.light.fg, "#ffffff")).toBeGreaterThanOrEqual(7);
 		expect(contrast(TEXT.dark.unit, "#000000")).toBeGreaterThanOrEqual(4.5);
 		expect(contrast(TEXT.light.unit, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+	});
+
+	test("TEXT is the page's own --fg and --mx-u, in both schemes", () => {
+		const cssText = readFileSync(join(import.meta.dir, "..", "site.css"), "utf8");
+		const light = cssText.indexOf("@media (prefers-color-scheme: light)");
+		const token = (re: RegExp, from: number) => {
+			const m = re.exec(cssText.slice(from));
+			if (!m) throw new Error(`no ${re} in site.css`);
+			return m[1]!.toLowerCase();
+		};
+		const long = (hex: string) => (hex.length === 4 ? `#${[...hex.slice(1)].map((c) => c + c).join("")}` : hex);
+		const regionsLight = cssText.indexOf("@media (prefers-color-scheme: light) { .regions");
+		expect(regionsLight).toBeGreaterThan(-1);
+		expect(long(token(/--fg:\s*(#[0-9a-f]+);/i, 0))).toBe(TEXT.dark.fg);
+		expect(long(token(/--fg:\s*(#[0-9a-f]+);/i, light))).toBe(TEXT.light.fg);
+		expect(long(token(/\.regions \{ --mx-u:\s*(#[0-9a-f]+);/i, 0))).toBe(TEXT.dark.unit);
+		expect(long(token(/--mx-u:\s*(#[0-9a-f]+);/i, regionsLight))).toBe(TEXT.light.unit);
 	});
 
 	test("a single distinct value sits on the neutral midpoint", () => {
