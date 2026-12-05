@@ -49,9 +49,9 @@ export type SitePage = {
 export const SITE_ORIGIN = "https://ledgermath.com";
 
 /**
- * The site's social-share preview image (1200x630 PNG in public/og.png). The pages name it with its
- * content's version, /og.png?v=<hash> (src/share.ts, scripts/share.ts), so that a new image is a
- * new URL to every crawler.
+ * The site's social-share preview image (1200x630 PNG in public/og.png). The pages name a copy the
+ * build writes named for its content, /assets/og-<hash>.png (src/share.ts, scripts/share.ts), so
+ * that a new image is a new URL to every crawler.
  */
 export const OG_IMAGE_PATH = "/og.png";
 export const OG_IMAGE_WIDTH = "1200";

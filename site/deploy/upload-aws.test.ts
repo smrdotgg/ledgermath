@@ -98,14 +98,15 @@ class Recorded implements Invalidator {
 }
 
 describe("what a built site is staged as", () => {
-	test("HASHED_ASSET takes every file of assets/ named for its content, the drawers pack among them, and nothing else; each is immutable for a year", () => {
+	test("HASHED_ASSET takes every file of assets/ named for its content, the drawers pack and the social-share image among them, and nothing else; each is immutable for a year, and written before the pages", () => {
 		expect(IMMUTABLE_CACHE_CONTROL).toBe("public, max-age=31536000, immutable");
 		const hashed = new RegExp(HASHED_ASSET);
-		for (const path of ["/assets/drawers-0123456789ab.json", "/assets/app-BrRYM0eU.js", "/assets/docs-api-series-list-Cp_3-g9G.js", "/assets/docs-benchmarks-disk_read_io_uring--ZTWrLnR.js", "/assets/GeistMono-Variable-BoRIzn25.woff2", "/assets/app-Dk3s9_aZ.css"]) {
+		for (const path of ["/assets/drawers-0123456789ab.json", "/assets/app-BrRYM0eU.js", "/assets/docs-api-series-list-Cp_3-g9G.js", "/assets/docs-benchmarks-disk_read_io_uring--ZTWrLnR.js", "/assets/GeistMono-Variable-BoRIzn25.woff2", "/assets/app-Dk3s9_aZ.css", "/assets/og-0123456789.png"]) {
 			expect([path, hashed.test(path)]).toEqual([path, true]);
 			expect([path, cacheControlOf(path.slice(1))]).toEqual([path, IMMUTABLE_CACHE_CONTROL]);
+			expect([path, phaseOf(path.slice(1))]).toEqual([path, 0]);
 		}
-		for (const path of ["/", "/index.html", "/llms.txt", "/assets/app.js", "/assets/drawers.json", "/assets/drawers-abc.json", "/third-party-notices.txt", "/docs/glossary.md", "/assets/sub/app-BrRYM0eU.js", "/x/assets/app-BrRYM0eU.js"]) {
+		for (const path of ["/", "/index.html", "/llms.txt", "/assets/app.js", "/assets/drawers.json", "/assets/drawers-abc.json", "/third-party-notices.txt", "/docs/glossary.md", "/assets/sub/app-BrRYM0eU.js", "/x/assets/app-BrRYM0eU.js", "/og.png", "/assets/og.png", "/assets/og-0123.png"]) {
 			expect([path, hashed.test(path)]).toEqual([path, false]);
 		}
 	});

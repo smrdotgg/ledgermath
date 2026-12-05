@@ -36,6 +36,25 @@ function page(head: string, body = BODY): string {
 
 const check = (files: Record<string, string>, pages = PAGES, outside: readonly string[] = []) => checkOutput(site(files), pages, outside).problems;
 
+const PRODUCTION = "https://ledgermath.com";
+const PREVIEW = "https://pr-178.preview.ledgermath.com";
+
+/** A page's social-share tags as the build writes them, served at ORIGIN, for an og.png holding IMAGE. */
+function shareTags(origin: string, image: string): string {
+	const url = `${origin}/assets/og-${assetVersion(Buffer.from(image))}.png`;
+	return `<meta property="og:url" content="${origin}/"><meta property="og:image" content="${url}"><meta property="og:image:secure_url" content="${url}"><meta name="twitter:image" content="${url}">`;
+}
+
+/** og.png holding IMAGE, and the copy of it named for its content that the build writes. */
+function ogFiles(image: string): Record<string, string> {
+	return { "og.png": image, [`assets/og-${assetVersion(Buffer.from(image))}.png`]: image };
+}
+
+/** What check-output says of a social-share image tag that names GIVEN, not WANT. */
+function wrong(tag: string, given: string, want: string, origin: string): string {
+	return `index.html names its ${tag} ${JSON.stringify(given)}, not ${want}: the copy of og.png named for its content, on ${origin}, where the site is served, so that a crawler that kept an older image fetches this one`;
+}
+
 describe("passes", () => {
 	test("a page with its text, its CSS and its script", () => {
 		const result = checkOutput(
@@ -116,77 +135,109 @@ describe("passes", () => {
 
 	test("canonical links and social preview image meta tags on ledgermath.com pass when their targets exist, without adding to first-load weight", () => {
 		const image = "x".repeat(50_000);
-		const url = `https://ledgermath.com/og.png?v=${assetVersion(Buffer.from(image))}`;
-		const result = checkOutput(
-			site({
-				"index.html": page(
-					`<link rel="canonical" href="https://ledgermath.com/"><meta property="og:url" content="https://ledgermath.com/"><meta property="og:image" content="${url}"><meta property="og:image:secure_url" content="${url}"><meta name="twitter:image" content="${url}">`,
-				),
-				"og.png": image,
-			}),
-			PAGES,
-		);
+		const result = checkOutput(site({ "index.html": page(`<link rel="canonical" href="https://ledgermath.com/">${shareTags(PRODUCTION, image)}`), ...ogFiles(image) }), PAGES);
 		expect(result.problems).toEqual([]);
+		expect(result.socialImage).toBe(`${PRODUCTION}/assets/og-${assetVersion(Buffer.from(image))}.png`);
+		// Named, not loaded: neither og.png nor its copy weighs in the first load (BUDGET_BYTES).
 		expect(result.weights[0]!.bytes).toBeLessThan(2_000);
 	});
 
 	test("on a preview, the social-share tags name the preview's origin, and the canonical link ledgermath.com", () => {
-		const preview = "https://pr-178.preview.ledgermath.com";
 		const image = "the new image";
-		const url = `${preview}/og.png?v=${assetVersion(Buffer.from(image))}`;
-		const dir = site({
-			"index.html": page(
-				`<link rel="canonical" href="https://ledgermath.com/"><meta property="og:url" content="${preview}/"><meta property="og:image" content="${url}"><meta property="og:image:secure_url" content="${url}"><meta name="twitter:image" content="${url}">`,
-			),
-			"og.png": image,
-		});
-		expect(checkOutput(dir, PAGES, [], undefined, preview).problems).toEqual([]);
-		// Checked as production, the same site's share tags load from another origin: the bug a preview had.
+		const url = `${PREVIEW}/assets/og-${assetVersion(Buffer.from(image))}.png`;
+		const dir = site({ "index.html": page(`<link rel="canonical" href="https://ledgermath.com/">${shareTags(PREVIEW, image)}`), ...ogFiles(image) });
+		expect(checkOutput(dir, PAGES, [], undefined, PREVIEW).problems).toEqual([]);
+		// Checked as production, the same site's share tags are on another origin: the bug a preview had.
+		const want = `${PRODUCTION}/assets/og-${assetVersion(Buffer.from(image))}.png`;
 		expect(checkOutput(dir, PAGES, []).problems).toEqual([
-			`index.html names its og:url "${preview}/", not a page on https://ledgermath.com, where the site is served`,
-			`index.html loads from another origin: ${url}`,
-			`index.html loads from another origin: ${url}`,
-			`index.html loads from another origin: ${url}`,
+			`index.html names its og:url "${PREVIEW}/", not a page on https://ledgermath.com, where the site is served`,
+			...["og:image", "og:image:secure_url", "twitter:image"].map((tag) => wrong(tag, url, want, PRODUCTION)),
 		]);
 	});
 
 	test("a preview whose share tags still name ledgermath.com fails: a crawler would show production's image", () => {
-		const preview = "https://pr-178.preview.ledgermath.com";
-		const url = `https://ledgermath.com/og.png?v=${assetVersion(Buffer.from("png"))}`;
-		expect(
-			checkOutput(site({ "index.html": page(`<meta property="og:url" content="https://ledgermath.com/"><meta property="og:image" content="${url}">`), "og.png": "png" }), PAGES, [], undefined, preview).problems,
-		).toEqual([`index.html names its og:url "https://ledgermath.com/", not a page on ${preview}, where the site is served`, `index.html loads from another origin: ${url}`]);
+		const image = "png";
+		const url = `${PRODUCTION}/assets/og-${assetVersion(Buffer.from(image))}.png`;
+		const want = `${PREVIEW}/assets/og-${assetVersion(Buffer.from(image))}.png`;
+		expect(checkOutput(site({ "index.html": page(shareTags(PRODUCTION, image)), ...ogFiles(image) }), PAGES, [], undefined, PREVIEW).problems).toEqual([
+			`index.html names its og:url "https://ledgermath.com/", not a page on ${PREVIEW}, where the site is served`,
+			...["og:image", "og:image:secure_url", "twitter:image"].map((tag) => wrong(tag, url, want, PREVIEW)),
+		]);
 	});
 
-	test("a social-share image named without its version, or with an older one, fails", () => {
-		const now = assetVersion(Buffer.from("the new image"));
+	test("a social-share image named any way but exactly <origin>/assets/og-<og.png's version>.png fails, though a browser would find the file", () => {
+		const image = "the new image";
+		const now = assetVersion(Buffer.from(image));
 		const before = assetVersion(Buffer.from("the old image"));
 		expect(now).toMatch(/^[0-9a-f]{10}$/);
 		expect(before).not.toBe(now);
-		expect(check({ "index.html": page(`<meta property="og:image" content="https://ledgermath.com/og.png">`), "og.png": "the new image" })).toEqual([
-			`index.html names its social-share image https://ledgermath.com/og.png without ?v=${now}, the version of what og.png holds: a crawler that kept an older image would go on showing it`,
-		]);
-		expect(check({ "index.html": page(`<meta name="twitter:image" content="https://ledgermath.com/og.png?v=${before}">`), "og.png": "the new image" })).toEqual([
-			`index.html names its social-share image https://ledgermath.com/og.png?v=${before} with ?v=${before}, not ?v=${now}, the version of what og.png holds: a crawler that kept an older image would go on showing it`,
+		const want = `${PRODUCTION}/assets/og-${now}.png`;
+		const files = { ...ogFiles(image), [`assets/og-${before}.png`]: "the old image" };
+		for (const [label, given] of [
+			["relative to the site", `/assets/og-${now}.png`],
+			["relative to the page", `assets/og-${now}.png`],
+			["with a fragment", `${want}#x`],
+			["a bare fragment", "#"],
+			["with a query", `${want}?v=${now}`],
+			["og.png itself", `${PRODUCTION}/og.png`],
+			["og.png with ?v=", `${PRODUCTION}/og.png?v=${now}`],
+			["another file name", `${PRODUCTION}/assets/share-${now}.png`],
+			["an older version", `${PRODUCTION}/assets/og-${before}.png`],
+			["blank", ""],
+			["spaces", "  "],
+			["over http", `http://ledgermath.com/assets/og-${now}.png`],
+			["on another origin", `https://example.com/assets/og-${now}.png`],
+			["upper case", want.toUpperCase()],
+		] as const) {
+			const problems = check({ "index.html": page(shareTags(PRODUCTION, image).replace(`<meta name="twitter:image" content="${want}">`, `<meta name="twitter:image" content="${given}">`)), ...files });
+			expect({ label, problems }).toEqual({ label, problems: [wrong("twitter:image", given, want, PRODUCTION)] });
+		}
+		// No content at all is blank.
+		expect(check({ "index.html": page(shareTags(PRODUCTION, image).replace(`<meta property="og:image" content="${want}">`, `<meta property="og:image">`)), ...files })).toEqual([
+			wrong("og:image", "", want, PRODUCTION),
 		]);
 	});
 
-	test("missing or off-origin canonical links and social preview images fail", () => {
-		expect(
-			check({
-				"index.html": page(`<meta property="og:image" content="https://ledgermath.com/og.png?v=0123456789">`),
-			}),
-		).toEqual(["index.html refers to /og.png?v=0123456789, which the site lacks"]);
-		expect(
-			check({
-				"index.html": page(`<meta name="twitter:image" content="https://example.com/og.png">`),
-			}),
-		).toEqual(["index.html loads from another origin: https://example.com/og.png"]);
+	test("a page with social-share tags names each image tag exactly once", () => {
+		const image = "png";
+		const want = `${PRODUCTION}/assets/og-${assetVersion(Buffer.from(image))}.png`;
+		expect(check({ "index.html": page(shareTags(PRODUCTION, image).replace(`<meta property="og:image:secure_url" content="${want}">`, "")), ...ogFiles(image) })).toEqual([
+			"index.html has 0 og:image:secure_url tags among its social-share tags, not 1",
+		]);
+		expect(check({ "index.html": page(`${shareTags(PRODUCTION, image)}<meta property="og:image" content="${want}">`), ...ogFiles(image) })).toEqual([
+			"index.html has 2 og:image tags among its social-share tags, not 1",
+		]);
+		expect(check({ "index.html": page(`<meta property="og:url" content="${PRODUCTION}/">`), ...ogFiles(image) })).toEqual([
+			"index.html has 0 og:image tags among its social-share tags, not 1",
+			"index.html has 0 og:image:secure_url tags among its social-share tags, not 1",
+			"index.html has 0 twitter:image tags among its social-share tags, not 1",
+		]);
+	});
+
+	test("the social-share image's copy must be in the site, and be og.png's bytes; og.png must be there too", () => {
+		const image = "png";
+		const version = assetVersion(Buffer.from(image));
+		expect(check({ "index.html": page(shareTags(PRODUCTION, image)), "og.png": image })).toEqual([`the site lacks assets/og-${version}.png, the social-share image its pages name (a copy of og.png)`]);
+		expect(check({ "index.html": page(shareTags(PRODUCTION, image)), "og.png": image, [`assets/og-${version}.png`]: "other" })).toEqual([
+			`assets/og-${version}.png is not a copy of og.png: its content's version is ${assetVersion(Buffer.from("other"))}`,
+		]);
+		const url = `${PRODUCTION}/assets/og-${version}.png`;
+		expect(check({ "index.html": page(shareTags(PRODUCTION, image)), [`assets/og-${version}.png`]: image })).toEqual(
+			["og:image", "og:image:secure_url", "twitter:image"].map((tag) => `index.html names its ${tag} "${url}", but the site lacks og.png, the social-share image`),
+		);
+	});
+
+	test("missing or off-origin canonical links fail", () => {
 		expect(
 			check({
 				"index.html": page(`<link rel="canonical" href="https://ledgermath.com/missing">`),
 			}),
 		).toEqual(["index.html refers to /missing, which the site lacks"]);
+		expect(
+			check({
+				"index.html": page(`<link rel="canonical" href="https://example.com/">`),
+			}),
+		).toEqual(["index.html loads from another origin: https://example.com/"]);
 	});
 
 	test("a data: URL in srcset, src, a style attribute and a <style> block, and a fragment-only href", () => {

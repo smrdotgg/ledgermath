@@ -5,8 +5,9 @@
  *
  * LEDGERMATH_SITE_ORIGIN, when set, is the origin the build will be served at, if not
  * https://ledgermath.com (a pull request's preview): the social-share tags name the page and its
- * image there, and nothing else changes (scripts/share.ts). The image, public/og.png, is named
- * with its content's version, /og.png?v=<hash>, so that a new image is a new URL to every crawler.
+ * image there, and nothing else changes (scripts/share.ts). The image, public/og.png, is also
+ * written to assets/og-<hash>.png, named for its content, and the pages name that copy, so that a
+ * new image is a new URL to every crawler.
  *
  * TREE is a directory in the API's own layout: v1/index.json, the Series list and the newest
  * price file at the places the table of contents' links give (src/data/tree.ts). Get one with
@@ -44,6 +45,7 @@
  *   llms.txt                      the index of the documentation for agents
  *   assets/…                      the application's script, the documentation's chunks, the stylesheet and the two fonts, their names hashed
  *   assets/drawers-<hash>.json    the drawers pack: the Series files the drawers of / and /regions open, trimmed (scripts/drawers-pack.ts); none when the tree holds none
+ *   assets/og-<hash>.png          public/og.png's copy named for its content, the social-share image every page names (scripts/share.ts)
  *   third-party-notices.txt …     public/, copied as it is
  *   .ledgermath-site-build        BUILD_MARK: says a build of this script wrote the directory
  *
@@ -78,7 +80,7 @@ import { writeMachineModules } from "./machine-pages";
 import { writeMathModule } from "./math-page";
 import { writeOpModules } from "./op-pages";
 import { writeRunsModule } from "./run-pages";
-import { assetVersion, ogImageUrl, servedOrigin, SITE_ORIGIN_ENV } from "./share";
+import { assetVersion, ogImagePath, ogImageUrl, servedOrigin, SITE_ORIGIN_ENV } from "./share";
 
 // Real paths: Vite loads modules by their real path.
 export const SITE = realpathSync(resolve(import.meta.dir, ".."));
@@ -252,7 +254,8 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 	const origin = servedOrigin({ [SITE_ORIGIN_ENV]: options.origin });
 	const ogImage = join(PUBLIC, OG_IMAGE_PATH);
 	if (!existsSync(ogImage)) throw new Error(`${relative(SITE, ogImage)} is missing: every page names it as its social-share image`);
-	const share = { origin, image: ogImageUrl(origin, assetVersion(readFileSync(ogImage))) };
+	const ogVersion = assetVersion(readFileSync(ogImage));
+	const share = { origin, image: ogImageUrl(origin, ogVersion) };
 	// What the pages render, as the JSON both bundles hold (src/data's pageData).
 	const data = siteData(tree);
 	// The drawers pack, from the tree's Series files: a static file of its own, its address all the pages hold of it.
@@ -378,6 +381,10 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 			mkdirSync(dirname(to), { recursive: true });
 			cpSync(file, to);
 		}
+		// The social-share image the pages name, a copy of public/og.png named for its content (scripts/share.ts).
+		const ogCopy = join(built, ...ogImagePath(ogVersion).split("/").filter(Boolean));
+		mkdirSync(dirname(ogCopy), { recursive: true });
+		cpSync(ogImage, ogCopy);
 		// A module script runs once the HTML is parsed, so the page paints as it would without it.
 		// And llms.txt, as its convention asks, for the agent that reads the HTML's <head>.
 		const head = css.map((file) => `<link rel="stylesheet" href="/${file}">`).join("") + `<script type="module" src="/${app}"></script><link rel="describedby" type="text/markdown" href="/llms.txt">`;

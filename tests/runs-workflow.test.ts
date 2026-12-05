@@ -943,14 +943,16 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 		expect(siteDeployProblems(variant(RUNS_WORKFLOW, same))).toEqual([]);
 	});
 
-	test("site.yml's build job, whose artifact a preview deploys, names the social-share tags on the pull request's preview (LEDGERMATH_SITE_ORIGIN); no build production deploys sets it", () => {
+	test("site.yml's build job, whose artifact a preview deploys, names the social-share tags on the pull request's preview (LEDGERMATH_SITE_ORIGIN), on its build and check steps alone; no build production deploys sets it", () => {
 		const build = siteWorkflow.jobs.build as Job;
-		// The job's environment, so the build and its check are given the same origin.
-		expect(build.env).toEqual({
-			LEDGERMATH_SITE_ORIGIN: "${{ github.event_name == 'pull_request' && format('https://pr-{0}.preview.ledgermath.com', github.event.pull_request.number) || '' }}",
-		});
+		const origin = "${{ github.event_name == 'pull_request' && format('https://pr-{0}.preview.ledgermath.com', github.event.pull_request.number) || '' }}";
+		// Not the job's environment: `bun test` builds fixture sites and checks them as production's.
+		expect(build.env).toBeUndefined();
 		expect((siteWorkflow.jobs["deploy-preview"] as Job).env).toEqual({ PREVIEW: "pr-${{ github.event.pull_request.number }}" });
-		expect(build.steps.filter((step) => JSON.stringify(step.env ?? {}).includes("LEDGERMATH_SITE_ORIGIN")).map((step) => step.name)).toEqual([]);
+		const setting = build.steps.filter((step) => JSON.stringify(step).includes("LEDGERMATH_SITE_ORIGIN"));
+		expect(setting.map((step) => step.run)).toEqual(["bun run build", "bun run check"]);
+		for (const step of setting) expect(step.env).toEqual({ LEDGERMATH_TREE: "${{ runner.temp }}/tree", LEDGERMATH_SITE_ORIGIN: origin });
+		expect(build.steps.find((step) => step.run === "bun test")?.env).toBeUndefined();
 		// Production's builds (deploy-production, and the runs workflow's site job) name ledgermath.com, the default.
 		for (const [label, built] of [
 			["site.yml deploy-production", siteWorkflow.jobs["deploy-production"]],
