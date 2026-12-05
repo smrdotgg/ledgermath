@@ -727,7 +727,8 @@ const squash = (text: string) => text.replace(/\s+/g, "");
  * What is wrong with the race charts (src/race) inside EL, against RACE, the race the build draws
  * there (null: none): one chart, one ball per lane, each lane named by its label and titled with
  * every digit of its figure, every ball standing on the freeze-frame (the built page shows the race
- * still), and no crossing counted (the counters are the browser's alone).
+ * still), and no crossing counted (the counters are the browser's alone); and the race paused, its
+ * frames not running, under a Playback switch of Play and Pause with Pause pressed.
  */
 export function raceProblems(el: Element | undefined, race: Race | null, where: string): string[] {
 	const charts = el ? elements(el, (e) => hasClass(e, "rc")) : [];
@@ -735,6 +736,16 @@ export function raceProblems(el: Element | undefined, race: Race | null, where: 
 	if (charts.length !== 1) return [`${where} draws ${charts.length} races; its figures make one`];
 	const chart = charts[0]!;
 	const out: string[] = [];
+	const state = chart.attributes.get("data-state");
+	if (state !== "paused") out.push(`${where}'s race is built ${JSON.stringify(state ?? "")}; it starts paused`);
+	const running = chart.attributes.get("data-running");
+	if (running !== "false") out.push(`${where}'s race is built with data-running ${JSON.stringify(running ?? "")}; its frames run only once Play is pressed`);
+	const playback = elements(chart, (e) => hasClass(e, "seg") && e.attributes.get("aria-label") === "Playback");
+	if (playback.length !== 1) out.push(`${where}'s race has ${playback.length} Playback switches; it has one`);
+	else {
+		const buttons = elements(playback[0]!, (e) => e.tag === "button").map((b) => `${normalizeSpace(textOf(b))}=${b.attributes.get("aria-pressed") ?? ""}`);
+		if (buttons.join(" ") !== "Play=false Pause=true") out.push(`${where}'s race's Playback switch is built ${JSON.stringify(buttons.join(" "))}; expected Play not pressed and Pause pressed`);
+	}
 	const lanes = elements(chart, (e) => hasClass(e, "rc-lane"));
 	const periods = raceTiming(race, "main", false).periods;
 	const fastest = Math.min(...periods);
