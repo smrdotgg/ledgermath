@@ -103,6 +103,9 @@ export const GEMINI_NEON = "https://aistudio.google.com/models/neon";
 /** A post on X about using Neon: "What is LedgerMath" links it. */
 export const NEON_POST = "https://x.com/davegoldblatt/status/2128199193466724500";
 
+/** Simon Eskildsen, who built and maintains Napkin Math: "What is LedgerMath" links him. */
+export const SIMON_ESKILDSEN = "https://sirupsen.com/";
+
 /**
  * Every other address outside the site that a page may link to, each whole: a link anywhere else
  * than these, the data API and the repository's files, fails `bun run check`, and, in the
@@ -120,6 +123,7 @@ export const OUTSIDE_LINKS: readonly string[] = [
 	T3_CODE,
 	GEMINI_NEON,
 	NEON_POST,
+	SIMON_ESKILDSEN,
 ];
 
 /** The words of the header and footer every page has. */
