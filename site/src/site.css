@@ -173,6 +173,9 @@ h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
 .seg { display: inline-flex; flex-wrap: wrap; }
 .seg button { font-size: .75rem; padding: .15rem .5rem; }
 .seg button + button { margin-left: -1px; }
+.seg button:focus-visible:not(:disabled) { outline: 1px solid var(--fg); outline-offset: 2px; position: relative; z-index: 1; }
+/* A switch with nothing to switch (/regions' race controls, held in place with no race): muted, whatever it was pressed to or pointed at. */
+.seg button:disabled, .seg button:disabled:is(:hover, :focus-visible, [aria-pressed="true"]) { color: var(--muted); background: none; border-color: var(--off); cursor: default; }
 
 /* The table: single-line rows for fast scanning; sticky header on desktop; a row's drawer opens beneath it. */
 .scroll { margin-top: 1.5rem; }
@@ -538,7 +541,6 @@ tbody:first-of-type .section th { padding-top: 0; }
 .rc-btn { font: inherit; font-size: .75rem; line-height: 1.25; color: var(--fg); background: none; border: 1px solid var(--rule); border-radius: 0; padding: .15rem .55rem; cursor: pointer; transition: border-color .2s; }
 .rc-btn:hover, .rc-btn:focus-visible { border-color: var(--fg); outline: none; }
 .rc-btn:disabled { color: var(--muted); border-color: var(--off); cursor: default; }
-.rc-play { min-width: 4.25rem; }
 /* The speed slider: a hairline track with a tick at 1× (its centre), a slim bar of a thumb, no browser chrome. */
 .rc-speed { display: inline-flex; align-items: center; gap: .5rem; font-size: .75rem; line-height: 1.25; color: var(--muted); }
 .rc-speed label { cursor: default; }

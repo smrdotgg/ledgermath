@@ -6,9 +6,12 @@
 // stutters. The physics, scales and draws are ./math.ts; the lanes and words ./lanes.ts.
 //
 // Motion hygiene: the balls move by direct SVG transform updates in requestAnimationFrame (no Solid
-// signal changes 60 times a second); the race pauses while it is off screen; with reduced motion it
-// starts paused on its freeze-frame (math.ts's staticPosition), which is also what the built page
-// shows with JavaScript off. The crossing counters are the browser's alone: the built page has none.
+// signal changes 60 times a second). Every race starts paused on its freeze-frame (math.ts's
+// staticPosition), with motion allowed or not, which is also what the built page shows with
+// JavaScript off; it moves only once the reader presses Play, in the Playback switch beside the
+// Figure and Slow motion switches. While it plays, its frames stop when it scrolls off screen and
+// start again when it comes back; paused, scrolling starts nothing. The crossing counters are the
+// browser's alone: the built page has none.
 //
 // The speed slider scales the race's clock (each frame moves it on by its time times the speed), so
 // a drag speeds the balls up or slows them down where they are: no ball, draw or counter starts
@@ -222,6 +225,9 @@ export function RaceChart(props: {
 		});
 	});
 	createEffect(layout, () => draw());
+	createEffect(race, (r) => {
+		if (!r) setPlaying(false);
+	});
 	createEffect(playing, (on) => {
 		if (on) {
 			started = true;
@@ -240,7 +246,6 @@ export function RaceChart(props: {
 			io.observe(root);
 			onCleanup(() => io.disconnect());
 		}
-		if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) setPlaying(true);
 	});
 	const reset = () => {
 		started = true;
@@ -288,14 +293,19 @@ export function RaceChart(props: {
 		<>
 			<Show when={race() || props.steady}>
 				<div class="rc-bar">
-					<span class="rc-acts">
-						<button type="button" class="rc-btn rc-play" disabled={!race()} onClick={() => setPlaying((p) => !p)}>
-							{playing() ? "Pause" : "Play"}
-						</button>
+					<div class="rc-acts">
+						<div class="seg" role="group" aria-label="Playback">
+							<button type="button" disabled={!race()} aria-pressed={playing() ? "true" : "false"} onClick={() => setPlaying(true)}>
+								Play
+							</button>
+							<button type="button" disabled={!race()} aria-pressed={!playing() ? "true" : "false"} onClick={() => setPlaying(false)}>
+								Pause
+							</button>
+						</div>
 						<button type="button" class="rc-btn" disabled={!race()} onClick={reset}>
 							Reset
 						</button>
-					</span>
+					</div>
 					<Show when={altOk() || props.tail}>
 						<div class="seg" role="group" aria-label="Figure">
 							<Show when={altOk()}>
@@ -476,11 +486,11 @@ export function RaceChart(props: {
 	);
 
 	return props.panel === false ? (
-		<div class="rc" ref={(el: HTMLElement) => (root = el)} data-state={playing() ? "playing" : "paused"} data-mode={shown()} data-kind={race()?.kind ?? ""} data-speed={speed()}>
+		<div class="rc" ref={(el: HTMLElement) => (root = el)} data-state={playing() ? "playing" : "paused"} data-running="false" data-mode={shown()} data-kind={race()?.kind ?? ""} data-speed={speed()}>
 			{body}
 		</div>
 	) : (
-		<section class="op-panel op-wide rc" aria-label="Race" ref={(el: HTMLElement) => (root = el)} data-state={playing() ? "playing" : "paused"} data-mode={shown()} data-kind={race()?.kind ?? ""} data-speed={speed()}>
+		<section class="op-panel op-wide rc" aria-label="Race" ref={(el: HTMLElement) => (root = el)} data-state={playing() ? "playing" : "paused"} data-running="false" data-mode={shown()} data-kind={race()?.kind ?? ""} data-speed={speed()}>
 			<div class="ins-title">
 				<h3>{props.title ?? "Race"}</h3>
 				<span class="muted small">{race()?.kind === "throughput" ? "one ball per lane, a chunk a crossing" : "one ball per lane, an operation a crossing"}</span>

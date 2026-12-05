@@ -61,8 +61,9 @@
  *     destination, each named from its Region, a click and Enter opening its pair's drawer, Close
  *     giving the focus back to the lane, and to it still when P99 is chosen with its drawer open;
  *     one slow motion for P50, P99 and P99.9 of each latency matrix; a throughput race offers no
- *     Live tail and runs in real time. With motion allowed, /compare/s3#small plays on screen and
- *     runs no frames off it. A live tail whose histograms arrive late and one at a time sends no
+ *     Live tail and runs in real time. With motion allowed, /compare/s3#small starts paused, plays
+ *     once Play is pressed, runs no frames off screen and runs them again back on it; paused,
+ *     scrolling starts nothing. A live tail whose histograms arrive late and one at a time sends no
  *     lane's counter back. The speed slider: at desktop size, with every race's controls, a slider
  *     named Speed at 1×, its keys hopping to 2×, 10× and 0.1×, the caption and the streaks following,
  *     no paused ball moved by it, a double click on its readout, 1× real time and Slow-mo bringing it
@@ -774,8 +775,10 @@ async function raceAxe(page: Page, chart: Locator): Promise<string[]> {
 /**
  * What is wrong with the race CHART on PAGE, reached with reduced motion: it stands still on its
  * freeze-frame (the fastest ball at wall B, every other short of it, no crossing counted); its layout
- * (raceLayoutProblems); axe-core's findings; and, when FULL, its controls: Play moves the balls and
- * counts crossings, Pause holds them, Reset puts every ball at wall A, the P99 says its figures, real
+ * (raceLayoutProblems); axe-core's findings; and, when FULL, its controls: the Playback switch with
+ * Pause pressed, Play pressed again or Pause pressed while paused changing nothing, Play moving the
+ * balls and counting crossings, Pause holding them, Reset putting every ball at wall A and leaving the
+ * race paused, the P99 saying its figures, real
  * time says so, and Live tail draws from histograms (API counts the data API's requests: none before
  * Live tail is pressed; LIVE_API says whether Live tail may ask it for them).
  */
@@ -794,19 +797,42 @@ async function raceProblems(page: Page, chart: Locator, where: string, full: boo
 	for (const p of await raceAxe(page, chart)) say(p);
 	if (!full) return out;
 	const button = (name: string) => chart.locator(".rc-bar").getByRole("button", { name, exact: true });
+	// Play and Pause are both always there, side by side in one switch; the one pressed says the state.
+	const playback = chart.locator(".rc-bar .seg[aria-label='Playback']");
+	const pressed = async () => `Play ${await button("Play").getAttribute("aria-pressed")}, Pause ${await button("Pause").getAttribute("aria-pressed")}`;
+	const expectState = async (state: "playing" | "paused", when: string) => {
+		const want = state === "playing" ? "Play true, Pause false" : "Play false, Pause true";
+		if ((await chart.getAttribute("data-state")) !== state) say(`${when}, the race is ${await chart.getAttribute("data-state")}, not ${state}`);
+		if ((await pressed()) !== want) say(`${when}, the Playback switch says ${await pressed()}`);
+		if (state === "paused" && (await chart.getAttribute("data-running")) !== "false") say(`${when}, paused, its frames are ${await chart.getAttribute("data-running") ?? "unsaid"}`);
+	};
+	if ((await playback.count()) !== 1 || (await playback.getByRole("button").allTextContents()).map((t) => t.trim()).join(" ") !== "Play Pause") say(`the Playback switch is ${JSON.stringify(await playback.getByRole("button").allTextContents())}, not Play and Pause`);
+	await expectState("paused", "on load");
+	await button("Pause").click();
+	await page.waitForTimeout(150);
+	await expectState("paused", "Pause pressed while paused");
+	if (JSON.stringify(await raceBalls(chart)) !== JSON.stringify(still)) say("Pause pressed while paused moved a ball or counted a crossing");
 	await button("Play").click();
-	if ((await chart.getAttribute("data-state")) !== "playing") say("Play did not start the race");
-	await page.waitForTimeout(400);
+	await expectState("playing", "once Play is pressed");
+	if ((await chart.getAttribute("data-running")) !== "true") say(`once Play is pressed on screen, its frames are ${await chart.getAttribute("data-running")}`);
+	await page.waitForTimeout(200);
+	await button("Play").click();
+	await expectState("playing", "Play pressed again while playing");
+	await page.waitForTimeout(200);
 	const moved = await raceBalls(chart);
 	if (!moved.some((b, i) => Math.abs(b.share - still[i]!.share) > 0.01)) say("no ball moved once Play was pressed");
 	if (!moved.every((b) => /^×\d+$/.test(b.count))) say(`once playing, the counters say ${JSON.stringify(moved.map((b) => b.count))}`);
 	await button("Pause").click();
+	await expectState("paused", "once Pause is pressed");
 	const held = await raceBalls(chart);
 	await page.waitForTimeout(250);
 	if (JSON.stringify(await raceBalls(chart)) !== JSON.stringify(held)) say("the balls moved while paused");
 	await button("Reset").click();
 	const reset = await raceBalls(chart);
 	if (!reset.every((b) => Math.abs(b.share) < 0.005 && b.count === "×0")) say(`Reset left the balls at ${reset.map((b) => b.share.toFixed(3)).join(", ")} (${reset.map((b) => b.count).join(", ")}), not at wall A, uncounted`);
+	await page.waitForTimeout(250);
+	await expectState("paused", "after Reset while paused");
+	if (JSON.stringify(await raceBalls(chart)) !== JSON.stringify(reset)) say("the balls moved after Reset while paused");
 	const figs = () => chart.locator(".rc-fig").allTextContents();
 	const caption = async () => ((await chart.locator(".rc-scale").textContent()) ?? "").trim();
 	if ((await button("P99").count()) > 0) {
@@ -1856,7 +1882,8 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			results.push({ name: `/regions, Race: from each Region, a lane a destination opening its drawer, Close back to the lane, Live tail from the pack, at ${size.name} size`, problems: seen.problems });
 			await context.close();
 		}
-		// With motion: a race plays once on screen, and its frames stop while it is off screen.
+		// With motion allowed: a race still starts paused, running no frames on screen until Play is
+		// pressed; then its frames run on screen, stop while it is off screen, and run again once back.
 		if (existsSync(join(root, "compare", "s3", "index.html"))) {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "no-preference" });
 			const page = await context.newPage();
@@ -1865,16 +1892,34 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				await page.goto(`${origin}/compare/s3`);
 				await hydrated(page);
 				const chart = page.locator("section#small .rc");
+				const button = (name: string) => chart.locator(".rc-bar").getByRole("button", { name, exact: true });
+				const said = async () => `${await chart.getAttribute("data-state")}, frames ${(await chart.getAttribute("data-running")) ?? "unsaid"}, Play pressed ${await button("Play").getAttribute("aria-pressed")}, Pause pressed ${await button("Pause").getAttribute("aria-pressed")}`;
 				await chart.scrollIntoViewIfNeeded();
 				await page.waitForTimeout(300);
-				if ((await chart.getAttribute("data-state")) !== "playing" || (await chart.getAttribute("data-running")) !== "true") seen.problems.push(`/compare/s3#small, on screen with motion allowed: ${await chart.getAttribute("data-state")}, frames ${await chart.getAttribute("data-running") ?? "never run"}`);
+				const still = JSON.stringify(await raceBalls(chart));
+				if ((await said()) !== "paused, frames false, Play pressed false, Pause pressed true") seen.problems.push(`/compare/s3#small, on screen with motion allowed, before Play: ${await said()}; it starts paused`);
+				await page.waitForTimeout(300);
+				if (JSON.stringify(await raceBalls(chart)) !== still) seen.problems.push("/compare/s3#small: a ball moved before Play was pressed");
+				await button("Play").click();
+				await page.waitForTimeout(300);
+				if ((await said()) !== "playing, frames true, Play pressed true, Pause pressed false") seen.problems.push(`/compare/s3#small, on screen with motion allowed, once Play is pressed: ${await said()}`);
 				await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
 				await page.waitForTimeout(300);
 				if ((await chart.getAttribute("data-running")) !== "false") seen.problems.push("/compare/s3#small: its frames run while it is off screen");
+				if ((await chart.getAttribute("data-state")) !== "playing") seen.problems.push(`/compare/s3#small: off screen it is ${await chart.getAttribute("data-state")}; it is still playing, its frames held`);
+				await chart.scrollIntoViewIfNeeded();
+				await page.waitForTimeout(300);
+				if ((await chart.getAttribute("data-running")) !== "true") seen.problems.push("/compare/s3#small: its frames do not run again once it is back on screen");
+				await button("Pause").click();
+				await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+				await page.waitForTimeout(200);
+				await chart.scrollIntoViewIfNeeded();
+				await page.waitForTimeout(300);
+				if ((await said()) !== "paused, frames false, Play pressed false, Pause pressed true") seen.problems.push(`/compare/s3#small, paused, scrolled off and back: ${await said()}; scrolling starts nothing`);
 			} catch (error) {
 				seen.problems.push(`the race with motion failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
-			results.push({ name: "/compare/s3#small with motion allowed: plays on screen, stops its frames off screen", problems: seen.problems });
+			results.push({ name: "/compare/s3#small with motion allowed: starts paused, plays on Play, stops its frames off screen and runs them again on screen, and paused, scrolling starts nothing", problems: seen.problems });
 			await context.close();
 		}
 		// The speed slider changes how fast the balls run, where they are: at 10× a race counts many

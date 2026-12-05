@@ -318,6 +318,29 @@ describe("the operation pages", () => {
 		expect(opProblems(html.replace("</main>", "<p>Up to 42% faster.</p></main>"), "hash")).toEqual(['op/hash/index.html: a figure this check does not know, in <p>: "Up to 42% faster."']);
 	});
 
+	test("a race is built paused, its frames not running, under a Playback switch with Pause pressed; anything else is refused", () => {
+		const html = opHtml(fixture, "http_get");
+		const chart = /<section[^>]* class="op-panel op-wide rc"[^>]*>/.exec(html)?.[0] ?? "";
+		expect(chart).toContain('data-state="paused"');
+		expect(chart).toContain('data-running="false"');
+		const playback = /<div class="seg" role="group" aria-label="Playback">([\s\S]*?)<\/div>/.exec(html)?.[1] ?? "";
+		expect([...playback.matchAll(/<button[^>]*aria-pressed="(true|false)"[^>]*>\s*(\w+)\s*<\/button>/g)].map((m) => `${m[2]}=${m[1]}`)).toEqual(["Play=false", "Pause=true"]);
+		expect(opProblems(html, "http_get")).toEqual([]);
+		const where = "op/http_get/index.html's race";
+		const playing = html.replace('data-state="paused"', 'data-state="playing"');
+		expect(playing).not.toBe(html);
+		expect(opProblems(playing, "http_get")).toEqual([`${where} is built "playing"; it starts paused`]);
+		const running = html.replace('data-running="false"', 'data-running="true"');
+		expect(running).not.toBe(html);
+		expect(opProblems(running, "http_get")).toEqual([`${where} is built with data-running "true"; its frames run only once Play is pressed`]);
+		const swapped = html.replace(/(aria-label="Playback">[\s\S]*?)aria-pressed="false"([\s\S]*?)aria-pressed="true"/, '$1aria-pressed="true"$2aria-pressed="false"');
+		expect(swapped).not.toBe(html);
+		expect(opProblems(swapped, "http_get")).toEqual([`${where}'s Playback switch is built "Play=true Pause=false"; expected Play not pressed and Pause pressed`]);
+		const toggle = html.replace(/<div class="seg" role="group" aria-label="Playback">[\s\S]*?<\/div>/, '<button type="button" class="rc-btn">Play</button>');
+		expect(toggle).not.toBe(html);
+		expect(opProblems(toggle, "http_get")).toEqual([`${where} has 0 Playback switches; it has one`]);
+	});
+
 	test("refuse a Series' configuration changed", () => {
 		const html = opHtml(fixture, "hash");
 		const changed = html.replace(/(<span class="muted">params\.size_bytes<\/span><span>)(\d+)/, (_, open: string, n: string) => `${open}${Number(n) + 1}`);
