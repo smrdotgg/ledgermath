@@ -42,12 +42,18 @@ export type SitePage = {
 	markdown?: string;
 };
 
-/** The site's canonical origin, used for OpenGraph, Twitter Cards, and canonical links. */
+/**
+ * The site's canonical origin, which canonical links name. The social-share tags name the origin
+ * the build is served at instead, ledgermath.com or a pull request's preview (src/share.ts).
+ */
 export const SITE_ORIGIN = "https://ledgermath.com";
 
-/** The site's social-share preview image (1200x630 PNG in public/og.png). */
+/**
+ * The site's social-share preview image (1200x630 PNG in public/og.png). The pages name it with its
+ * content's version, /og.png?v=<hash> (src/share.ts, scripts/share.ts), so that a new image is a
+ * new URL to every crawler.
+ */
 export const OG_IMAGE_PATH = "/og.png";
-export const OG_IMAGE_URL = `${SITE_ORIGIN}${OG_IMAGE_PATH}`;
 export const OG_IMAGE_WIDTH = "1200";
 export const OG_IMAGE_HEIGHT = "630";
 export const OG_IMAGE_ALT =

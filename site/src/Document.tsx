@@ -3,7 +3,8 @@ import { HydrationScript, type JSX } from "@solidjs/web";
 import geistMono from "./fonts/GeistMono-Variable.woff2";
 import circle from "./fonts/GeistPixel-Circle.woff2";
 import square from "./fonts/GeistPixel-Square.woff2";
-import { OG_IMAGE_ALT, OG_IMAGE_HEIGHT, OG_IMAGE_URL, OG_IMAGE_WIDTH } from "./pages.text";
+import { OG_IMAGE_ALT, OG_IMAGE_HEIGHT, OG_IMAGE_WIDTH } from "./pages.text";
+import { OG_IMAGE_URL } from "./share";
 import "./site.css";
 
 // The light scheme sets its pixel face in Geist Pixel Square and the dark one in Geist Pixel Circle

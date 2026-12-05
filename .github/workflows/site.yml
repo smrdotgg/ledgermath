@@ -102,6 +102,15 @@ jobs:
     defaults:
       run:
         working-directory: site
+    # On a pull request, the origin its preview is served at: the build names
+    # each page's og:url and social-share image there, so that a crawler shown
+    # the preview fetches the preview's og.png, not production's, and the check
+    # holds the build to it (site/scripts/share.ts). Empty on a push or a run by
+    # hand, which means https://ledgermath.com; production is not deployed from
+    # this job's build anyway (deploy-production builds again, without it). The
+    # canonical link and llms.txt name ledgermath.com either way.
+    env:
+      LEDGERMATH_SITE_ORIGIN: ${{ github.event_name == 'pull_request' && format('https://pr-{0}.preview.ledgermath.com', github.event.pull_request.number) || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0

@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fixtureSeriesFiles } from "../fixtures/series-files";
 import { BUILD_AREA, BUILD_MARK, buildSite, option, outputProblem, REPOSITORY, SITE } from "./build";
+import { checkOutput } from "./check-output";
+import { assetVersion, servedOrigin, SITE_ORIGIN_ENV } from "./share";
 
 const FIXTURE = join(SITE, "fixtures", "tree");
 const work = mkdtempSync(join(tmpdir(), "site-build-"));
@@ -233,9 +235,79 @@ describe("buildSite", () => {
 		expect(leftovers(work)).toEqual([]);
 	}, 60_000);
 
+	test("names the social-share image on ledgermath.com with ?v= its content's version, in og:image, og:image:secure_url and twitter:image, and check-output agrees", () => {
+		const dir = join(work, "fresh");
+		const version = assetVersion(readFileSync(join(SITE, "public", "og.png")));
+		const image = `https://ledgermath.com/og.png?v=${version}`;
+		expect(readFileSync(join(dir, "og.png"))).toEqual(readFileSync(join(SITE, "public", "og.png")));
+		for (const page of ["index.html", join("regions", "index.html"), join("docs", "index.html")]) {
+			const html = readFileSync(join(dir, page), "utf8");
+			expect(html).toContain(`<meta property="og:image" content="${image}"`);
+			expect(html).toContain(`<meta property="og:image:secure_url" content="${image}"`);
+			expect(html).toContain(`<meta name="twitter:image" content="${image}"`);
+			expect(html).not.toContain('content="https://ledgermath.com/og.png"');
+		}
+		expect(readFileSync(join(dir, "regions", "index.html"), "utf8")).toContain('<meta property="og:url" content="https://ledgermath.com/regions"');
+		const share = (problems: string[]) => problems.filter((p) => p.includes("og.png") || p.includes("og:url"));
+		expect(share(checkOutput(dir).problems)).toEqual([]);
+		// A new og.png with the same pages: check-output says each page still names the old image.
+		const changed = join(work, "changed-og");
+		cpSync(dir, changed, { recursive: true });
+		writeFileSync(join(changed, "og.png"), Buffer.concat([readFileSync(join(dir, "og.png")), Buffer.from([0])]));
+		const newer = assetVersion(readFileSync(join(changed, "og.png")));
+		expect(newer).not.toBe(version);
+		const stale = share(checkOutput(changed).problems);
+		expect(stale.length).toBeGreaterThan(0);
+		expect(stale).toContain(`index.html names its social-share image ${image} with ?v=${version}, not ?v=${newer}, the version of what og.png holds: a crawler that kept an older image would go on showing it`);
+	});
+
+	test("built for a preview, names the page and the image on the preview's origin, and keeps the canonical link, llms.txt and the comment for agents on ledgermath.com", async () => {
+		const preview = "https://pr-178.preview.ledgermath.com";
+		const dir = join(work, "preview");
+		const result = await buildSite({ tree: FIXTURE, out: dir, quiet: true, origin: preview });
+		const image = `${preview}/og.png?v=${assetVersion(readFileSync(join(SITE, "public", "og.png")))}`;
+		expect(result.share).toEqual({ origin: preview, image });
+		const home = readFileSync(join(dir, "index.html"), "utf8");
+		expect(home).toContain(`<meta property="og:image" content="${image}"`);
+		expect(home).toContain(`<meta property="og:image:secure_url" content="${image}"`);
+		expect(home).toContain(`<meta name="twitter:image" content="${image}"`);
+		expect(home).toContain(`<meta property="og:url" content="${preview}/"`);
+		expect(home).toContain('<link rel="canonical" href="https://ledgermath.com/"');
+		expect(home).toStartWith("<!DOCTYPE html><!-- For agents: https://ledgermath.com/llms.txt ");
+		expect(readFileSync(join(dir, "llms.txt"), "utf8")).toBe(readFileSync(join(work, "fresh", "llms.txt"), "utf8"));
+		expect(readFileSync(join(dir, "llms.txt"), "utf8")).not.toContain(preview);
+		const share = (problems: string[]) => problems.filter((p) => p.includes("og.png") || p.includes("og:url"));
+		expect(share(checkOutput(dir, undefined, undefined, undefined, preview).problems)).toEqual([]);
+		// Checked as production, every page's share tags are on another origin.
+		expect(share(checkOutput(dir).problems)).toContain(`index.html loads from another origin: ${image}`);
+		expect(leftovers(work)).toEqual([]);
+	}, 60_000);
+
+	test("refuses an origin that is not an https origin alone, before it writes anything", async () => {
+		for (const origin of ["https://pr-1.preview.ledgermath.com/", "http://pr-1.preview.ledgermath.com", "pr-1.preview.ledgermath.com", "https://ledgermath.com/docs"]) {
+			const dir = join(work, "bad-origin");
+			await expect(buildSite({ tree: FIXTURE, out: dir, quiet: true, origin })).rejects.toThrow(`${SITE_ORIGIN_ENV} is ${JSON.stringify(origin)}, not an https origin alone`);
+			expect(existsSync(dir)).toBe(false);
+		}
+	});
+
 	test("the mark names nothing private: no path, no repository", () => {
 		const mark = readFileSync(join(work, "fresh", BUILD_MARK), "utf8");
 		expect(mark).not.toContain("/");
 		expect(mark.toLowerCase()).not.toContain("github");
+	});
+});
+
+describe("servedOrigin", () => {
+	test("is ledgermath.com when LEDGERMATH_SITE_ORIGIN is unset or empty, and the variable's origin when set", () => {
+		expect(servedOrigin({})).toBe("https://ledgermath.com");
+		expect(servedOrigin({ [SITE_ORIGIN_ENV]: "" })).toBe("https://ledgermath.com");
+		expect(servedOrigin({ [SITE_ORIGIN_ENV]: " https://pr-7.preview.ledgermath.com " })).toBe("https://pr-7.preview.ledgermath.com");
+		expect(() => servedOrigin({ [SITE_ORIGIN_ENV]: "https://pr-7.preview.ledgermath.com/?x" })).toThrow("not an https origin alone");
+	});
+
+	test("the image's version is the first ten hex digits of its SHA-256, and changes with any byte", () => {
+		expect(assetVersion(Buffer.from(""))).toBe("e3b0c44298");
+		expect(assetVersion(Buffer.from("a"))).not.toBe(assetVersion(Buffer.from("b")));
 	});
 });
