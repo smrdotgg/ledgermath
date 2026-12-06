@@ -1726,7 +1726,8 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 							if (Math.abs(p - plot) >= 1) seen.problems.push(`${where}: the plot's top moved by ${(p - plot).toFixed(1)} px`);
 							const marks = page.locator(".rg-plot svg .pt");
 							if ((await marks.count()) > 0) {
-								await marks.first().hover();
+								// Live region pairs can share the same pixel at 390 px; force avoids a neighbor circle intercepting the hover.
+								await marks.first().hover({ force: true });
 								await marks.last().focus();
 								const q = await top(".rg-plot svg");
 								if (Math.abs(q - plot) >= 1) seen.problems.push(`${where}: with a mark pointed at and focused, the chart's top is ${(q - plot).toFixed(1)} px from the plot's first`);
