@@ -13,7 +13,7 @@
 //
 // What the tree may lack, the page leaves out rather than fill: without recent_rounds there is
 // no "Latest runs"; a cell whose Series is missing shows a dash, with why in its title.
-import { createSignal, onSettled } from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
 import { formatMoment, type PageData, type TimetableRow } from "../data";
 import { Footer, Header } from "../chrome";
 import { NAPKIN_MATH } from "../pages.text";
@@ -21,6 +21,7 @@ import { HeadlineArt } from "./art";
 import { ago, roundCounts } from "./format";
 import { Napkin } from "./napkin";
 import { Timetable } from "./Timetable";
+import PreviewShell from "./variants/PreviewShell";
 
 // ---------------------------------------------------------------- the latest rounds
 
@@ -69,8 +70,12 @@ function Latest(props: { data: PageData }) {
 export default function HomePage(props: { data: PageData; timetable: readonly TimetableRow[]; drawers?: string | null }) {
 	const data = props.data;
 	const { links } = data;
+	const [mounted, setMounted] = createSignal(false);
+	onSettled(() => {
+		setMounted(true);
+	});
 
-	return (
+	const baseline = () => (
 		<>
 			<Header links={links} />
 
@@ -118,5 +123,18 @@ export default function HomePage(props: { data: PageData; timetable: readonly Ti
 
 			<Footer links={links} />
 		</>
+	);
+
+	const staticShell = () => (
+		<>
+			<div class="pv-bar" aria-hidden="true" />
+			<div class="pv-wrap">{baseline()}</div>
+		</>
+	);
+
+	return (
+		<Show when={mounted()} fallback={staticShell()}>
+			<PreviewShell data={data} timetable={props.timetable} drawers={props.drawers ?? null} baseline={baseline} />
+		</Show>
 	);
 }

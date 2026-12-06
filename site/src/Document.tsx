@@ -6,6 +6,8 @@ import square from "./fonts/GeistPixel-Square.woff2";
 import { OG_IMAGE_ALT, OG_IMAGE_HEIGHT, OG_IMAGE_WIDTH } from "./pages.text";
 import { OG_IMAGE_URL } from "./share";
 import "./site.css";
+import "./home/variants/preview-bar.css";
+import "./home/variants/variants.css";
 
 // The light scheme sets its pixel face in Geist Pixel Square and the dark one in Geist Pixel Circle
 // (--pixel in site.css), while the body uses Geist Mono (--mono). Each pixel preload carries its

@@ -1,0 +1,76 @@
+/* Fixed full-width top switcher bar wrapping the landing page preview (Base + 1..24 equal-width tabs). */
+.pv-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1000;
+  height: 30px;
+  display: grid;
+  grid-template-columns: repeat(26, minmax(0, 1fr));
+  background: var(--bg);
+  border-bottom: 1px solid var(--rule);
+  font-family: var(--mono), ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.pv-tab {
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  min-width: 0;
+  border: 0;
+  border-right: 1px solid var(--off);
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.12s, background-color 0.12s;
+}
+
+.pv-tab:last-child {
+  border-right: 0;
+}
+
+.pv-tab:hover {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+}
+
+.pv-tab:focus-visible {
+  outline: 1px solid var(--fg);
+  outline-offset: -2px;
+  color: var(--fg);
+}
+
+.pv-tab[aria-pressed="true"] {
+  background: var(--fg);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+.pv-wrap {
+  padding-top: 30px;
+}
+
+.pv-wrap .tt thead th {
+  top: 30px;
+}
+
+@media (max-width: 52rem) {
+  .pv-bar {
+    grid-template-columns: repeat(26, minmax(2.35rem, 1fr));
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .pv-bar::-webkit-scrollbar {
+    display: none;
+  }
+}
