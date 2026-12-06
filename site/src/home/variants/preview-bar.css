@@ -7,7 +7,7 @@
   z-index: 1000;
   height: 30px;
   display: grid;
-  grid-template-columns: repeat(25, minmax(0, 1fr));
+  grid-template-columns: repeat(26, minmax(0, 1fr));
   background: var(--bg);
   border-bottom: 1px solid var(--rule);
   font-family: var(--mono), ui-monospace, monospace;
@@ -66,7 +66,7 @@
 
 @media (max-width: 52rem) {
   .pv-bar {
-    grid-template-columns: repeat(25, minmax(2.35rem, 1fr));
+    grid-template-columns: repeat(26, minmax(2.35rem, 1fr));
     overflow-x: auto;
     scrollbar-width: none;
   }

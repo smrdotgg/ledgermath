@@ -496,9 +496,36 @@ function V6(props: HomeVariantProps) {
 	);
 }
 
+function V25(props: HomeVariantProps) {
+	return (
+		<Page
+			{...props}
+			slug="v25"
+			hero={
+				<div class="hero">
+					<div class="claim">
+						<p class="r25-line">
+							Give your agent <b>{HOST}</b> — no install, no API key, no signup.
+						</p>
+						<Headline />
+						<p class="sub">{SUB}</p>
+						<Credit />
+					</div>
+					{props.data.rounds && <Latest data={props.data} id="latest-v25" />}
+				</div>
+			}
+		/>
+	);
+}
+
 // ---------------------------------------------------------------- the variants
 
 export const VARIANTS: readonly HomeVariant[] = [
+	{
+		slug: "v25",
+		concept: "",
+		render: (props) => <V25 {...props} />,
+	},
 	{
 		slug: "v23",
 		concept: "",

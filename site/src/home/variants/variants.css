@@ -2,7 +2,14 @@
    nothing reaches another variant or the site. Colours are the site's own custom properties, so
    each variant turns over with the scheme as the page does. */
 
-.av-v23, .av-v04, .av-v02, .av-v22, .av-v15, .av-v03 { display: flex; flex-direction: column; flex: 1; width: 100%; }
+.av-v23, .av-v04, .av-v02, .av-v22, .av-v15, .av-v03, .av-v25 { display: flex; flex-direction: column; flex: 1; width: 100%; }
+
+.av-v25 .hero { padding-top: 2rem; }
+.av-v25 .r25-line { margin-bottom: 1.25rem; font-size: .8125rem; line-height: 1.45; color: var(--hero-muted); }
+.av-v25 .r25-line b { font-weight: inherit; color: var(--fg); }
+@media (max-width: 44rem) {
+  .av-v25 .r25-line { margin-bottom: 1rem; }
+}
 
 /* ---------------------------------------------------------------- 1: the source's first line */
 .av-v23 .hero { padding-top: 1.5rem; }
