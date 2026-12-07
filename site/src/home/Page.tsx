@@ -16,7 +16,7 @@
 import { createSignal, onSettled } from "solid-js";
 import { formatMoment, type PageData, type TimetableRow } from "../data";
 import { Footer, Header } from "../chrome";
-import { NAPKIN_MATH } from "../pages.text";
+import { NAPKIN_MATH, SITE_ORIGIN } from "../pages.text";
 import { HeadlineArt } from "./art";
 import { ago, roundCounts } from "./format";
 import { Napkin } from "./napkin";
@@ -65,6 +65,9 @@ function Latest(props: { data: PageData }) {
 
 // ---------------------------------------------------------------- the page
 
+/** The address a person gives an agent: the site's origin without its scheme. */
+const HOST = SITE_ORIGIN.replace(/^https?:\/\//, "");
+
 /** DRAWERS: the address of the site's drawers pack, or null when the build made none (scripts/build.ts). */
 export default function HomePage(props: { data: PageData; timetable: readonly TimetableRow[]; drawers?: string | null }) {
 	const data = props.data;
@@ -77,6 +80,9 @@ export default function HomePage(props: { data: PageData; timetable: readonly Ti
 			<main class="wrap">
 				<div class="hero">
 					<div class="claim">
+						<p class="agent-note">
+							Agent ready. Tell it <b>"use {HOST}"</b>
+						</p>
 						<h1>
 							<span class="line">
 								Daily

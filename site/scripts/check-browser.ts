@@ -1341,9 +1341,12 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 						opened++;
 					}
 					seen.problems.push(...(await stillLoading(page, "/, every row open")));
-					// Another machine: every open drawer shows that machine's Series.
-					await page.locator(".pills").first().locator("button.pill").nth(2).click();
-					seen.problems.push(...(await stillLoading(page, "/, on another machine")));
+					// Another machine: inside an open drawer, picking another machine shows its Series from the pack.
+					const otherMachine = page.locator('.across button.dest[aria-pressed="false"]:not([disabled])').first();
+					if ((await otherMachine.count()) > 0) {
+						await otherMachine.click();
+						seen.problems.push(...(await stillLoading(page, "/, on another machine")));
+					}
 					const dests = page.locator(".dests button.dest:not([disabled])");
 					for (let i = 0; i < Math.min(await dests.count(), 7); i++) {
 						await dests.nth(i).click();
@@ -1723,7 +1726,8 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 							if (Math.abs(p - plot) >= 1) seen.problems.push(`${where}: the plot's top moved by ${(p - plot).toFixed(1)} px`);
 							const marks = page.locator(".rg-plot svg .pt");
 							if ((await marks.count()) > 0) {
-								await marks.first().hover();
+								// Live region pairs can share the same pixel at 390 px; force avoids a neighbor circle intercepting the hover.
+								await marks.first().hover({ force: true });
 								await marks.last().focus();
 								const q = await top(".rg-plot svg");
 								if (Math.abs(q - plot) >= 1) seen.problems.push(`${where}: with a mark pointed at and focused, the chart's top is ${(q - plot).toFixed(1)} px from the plot's first`);

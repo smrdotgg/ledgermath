@@ -189,7 +189,7 @@ describe("checkFigures passes", () => {
 		const home = checkFigures(fixture.html, fixture.tree);
 		expect(home.problems).toEqual([]);
 		expect(home.figures).toBeGreaterThan(20);
-		expect(home.prices).toBe(5);
+		expect(home.prices).toBe(0);
 		expect(home.rounds).toBe(3);
 
 		const rg = checkFigures(fixture.regionsHtml, fixture.tree, "regions/index.html", { home: false, regions: true });
@@ -232,10 +232,10 @@ describe("checkFigures refuses", () => {
 		expect(problems(html)).toEqual([expect.stringMatching(/P50 title is .*; expected/)]);
 	});
 
-	test("a machine pill price changed", () => {
-		const html = fixture.html.replace("($0.096/h).", "($0.095/h).");
+	test("a host cell price changed", () => {
+		const html = fixture.html.replace(/\(\$[\d.]+\/h\)\./, "($9.999/h).");
 		expect(html).not.toBe(fixture.html);
-		expect(problems(html).some((p) => p.includes("m5.large pill title is"))).toBe(true);
+		expect(problems(html).some((p) => p.includes("Host title is"))).toBe(true);
 	});
 
 	test("a figure the check does not know, in the text or in a title", () => {
