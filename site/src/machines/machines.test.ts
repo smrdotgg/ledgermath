@@ -18,10 +18,10 @@ const names = (list: readonly DirectoryEntry[]) => list.map((e) => e.facts.insta
 const like = (instanceType: string, facts: Partial<DirectoryEntry["facts"]>, base = entries[0]!): DirectoryEntry => ({ ...base, facts: { ...base.facts, instanceType, ...facts } });
 
 describe("the directory's columns", () => {
-	test("every column sorts but Spot, in the table's order, Memory (a rate) fastest first and NVMe and S3 (a P50) quickest first", () => {
-		expect(DIRECTORY_SORTS.map((s) => s.head)).toEqual(["Machine", "Arch", "vCPU", "RAM", "Local disk", "$/hr", ...DIRECTORY_FIGURES.map((f) => f.head)]);
+	test("every column sorts, in the table's order, $/hr and Spot cheapest first, Memory (a rate) fastest first and NVMe and S3 (a P50) quickest first", () => {
+		expect(DIRECTORY_SORTS.map((s) => s.head)).toEqual(["Machine", "Arch", "vCPU", "RAM", "Local disk", "$/hr", "Spot", ...DIRECTORY_FIGURES.map((f) => f.head)]);
 		const first = Object.fromEntries(DIRECTORY_SORTS.map((s) => [s.key, s.first]));
-		expect(first).toEqual({ name: "ascending", arch: "ascending", vcpu: "descending", ram: "descending", disk: "descending", price: "ascending", memory: "descending", nvme: "ascending", s3: "ascending" });
+		expect(first).toEqual({ name: "ascending", arch: "ascending", vcpu: "descending", ram: "descending", disk: "descending", price: "ascending", spot: "ascending", memory: "descending", nvme: "ascending", s3: "ascending" });
 	});
 
 	test("the page loads sorted by $/hr, cheapest first: the price file's own order", () => {
@@ -106,6 +106,34 @@ describe("sortEntries", () => {
 		const list = [like("small", { memory: "512 MiB" }), like("mid", { memory: "64 GiB" }), like("big", { memory: "1 TiB" })];
 		expect(names(sortEntries(list, { key: "ram", dir: "descending" }))).toEqual(["big", "mid", "small"]);
 		expect(names(sortEntries(list, { key: "ram", dir: "ascending" }))).toEqual(["small", "mid", "big"]);
+	});
+
+	test("Spot sorts cheapest first, flips to most expensive first, and keeps dashes last both ways", () => {
+		const withSpot = (instanceType: string, latestUsd: number | null): DirectoryEntry => ({
+			...like(instanceType, {}),
+			spot: {
+				probes:
+					latestUsd === null
+						? []
+						: [
+								{
+									id: `p-${instanceType}`,
+									url: `https://api.ledgermath.com/v1/series/p-${instanceType}.json`,
+									zone: "us-east-2c",
+									from: "m5.large",
+									p50: 50_000_000,
+									calls: 10,
+									counted: 2,
+									spotPrice: { runs: 2, count: 10, latestUsd, latestAt: "2026-12-02T10:00:00.000000000Z", minUsd: latestUsd, p50Usd: latestUsd, maxUsd: latestUsd },
+								},
+							],
+			},
+		});
+		const list = [withSpot("dash-1", null), withSpot("mid", 0.1315), withSpot("dash-2", null), withSpot("high", 0.41), withSpot("low", 0.035)];
+		expect(names(sortEntries(list, { key: "spot", dir: "ascending" }))).toEqual(["low", "mid", "high", "dash-1", "dash-2"]);
+		expect(names(sortEntries(list, { key: "spot", dir: "descending" }))).toEqual(["high", "mid", "low", "dash-1", "dash-2"]);
+		expect(nextOrder(DEFAULT_ORDER, "spot")).toEqual({ key: "spot", dir: "ascending" });
+		expect(nextOrder({ key: "spot", dir: "ascending" }, "spot")).toEqual({ key: "spot", dir: "descending" });
 	});
 });
 

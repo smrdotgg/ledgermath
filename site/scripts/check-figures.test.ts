@@ -484,7 +484,7 @@ describe("the machine pages", () => {
 		expect(machineProblems(price, "c8i.2xlarge").some((p) => p.includes("On-Demand price"))).toBe(true);
 		const spot = html.replace(/(<div data-fact="spot"[\s\S]*?<dd>)<span class="dash"[^>]*>(—|&#8212;)<\/span>/, '$1<span title="Spot">$0.12</span>');
 		expect(spot).not.toBe(html);
-		expect(machineProblems(spot, "c8i.2xlarge").some((p) => p.includes("Spot price is not the dash"))).toBe(true);
+		expect(machineProblems(spot, "c8i.2xlarge").some((p) => p.includes("its Spot price has"))).toBe(true);
 		expect(machineProblems(html.replace("</main>", "<p>c8i is 23% faster.</p></main>"), "c8i.2xlarge")).toEqual(['machines/c8i.2xlarge/index.html: a figure this check does not know, in <p>: "c8i is 23% faster."']);
 	});
 
@@ -498,7 +498,7 @@ describe("the machine pages", () => {
 		expect(machineProblems(figure, "c8i.2xlarge")).toEqual([expect.stringMatching(/cpu "SHA-256 of 64 B" P50 shows .*; expected/)]);
 		const free = html.replace(/(<div data-fact="spot"[\s\S]*?<dd><span class="dash"[^>]*>)(—|&#8212;)/, "$1Free");
 		expect(free).not.toBe(html);
-		expect(machineProblems(free, "c8i.2xlarge").some((p) => p.includes("Spot price is not the dash"))).toBe(true);
+		expect(machineProblems(free, "c8i.2xlarge").some((p) => p.includes("its Spot price has"))).toBe(true);
 		const directory = withoutHydration(readFileSync(machineFile(fixture, null), "utf8"));
 		const listed = directory.replace(/(<tr[^>]* data-machine="c8i\.2xlarge"[\s\S]*?<span title="[^"]+">\$[\s\S]*?<\/span><\/span>)/, "$1 9");
 		expect(listed).not.toBe(directory);
@@ -552,7 +552,7 @@ describe("the machine pages", () => {
 		expect(rawCellProblems({ ...own, rateMethod: "runs_v1" }, def, tree, type, region)).toEqual([`Series ${row.id}'s rate is ops_v1's in the tree, the page says runs_v1's`]);
 	});
 
-	test("refuse a directory figure changed, a type missing, and a Spot price the Series list would publish", () => {
+	test("refuse a directory figure changed, a type missing, and a Spot price mismatch; accept real probes_v1 Spot prices on directory and profile", () => {
 		const html = withoutHydration(readFileSync(machineFile(fixture, null), "utf8"));
 		const changed = html.replace(/(<tr[^>]* data-machine="c8i\.2xlarge"[\s\S]*?<span title="Sequential read, all cores: [^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${bump(figure)}`);
 		expect(changed).not.toBe(html);
@@ -560,12 +560,69 @@ describe("the machine pages", () => {
 		const gone = html.replace(/<tr[^>]* data-machine="m5\.large"[\s\S]*?<\/tr>/, "");
 		expect(gone).not.toBe(html);
 		expect(machineProblems(gone, null).some((p) => p.includes("the directory lists"))).toBe(true);
-		// A Series list that names a Spot price: the dash would then hide a figure the data have.
-		const tree = structuredClone(fixture.tree);
-		const probe = tree.seriesList.series.find((r) => r.benchmark === "ec2_launch_probe") ?? tree.seriesList.series[0]!;
-		probe.benchmark = "ec2_launch_probe";
-		(probe.derivations as Record<string, unknown>).spot_v1 = { spot_price_usd: 0.1315 };
-		expect(checkMachineFigures(html, tree, null).problems.some((p) => p.includes("names the Spot price"))).toBe(true);
+
+		// A tree with real probes_v1 Spot prices: the directory and profiles show them (and keep dashes where absent), and the check verifies them strictly.
+		const spotTree = treeCopy("with-spot", (path, json) => {
+			if (path === "v1/index.json") {
+				json.series.count += 2;
+				return;
+			}
+			if (path !== "v1/series.json") return;
+			const makeSpotRow = (id: string, targetType: string, latestUsd: number, minUsd: number, p50Usd: number, maxUsd: number) => ({
+				id,
+				url: `https://api.ledgermath.com/v1/series/${id}.json`,
+				benchmark: "ec2_launch_probe",
+				params: { mode: "spot_price", target_instance_type: targetType, target_zone: "us-east-2c" },
+				build: "static",
+				target: { provider: "aws", instance_type: "m5.large", availability_zone_id: "use2-az3" },
+				service: "ec2_api",
+				runs: 3,
+				boots: 3,
+				oldest_run_started_at: "2026-11-17T00:00:00.000000000Z",
+				newest_run_started_at: "2026-11-19T00:00:00.000000000Z",
+				derivations: {
+					runs_v1: { method: { name: "runs", version: 1 }, counted_runs: 3, failed_runs: 0, groups: 1, percentiles: { time_per_repetition_ns: { count: 3, p5: 60_000_000, p50: 64_000_000, p95: 70_000_000 }, bytes_per_second: null } },
+					ops_v1: { method: { name: "ops", version: 1 }, counted_runs: 3, failed_runs: 0, groups: 1, pool: { runs: 3, metrics: { ec2_probe_latency: { runs: 3, count: 15, overflow: 0, min_ns: 50_000_000, max_ns: 80_000_000, mean_ns: 64_000_000, p50_ns: 64_225_280, p90_ns: 75_000_000, p95_ns: null, p99_ns: null, p99_9_ns: null } }, metrics_left_out: 0, bytes_per_second: null } },
+					probes_v1: {
+						method: { name: "probes", version: 1 },
+						counted_runs: 3,
+						failed_runs: 0,
+						groups: 1,
+						pool: {
+							runs: 3,
+							counts: { total: 15, ok: 15, capacity_error: 0, timeout: 0, error: 0, offering_available_true: 15, offering_available_false: 0 },
+							spot_price: { runs: 3, count: 15, latest_usd: latestUsd, latest_at: "2026-11-19T00:00:00.000000000Z", min_usd: minUsd, p50_usd: p50Usd, max_usd: maxUsd },
+							launch_latency: null,
+						},
+					},
+				},
+			});
+			json.series.push(
+				makeSpotRow("aaaa00000001", "c8i.2xlarge", 0.1315, 0.128, 0.13, 0.135),
+				makeSpotRow("aaaa00000002", "i4i.2xlarge", 0.245, 0.24, 0.2425, 0.25),
+			);
+			json.count = json.series.length;
+		});
+		const withSpot = build(spotTree, "with-spot");
+		expect(withSpot.status).toBe(0);
+		const dirHtml = withoutHydration(readFileSync(machineFile(withSpot, null), "utf8"));
+		expect(dirHtml).toContain('data-sort="spot"');
+		expect(dirHtml).toContain("$0.1315");
+		expect(dirHtml).toContain("$0.245");
+		expect(machineProblems(dirHtml, null, withSpot.tree)).toEqual([]);
+		expect(tableProblems(dirHtml, "machines/index.html")).toEqual([]);
+		for (const type of typesOf(withSpot.tree)) {
+			const pageHtml = withoutHydration(readFileSync(machineFile(withSpot, type), "utf8"));
+			expect(machineProblems(pageHtml, type, withSpot.tree)).toEqual([]);
+		}
+		const c8iHtml = withoutHydration(readFileSync(machineFile(withSpot, "c8i.2xlarge"), "utf8"));
+		expect(c8iHtml).toContain("$0.1315");
+		// Tampering with a rendered Spot price fails the check; rendering a dash when probes_v1 has a Spot price fails too.
+		const tamperedDir = dirHtml.replace("$0.1315", "$0.1316");
+		expect(machineProblems(tamperedDir, null, withSpot.tree)).toEqual([expect.stringMatching(/c8i\.2xlarge Spot shows .*; expected "\$0\.1315 \/h"/)]);
+		const tamperedProfile = c8iHtml.replace("$0.1315", "$0.1316");
+		expect(machineProblems(tamperedProfile, "c8i.2xlarge", withSpot.tree)).toEqual([expect.stringMatching(/its Spot price shows .*; expected "\$0\.1315 \/h"/)]);
+		expect(machineProblems(html, null, withSpot.tree).some((p) => p.includes("c8i.2xlarge Spot shows"))).toBe(true);
 	});
 });
 

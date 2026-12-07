@@ -260,9 +260,10 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
  * 7x7 meshes to 967, and on 2026-12-03 by 74 more (hash, memory_write, sort, http_put and 256 KiB disk_read_io_uring variants) to 1,041.
  */
 const SCHEDULED = {
-	series: 1603,
-	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_throughput"], series: 657 },
+	series: 1614,
+	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_throughput"], series: 668 },
 	requestsV2: { benchmarks: ["http_head", "http_put"], series: 93 },
+	probes: { benchmarks: ["ec2_launch_probe"], series: 14 },
 };
 
 describe("each ceiling the four Methods raised rose by the most they can add, derived from the writer", () => {
@@ -298,6 +299,18 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			groups: MAX,
 			pool: { runs: MAX, requests: MAX, failed: MAX, phases: Object.fromEntries(["dns", "connect", "tls", "send", "first_byte", "headers", "body", "total"].map((phase) => [phase, stats])) },
 		},
+		probes_v1: {
+			method: { name: "probes", version: 1 },
+			counted_runs: MAX,
+			failed_runs: MAX,
+			groups: MAX,
+			pool: {
+				runs: MAX,
+				counts: { total: MAX, ok: MAX, capacity_error: MAX, timeout: MAX, error: MAX, offering_available_true: MAX, offering_available_false: MAX },
+				spot_price: { runs: MAX, count: MAX, latest_usd: FIGURE, latest_at: TIME, min_usd: FIGURE, p50_usd: FIGURE, max_usd: FIGURE },
+				launch_latency: { runs: MAX, count: MAX, min_ns: FIGURE, p50_ns: FIGURE, p95_ns: FIGURE, max_ns: FIGURE },
+			},
+		},
 		economics_v1: { method: { name: "economics", version: 1 }, covered: false, figures: Object.fromEntries(ROW_ECONOMICS.map((name) => [name, FIGURE])) },
 		findings_v1: {
 			method: { name: "findings", version: 1 },
@@ -312,6 +325,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		expect(adds({ findings_v1: summaries.findings_v1 })).toBe(322);
 		expect(adds({ ops_v1: summaries.ops_v1 })).toBe(3_723);
 		expect(adds({ requests_v2: summaries.requests_v2 })).toBe(3_343);
+		expect(adds({ probes_v1: summaries.probes_v1 })).toBe(862);
 	});
 
 	test("schedule.json makes no more Series than the list's ceiling was derived for, of each kind", () => {
@@ -356,10 +370,16 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			);
 			return primary + az + remote;
 		};
-		expect({ series: count(() => true) <= SCHEDULED.series, ops: count((name) => SCHEDULED.ops.benchmarks.includes(name)) <= SCHEDULED.ops.series, requestsV2: count((name) => SCHEDULED.requestsV2.benchmarks.includes(name)) <= SCHEDULED.requestsV2.series }).toEqual({
+		expect({
+			series: count(() => true) <= SCHEDULED.series,
+			ops: count((name) => SCHEDULED.ops.benchmarks.includes(name)) <= SCHEDULED.ops.series,
+			requestsV2: count((name) => SCHEDULED.requestsV2.benchmarks.includes(name)) <= SCHEDULED.requestsV2.series,
+			probes: count((name) => SCHEDULED.probes.benchmarks.includes(name)) <= SCHEDULED.probes.series,
+		}).toEqual({
 			series: true,
 			ops: true,
 			requestsV2: true,
+			probes: true,
 		});
 	});
 
@@ -419,15 +439,22 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 				split_on: fixture.requestsV2.split_on,
 				left_out: fixture.requestsV2.left_out,
 			},
+			probes_v1: { method: fixture.probes.method, definitions: fixture.probes.definitions, split_on: fixture.probes.split_on, left_out: fixture.probes.left_out },
 			economics_v1: { method: fixture.economics.method, definitions: fixture.economics.definitions, constants: fixture.economics.constants, volumes, regions },
 			findings_v1: { method: fixture.findings.method, definitions: fixture.findings.definitions, thresholds: fixture.findings.thresholds, inputs: fixture.findings.inputs },
 		};
 		expect(fixture.economics.regions.map((region) => region.region)).toEqual(["us-east-2"]);
 		const headers = written({ methods: { runs_v1: {}, ...words } }, shapes["series-list"]) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
-		expect(headers).toBe(66_059);
+		expect(headers).toBe(71_534);
 		const perRow = adds({ economics_v1: summaries.economics_v1 }) + adds({ findings_v1: summaries.findings_v1 });
-		const bound = LAYOUT_3.list + SCHEDULED.series * perRow + SCHEDULED.ops.series * adds({ ops_v1: summaries.ops_v1 }) + SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) + headers;
-		expect(bound).toBe(5_128_923);
+		const bound =
+			LAYOUT_3.list +
+			SCHEDULED.series * perRow +
+			SCHEDULED.ops.series * adds({ ops_v1: summaries.ops_v1 }) +
+			SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) +
+			SCHEDULED.probes.series * adds({ probes_v1: summaries.probes_v1 }) +
+			headers;
+		expect(bound).toBe(5_195_317);
 		expect([ceiling("the list of Series") >= bound, ceiling("the list of Series") - bound < 2_000]).toEqual([true, true]);
 	});
 
@@ -446,8 +473,8 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			},
 		};
 		expect([before.versioning !== VERSIONING, before.figures !== FIGURES, before.benchmarks.about !== BENCHMARKS, before.months !== MONTHS, before.recent_rounds.about !== ROUNDS]).toEqual([true, true, true, true, true]);
-		// Six Methods at most, each with a count of 16 digits.
-		const methods = ["runs_v1", "requests_v1", "ops_v1", "requests_v2", "economics_v1", "findings_v1"].map((key) => ({ key, method: { name: key.replace(/_v[0-9]+$/, ""), version: 1 }, series: MAX }));
+		// Seven Methods at most, each with a count of 16 digits.
+		const methods = ["runs_v1", "requests_v1", "ops_v1", "requests_v2", "probes_v1", "economics_v1", "findings_v1"].map((key) => ({ key, method: { name: key.replace(/_v[0-9]+$/, ""), version: 1 }, series: MAX }));
 		// The most entries the budget lets the list give, each written on a line of its own with 8 bytes more than its JSON (6 of indentation, a comma and a line break),
 		// where the budget counts 6: so FINDINGS_LISTED entries that fill FINDINGS_LISTED_BYTES write the most.
 		const entry = (i: number) => ({ id: String(i).padStart(12, "0"), kind: "code_or_kernel_shift", severity: "medium", series_id: "000000000000", url: `${DEFAULT_BASE}/v1/series/000000000000.json`, summary: "" });
@@ -479,6 +506,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			requests: fixture.requests,
 			ops: fixture.ops,
 			requestsV2: fixture.requestsV2,
+			probes: fixture.probes,
 			economics: fixture.economics,
 			findings: fixture.findings,
 			prices: readPriceFiles(fixture.runs),
@@ -487,9 +515,9 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			schemas: readApiSchemas(),
 		});
 		const size = (path: string): number => (tree.get(path) as Uint8Array).length;
-		for (const id of [fixture.head, fixture.netRtt, fixture.syscall]) expect(size(seriesPath(id))).toBeLessThan(ceiling("a Series file") / 10);
+		for (const id of [fixture.head, fixture.netRtt, fixture.ec2Probe, fixture.syscall]) expect(size(seriesPath(id))).toBeLessThan(ceiling("a Series file") / 10);
 		// A month of 31 days at four Runs a day, each Run's points as large as the largest the fixture gives of its Series.
-		for (const id of [fixture.head, fixture.netRtt]) {
+		for (const id of [fixture.head, fixture.netRtt, fixture.ec2Probe]) {
 			const month = JSON.parse(new TextDecoder().decode(tree.get(monthPath(id, "2026-11")))) as Json;
 			const perRun = (Object.values(month.derivations) as Json[]).reduce((total, block) => total + Math.max(...(block.points as Json[]).map((point) => bytes(point) + 10)), 0);
 			expect(perRun * 31 * 4).toBeLessThan(ceiling("a month file") / 5);

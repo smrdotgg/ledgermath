@@ -1,7 +1,7 @@
 // The machine directory (/machines): one row per instance type the newest price file names, its
 // facts in AWS's words, its On-Demand price, and three figures of the home timetable on it (memory,
 // local NVMe, S3), each said as the timetable says it (./said.ts). Filters by architecture and by
-// instance store, and an order by any column but Spot (a click on its head; another flips it), all
+// instance store, and an order by any column (a click on its head; another flips it), all
 // on the page: everything is rendered into it by the build (its route's chunk,
 // scripts/machine-pages.ts); nothing is fetched. Each row leads to the type's profile
 // (/machines/<instance type>).
@@ -12,7 +12,7 @@ import type { PageData } from "../data";
 import { type Arch, DIRECTORY_FIGURES, type DirectoryEntry, machinePath } from "../data/machines";
 import { Figure } from "./Figure";
 import { SortHead } from "../tables/SortHead";
-import { archLabel, DEFAULT_ORDER, DIRECTORY_CAPTION, DIRECTORY_SORTS, type DirectorySort, directoryCell, type Order, priceFig, sortEntries, spotWhy } from "./said";
+import { archLabel, DEFAULT_ORDER, DIRECTORY_CAPTION, DIRECTORY_SORTS, type DirectorySort, directoryCell, type Order, priceFig, sortEntries, spotCell } from "./said";
 
 export default function MachinesIndex(props: { data: PageData; entries: readonly DirectoryEntry[] }) {
 	const data = props.data;
@@ -72,7 +72,7 @@ export default function MachinesIndex(props: { data: PageData; entries: readonly
 								{head("ram")}
 								{head("disk", "variant")}
 								{head("price")}
-								<th scope="col">Spot</th>
+								{head("spot")}
 								<For each={DIRECTORY_FIGURES}>{(f) => head(f.key)}</For>
 							</tr>
 						</thead>
@@ -101,7 +101,7 @@ export default function MachinesIndex(props: { data: PageData; entries: readonly
 												<Figure cell={priceFig(f)} />
 											</td>
 											<td class="num">
-												<Figure cell={{ why: spotWhy(f.instanceType, e.spot) }} />
+												<Figure cell={spotCell(f.instanceType, e.spot)} />
 											</td>
 											<For each={DIRECTORY_FIGURES}>
 												{(fig) => (

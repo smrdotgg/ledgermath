@@ -118,6 +118,17 @@
             "left_out": { "description": "Method runs v1's: what is left out of a dump section before it is compared for the split, and why.", "type": "array", "items": { "$ref": "#/$defs/left_out" } }
           }
         },
+        "probes_v1": {
+          "description": "Method probes, version 1: the Series whose streams emit ec2_probe events; probe outcome counts, Spot prices and launch-to-running latencies, within each Run and pooled across Runs. Present when the files are cut from it.",
+          "type": "object",
+          "required": ["method", "definitions", "split_on", "left_out"],
+          "properties": {
+            "method": { "$ref": "#/$defs/method_probes" },
+            "definitions": { "$ref": "#/$defs/definitions" },
+            "split_on": { "description": "Method runs v1's split facts, which give the same groups.", "type": "array", "items": { "$ref": "#/$defs/split_fact" } },
+            "left_out": { "description": "Method runs v1's: what is left out of a dump section before it is compared for the split, and why.", "type": "array", "items": { "$ref": "#/$defs/left_out" } }
+          }
+        },
         "economics_v1": {
           "description": "Method economics, version 1: the unit economics of every Series of runs v1, each figure citing the AWS prices it was made from, read from the price files the table of contents lists. Present when the files are cut from it.",
           "type": "object",
@@ -479,6 +490,18 @@
                 }
               }
             },
+            "probes_v1": {
+              "description": "A summary of Method probes v1's Derivation of the Series; absent when that Method does not derive it.",
+              "type": "object",
+              "required": ["method", "counted_runs", "failed_runs", "groups", "pool"],
+              "properties": {
+                "method": { "$ref": "#/$defs/method_probes" },
+                "counted_runs": { "description": "Runs this Method counts (exit 0 or 4, with one valid ec2_probe event per counted sample).", "type": "integer", "minimum": 0 },
+                "failed_runs": { "description": "Runs it does not count: shown in their month's file with why, in no figure.", "type": "integer", "minimum": 0 },
+                "groups": { "description": "How many groups its split facts, Method runs v1's, make of the Series' Runs.", "type": "integer", "minimum": 1 },
+                "pool": { "$ref": "#/$defs/probes_pool" }
+              }
+            },
             "economics_v1": {
               "description": "A summary of Method economics v1's Derivation of the Series; absent when that Method does not price it.",
               "type": "object",
@@ -543,6 +566,64 @@
       "type": "object",
       "required": ["name", "version"],
       "properties": { "name": { "description": "The Method's name: requests.", "const": "requests" }, "version": { "description": "The Method's version: 2.", "const": 2 } }
+    },
+    "method_probes": {
+      "description": "The Method, by name and version: probes, version 1.",
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": { "name": { "description": "The Method's name: probes.", "const": "probes" }, "version": { "description": "The Method's version: 1.", "const": 1 } }
+    },
+    "probes_counts": {
+      "description": "Counts of counted ec2_probe events by outcome and offering availability.",
+      "type": "object",
+      "required": ["total", "ok", "capacity_error", "timeout", "error", "offering_available_true", "offering_available_false"],
+      "properties": {
+        "total": { "description": "Counted ec2_probe events in all.", "type": "integer", "minimum": 0 },
+        "ok": { "description": "Events whose status is ok.", "type": "integer", "minimum": 0 },
+        "capacity_error": { "description": "Events whose status is capacity_error.", "type": "integer", "minimum": 0 },
+        "timeout": { "description": "Events whose status is timeout.", "type": "integer", "minimum": 0 },
+        "error": { "description": "Events whose status is error, ended_before_running or interrupted.", "type": "integer", "minimum": 0 },
+        "offering_available_true": { "description": "Events that reported offering_available true.", "type": "integer", "minimum": 0 },
+        "offering_available_false": { "description": "Events that reported offering_available false.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "probes_pooled_spot_price": {
+      "description": "Pooled Spot price summary across counted ok ec2_probe events that observed a Spot price, in USD per hour.",
+      "type": "object",
+      "required": ["runs", "count", "latest_usd", "latest_at", "min_usd", "p50_usd", "max_usd"],
+      "properties": {
+        "runs": { "description": "Counted Runs that observed at least one Spot price.", "type": "integer", "minimum": 1 },
+        "count": { "description": "Spot price observations collected.", "type": "integer", "minimum": 1 },
+        "latest_usd": { "description": "The newest Spot price observation of the newest counted Run that observed one, in USD per hour.", "type": "number", "minimum": 0 },
+        "latest_at": { "description": "When the newest counted Run that observed a Spot price started.", "$ref": "#/$defs/time" },
+        "min_usd": { "description": "The least Spot price observed, in USD per hour.", "type": "number", "minimum": 0 },
+        "p50_usd": { "description": "The 50th percentile Spot price across observations (by linear interpolation between closest ranks, R type 7), in USD per hour.", "type": "number", "minimum": 0 },
+        "max_usd": { "description": "The greatest Spot price observed, in USD per hour.", "type": "number", "minimum": 0 }
+      }
+    },
+    "probes_pooled_launch_latency": {
+      "description": "Pooled launch-to-running latency summary across counted ok ec2_probe events that observed a launch latency, in nanoseconds.",
+      "type": "object",
+      "required": ["runs", "count", "min_ns", "p50_ns", "p95_ns", "max_ns"],
+      "properties": {
+        "runs": { "description": "Counted Runs that observed at least one launch-to-running latency.", "type": "integer", "minimum": 1 },
+        "count": { "description": "Launch-to-running latency observations collected.", "type": "integer", "minimum": 1 },
+        "min_ns": { "description": "The least launch-to-running latency observed, in nanoseconds.", "type": "number", "minimum": 0 },
+        "p50_ns": { "description": "The 50th percentile launch-to-running latency across observations (by linear interpolation between closest ranks, R type 7), in nanoseconds.", "type": "number", "minimum": 0 },
+        "p95_ns": { "description": "The 95th percentile launch-to-running latency across observations (by linear interpolation between closest ranks, R type 7), in nanoseconds.", "type": "number", "minimum": 0 },
+        "max_ns": { "description": "The greatest launch-to-running latency observed, in nanoseconds.", "type": "number", "minimum": 0 }
+      }
+    },
+    "probes_pool": {
+      "description": "Every counted Run of the Series, pooled: outcome counts, Spot prices and launch-to-running latencies.",
+      "type": "object",
+      "required": ["runs", "counts", "spot_price", "launch_latency"],
+      "properties": {
+        "runs": { "description": "Counted Runs.", "type": "integer", "minimum": 0 },
+        "counts": { "$ref": "#/$defs/probes_counts" },
+        "spot_price": { "description": "Pooled Spot price summary across counted ok ec2_probe events; null when none observed a Spot price.", "anyOf": [{ "$ref": "#/$defs/probes_pooled_spot_price" }, { "type": "null" }] },
+        "launch_latency": { "description": "Pooled launch-to-running latency summary across counted ok ec2_probe events; null when none observed a launch latency.", "anyOf": [{ "$ref": "#/$defs/probes_pooled_launch_latency" }, { "type": "null" }] }
+      }
     },
     "method_economics": {
       "description": "The Method, by name and version: economics, version 1.",

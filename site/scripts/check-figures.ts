@@ -40,16 +40,15 @@
  *    operation page (src/compare/said.ts's sectionRace), and none where the showdown races
  *    nothing; the code and configuration of its first entry.
  *  - The machine directory (`machines/index.html`, checkMachineFigures): every type the newest price
- *    file names, cheapest first, its facts as AWS writes them, its price, its Spot price's dash
- *    (with why), and its memory, NVMe and S3 figures or dashes as the timetable's cells give them;
- *    every column's head but Spot a button that sorts by it, with its arrow, and only $/hr's
- *    saying the page is sorted by it (aria-sort ascending).
+ *    file names, cheapest first, its facts as AWS writes them, its price, its Spot price from
+ *    Method probes v1 (or a dash with why when absent), and its memory, NVMe and S3 figures or
+ *    dashes as the timetable's cells give them; every column's head a button that sorts by it,
+ *    with its arrow, and only $/hr's saying the page is sorted by it (aria-sort ascending).
  *  - Each machine profile (`machines/<type>/index.html`, one for each type the price file names and
- *    no other): its facts, price, Spot probes and zones; every row of each group, its link, badges
- *    and five cells; the rows not measured on it; and how many Series of each benchmark ran on it.
- *    Every figure is also held to the tree's own row of its Series, read without src/data
- *    (rawCellProblems). And should a Series of ec2_launch_probe ever carry a figure naming the Spot
- *    price, the check fails: the pages would then have one to show.
+ *    no other): its facts, price, Spot price and probes, and zones; every row of each group, its
+ *    link, badges and five cells; the rows not measured on it; and how many Series of each
+ *    benchmark ran on it. Every figure is also held to the tree's own row of its Series, read
+ *    without src/data (rawCellProblems).
  *  - The findings (`findings/index.html`, checkFindingsFigures): the kind and severity filters'
  *    counts, each the API's own (by_kind, by_severity, count in v1/findings.json, or the table of
  *    contents' list when the tree has no v1/findings.json); one card per finding, in the API's rank
@@ -62,8 +61,8 @@
  *    catalog, and nothing else computed; its inputs and presets that workload's.
  *  - Every table of every page (tableProblems), the documentation's pages too: each column head a
  *    button that sorts by its column, with its arrow, but the home timetable's, the inter-Region
- *    matrix's and the Same-AZ vs cross-AZ card's (UNSORTED_TABLES), a checkbox's, a colour's or the
- *    Spot price's column (UNSORTED_HEADS), and a documentation table of a kind that does not sort
+ *    matrix's and the Same-AZ vs cross-AZ card's (UNSORTED_TABLES), a checkbox's or a colour's
+ *    column (UNSORTED_HEADS), and a documentation table of a kind that does not sort
  *    (src/docs/tables.ts: parameters, keys of the output, exit codes, prose, ...), whose heads must
  *    then be plain; no table but the machine directory loading sorted by a column; and every table
  *    of the site's own figures (not the documentation's, whose figures are quoted in prose) that
@@ -103,7 +102,7 @@ import { ASSUMPTIONS, DEFAULT_WORKLOAD, estimates, EXCLUDED, FRAME_LEAD, FRAME_T
 import { cardBenchmarks, contextLine, emptyNote, FINDINGS_DOCS, filterCards, KIND_TABS, runLabel, SEVERITY_ORDER } from "../src/data/findings";
 import { treeFindings } from "./findings-page";
 import { DIRECTORY_FIGURES, isMachineCell, machinePath, machinesData, PROFILE_GROUPS, type ProfileRow, type SpotProbe, tierOf } from "../src/data/machines";
-import { archLabel, type Cell as MachineSaidCell, dashTitle, DEFAULT_ORDER, DIRECTORY_CAPTION, DIRECTORY_SORTS, directoryCell, isFig as isMachineFig, knownDirectoryWords, knownProfileWords, priceFig, probeFig, probeLine, profileCells, seriesCount, spotWhy } from "../src/machines/said";
+import { archLabel, type Cell as MachineSaidCell, dashTitle, DEFAULT_ORDER, DIRECTORY_CAPTION, DIRECTORY_SORTS, directoryCell, isFig as isMachineFig, knownDirectoryWords, knownProfileWords, priceFig, probeFig, probeLine, profileCells, seriesCount, spotCell } from "../src/machines/said";
 import { compareCards, compareData, entryRow } from "../src/data/compare";
 import { COLUMN_HEAD, entryCells, knownIndexWords, knownWords, ladderTitle, ladderValues, primaryOf, sectionRace, sectionRows, statusWords, sweepChecked, sweepFilter } from "../src/compare/said";
 import { colorOf, opRace, type Race, raceTexts, raceTiming } from "../src/race/lanes";
@@ -615,8 +614,8 @@ const headLabel = (th: Element) => normalizeSpace(textOf(elements(th, (e) => has
 
 /** The tables whose heads do not sort, each for its reason: the home timetable (each row opens a drawer, and its rows are the timetable's order), the inter-Region matrix (a grid: its rows and columns are the same Regions), and the Same-AZ vs cross-AZ card (each row a different quantity, in its own unit, so no column orders them). */
 export const UNSORTED_TABLES = ["tt", "mx", "az-table"] as const;
-/** Heads that do not sort, in a table whose others do: a checkbox's or a colour swatch's column, and the directory's Spot price (always a dash). */
-export const UNSORTED_HEADS = ["Compare", "Colour", "Spot"] as const;
+/** Heads that do not sort, in a table whose others do: a checkbox's or a colour swatch's column. */
+export const UNSORTED_HEADS = ["Compare", "Colour"] as const;
 
 /**
  * The problems of every table on PAGE (its HTML): each column head of a sortable table (all but
@@ -1212,11 +1211,6 @@ export function checkMachineFigures(html: string, tree: Tree, type: string | nul
 	let prices = 0;
 	const defOf = (key: string) => TIMETABLE_ROWS.find((r) => r.key === key)!;
 
-	// No Series list figure says what a Spot price is: were one ever to, the pages would have to show it.
-	for (const row of tree.seriesList.series) {
-		if (row.benchmark === "ec2_launch_probe" && /spot/i.test(JSON.stringify(row.derivations))) say(`Series ${row.id} (ec2_launch_probe) now has a figure that names the Spot price: the machine pages show it as a dash, and must show it instead`);
-	}
-
 	/** A cell as ./said gives it: its figure (text and title), or a dash with why in its title (none when why is empty). */
 	const checkCell = (el: Element | undefined, cell: MachineSaidCell, where: string) => {
 		const span = el ? elements(el, (e) => e.tag === "span" && (e.attributes.has("title") || hasClass(e, "dash")))[0] : undefined;
@@ -1240,8 +1234,14 @@ export function checkMachineFigures(html: string, tree: Tree, type: string | nul
 	};
 	const checkProbe = (probe: SpotProbe) => {
 		const row = tree.seriesList.series.find((r) => r.id === probe.id);
-		const m = (row?.derivations as Record<string, any> | undefined)?.ops_v1?.pool?.metrics?.ec2_probe_latency;
+		const d = row?.derivations as Record<string, any> | undefined;
+		const m = d?.ops_v1?.pool?.metrics?.ec2_probe_latency;
 		if (!row || (m?.p50_ns ?? null) !== probe.p50 || (m?.count ?? null) !== probe.calls) say(`the Spot probe ${probe.id}'s calls are not the tree's (P50 ${m?.p50_ns}, ${m?.count} calls)`);
+		const sp = d?.probes_v1?.pool?.spot_price ?? null;
+		const want = sp
+			? { runs: sp.runs, count: sp.count, latestUsd: sp.latest_usd, latestAt: sp.latest_at, minUsd: sp.min_usd, p50Usd: sp.p50_usd, maxUsd: sp.max_usd }
+			: null;
+		if (JSON.stringify(probe.spotPrice) !== JSON.stringify(want)) say(`the Spot probe ${probe.id}'s price is ${JSON.stringify(probe.spotPrice)}; the tree's probes v1 gives ${JSON.stringify(want)}`);
 	};
 
 	if (!type) {
@@ -1303,7 +1303,7 @@ export function checkMachineFigures(html: string, tree: Tree, type: string | nul
 			});
 			checkCell(tds[4], priceFig(f), `${where} $/hr`);
 			prices += 1;
-			checkCell(tds[5], { why: spotWhy(f.instanceType, entry.spot) }, `${where} Spot`);
+			checkCell(tds[5], spotCell(f.instanceType, entry.spot), `${where} Spot`);
 			entry.spot.probes.forEach(checkProbe);
 			DIRECTORY_FIGURES.forEach((fig, j) => {
 				checkCell(tds[6 + j], directoryCell(entry, fig.key), `${where} ${fig.head}`);
@@ -1349,13 +1349,8 @@ export function checkMachineFigures(html: string, tree: Tree, type: string | nul
 		checkCell(priceDd, priceFig(f), "its On-Demand price");
 		prices += 1;
 		const spotDd = dd("spot");
-		const spotDash = spotDd ? children(spotDd, "span")[0] : undefined;
-		const spotWant = dashTitle(spotWhy(type, profile.spot));
-		if (!spotDash || !hasClass(spotDash, "dash") || normalizeSpace(textOf(spotDash)) !== "—" || spotDash.attributes.get("title") !== spotWant) say(`its Spot price is not the dash ${JSON.stringify(spotWant)}`);
-		else {
-			dashes += 1;
-			claimedTitles.add(spotDash);
-		}
+		const spotEl = spotDd ? children(spotDd, "span")[0] : undefined;
+		checkCell(spotEl, spotCell(type, profile.spot), "its Spot price");
 		const probes = spotDd ? elements(spotDd, (e) => e.attributes.has("data-probe")) : [];
 		if (probes.map((p) => p.attributes.get("data-probe")).join() !== profile.spot.probes.map((p) => p.id).join()) say(`it names the Spot probes ${probes.map((p) => p.attributes.get("data-probe")).join(", ")}; expected ${profile.spot.probes.map((p) => p.id).join(", ")}`);
 		profile.spot.probes.forEach((probe, i) => {

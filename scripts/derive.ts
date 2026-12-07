@@ -11,9 +11,9 @@
  * (methods/series.ts).
  *
  *     bun scripts/derive.ts --runs DIR [--out FILE] [--requests-out FILE] [--ops-out FILE] [--requests-v2-out FILE]
- *                           [--economics-out FILE [--prices-dir DIR]] [--findings-out FILE] [--blobs DIR]...
- *                           [--bucket NAME | --blobs-url URL [--blobs-per-second N]] [--cache DIR] [--records DIR]
- *                           [--region R]
+ *                           [--probes-out FILE] [--economics-out FILE [--prices-dir DIR]] [--findings-out FILE]
+ *                           [--blobs DIR]... [--bucket NAME | --blobs-url URL [--blobs-per-second N]]
+ *                           [--cache DIR] [--records DIR] [--region R]
  *
  *   --runs DIR          holds runs/<yyyy>/<mm>/<dd>/<id>.json: a checkout of the Runs
  *                       repository, or a copy of the bucket
@@ -21,6 +21,7 @@
  *   --requests-out FILE Method requests v1's Derivations
  *   --ops-out FILE      Method ops v1's Derivations
  *   --requests-v2-out FILE  Method requests v2's Derivations
+ *   --probes-out FILE   Method probes v1's Derivations (ec2_probe events: Spot prices and launch latencies)
  *   --economics-out FILE  Method economics v1's: made from runs v1's (so --out is needed),
  *                       the price files and the EBS volume each disk Series' newest Runs
  *                       recorded in their dumps (the dump blobs, read as the other blobs
@@ -85,6 +86,8 @@ import * as economics from "../methods/economics/v1";
 import * as findings from "../methods/findings/v1";
 import * as ops from "../methods/ops/v1";
 import { OPS_RECORD } from "../methods/ops/v1/record";
+import * as probes from "../methods/probes/v1";
+import { PROBES_RECORD } from "../methods/probes/v1/record";
 import { directoryRecords, keepRecords, type RecordStore, type ReduceCounts, type StreamReducer } from "../methods/records";
 import * as requests from "../methods/requests/v1";
 import { REQUESTS_RECORD } from "../methods/requests/v1/record";
@@ -104,7 +107,7 @@ import { RUNS_BUCKET_REGION } from "./lib/runs-repository";
 
 const USAGE =
 	"usage: bun scripts/derive.ts --runs DIR [--out FILE] [--requests-out FILE] [--ops-out FILE] [--requests-v2-out FILE] " +
-	"[--economics-out FILE [--prices-dir DIR]] [--findings-out FILE] [--blobs DIR]... " +
+	"[--probes-out FILE] [--economics-out FILE [--prices-dir DIR]] [--findings-out FILE] [--blobs DIR]... " +
 	"[--bucket NAME | --blobs-url URL [--blobs-per-second N]] [--cache DIR] [--records DIR] [--region R]";
 
 /** Streams read at once by the first pass, and reads from the bucket in flight at once, at most. */
@@ -198,6 +201,7 @@ async function main(): Promise<void> {
 			"requests-out": { type: "string" },
 			"ops-out": { type: "string" },
 			"requests-v2-out": { type: "string" },
+			"probes-out": { type: "string" },
 			"economics-out": { type: "string" },
 			"findings-out": { type: "string" },
 			"prices-dir": { type: "string" },
@@ -210,7 +214,7 @@ async function main(): Promise<void> {
 			region: { type: "string" },
 		},
 	});
-	const outputs = [values.out, values["requests-out"], values["ops-out"], values["requests-v2-out"], values["economics-out"], values["findings-out"]];
+	const outputs = [values.out, values["requests-out"], values["ops-out"], values["requests-v2-out"], values["probes-out"], values["economics-out"], values["findings-out"]];
 	if (
 		!values.runs ||
 		outputs.every((out) => !out) ||
@@ -257,6 +261,7 @@ async function main(): Promise<void> {
 		if (values["requests-out"]) reducers.push(REQUESTS_RECORD as StreamReducer<unknown>);
 		if (values["ops-out"]) reducers.push(OPS_RECORD as StreamReducer<unknown>);
 		if (values["requests-v2-out"]) reducers.push(REQUESTS_V2_RECORD as StreamReducer<unknown>);
+		if (values["probes-out"]) reducers.push(PROBES_RECORD as StreamReducer<unknown>);
 		const stdouts = readRuns(files).runs.map(({ run }) => run.stdout);
 		try {
 			await keepRecords(stdouts, reducers, fetchStream, records, READS_IN_FLIGHT, counts);
@@ -350,6 +355,27 @@ async function main(): Promise<void> {
 				};
 			})) && ok;
 	}
+	if (values["probes-out"]) {
+		const out = values["probes-out"];
+		ok =
+			(await runMethod(probes.METHOD, out, async () => {
+				const gathered = await probes.gather(files, fetchBlob, gatherOptions);
+				const derivations = probes.derive(files, gathered);
+				const points = derivations.derivations.flatMap((d) => d.points);
+				const counted = points.filter((point) => point.counted).length;
+				const total = derivations.derivations.reduce((sum, d) => sum + d.pool.counts.total, 0);
+				const okProbes = derivations.derivations.reduce((sum, d) => sum + d.pool.counts.ok, 0);
+				const text = probes.serialize(derivations);
+				others.push(seriesOf(derivations));
+				return {
+					text,
+					summary:
+						`method ${derivations.method.name} v${derivations.method.version}: ${files.length} Run files, ` +
+						`${derivations.derivations.length} Series of probes, ${counted} counted Runs, ${points.length - counted} failed; ` +
+						`${okProbes}/${total} probes ok; ${derivations.unreadable.length} unreadable; ${gathered.blobs.size} dump blobs read -> ${out}`,
+				};
+			})) && ok;
+	}
 	/** Economics v1's Derivations as read back, when it was asked for and succeeded: what findings v1 reads. */
 	let economicsFile: economics.EconomicsFile | null = null;
 	if (values["economics-out"]) {
@@ -397,6 +423,7 @@ async function main(): Promise<void> {
 			values["requests-out"] ? REQUESTS_RECORD.key : null,
 			values["ops-out"] ? OPS_RECORD.key : null,
 			values["requests-v2-out"] ? REQUESTS_V2_RECORD.key : null,
+			values["probes-out"] ? PROBES_RECORD.key : null,
 		]);
 		if (removed.length > 0) console.log(`removed the records of other code, never read: ${removed.join(", ")}`);
 	}

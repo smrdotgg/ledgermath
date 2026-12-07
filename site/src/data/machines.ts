@@ -12,10 +12,10 @@
  * are the same Series, figure for figure. The Availability Zones are the ones the type's Series ran
  * in, as the Series list gives them.
  *
- * The Spot price: ec2_launch_probe in mode spot_price reads a type's Spot price in one zone, and the
- * Series list gives such a Series only the time of the probe's calls (ops v1's ec2_probe_latency).
- * The price each call read is in the Runs' events, which the Series list does not carry, so no page
- * shows a Spot price: a type that is probed says so, with the calls' time, and its price is a dash.
+ * The Spot price: ec2_launch_probe in mode spot_price reads a type's Spot price in one zone. When
+ * the Series list carries Method probes v1's pooled Spot price summary (derivations.probes_v1.pool
+ * .spot_price), the pages show its latest hourly price (with median, range and sample count in its
+ * title); otherwise they fall back to a dash explaining why, alongside any ops v1 probe call timing.
  *
  * Plain TypeScript with no file system: the build (scripts/machine-pages.ts), the checks
  * (scripts/check-figures.ts) and the pages (src/machines/) all import it.
@@ -62,7 +62,18 @@ export type MachineFacts = {
 	series: number;
 };
 
-/** One ec2_launch_probe Series that reads the type's Spot price: where, from what, and the time of its calls (ops v1's ec2_probe_latency). */
+/** Pooled Spot price observations from Method probes v1 (derivations.probes_v1.pool.spot_price). */
+export type SpotPriceSummary = {
+	runs: number;
+	count: number;
+	latestUsd: number;
+	latestAt: string;
+	minUsd: number;
+	p50Usd: number;
+	maxUsd: number;
+};
+
+/** One ec2_launch_probe Series that reads the type's Spot price: where, from what, its probes v1 Spot price summary, and the time of its calls (ops v1's ec2_probe_latency). */
 export type SpotProbe = {
 	id: string;
 	url: string;
@@ -74,9 +85,18 @@ export type SpotProbe = {
 	p50: number | null;
 	calls: number | null;
 	counted: number;
+	/** Pooled Spot price summary from Method probes v1; null when no counted probes v1 Spot price observation exists yet. */
+	spotPrice: SpotPriceSummary | null;
 };
 
 export type Spot = { probes: SpotProbe[] };
+
+/** The probe whose Spot price the pages display: among those with a probes v1 Spot price, the one with the newest latestAt (tie-breaking by Series id); null when none has one yet. */
+export function primarySpotProbe(spot: Spot): SpotProbe | null {
+	const priced = spot.probes.filter((p) => p.spotPrice !== null);
+	if (priced.length === 0) return null;
+	return [...priced].sort((a, b) => (b.spotPrice!.latestAt < a.spotPrice!.latestAt ? -1 : b.spotPrice!.latestAt > a.spotPrice!.latestAt ? 1 : a.id.localeCompare(b.id)))[0]!;
+}
 
 /** A cell: the Series the timetable's row picks on the type, or why there is none. */
 export type MachineCell = TimetableCell | { absent: string };
@@ -157,14 +177,30 @@ function factsOf(machine: Machine, series: readonly SeriesRow[], home: string): 
 	};
 }
 
+function spotPriceOf(raw: unknown): SpotPriceSummary | null {
+	if (typeof raw !== "object" || raw === null) return null;
+	const sp = raw as Record<string, unknown>;
+	const runs = num(sp.runs);
+	const count = num(sp.count);
+	const latestUsd = num(sp.latest_usd);
+	const minUsd = num(sp.min_usd);
+	const p50Usd = num(sp.p50_usd);
+	const maxUsd = num(sp.max_usd);
+	const latestAt = typeof sp.latest_at === "string" ? sp.latest_at : null;
+	if (runs === null || count === null || latestUsd === null || minUsd === null || p50Usd === null || maxUsd === null || latestAt === null) return null;
+	return { runs, count, latestUsd, latestAt, minUsd, p50Usd, maxUsd };
+}
+
 /** The ec2_launch_probe Series that read TYPE's Spot price, by id. */
 export function spotOf(type: string, series: readonly SeriesRow[]): Spot {
 	const probes = series
 		.filter((row) => row.benchmark === "ec2_launch_probe" && row.params.mode === "spot_price" && row.params.target_instance_type === type)
 		.sort((a, b) => a.id.localeCompare(b.id))
 		.map((row): SpotProbe => {
-			const ops = (row.derivations as Record<string, any>).ops_v1;
+			const derivations = row.derivations as Record<string, any>;
+			const ops = derivations.ops_v1;
 			const m = ops?.pool?.metrics?.ec2_probe_latency;
+			const spotPrice = spotPriceOf(derivations.probes_v1?.pool?.spot_price);
 			return {
 				id: row.id,
 				url: row.url,
@@ -173,6 +209,7 @@ export function spotOf(type: string, series: readonly SeriesRow[]): Spot {
 				p50: num(m?.p50_ns),
 				calls: num(m?.count),
 				counted: num(ops?.counted_runs) ?? 0,
+				spotPrice,
 			};
 		});
 	return { probes };

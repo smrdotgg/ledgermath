@@ -14,7 +14,7 @@ import { opPath } from "../data/ops";
 import { Figure } from "./Figure";
 import { SortHead } from "../tables/SortHead";
 import { type Order, sortRows } from "../tables/sort";
-import { archLabel, pendingNote, PROFILE_SORTS, type ProfileSort, profileCells, profileSortValue, priceFig, probeFig, probeLine, seriesCount, spotWhy } from "./said";
+import { archLabel, pendingNote, PROFILE_SORTS, type ProfileSort, profileCells, profileSortValue, priceFig, probeFig, probeLine, seriesCount, spotCell } from "./said";
 
 export default function MachinePage(props: { data: PageData; profile: MachineProfile }) {
 	const data = props.data;
@@ -68,7 +68,7 @@ export default function MachinePage(props: { data: PageData; profile: MachinePro
 					<div data-fact="spot">
 						<dt>Spot</dt>
 						<dd>
-							<Figure cell={{ why: spotWhy(f.instanceType, p.spot) }} />
+							<Figure cell={spotCell(f.instanceType, p.spot)} />
 							<For each={p.spot.probes}>
 								{(probe) => (
 									<span class="mc-probe" data-probe={probe.id}>

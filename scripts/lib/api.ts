@@ -77,6 +77,7 @@ import { join, relative, resolve, sep } from "node:path";
 import type { EconomicsFile, Figure, SeriesEconomics } from "../../methods/economics/v1";
 import type { Finding, FindingsFile } from "../../methods/findings/v1";
 import type { MetricSummary, DerivationsFile as OpsFile, SeriesDerivation as OpsDerivation, Point as OpsPoint, Pool as OpsPool } from "../../methods/ops/v1";
+import type { DerivationsFile as ProbesFile, SeriesDerivation as ProbesDerivation, Point as ProbesPoint, Pool as ProbesPool } from "../../methods/probes/v1";
 import type { DerivationsFile as RequestsFile, SeriesDerivation as RequestsDerivation, Point as RequestsPoint, Stats } from "../../methods/requests/v1/output";
 import type { DerivationsFile as RequestsV2File, SeriesDerivation as RequestsV2Derivation, Point as RequestsV2Point } from "../../methods/requests/v2";
 import { BENCHMARK_NAME, BENCHMARK_NAME_CHARACTERS } from "../../infra/runs/api-bucket";
@@ -485,6 +486,8 @@ export interface ApiSources {
 	ops?: OpsFile | null;
 	/** Method requests v2's, when it is given: the Series of requests that end in http_op_ended, none of them requests v1's. */
 	requestsV2?: RequestsV2File | null;
+	/** Method probes v1's, when it is given: the Series whose streams emit ec2_probe events. */
+	probes?: ProbesFile | null;
 	/** Method economics v1's, when it is given: every Series of runs v1, priced. */
 	economics?: EconomicsFile | null;
 	/** Method findings v1's, when it is given: the findings read from runs v1's and economics v1's figures. */
@@ -741,6 +744,14 @@ interface RowRequestsV2 {
 	pool: { runs: number; requests: number; failed: number; phases: Partial<Record<string, Stats>> };
 }
 
+interface RowProbesV1 {
+	method: ProbesFile["method"];
+	counted_runs: number;
+	failed_runs: number;
+	groups: number;
+	pool: ProbesPool;
+}
+
 /** The figures a row gives of Method economics v1's Derivation of a Series: each covered figure's value, null when it is not covered or does not apply. */
 export const ROW_ECONOMICS = ["usd_per_hour", "total_usd_per_hour", "usd_per_gb_s", "usd_per_10k_iops", "usd_per_1m_ops", "compute_usd_per_1m_ops", "transfer_usd_per_gb"] as const;
 
@@ -768,8 +779,8 @@ export interface Row extends SeriesIdentity {
 	boots: number;
 	oldest_run_started_at: string;
 	newest_run_started_at: string;
-	/** Each Method that derives the Series: runs v1 derives every one, requests v1 and v2 the Series of requests, ops v1 those of operations, economics v1 and findings v1 every Series of runs v1. */
-	derivations: { runs_v1?: RowRunsV1; requests_v1?: RowRequestsV1; ops_v1?: RowOpsV1; requests_v2?: RowRequestsV2; economics_v1?: RowEconomicsV1; findings_v1?: RowFindingsV1 };
+	/** Each Method that derives the Series: runs v1 derives every one, requests v1 and v2 the Series of requests, ops v1 those of operations, probes v1 those of ec2_probe events, economics v1 and findings v1 every Series of runs v1. */
+	derivations: { runs_v1?: RowRunsV1; requests_v1?: RowRequestsV1; ops_v1?: RowOpsV1; requests_v2?: RowRequestsV2; probes_v1?: RowProbesV1; economics_v1?: RowEconomicsV1; findings_v1?: RowFindingsV1 };
 }
 
 /** What a point gains in the API: the Run file's sha256 and the addresses of its evidence. */
@@ -790,6 +801,7 @@ type ApiRequestsPoint = Pick<AsOfRunPoint, "run" | "path"> & Linked & Omit<AsOfR
 /** A point of requests v2 as the tree writes it: as requests v1's, its group_through as it stood through its own Run (asOfRun()). */
 type AsOfRunV2Point = Omit<RequestsV2Point, "group_through"> & { group_through_as_of_run: RequestsV2Point["group_through"] };
 type ApiOpsPoint = Pick<OpsPoint, "run" | "path"> & Linked & Omit<OpsPoint, "run" | "path">;
+type ApiProbesPoint = Pick<ProbesPoint, "run" | "path"> & Linked & Omit<ProbesPoint, "run" | "path">;
 
 /** A Run file no Method could read (methods/series.ts, readRuns()), with why and the address of the file. */
 type Unreadable = UnreadableRun & { evidence: string };
@@ -1061,16 +1073,17 @@ function recentRounds(
 export interface DerivedSeries {
 	identity: SeriesIdentity;
 	runs: CitedRun[];
-	/** The points of the first Method that gave it (runs v1, then requests v1, ops v1, requests v2): every Method's points are of the same Runs, in the same order, with the same starts and boots. */
+	/** The points of the first Method that gave it (runs v1, then requests v1, ops v1, requests v2, probes v1): every Method's points are of the same Runs, in the same order, with the same starts and boots. */
 	points: ReadonlyArray<{ run: string; path: string; started_at: string; boot: string }>;
 	runs_v1?: RunsDerivation;
 	requests_v1?: RequestsDerivation;
 	ops_v1?: OpsDerivation;
 	requests_v2?: RequestsV2Derivation;
+	probes_v1?: ProbesDerivation;
 }
 
 /** The Methods whose Derivations hold a point per Run, by their key in the tree, in the order the tree gives them. */
-export const POINT_METHODS = ["runs_v1", "requests_v1", "ops_v1", "requests_v2"] as const;
+export const POINT_METHODS = ["runs_v1", "requests_v1", "ops_v1", "requests_v2", "probes_v1"] as const;
 export type PointMethod = (typeof POINT_METHODS)[number];
 /** Each such Method's name in words. */
 export const METHOD_WORDS: Readonly<Record<PointMethod | "economics_v1" | "findings_v1", string>> = {
@@ -1078,19 +1091,21 @@ export const METHOD_WORDS: Readonly<Record<PointMethod | "economics_v1" | "findi
 	requests_v1: "requests v1",
 	ops_v1: "ops v1",
 	requests_v2: "requests v2",
+	probes_v1: "probes v1",
 	economics_v1: "economics v1",
 	findings_v1: "findings v1",
 };
 
-type PointDerivation = RunsDerivation | RequestsDerivation | OpsDerivation | RequestsV2Derivation;
+type PointDerivation = RunsDerivation | RequestsDerivation | OpsDerivation | RequestsV2Derivation | ProbesDerivation;
 
 /** Each point-bearing Method's file given, by key, in POINT_METHODS' order. */
-function pointFiles(sources: Pick<ApiSources, "runsV1" | "requests" | "ops" | "requestsV2">): Array<{ key: PointMethod; file: { runs_read: number; unreadable: readonly UnreadableRun[]; derivations: readonly PointDerivation[] } }> {
+function pointFiles(sources: Pick<ApiSources, "runsV1" | "requests" | "ops" | "requestsV2" | "probes">): Array<{ key: PointMethod; file: { runs_read: number; unreadable: readonly UnreadableRun[]; derivations: readonly PointDerivation[] } }> {
 	return [
 		{ key: "runs_v1" as const, file: sources.runsV1 },
 		{ key: "requests_v1" as const, file: sources.requests },
 		...(sources.ops ? [{ key: "ops_v1" as const, file: sources.ops }] : []),
 		...(sources.requestsV2 ? [{ key: "requests_v2" as const, file: sources.requestsV2 }] : []),
+		...(sources.probes ? [{ key: "probes_v1" as const, file: sources.probes }] : []),
 	];
 }
 
@@ -1106,7 +1121,7 @@ function pointFiles(sources: Pick<ApiSources, "runsV1" | "requests" | "ops" | "r
  * requests end in its own events), so that no Series' requests are given
  * twice.
  */
-export function derivedSeries(sources: Pick<ApiSources, "runsV1" | "requests" | "ops" | "requestsV2">): Map<string, DerivedSeries> {
+export function derivedSeries(sources: Pick<ApiSources, "runsV1" | "requests" | "ops" | "requestsV2" | "probes">): Map<string, DerivedSeries> {
 	const derived = new Map<string, DerivedSeries>();
 	const take = (slot: PointMethod, derivation: PointDerivation): void => {
 		const name = METHOD_WORDS[slot];
@@ -1145,7 +1160,7 @@ export function derivedSeries(sources: Pick<ApiSources, "runsV1" | "requests" | 
  * readRuns()), so every Method given the same Runs reports the same. Throws
  * when two do not.
  */
-export function runFilesRead(sources: Pick<ApiSources, "runsV1" | "requests" | "ops" | "requestsV2">): { runs_read: number; unreadable: UnreadableRun[] } {
+export function runFilesRead(sources: Pick<ApiSources, "runsV1" | "requests" | "ops" | "requestsV2" | "probes">): { runs_read: number; unreadable: UnreadableRun[] } {
 	const sorted = (list: readonly UnreadableRun[]): UnreadableRun[] => [...list].sort((a, b) => compareText(a.path, b.path));
 	const runs = sorted(sources.runsV1.unreadable);
 	for (const { key, file } of pointFiles(sources).slice(1)) {
@@ -1201,7 +1216,7 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 		return path === undefined || !isServedKey(path) ? null : at(path);
 	};
 	/** A point with the Run file's sha256 and its evidence's addresses after its path. */
-	const link = <P extends RunsPoint | AsOfRunPoint | OpsPoint | AsOfRunV2Point>(id: string, cited: readonly CitedRun[], points: readonly P[]) =>
+	const link = <P extends RunsPoint | AsOfRunPoint | OpsPoint | AsOfRunV2Point | ProbesPoint>(id: string, cited: readonly CitedRun[], points: readonly P[]) =>
 		points.map((point, i) => {
 			const run = cited[i];
 			if (run === undefined || run.id !== point.run || run.path !== point.path) throw new Error(`Series ${id}: point ${i} is not the Run cited at ${i}`);
@@ -1234,11 +1249,12 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 		const ofRequests = derived.requests_v1;
 		const ofOps = derived.ops_v1;
 		const ofRequestsV2 = derived.requests_v2;
+		const ofProbes = derived.probes_v1;
 		const ofEconomics = economicsOf.get(id);
 		// Findings v1 reads every Series of runs v1: one with no finding has an empty list.
 		const ofFindings = sources.findings && ofRuns !== undefined ? (findingsOf.get(id) ?? []) : undefined;
 		recoverable(id, ofRuns, ofRequests);
-		recoverableToo(id, ofRuns, ofOps, ofRequestsV2, ofEconomics);
+		recoverableToo(id, ofRuns, ofOps, ofRequestsV2, ofProbes, ofEconomics);
 		// The Series' identity, its address right after its id, and its Runs' count and span: the same at the head of its row and of its file.
 		const identity = {
 			benchmark: derived.identity.benchmark,
@@ -1270,6 +1286,7 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 		const requestsCounts = ofRequests === undefined ? undefined : pointCounts(ofRequests.points);
 		const opsCounts = ofOps === undefined ? undefined : pointCounts(ofOps.points);
 		const requestsV2Counts = ofRequestsV2 === undefined ? undefined : pointCounts(ofRequestsV2.points);
+		const probesCounts = ofProbes === undefined ? undefined : pointCounts(ofProbes.points);
 		rows.push({
 			...head,
 			derivations: {
@@ -1316,6 +1333,9 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 								},
 							},
 						}),
+				...(ofProbes === undefined || !sources.probes
+					? {}
+					: { probes_v1: { method: sources.probes.method, ...(probesCounts as { counted_runs: number; failed_runs: number }), groups: ofProbes.groups.length, pool: ofProbes.pool } }),
 				...(ofEconomics === undefined || !sources.economics ? {} : { economics_v1: economicsRow(sources.economics.method, ofEconomics) }),
 				...(ofFindings === undefined || !sources.findings ? {} : { findings_v1: findingsRow(sources.findings.method, ofFindings) }),
 			},
@@ -1325,6 +1345,7 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 		const requestsPoints = ofRequests === undefined ? undefined : (link<AsOfRunPoint>(id, ofRequests.runs, asOfRun(id, "requests v1", ofRequests.points)) satisfies ApiRequestsPoint[]);
 		const opsPoints = ofOps === undefined ? undefined : (link<OpsPoint>(id, ofOps.runs, ofOps.points) satisfies ApiOpsPoint[]);
 		const requestsV2Points = ofRequestsV2 === undefined ? undefined : link<AsOfRunV2Point>(id, ofRequestsV2.runs, asOfRun(id, "requests v2", ofRequestsV2.points));
+		const probesPoints = ofProbes === undefined ? undefined : (link<ProbesPoint>(id, ofProbes.runs, ofProbes.points) satisfies ApiProbesPoint[]);
 		const entries: MonthEntry[] = [];
 		for (const { month, from, to } of months) {
 			const url = at(monthPath(id, month));
@@ -1349,6 +1370,7 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 							...(requestsPoints === undefined ? {} : { requests_v1: { method: sources.requests.method, points: requestsPoints.slice(from, to) } }),
 							...(opsPoints === undefined || !sources.ops ? {} : { ops_v1: { method: sources.ops.method, points: opsPoints.slice(from, to) } }),
 							...(requestsV2Points === undefined || !sources.requestsV2 ? {} : { requests_v2: { method: sources.requestsV2.method, points: requestsV2Points.slice(from, to) } }),
+							...(probesPoints === undefined || !sources.probes ? {} : { probes_v1: { method: sources.probes.method, points: probesPoints.slice(from, to) } }),
 						},
 					},
 					shapes["series-month"],
@@ -1444,6 +1466,24 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 						})),
 						newest_points: (requestsV2Points as NonNullable<typeof requestsV2Points>).slice(-NEWEST_RUNS),
 					};
+		const probesV1 =
+			ofProbes === undefined || !sources.probes
+				? undefined
+				: {
+						method: sources.probes.method,
+						definitions: sources.probes.definitions,
+						split_on: sources.probes.split_on,
+						left_out: sources.probes.left_out,
+						...probesCounts,
+						pool: ofProbes.pool,
+						groups: ofProbes.groups.map((group) => ({
+							id: group.id,
+							facts: group.facts,
+							...groupSpan(`probes v1's group ${group.id}`, ofProbes.points.filter((point) => point.group === group.id)),
+							pool: group.pool,
+						})),
+						newest_points: (probesPoints as ApiProbesPoint[]).slice(-NEWEST_RUNS),
+					};
 		const economicsV1 = ofEconomics === undefined || !sources.economics ? undefined : economicsBlock(sources.economics, ofEconomics);
 		const findingsV1 =
 			ofFindings === undefined || !sources.findings
@@ -1464,6 +1504,7 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 						...(requestsV1 === undefined ? {} : { requests_v1: requestsV1 }),
 						...(opsV1 === undefined ? {} : { ops_v1: opsV1 }),
 						...(requestsV2 === undefined ? {} : { requests_v2: requestsV2 }),
+						...(probesV1 === undefined ? {} : { probes_v1: probesV1 }),
 						...(economicsV1 === undefined ? {} : { economics_v1: economicsV1 }),
 						...(findingsV1 === undefined ? {} : { findings_v1: findingsV1 }),
 					},
@@ -1720,11 +1761,12 @@ function recoverable(id: string, ofRuns: RunsDerivation | undefined, ofRequests:
  *   none when it names none. Those are the Runs behind that group's
  *   percentiles of time per repetition, which economics v1 reads.
  */
-function recoverableToo(id: string, ofRuns: RunsDerivation | undefined, ofOps: OpsDerivation | undefined, ofRequestsV2: RequestsV2Derivation | undefined, ofEconomics: SeriesEconomics | undefined): void {
+function recoverableToo(id: string, ofRuns: RunsDerivation | undefined, ofOps: OpsDerivation | undefined, ofRequestsV2: RequestsV2Derivation | undefined, ofProbes: ProbesDerivation | undefined, ofEconomics: SeriesEconomics | undefined): void {
 	const ids = (points: readonly { run: string }[]): string[] => points.map((point) => point.run);
-	const methods: Array<[string, OpsDerivation | RequestsV2Derivation | undefined]> = [
+	const methods: Array<[string, OpsDerivation | RequestsV2Derivation | ProbesDerivation | undefined]> = [
 		["ops v1", ofOps],
 		["requests v2", ofRequestsV2],
+		["probes v1", ofProbes],
 	];
 	for (const [name, method] of methods) {
 		if (method === undefined) continue;
@@ -1866,8 +1908,8 @@ function economicsBlock(file: EconomicsFile, of: SeriesEconomics) {
 }
 
 /** The words of each Method given beside runs v1 and requests v1, as the list of every Series gives them: economics v1's without the price files it read (the table of contents lists them, economicsBySeries()). */
-function methodHeaders(sources: Pick<ApiSources, "ops" | "requestsV2" | "economics" | "findings">) {
-	const { ops, requestsV2, economics, findings } = sources;
+function methodHeaders(sources: Pick<ApiSources, "ops" | "requestsV2" | "probes" | "economics" | "findings">) {
+	const { ops, requestsV2, probes, economics, findings } = sources;
 	return {
 		...(ops ? { ops_v1: { method: ops.method, definitions: ops.definitions, percentiles: ops.percentiles, histogram: ops.histogram, split_on: ops.split_on, left_out: ops.left_out } } : {}),
 		...(requestsV2
@@ -1884,6 +1926,7 @@ function methodHeaders(sources: Pick<ApiSources, "ops" | "requestsV2" | "economi
 					},
 				}
 			: {}),
+		...(probes ? { probes_v1: { method: probes.method, definitions: probes.definitions, split_on: probes.split_on, left_out: probes.left_out } } : {}),
 		...(economics ? { economics_v1: { method: economics.method, definitions: economics.definitions, constants: economics.constants, volumes: economics.volumes, regions: economics.regions } } : {}),
 		...(findings ? { findings_v1: { method: findings.method, definitions: findings.definitions, thresholds: findings.thresholds, inputs: findings.inputs } } : {}),
 	};
@@ -1897,6 +1940,7 @@ function methodEntries(sources: ApiSources, series: ReadonlyMap<string, DerivedS
 		{ key: "requests_v1", method: sources.requests.method, series: count("requests_v1") },
 		...(sources.ops ? [{ key: "ops_v1", method: sources.ops.method, series: count("ops_v1") }] : []),
 		...(sources.requestsV2 ? [{ key: "requests_v2", method: sources.requestsV2.method, series: count("requests_v2") }] : []),
+		...(sources.probes ? [{ key: "probes_v1", method: sources.probes.method, series: count("probes_v1") }] : []),
 		...(sources.economics ? [{ key: "economics_v1", method: sources.economics.method, series: economicsOf.size }] : []),
 		...(sources.findings ? [{ key: "findings_v1", method: sources.findings.method, series: count("runs_v1") }] : []),
 	];

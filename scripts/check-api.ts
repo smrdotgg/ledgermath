@@ -4,13 +4,13 @@
  * (scripts/lib/api-check.ts says what a passing check establishes):
  *
  *     bun scripts/check-api.ts --tree DIR --derivations FILE --requests-derivations FILE --runs DIR [--base URL]
- *                              [--ops FILE] [--requests-v2 FILE] [--economics FILE] [--findings FILE]
+ *                              [--ops FILE] [--requests-v2 FILE] [--probes FILE] [--economics FILE] [--findings FILE]
  *                              [--previous DIR [--allow-no-previous]]
  *
  *   --tree DIR                   the tree, as written: it holds v1/
  *   --derivations FILE           Method runs v1's Derivations it was cut from
  *   --requests-derivations FILE  Method requests v1's
- *   --ops FILE, --requests-v2 FILE, --economics FILE, --findings FILE
+ *   --ops FILE, --requests-v2 FILE, --probes FILE, --economics FILE, --findings FILE
  *                                the other Methods' it was cut from, those it was given: a Method
  *                                the tree holds and the check is not given is a problem, as is one
  *                                the check is given and the tree does not hold
@@ -41,6 +41,7 @@ import { parseArgs } from "node:util";
 import type { EconomicsFile } from "../methods/economics/v1";
 import type { FindingsFile } from "../methods/findings/v1";
 import type { DerivationsFile as OpsFile } from "../methods/ops/v1";
+import type { DerivationsFile as ProbesFile } from "../methods/probes/v1";
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
 import type { DerivationsFile as RequestsV2File } from "../methods/requests/v2";
 import type { DerivationsFile as RunsFile } from "../methods/runs/v1/output";
@@ -49,7 +50,7 @@ import { checkApi, checkStability, describeStability, type StabilityResult } fro
 
 const USAGE =
 	"usage: bun scripts/check-api.ts --tree DIR --derivations FILE --requests-derivations FILE --runs DIR [--base URL] " +
-	"[--ops FILE] [--requests-v2 FILE] [--economics FILE] [--findings FILE] [--previous DIR [--allow-no-previous]]";
+	"[--ops FILE] [--requests-v2 FILE] [--probes FILE] [--economics FILE] [--findings FILE] [--previous DIR [--allow-no-previous]]";
 
 /** At most this many problems are printed, then how many more there are. */
 const SHOWN = 200;
@@ -62,6 +63,7 @@ function main(): void {
 			"requests-derivations": { type: "string" },
 			ops: { type: "string" },
 			"requests-v2": { type: "string" },
+			probes: { type: "string" },
 			economics: { type: "string" },
 			findings: { type: "string" },
 			runs: { type: "string" },
@@ -83,6 +85,7 @@ function main(): void {
 		requests: readDerivations<RequestsFile>(values["requests-derivations"], "requests"),
 		ops: values.ops === undefined ? null : readDerivations<OpsFile>(values.ops, "ops"),
 		requestsV2: values["requests-v2"] === undefined ? null : readDerivations<RequestsV2File>(values["requests-v2"], "requests", 2),
+		probes: values.probes === undefined ? null : readDerivations<ProbesFile>(values.probes, "probes"),
 		economics: values.economics === undefined ? null : readDerivations<EconomicsFile>(values.economics, "economics"),
 		findings: values.findings === undefined ? null : readDerivations<FindingsFile>(values.findings, "findings"),
 	});

@@ -46,7 +46,7 @@ setDefaultTimeout(120_000);
 
 type Json = Record<string, any>;
 
-function sourcesOf(fixture: MethodsFixture, which: { ops?: boolean; requestsV2?: boolean; economics?: boolean; findings?: boolean } = { ops: true, requestsV2: true, economics: true, findings: true }): ApiSources {
+function sourcesOf(fixture: MethodsFixture, which: { ops?: boolean; requestsV2?: boolean; probes?: boolean; economics?: boolean; findings?: boolean } = { ops: true, requestsV2: true, probes: true, economics: true, findings: true }): ApiSources {
 	return {
 		base: DEFAULT_BASE,
 		docs: "https://example.test/docs",
@@ -54,6 +54,7 @@ function sourcesOf(fixture: MethodsFixture, which: { ops?: boolean; requestsV2?:
 		requests: fixture.requests,
 		ops: which.ops ? fixture.ops : null,
 		requestsV2: which.requestsV2 ? fixture.requestsV2 : null,
+		probes: which.probes ? fixture.probes : null,
 		economics: which.economics ? fixture.economics : null,
 		findings: which.findings ? fixture.findings : null,
 		prices: readPriceFiles(fixture.runs),
@@ -80,6 +81,7 @@ const checkOf = (fixture: MethodsFixture, tree: string, sources: ApiSources): Ch
 	requests: sources.requests,
 	ops: sources.ops ?? null,
 	requestsV2: sources.requestsV2 ?? null,
+	probes: sources.probes ?? null,
 	economics: sources.economics ?? null,
 	findings: sources.findings ?? null,
 });
@@ -112,9 +114,15 @@ describe("the tree cut from all six Methods", () => {
 	test("a Series file holds a block per Method that derives it, in the schema's order; economics v1 and findings v1 every Series of runs v1", () => {
 		const blocks = (id: string): string[] => Object.keys(json(seriesPath(id)).derivations);
 		expect(blocks(fixture.netRtt)).toEqual(["runs_v1", "ops_v1", "economics_v1", "findings_v1"]);
+		expect(blocks(fixture.ec2Probe)).toEqual(["runs_v1", "ops_v1", "probes_v1", "economics_v1", "findings_v1"]);
 		expect(blocks(fixture.head)).toEqual(["runs_v1", "requests_v2", "economics_v1", "findings_v1"]);
 		expect(blocks(fixture.get)).toEqual(["runs_v1", "requests_v1", "economics_v1", "findings_v1"]);
 		expect(blocks(fixture.syscall)).toEqual(["runs_v1", "economics_v1", "findings_v1"]);
+		const probesBlock = json(seriesPath(fixture.ec2Probe)).derivations.probes_v1;
+		expect(probesBlock.pool.runs).toBe(2);
+		expect(probesBlock.pool.spot_price.latest_usd).toBe(0.435);
+		expect(probesBlock.newest_points.length).toBe(2);
+		expect(probesBlock.groups[0].runs).toBeUndefined();
 		const ops = json(seriesPath(fixture.netRtt)).derivations.ops_v1;
 		expect(Object.keys(ops.pool.metrics)).toEqual(["tcp_rtt", "tls_rtt"]);
 		expect(ops.pool.metrics.tcp_rtt.histogram.length).toBeGreaterThan(0);
@@ -135,9 +143,11 @@ describe("the tree cut from all six Methods", () => {
 		expect(json(seriesPath(fixture.netRtt)).derivations.findings_v1.findings).toEqual([]);
 	});
 
-	test("a month file holds ops v1's and requests v2's points, never economics v1's nor findings v1's; requests v2's group_through as it stood through each Run", () => {
+	test("a month file holds ops v1's, requests v2's and probes v1's points, never economics v1's nor findings v1's; requests v2's group_through as it stood through each Run", () => {
 		expect(Object.keys(json(monthPath(fixture.netRtt, "2026-11")).derivations)).toEqual(["runs_v1", "ops_v1"]);
 		expect(Object.keys(json(monthPath(fixture.netRtt, "2026-12")).derivations)).toEqual(["runs_v1", "ops_v1"]);
+		expect(Object.keys(json(monthPath(fixture.ec2Probe, "2026-11")).derivations)).toEqual(["runs_v1", "ops_v1", "probes_v1"]);
+		expect(Object.keys(json(monthPath(fixture.ec2Probe, "2026-12")).derivations)).toEqual(["runs_v1", "ops_v1", "probes_v1"]);
 		const november = json(monthPath(fixture.head, "2026-11")).derivations;
 		expect(Object.keys(november)).toEqual(["runs_v1", "requests_v2"]);
 		// December's Run brought a second group: the Derivation's group_through of November's points is their through, and the tree writes null.
@@ -164,22 +174,26 @@ describe("the tree cut from all six Methods", () => {
 		expect(memory.economics_v1.figures.usd_per_gb_s).toBe((fixture.economics.derivations.find((one) => one.series.id === fixture.memoryM5) as Json).ratios.usd_per_gb_s.value);
 		expect(memory.economics_v1.figures.usd_per_10k_iops).toBeNull();
 		expect(memory.findings_v1).toEqual({ method: { name: "findings", version: 1 }, count: 1, by_severity: { high: 1, medium: 0, info: 0 }, by_kind: { code_or_kernel_shift: 0, cloud_drift: 0, multimodal_levels: 0, best_value: 1 } });
-		for (const benchmark of ["http_head", "net_rtt", "memory_read"]) {
+		const probeRow = (rows.get(fixture.ec2Probe) as Json).derivations.probes_v1;
+		expect(probeRow.counted_runs).toBe(2);
+		expect(probeRow.pool.spot_price.latest_usd).toBe(0.435);
+		for (const benchmark of ["http_head", "net_rtt", "ec2_launch_probe", "memory_read"]) {
 			for (const row of json(`v1/benchmarks/${benchmark}.json`).series as Json[]) expect(row).toEqual(rows.get(row.id));
 		}
 	});
 
 	test("the list gives each Method's words once; the table of contents the Methods and the first findings, in rank order", () => {
-		expect(Object.keys(json(LIST_PATH).methods)).toEqual(["runs_v1", "requests_v1", "ops_v1", "requests_v2", "economics_v1", "findings_v1"]);
+		expect(Object.keys(json(LIST_PATH).methods)).toEqual(["runs_v1", "requests_v1", "ops_v1", "requests_v2", "probes_v1", "economics_v1", "findings_v1"]);
 		expect(json(LIST_PATH).methods.economics_v1.price_files).toBeUndefined();
 		const index = json(INDEX_PATH);
 		expect(index.methods).toEqual([
-			{ key: "runs_v1", method: { name: "runs", version: 1 }, series: 6 },
+			{ key: "runs_v1", method: { name: "runs", version: 1 }, series: 7 },
 			{ key: "requests_v1", method: { name: "requests", version: 1 }, series: 1 },
-			{ key: "ops_v1", method: { name: "ops", version: 1 }, series: 1 },
+			{ key: "ops_v1", method: { name: "ops", version: 1 }, series: 2 },
 			{ key: "requests_v2", method: { name: "requests", version: 2 }, series: 1 },
-			{ key: "economics_v1", method: { name: "economics", version: 1 }, series: 6 },
-			{ key: "findings_v1", method: { name: "findings", version: 1 }, series: 6 },
+			{ key: "probes_v1", method: { name: "probes", version: 1 }, series: 1 },
+			{ key: "economics_v1", method: { name: "economics", version: 1 }, series: 7 },
+			{ key: "findings_v1", method: { name: "findings", version: 1 }, series: 7 },
 		]);
 		expect([index.findings.url, index.findings.schema_url]).toEqual([`${DEFAULT_BASE}/${FINDINGS_PATH}`, `${DEFAULT_BASE}/v1/schemas/findings.schema.json`]);
 		expect([index.findings.count, index.findings.unlisted]).toEqual([2, 0]);
@@ -217,7 +231,9 @@ describe("the check holds the tree to what it was cut from", () => {
 	test("a Method's part the check was not given is a problem, and one it was given that the tree lacks", () => {
 		const withoutOps = checkApi({ ...checkOf(fixture, directory, sources), ops: null }).problems;
 		expect(withoutOps).toContainEqual(expect.stringMatching(/derivations holds ops_v1, which it should not/));
-		const lacking = writeTree(buildApi(sourcesOf(fixture, { requestsV2: true, economics: true, findings: true })));
+		const withoutProbes = checkApi({ ...checkOf(fixture, directory, sources), probes: null }).problems;
+		expect(withoutProbes).toContainEqual(expect.stringMatching(/derivations holds probes_v1, which it should not/));
+		const lacking = writeTree(buildApi(sourcesOf(fixture, { requestsV2: true, probes: true, economics: true, findings: true })));
 		expect(checkApi(checkOf(fixture, lacking, sources)).problems).toContainEqual(expect.stringMatching(/derivations lacks ops_v1/));
 	});
 
@@ -291,7 +307,7 @@ describe("the check holds the tree to what it was cut from", () => {
 describe("bounded: what the Runs hold cannot make a row or the table of contents grow without end", () => {
 	test("a row gives at most ROW_METRICS of ops v1's metrics, of names of at most METRIC_NAME_CHARACTERS, and counts the rest", () => {
 		const many = structuredClone(fixture.ops);
-		const derivation = many.derivations[0] as Json;
+		const derivation = many.derivations.find((one) => one.series.id === fixture.netRtt) as Json;
 		const metric = derivation.pool.metrics.tcp_rtt;
 		for (let i = 0; i < 12; i++) derivation.pool.metrics[`m${String(i).padStart(2, "0")}`] = metric;
 		derivation.pool.metrics[`n${"x".repeat(METRIC_NAME_CHARACTERS)}`] = metric;
@@ -351,7 +367,14 @@ describe("the gate against the tree before", () => {
 		expect(result.explained.length).toBeGreaterThan(0);
 		for (const changed of result.explained) expect(changed.causes.map((cause) => cause.cause)).toEqual(["d"]);
 		expect(result.explained.map((changed) => changed.path).sort()).toEqual(
-			[monthPath(fixture.head, "2026-11"), monthPath(fixture.head, "2026-12"), monthPath(fixture.netRtt, "2026-11"), monthPath(fixture.netRtt, "2026-12")].sort(),
+			[
+				monthPath(fixture.head, "2026-11"),
+				monthPath(fixture.head, "2026-12"),
+				monthPath(fixture.netRtt, "2026-11"),
+				monthPath(fixture.netRtt, "2026-12"),
+				monthPath(fixture.ec2Probe, "2026-11"),
+				monthPath(fixture.ec2Probe, "2026-12"),
+			].sort(),
 		);
 	});
 

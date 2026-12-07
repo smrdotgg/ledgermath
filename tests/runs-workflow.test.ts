@@ -401,9 +401,10 @@ describe("the runs workflow", () => {
 		const command = (derive.run as string).replace(/\s+/g, " ");
 		expect(command).toContain("--out page/derivations.json");
 		expect(command).toContain("--requests-out page/requests-derivations.json");
-		// The four Methods of 2026-12-02: two more that read the streams, and two made from runs v1's Derivations (economics v1 with the price files).
+		// The Methods beside runs v1 and requests v1: ops v1, requests v2, probes v1, economics v1 and findings v1.
 		expect(command).toContain("--ops-out page/ops-derivations.json");
 		expect(command).toContain("--requests-v2-out page/requests-v2-derivations.json");
+		expect(command).toContain("--probes-out page/probes-derivations.json");
 		expect(command).toContain("--economics-out page/economics-derivations.json");
 		expect(command).toContain("--findings-out page/findings-derivations.json");
 		expect(command).not.toContain("--prices-dir");
@@ -466,7 +467,7 @@ describe("the runs workflow", () => {
 		const command = (step: Step): string => (step.run as string).replace(/\s+/g, " ").trim();
 		expect(command(build)).toBe(
 			"bun scripts/build-api.ts --derivations page/derivations.json --requests-derivations page/requests-derivations.json --runs ledgermath-runs --out api " +
-				"--ops page/ops-derivations.json --requests-v2 page/requests-v2-derivations.json --economics page/economics-derivations.json --findings page/findings-derivations.json",
+				"--ops page/ops-derivations.json --requests-v2 page/requests-v2-derivations.json --probes page/probes-derivations.json --economics page/economics-derivations.json --findings page/findings-derivations.json",
 		);
 		// The previous tree: the artifact api of the latest earlier run on main that kept one, with this run's token; said to be comparable or not as the step's output.
 		expect(command(previous)).toBe('bun scripts/previous-api.ts --repository "$GITHUB_REPOSITORY" --workflow runs.yml --branch main --run-id "$GITHUB_RUN_ID" --tree api --out api-previous');
@@ -476,7 +477,7 @@ describe("the runs workflow", () => {
 		// The check compares with it. It is told a new baseline is declared only by a human, through the workflow_dispatch input new_baseline: no step's output, nothing automatic.
 		expect(command(check)).toBe(
 			"bun scripts/check-api.ts --tree api --derivations page/derivations.json --requests-derivations page/requests-derivations.json --runs ledgermath-runs " +
-				"--ops page/ops-derivations.json --requests-v2 page/requests-v2-derivations.json --economics page/economics-derivations.json --findings page/findings-derivations.json " +
+				"--ops page/ops-derivations.json --requests-v2 page/requests-v2-derivations.json --probes page/probes-derivations.json --economics page/economics-derivations.json --findings page/findings-derivations.json " +
 				"--previous api-previous ${{ inputs.new_baseline == true && '--allow-no-previous' || '' }}",
 		);
 		expect(workflow.on.workflow_dispatch?.inputs?.new_baseline).toMatchObject({ type: "boolean", default: false });
@@ -601,7 +602,7 @@ describe("the runs workflow", () => {
 			"Copy new Run files and boot summaries from the bucket",
 			"Commit and push them to the Runs repository",
 			"Keep the dump blobs and the streams' reduced records",
-			"Derive every Series with each Method (runs v1, requests v1, ops v1, requests v2, economics v1, findings v1)",
+			"Derive every Series with each Method (runs v1, requests v1, ops v1, requests v2, probes v1, economics v1, findings v1)",
 			"Save the dump blobs and the streams' reduced records, however the derive step ended",
 			"Build the page",
 			"Keep the page and the Derivations",
