@@ -269,14 +269,13 @@ describe("multi-Region price files", () => {
 		const missingRemote = goodMultiRegion();
 		missingRemote.sources.pop();
 		expect(validate(missingRemote)).toBe(true);
-		expect(checkPriceFile(missingRemote, SAMPLE_PATH)).toEqual(["measured remote Region us-east-1 has no AmazonEC2 source"]);
+		expect(checkPriceFile(missingRemote, SAMPLE_PATH)).toEqual(["missing expected source AmazonEC2 (us-east-1) for rule set v3"]);
 
 		const wrongProductRegion = goodMultiRegion();
 		((wrongProductRegion.sources[3]!.products.EUW1C8I2XLARGE01 as Json).attributes as Json).regionCode = "us-east-2";
 		expect(validate(wrongProductRegion)).toBe(true);
 		expect(checkPriceFile(wrongProductRegion, SAMPLE_PATH)).toEqual([
-			'source AmazonEC2 (eu-west-1): ec2-instance-on-demand-linux selected EUW1C8I2XLARGE01 in Region "us-east-2", not eu-west-1',
-			"source AmazonEC2 (eu-west-1): ec2-instance-on-demand-linux selected 0 products for c8i.2xlarge in eu-west-1, not 1",
+			"source AmazonEC2 (eu-west-1): rule ec2-instance-on-demand-linux selected EUW1C8I2XLARGE01, which does not match rule ec2-instance-on-demand-linux",
 		]);
 
 		const unmeasuredRegionSource = goodMultiRegion();
@@ -295,5 +294,41 @@ describe("multi-Region price files", () => {
 		primaryInRemote.measured.remote_regions = [{ region: "us-east-2", instance_types: ["c8i.2xlarge"] }, ...primaryInRemote.measured.remote_regions!];
 		expect(validate(primaryInRemote)).toBe(true);
 		expect(checkPriceFile(primaryInRemote, SAMPLE_PATH)).toContain("measured.remote_regions[0] repeats primary Region us-east-2");
+	});
+
+	test("checkPriceFile enforces rule-set coverage, product predicates, and unique (sku, rateCode) citations", () => {
+		const v2WithRemotes = JSON.parse(readFileSync(SAMPLE_V2_FILE, "utf8")) as PriceFile;
+		v2WithRemotes.measured.remote_regions = [{ region: "eu-west-1", instance_types: ["c8i.2xlarge"] }];
+		expect(validate(v2WithRemotes)).toBe(true);
+		expect(checkPriceFile(v2WithRemotes, SAMPLE_V2_PATH)).toEqual([
+			"rule set v2 defines no remote-Region rules, so measured.remote_regions cannot be present",
+		]);
+
+		const missingPrimaryEc2 = goodMultiRegion();
+		missingPrimaryEc2.sources.shift();
+		expect(validate(missingPrimaryEc2)).toBe(true);
+		expect(checkPriceFile(missingPrimaryEc2, SAMPLE_PATH)).toEqual(["missing expected source AmazonEC2 for rule set v3"]);
+
+		const remoteS3 = goodMultiRegion();
+		const s3Clone = structuredClone(remoteS3.sources[1]!);
+		s3Clone.url = s3Clone.url.replace("/us-east-2/", "/eu-west-1/");
+		remoteS3.sources.push(s3Clone);
+		expect(validate(remoteS3)).toBe(true);
+		expect(checkPriceFile(remoteS3, SAMPLE_PATH)).toContain("source AmazonS3 (eu-west-1): rule set v3 does not read AmazonS3 in eu-west-1");
+
+		const windowsSku = goodMultiRegion();
+		((windowsSku.sources[3]!.products.EUW1C8I2XLARGE01 as Json).attributes as Json).operatingSystem = "Windows";
+		expect(validate(windowsSku)).toBe(true);
+		expect(checkPriceFile(windowsSku, SAMPLE_PATH)).toEqual([
+			"source AmazonEC2 (eu-west-1): rule ec2-instance-on-demand-linux selected EUW1C8I2XLARGE01, which does not match rule ec2-instance-on-demand-linux",
+		]);
+
+		const duplicateCitation = goodMultiRegion();
+		const sharedSku = "EUW1C8I2XLARGE01";
+		duplicateCitation.sources[4] = remoteEc2Source("us-east-1", sharedSku, "c8i.2xlarge", "0.3570000000");
+		expect(validate(duplicateCitation)).toBe(true);
+		expect(checkPriceFile(duplicateCitation, SAMPLE_PATH)).toEqual([
+			`source AmazonEC2 (us-east-1): citation (${sharedSku}, ${sharedSku}.JRTCKXETXF.6YS6EN2CT7) duplicates source AmazonEC2 (eu-west-1)`,
+		]);
 	});
 });

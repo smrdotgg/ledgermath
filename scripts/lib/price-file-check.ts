@@ -19,6 +19,7 @@ import { join, resolve } from "node:path";
 
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020";
 
+import { expectedSources, type Product, remoteOffersOf, RULE_SET_NAME, RULE_SETS } from "./price-rules";
 import { PRICE_FILE_PATH, type PriceFile, parseVersionedUrl, priceFilePath } from "./prices";
 
 const ROOT = resolve(import.meta.dir, "..", "..");
@@ -72,8 +73,15 @@ export function checkPriceFile(file: unknown, path?: string): string[] {
 		});
 	}
 
+	const ruleSet = file.rules.name === RULE_SET_NAME ? RULE_SETS.get(file.rules.version) : undefined;
+	if (ruleSet !== undefined && remotes !== undefined && remotes.length > 0 && remoteOffersOf(ruleSet).length === 0) {
+		problems.push(`rule set v${ruleSet.version} defines no remote-Region rules, so measured.remote_regions cannot be present`);
+	}
+	const expectedMap = ruleSet !== undefined ? new Map(expectedSources(ruleSet, file.measured).map((exp) => [`${exp.offerCode}:${exp.region}`, exp])) : null;
+
 	const seenSources = new Set<string>();
 	const seenRules = new Set<string>();
+	const seenRateCodes = new Map<string, string>();
 	const ec2Regions = new Set<string>();
 	for (const source of file.sources) {
 		const url = parseVersionedUrl(source.url);
@@ -82,6 +90,7 @@ export function checkPriceFile(file: unknown, path?: string): string[] {
 		const sourceKey = `${source.offer_code}:${url?.region ?? ""}`;
 		if (seenSources.has(sourceKey)) problems.push(`${where} appears twice`);
 		seenSources.add(sourceKey);
+		const expectedSource = expectedMap !== null && url !== null ? expectedMap.get(sourceKey) : undefined;
 		if (url === null) problems.push(`${where}: ${source.url} is not a versioned offer file's URL`);
 		else {
 			if (url.offerCode !== source.offer_code) problems.push(`${where}: its URL is of the offer ${url.offerCode}`);
@@ -92,6 +101,8 @@ export function checkPriceFile(file: unknown, path?: string): string[] {
 				} else {
 					problems.push(`${where}: its URL is of the Region ${url.region}, which is not among the measured Regions (${[...measuredByRegion.keys()].join(", ")})`);
 				}
+			} else if (expectedMap !== null && expectedSource === undefined) {
+				problems.push(`${where}: rule set v${ruleSet!.version} does not read ${source.offer_code} in ${url.region}`);
 			}
 		}
 		if (source.header.offerCode !== source.offer_code) problems.push(`${where}: its header's offerCode is ${JSON.stringify(source.header.offerCode)}`);
@@ -100,14 +111,39 @@ export function checkPriceFile(file: unknown, path?: string): string[] {
 			problems.push(`${where}: its header's publicationDate is ${JSON.stringify(source.header.publicationDate)}`);
 		}
 
+		const expectedRulesByName = expectedSource !== undefined ? new Map(expectedSource.rules.map((r) => [r.name, r])) : null;
+		const seenSourceRules = new Set<string>();
 		const selected = new Set<string>();
 		for (const selection of source.selections) {
 			const ruleKey = `${sourceRegion}:${selection.rule}`;
 			if (seenRules.has(ruleKey)) problems.push(`${where}: rule ${selection.rule} appears twice`);
 			seenRules.add(ruleKey);
+			seenSourceRules.add(selection.rule);
+			const ruleDef = expectedRulesByName?.get(selection.rule);
+			if (expectedRulesByName !== null && ruleDef === undefined) {
+				problems.push(`${where}: rule ${selection.rule} is not a rule of v${ruleSet!.version} for ${source.offer_code} in ${sourceRegion}`);
+			}
+			const matchedProducts: Product[] = [];
 			for (const sku of selection.skus) {
 				selected.add(sku);
-				if (!Object.hasOwn(source.products, sku)) problems.push(`${where}: rule ${selection.rule} selected ${sku}, which is not among the products`);
+				if (!Object.hasOwn(source.products, sku)) {
+					problems.push(`${where}: rule ${selection.rule} selected ${sku}, which is not among the products`);
+				} else if (ruleDef !== undefined && expectedSource !== undefined) {
+					const prod = source.products[sku] as Product;
+					matchedProducts.push(prod);
+					if (isObject(prod) && isObject(prod.attributes) && !ruleDef.matches(prod, expectedSource.target)) {
+						problems.push(`${where}: rule ${selection.rule} selected ${sku}, which does not match rule ${selection.rule}`);
+					}
+				}
+			}
+			if (ruleDef !== undefined && expectedSource !== undefined && matchedProducts.length === selection.skus.length) {
+				const implausible = ruleDef.implausible(matchedProducts, expectedSource.target);
+				if (implausible !== null) problems.push(`${where}: rule ${selection.rule}: ${implausible}`);
+			}
+		}
+		if (expectedRulesByName !== null) {
+			for (const ruleName of expectedRulesByName.keys()) {
+				if (!seenSourceRules.has(ruleName)) problems.push(`${where}: missing expected selection for rule ${ruleName}`);
 			}
 		}
 		for (const [sku, product] of Object.entries(source.products)) {
@@ -127,11 +163,19 @@ export function checkPriceFile(file: unknown, path?: string): string[] {
 				for (const [rateCode, dimension] of Object.entries(dimensions)) {
 					if (!isObject(dimension) || dimension.rateCode !== rateCode || !rateCode.startsWith(`${key}.`)) {
 						problems.push(`${where}: the price dimension ${rateCode} is not filed under its own rate code, <sku>.<offerTermCode>.<code>`);
+					} else {
+						const citationKey = `${sku}:${rateCode}`;
+						const prev = seenRateCodes.get(citationKey);
+						if (prev !== undefined) {
+							problems.push(`${where}: citation (${sku}, ${rateCode}) duplicates ${prev}`);
+						} else {
+							seenRateCodes.set(citationKey, where);
+						}
 					}
 				}
 			}
 		}
-		if (source.offer_code === "AmazonEC2" && url !== null && measuredByRegion.has(url.region)) {
+		if (expectedMap === null && source.offer_code === "AmazonEC2" && url !== null && measuredByRegion.has(url.region)) {
 			ec2Regions.add(url.region);
 			const expectedTypes = measuredByRegion.get(url.region) as string[];
 			const expectedSet = new Set(expectedTypes);
@@ -163,9 +207,18 @@ export function checkPriceFile(file: unknown, path?: string): string[] {
 			}
 		}
 	}
-	for (const remote of remotes ?? []) {
-		if (!ec2Regions.has(remote.region)) {
-			problems.push(`measured remote Region ${remote.region} has no AmazonEC2 source`);
+	if (expectedMap !== null) {
+		for (const [key, exp] of expectedMap) {
+			if (!seenSources.has(key)) {
+				const label = exp.region === file.measured.region ? `source ${exp.offerCode}` : `source ${exp.offerCode} (${exp.region})`;
+				problems.push(`missing expected ${label} for rule set v${ruleSet!.version}`);
+			}
+		}
+	} else {
+		for (const remote of remotes ?? []) {
+			if (!ec2Regions.has(remote.region)) {
+				problems.push(`measured remote Region ${remote.region} has no AmazonEC2 source`);
+			}
 		}
 	}
 	return problems;
