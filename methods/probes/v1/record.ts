@@ -86,6 +86,7 @@ function isCounts(value: unknown): value is ProbeCounts {
 function holds(record: ProbesRecord): boolean {
 	const { counted, counts, spot_prices_usd: spotPrices, launch_to_running_ns: launchTimes } = record;
 	if (counted !== null && !isWhole(counted)) return false;
+	if (record.problems.length === 0 && (counted === null || counted < 1)) return false;
 	if (record.problems.length > 0 || !record.holds_probes) {
 		return COUNT_KEYS.every((key) => counts[key] === 0) && spotPrices.length === 0 && launchTimes.length === 0;
 	}
@@ -93,7 +94,7 @@ function holds(record: ProbesRecord): boolean {
 	if (counts.total !== counted) return false;
 	if (counts.ok + counts.capacity_error + counts.timeout + counts.error !== counts.total) return false;
 	if (counts.offering_available_true + counts.offering_available_false > counts.total) return false;
-	if (spotPrices.length > counts.ok || launchTimes.length > counts.ok) return false;
+	if (spotPrices.length > counts.total || launchTimes.length > counts.ok) return false;
 	return true;
 }
 

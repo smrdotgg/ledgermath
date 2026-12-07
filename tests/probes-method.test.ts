@@ -120,8 +120,9 @@ describe("Method probes v1 over Runs", () => {
 				],
 			},
 		});
-		// Run 2: newer Run with exit 4 (one error sample alongside two ok samples) — still counts!
-		// Also verifies spot_price_usd on an error sample is NOT collected into spot_price summary.
+		// Run 2: newer Run with exit 4 (one sample where offering lookup failed, status "error",
+		// alongside two ok samples) — still counts, and a valid spot_price_usd read before the
+		// offering lookup failed is preserved rather than discarded!
 		probeRun(made, {
 			startedAt: "2026-12-02T10:00:00Z",
 			exit: { code: 4 },
@@ -129,7 +130,7 @@ describe("Method probes v1 over Runs", () => {
 				warmup: { status: "ok", offering_available: true, spot_price_usd: "0.131000" },
 				probes: [
 					{ status: "ok", offering_available: true, spot_price_usd: "0.136000" },
-					{ status: "error", offering_available: null, spot_price_usd: "99.999900" },
+					{ status: "error", offering_available: null, spot_price_usd: "0.137000" },
 					{ status: "ok", offering_available: true, spot_price_usd: "0.138000" },
 				],
 			},
@@ -153,14 +154,14 @@ describe("Method probes v1 over Runs", () => {
 		expect(p2?.counted).toBe(true);
 		expect(p2?.exit_code).toBe(4);
 		expect(p2?.counts).toEqual({ total: 3, ok: 2, capacity_error: 0, timeout: 0, error: 1, offering_available_true: 2, offering_available_false: 0 });
-		expect(p2?.spot_price).toEqual({ count: 2, latest_usd: 0.138, min_usd: 0.136, p50_usd: 0.137, max_usd: 0.138 });
+		expect(p2?.spot_price).toEqual({ count: 3, latest_usd: 0.138, min_usd: 0.136, p50_usd: 0.137, max_usd: 0.138 });
 		expect(p2?.launch_latency).toBeNull();
 
-		// Pooled across both Runs: sorted prices [0.13, 0.132, 0.134, 0.136, 0.138] -> p50 = 0.134, latest = 0.138 from Run 2.
+		// Pooled across both Runs: sorted prices [0.13, 0.132, 0.134, 0.136, 0.137, 0.138] -> p50 = 0.135, latest = 0.138 from Run 2.
 		expect(s.pool).toEqual({
 			runs: 2,
 			counts: { total: 6, ok: 5, capacity_error: 0, timeout: 0, error: 1, offering_available_true: 4, offering_available_false: 1 },
-			spot_price: { runs: 2, count: 5, latest_usd: 0.138, latest_at: p2?.started_at as string, min_usd: 0.13, p50_usd: 0.134, max_usd: 0.138 },
+			spot_price: { runs: 2, count: 6, latest_usd: 0.138, latest_at: p2?.started_at as string, min_usd: 0.13, p50_usd: 0.135, max_usd: 0.138 },
 			launch_latency: null,
 		});
 		expect(s.groups.length).toBe(1);
@@ -367,6 +368,18 @@ describe("PROBES_RECORD caching and stream resilience", () => {
 			(c) => { c.holds_probes = "yes"; },
 			(c) => { c.counted = -1; },
 			(c) => { c.problems = [123]; },
+			(c) => {
+				c.holds_probes = false;
+				c.counted = null;
+				c.counts = { total: 0, ok: 0, capacity_error: 0, timeout: 0, error: 0, offering_available_true: 0, offering_available_false: 0 };
+				c.spot_prices_usd = [];
+			},
+			(c) => {
+				c.holds_probes = false;
+				c.counted = 0;
+				c.counts = { total: 0, ok: 0, capacity_error: 0, timeout: 0, error: 0, offering_available_true: 0, offering_available_false: 0 };
+				c.spot_prices_usd = [];
+			},
 		];
 		for (const mutate of mutations) {
 			const copy = structuredClone(json);

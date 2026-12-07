@@ -89,11 +89,18 @@ export type SpotProbe = {
 	spotPrice: SpotPriceSummary | null;
 };
 
-export type Spot = { probes: SpotProbe[] };
+export type Spot = { probes: SpotProbe[]; region?: string };
 
-/** The probe whose Spot price the pages display: among those with a probes v1 Spot price, the one with the newest latestAt (tie-breaking by Series id); null when none has one yet. */
+const zoneRegion = (zone: string | null): string | null => (zone ? zone.replace(/[a-z]$/, "") : null);
+
+/**
+ * The probe whose Spot price the pages display: among those with a probes v1 Spot price,
+ * scoped to `spot.region` when set (so a remote-Region quote never replaces the page's Region
+ * alongside its On-Demand price), preferring the newest latestAt (tie-breaking by Series id);
+ * null when none has one yet.
+ */
 export function primarySpotProbe(spot: Spot): SpotProbe | null {
-	const priced = spot.probes.filter((p) => p.spotPrice !== null);
+	const priced = spot.probes.filter((p) => p.spotPrice !== null && (spot.region === undefined || zoneRegion(p.zone) === spot.region));
 	if (priced.length === 0) return null;
 	return [...priced].sort((a, b) => (b.spotPrice!.latestAt < a.spotPrice!.latestAt ? -1 : b.spotPrice!.latestAt > a.spotPrice!.latestAt ? 1 : a.id.localeCompare(b.id)))[0]!;
 }
@@ -192,7 +199,7 @@ function spotPriceOf(raw: unknown): SpotPriceSummary | null {
 }
 
 /** The ec2_launch_probe Series that read TYPE's Spot price, by id. */
-export function spotOf(type: string, series: readonly SeriesRow[]): Spot {
+export function spotOf(type: string, series: readonly SeriesRow[], region?: string): Spot {
 	const probes = series
 		.filter((row) => row.benchmark === "ec2_launch_probe" && row.params.mode === "spot_price" && row.params.target_instance_type === type)
 		.sort((a, b) => a.id.localeCompare(b.id))
@@ -212,7 +219,7 @@ export function spotOf(type: string, series: readonly SeriesRow[]): Spot {
 				spotPrice,
 			};
 		});
-	return { probes };
+	return region === undefined ? { probes } : { probes, region };
 }
 
 const profileRow = (row: TimetableRow, def: RowDef | undefined, index: number, region: string, linked: ReadonlySet<string>): ProfileRow => {
@@ -243,7 +250,7 @@ export function machinesData(data: Pick<SiteData, "machines" | "series" | "timet
 	data.machines.forEach((machine, index) => {
 		const type = machine.instanceType;
 		const facts = factsOf(machine, data.series, data.region);
-		const spot = spotOf(type, data.series);
+		const spot = spotOf(type, data.series, data.region);
 		const rowOf = (key: string) => {
 			const row = data.timetable.find((r) => r.key === key);
 			if (!row) throw new Error(`src/data/machines.ts names the timetable row ${key}, which src/data/timetable.ts no longer has`);

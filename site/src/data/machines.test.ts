@@ -143,6 +143,17 @@ describe("the Spot price", () => {
 		);
 		const spot = spotOf("c8g.2xlarge", [older, newer]);
 		expect(primarySpotProbe(spot)?.id).toBe("probe-c");
+		// A newer remote-Region quote never replaces the page's Region alongside its On-Demand price.
+		const regional = spotOf(
+			"c8g.2xlarge",
+			[
+				probe("c8g.2xlarge", "us-east-2c", { runs: 2, count: 10, latest_usd: 0.1315, latest_at: "2026-12-07T06:00:00Z", min_usd: 0.13, p50_usd: 0.1315, max_usd: 0.132 }, "probe-ohio"),
+				probe("c8g.2xlarge", "eu-west-1a", { runs: 2, count: 10, latest_usd: 0.19, latest_at: "2026-12-07T18:00:00Z", min_usd: 0.19, p50_usd: 0.19, max_usd: 0.19 }, "probe-eu"),
+			],
+			"us-east-2",
+		);
+		expect(primarySpotProbe(regional)?.id).toBe("probe-ohio");
+		expect(primarySpotProbe(spotOf("c8g.2xlarge", [probe("c8g.2xlarge", "eu-west-1a", { runs: 1, count: 5, latest_usd: 0.19, latest_at: "2026-12-07T18:00:00Z", min_usd: 0.19, p50_usd: 0.19, max_usd: 0.19 }, "probe-eu")], "us-east-2"))).toBeNull();
 		expect(spotCell("c8g.2xlarge", spot)).toEqual({
 			short: "$0.1315",
 			unit: "/h",

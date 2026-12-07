@@ -959,10 +959,10 @@
             "properties": {
               "id": { "description": "The group's letters, runs v1's for the same Runs. Each of its points gives them as group.", "type": "string" },
               "facts": { "$ref": "#/$defs/facts" },
-              "counted_runs": { "$ref": "#/$defs/group_counted_runs" },
-              "failed_runs": { "$ref": "#/$defs/group_failed_runs" },
-              "oldest_run_started_at": { "$ref": "#/$defs/group_oldest_run_started_at" },
-              "newest_run_started_at": { "$ref": "#/$defs/group_newest_run_started_at" },
+              "counted_runs": { "description": "Its Runs the Method counts: its points with counted true.", "type": "integer", "minimum": 0 },
+              "failed_runs": { "description": "Its Runs the Method does not count: its points with counted false. Its Runs, counted or not, number counted_runs and failed_runs together.", "type": "integer", "minimum": 0 },
+              "oldest_run_started_at": { "description": "When its oldest Run started, counted or not.", "$ref": "#/$defs/time" },
+              "newest_run_started_at": { "description": "When its newest Run started, counted or not.", "$ref": "#/$defs/time" },
               "pool": { "$ref": "#/$defs/probes_pool" }
             }
           }

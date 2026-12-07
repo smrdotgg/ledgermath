@@ -686,6 +686,10 @@ S3_EXPRESS = "s3_express"
 NET_PEER_SAME_AZ = "net_peer_same_az"
 NET_PEER_CROSS_AZ = "net_peer_cross_az"
 EC2_API = "ec2_api"
+REMOTE_EC2_SERVICES = {
+    "ec2_api_" + region.replace("-", "_"): region
+    for region in REMOTE_S3_REGIONS
+}
 # The Services that need a peer box, and where each peer is (infra/runs/schedule.ts, PEER_SERVICES).
 PEER_SERVICES = {NET_PEER_SAME_AZ: "same_az", NET_PEER_CROSS_AZ: "cross_az"}
 # The first port a peer serves a benchmark on (infra/runs/schedule.ts, PEER_PORT_FIRST).
@@ -908,6 +912,13 @@ class Services:
             self.services[S3_EXPRESS] = S3Express(given["s3express_endpoint"], given["s3express_bucket"], given["s3express_zone_id"], region, given["s3express_role"])
         if region and given.get("ec2_endpoint") and given.get("ec2_role"):
             self.services[EC2_API] = AssumedRole(EC2_API, given["ec2_role"], region, {"endpoint": given["ec2_endpoint"], "region": region})
+            for service_name, remote_region in REMOTE_EC2_SERVICES.items():
+                self.services[service_name] = AssumedRole(
+                    service_name,
+                    given["ec2_role"],
+                    region,
+                    {"endpoint": "https://ec2.%s.amazonaws.com" % remote_region, "region": remote_region},
+                )
         for service, scope in PEER_SERVICES.items():
             self.services[service] = NetPeer(service, given.get("peer_" + scope), given.get("peer_%s_zone" % scope), given.get("instance_type"),
                                              given.get("schedule") or {}, given.get("peer_port_first", PEER_PORT_FIRST), given.get("peer_wait_seconds", 300))
@@ -922,6 +933,10 @@ class Services:
         S3_SCRATCH: "the stage gave this box no s3_scratch values (LEDGERMATH_FIXTURES_ENDPOINT, LEDGERMATH_FIXTURES_REGION and LEDGERMATH_SCRATCH_ROLE)",
         S3_EXPRESS: "the stage gave this box no s3_express values (LEDGERMATH_S3EXPRESS_ENDPOINT, _BUCKET, _ZONE_ID and _ROLE)",
         EC2_API: "the stage gave this box no ec2_api values (LEDGERMATH_EC2_ENDPOINT and LEDGERMATH_EC2_ROLE)",
+        **{
+            service_name: "the stage gave this box no %s values (LEDGERMATH_EC2_ENDPOINT and LEDGERMATH_EC2_ROLE)" % service_name
+            for service_name in REMOTE_EC2_SERVICES
+        },
     }
 
     def inputs(self, name, benchmark=None):

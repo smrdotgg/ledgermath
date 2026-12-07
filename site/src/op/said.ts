@@ -133,6 +133,8 @@ export function serviceLabel(service: string | null): string {
 	if (SERVICES[service]) return SERVICES[service]!;
 	const remote = /^s3_fixtures_([a-z]+)_([a-z]+)_(\d+)$/.exec(service);
 	if (remote) return `S3 Standard ${remote[1]}-${remote[2]}-${remote[3]}`;
+	const remoteEc2 = /^ec2_api_([a-z]+)_([a-z]+)_(\d+)$/.exec(service);
+	if (remoteEc2) return `EC2 API ${remoteEc2[1]}-${remoteEc2[2]}-${remoteEc2[3]}`;
 	return service.replace(/_/g, " ");
 }
 

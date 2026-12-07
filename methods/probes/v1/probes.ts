@@ -202,10 +202,8 @@ export function readProbes(events: readonly RunEvent[]): {
 		if (offering === true) counts.offering_available_true++;
 		else if (offering === false) counts.offering_available_false++;
 
-		if (status === "ok") {
-			if (spot !== null) spotPrices.push(spot);
-			if (launch !== null) launchTimes.push(launch);
-		}
+		if (spot !== null) spotPrices.push(spot);
+		if (status === "ok" && launch !== null) launchTimes.push(launch);
 	});
 
 	for (const sample of [...countedSamples].sort((a, b) => a - b)) {

@@ -260,10 +260,10 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
  * 7x7 meshes to 967, and on 2026-12-03 by 74 more (hash, memory_write, sort, http_put and 256 KiB disk_read_io_uring variants) to 1,041.
  */
 const SCHEDULED = {
-	series: 1614,
-	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_throughput"], series: 668 },
+	series: 1624,
+	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_throughput"], series: 678 },
 	requestsV2: { benchmarks: ["http_head", "http_put"], series: 93 },
-	probes: { benchmarks: ["ec2_launch_probe"], series: 14 },
+	probes: { benchmarks: ["ec2_launch_probe"], series: 24 },
 };
 
 describe("each ceiling the four Methods raised rose by the most they can add, derived from the writer", () => {
@@ -454,7 +454,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) +
 			SCHEDULED.probes.series * adds({ probes_v1: summaries.probes_v1 }) +
 			headers;
-		expect(bound).toBe(5_195_317);
+		expect(bound).toBe(5_248_347);
 		expect([ceiling("the list of Series") >= bound, ceiling("the list of Series") - bound < 2_000]).toEqual([true, true]);
 	});
 
