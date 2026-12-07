@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { opData } from "../data/ops";
 import { readTree, type SeriesRow } from "../data/tree";
 import { grouped, isMissing, runsSortValue, sortRows } from "../tables/sort";
-import { FIGURE_FIRST, figureSortValue, historyTitle, isFig, MAX_CURVES, OP_FIRST, omittedNote, opSortValue, perLabel, rowCells, spreadTitle, sweepCurves, tailCell } from "./said";
+import { badgeDims, differing, FIGURE_FIRST, figureSortValue, groupName, historyTitle, isFig, MAX_CURVES, OP_FIRST, omittedNote, opSortValue, perLabel, rowBadges, rowCells, seriesLabel, spreadTitle, sweepCurves, tailCell, valueLabel } from "./said";
 
 const tree = readTree(join(import.meta.dir, "..", "..", "fixtures", "tree"));
 const series = tree.seriesList.series;
@@ -182,5 +182,55 @@ describe("an operation page's table sorts", () => {
 		const row = op.rows[0]!;
 		expect(opSortValue(op, row, "variant", [])).toBe(row.note ?? null);
 		expect(opSortValue(op, row, "machine", [])).toBe(row.type);
+	});
+});
+
+describe("multi-AZ support on operation pages", () => {
+	const baseGet = series.find((r) => r.benchmark === "http_get" && r.target.instance_type === "c8i.2xlarge")!;
+	const inAz = (id: string, az: string): SeriesRow => {
+		const row = copy(baseGet);
+		row.id = id;
+		row.url = `https://api.ledgermath.com/v1/series/${id}.json`;
+		row.target = { provider: "aws", instance_type: "c8i.2xlarge", availability_zone_id: az };
+		return row;
+	};
+
+	test("exposes an AZ dim, pills, badges and legend differentiation when one Region has multiple AZs", () => {
+		const rows = [inAz("g-az1", "use2-az1"), inAz("g-az2", "use2-az2"), inAz("g-az3", "use2-az3")];
+		const op = opData("http_get", rows, "us-east-2");
+		const azDim = op.dims.find((d) => d.key === "az");
+		expect(azDim).toEqual({ key: "az", label: "AZ", values: ["use2-az1", "use2-az2", "use2-az3"] });
+		expect(op.defaults.az).toBe("*");
+		expect(valueLabel("az", "use2-az2")).toBe("use2-az2");
+		expect(valueLabel("az", null)).toBe("unknown AZ");
+		const badges = badgeDims(op, op.defaults);
+		expect(badges).toContain("az");
+		expect(op.rows.map((r) => rowBadges(op, r, badges))).toEqual([["use2-az1"], ["use2-az2"], ["use2-az3"]]);
+		expect(differing(op, op.rows)).toContain("az");
+		expect(op.rows.map((r) => seriesLabel(op, r, differing(op, op.rows)))).toEqual([
+			"S3 Standard · c8i.2xlarge · use2-az1",
+			"S3 Standard · c8i.2xlarge · use2-az2",
+			"S3 Standard · c8i.2xlarge · use2-az3",
+		]);
+	});
+
+	test("includes AZ in sweep group names when a sweep benchmark runs in multiple AZs of one Region", () => {
+		const disk = series.find((r) => r.benchmark === "disk_read_io_uring")!;
+		const mk = (id: string, az: string) => {
+			const row = withOps(disk, 1e8);
+			row.id = id;
+			row.target = { provider: "aws", instance_type: "c8i.2xlarge", availability_zone_id: az };
+			return row;
+		};
+		const op = opData("disk_read_io_uring", [mk("d1", "use2-az1"), mk("d2", "use2-az2")], "us-east-2");
+		expect(op.dims.some((d) => d.key === "az")).toBe(true);
+		expect(op.rows.map((r) => groupName(op, r, op.defaults))).toEqual(["use2-az1 · c8i.2xlarge", "use2-az2 · c8i.2xlarge"]);
+	});
+
+	test("omits the AZ dim when every Region has only one AZ", () => {
+		const rows = [inAz("g-use2", "use2-az3"), inAz("g-euw1", "euw1-az1")];
+		const op = opData("http_get", rows, "us-east-2");
+		expect(op.dims.some((d) => d.key === "from")).toBe(true);
+		expect(op.dims.some((d) => d.key === "az")).toBe(false);
 	});
 });

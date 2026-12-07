@@ -145,6 +145,7 @@ export function valueLabel(key: string, value: Scalar | null): string {
 		if (key === "aged_days") return "not aged";
 		if (key === "key_pool_size") return "one key";
 		if (key === "from") return "unknown Region";
+		if (key === "az") return "unknown AZ";
 		return "none";
 	}
 	if (BYTES.has(key) && typeof value === "number") {
@@ -172,6 +173,8 @@ export function valueLabel(key: string, value: Scalar | null): string {
 			return `${value} bits`;
 		case "from":
 			return `from ${value}`;
+		case "az":
+			return String(value);
 		case "target_region":
 			return `to ${value}`;
 		default:

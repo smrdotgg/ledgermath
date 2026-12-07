@@ -35,7 +35,7 @@
  */
 
 import { regionMatrices, type RegionsData } from "./regions";
-import { timetable as timetableOf, type TimetableRow } from "./timetable";
+import { PRIMARY_AZ, timetable as timetableOf, type TimetableRow } from "./timetable";
 import { benchmarkDocsUrl, DOCS_URL, HEADLINE_CHOICES, type HeadlineChoice } from "./headline";
 import { instanceTypeOf, regionOf, type PriceFile, type SeriesRow, type Tree } from "./tree";
 
@@ -270,10 +270,14 @@ export function siteData(tree: Tree): SiteData {
 	const unchosen = [...new Set(series.map((row) => row.benchmark))].filter((name) => !HEADLINE_CHOICES.some((c) => c.benchmark === name)).sort();
 	if (unchosen.length > 0) notes.push(`no headline choice in src/data/headline.ts for ${unchosen.join(", ")}: the table leaves them out`);
 
+	const primaryAz = PRIMARY_AZ[tree.prices.measured.region];
 	const headline = HEADLINE_CHOICES.map((choice): HeadlineRow => ({
 		choice,
 		cells: machines.map((m): HeadlineCell => {
-			const found = m.series.filter((row) => matchesChoice(choice, row, tree.seriesList.fromLayout2 === true));
+			const allFound = m.series.filter((row) => matchesChoice(choice, row, tree.seriesList.fromLayout2 === true));
+			const distinctAzs = new Set(allFound.map((row) => row.target.availability_zone_id));
+			const narrowed = allFound.length > 1 && primaryAz && distinctAzs.size > 1 ? allFound.filter((row) => row.target.availability_zone_id === primaryAz) : allFound;
+			const found = narrowed.length > 0 ? narrowed : allFound;
 			if (found.length > 1) {
 				throw new Error(`headline ${choice.benchmark} on ${m.instanceType}: ${found.length} Series match its settings (${found.map((row) => row.id).join(", ")}), so the rule in src/data/headline.ts no longer says which to show`);
 			}
