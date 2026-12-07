@@ -92,6 +92,8 @@ export interface BenchmarkEntry {
 	service?: (typeof SERVICES)[number];
 	/** Optional target scope: "primary" (targets only), "remote" (remote_targets only), or omitted (both). */
 	scope?: EntryScope;
+	/** Opt-in flag: when true, same-Region AZ probe boxes (az_targets) run this entry if its benchmark is in their list. */
+	az_probe?: boolean;
 }
 
 export const ENTRY_SCOPES = ["primary", "remote"] as const;
@@ -157,6 +159,19 @@ export interface VcpuQuota {
 	reserved_outside_schedule: number;
 }
 
+/** A lightweight same-Region AZ probe box in another Availability Zone of the primary Region. */
+export interface AzTarget {
+	instance_type: string;
+	/** The vCPUs one box of this type counts against the primary Region's quota. */
+	vcpus: number;
+	/** An Availability Zone in the primary Region, other than the primary targets' zone. */
+	zone: string;
+	boots_utc: string[];
+	arch?: Arch;
+	/** Benchmark names from schedule.benchmarks (marked az_probe: true) this AZ probe runs. */
+	benchmarks: string[];
+}
+
 /** A lightweight remote-region probe box that runs a subset of benchmarks (such as net_region_mesh) from another AWS Region. */
 export interface RemoteTarget {
 	instance_type: string;
@@ -180,6 +195,8 @@ export interface Schedule {
 	 */
 	s3_express_zone?: string;
 	targets: Target[];
+	/** Optional same-Region AZ probe targets in other Availability Zones of the primary Region. */
+	az_targets?: AzTarget[];
 	/** Optional remote-region probe targets, each in another AWS Region than `targets`. */
 	remote_targets?: RemoteTarget[];
 	benchmarks: BenchmarkEntry[];
@@ -194,10 +211,11 @@ const WORD = /^[a-z][a-z0-9_]*$/;
 const DEVICE = /^\/dev\/sd[f-p]$/;
 
 const TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc", "arch", "volumes"]);
+const AZ_TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc", "arch", "benchmarks"]);
 const REMOTE_TARGET_KEYS = new Set(["instance_type", "zone", "boots_utc", "arch", "benchmarks"]);
 const VOLUME_KEYS = new Set(["name", "device", "type", "size_gib", "iops", "throughput_mib_s"]);
-const ENTRY_KEYS = new Set(["name", "builds", "samples", "timeout_seconds", "params", "instance_types", "service", "scope"]);
-const SCHEDULE_KEYS = new Set(["vcpu_quota", "peer_zone", "s3_express_zone", "targets", "remote_targets", "benchmarks"]);
+const ENTRY_KEYS = new Set(["name", "builds", "samples", "timeout_seconds", "params", "instance_types", "service", "scope", "az_probe"]);
+const SCHEDULE_KEYS = new Set(["vcpu_quota", "peer_zone", "s3_express_zone", "targets", "az_targets", "remote_targets", "benchmarks"]);
 const QUOTA_KEYS = new Set(["limit", "reserved_outside_schedule"]);
 
 /** A scheduled launch may start this late, and no later (infra/runs/launch-event.ts, LATEST_START_MS). */
@@ -259,11 +277,12 @@ export function bootVcpus(schedule: Pick<Schedule, "benchmarks">, target: Pick<T
 }
 
 /**
- * The most vCPUs the schedule's boxes hold at once, and the first minute of
- * the day (UTC) it happens: each boot holds its box's and its peers' vCPUs from
+ * The most vCPUs the schedule's primary-Region boxes hold at once, and the
+ * first minute of the day (UTC) it happens: each primary target boot holds its
+ * box's and its peers' vCPUs, and each az_target boot holds its own vCPUs, from
  * its minute for BOX_WINDOW_MINUTES, across midnight too.
  */
-export function peakVcpus(schedule: Pick<Schedule, "benchmarks" | "targets">): { vcpus: number; minute: number; boots: string[] } {
+export function peakVcpus(schedule: Pick<Schedule, "benchmarks" | "targets" | "az_targets">): { vcpus: number; minute: number; boots: string[] } {
 	const held = new Array<number>(MINUTES_PER_DAY).fill(0);
 	const who: string[][] = Array.from({ length: MINUTES_PER_DAY }, () => []);
 	for (const target of schedule.targets) {
@@ -274,6 +293,16 @@ export function peakVcpus(schedule: Pick<Schedule, "benchmarks" | "targets">): {
 				const minute = (start + offset) % MINUTES_PER_DAY;
 				held[minute] = (held[minute] as number) + vcpus;
 				(who[minute] as string[]).push(`${target.instance_type} at ${time}`);
+			}
+		}
+	}
+	for (const target of schedule.az_targets ?? []) {
+		for (const time of target.boots_utc) {
+			const start = minuteOfDay(time);
+			for (let offset = 0; offset < BOX_WINDOW_MINUTES; offset++) {
+				const minute = (start + offset) % MINUTES_PER_DAY;
+				held[minute] = (held[minute] as number) + target.vcpus;
+				(who[minute] as string[]).push(`${target.instance_type}@${target.zone} at ${time}`);
 			}
 		}
 	}
@@ -296,6 +325,14 @@ const isCount = (value: unknown, least: number): value is number => typeof value
 /** Whether a schedule entry runs on a box of this instance type. An entry without instance_types runs on every type. */
 export function appliesTo(entry: Pick<BenchmarkEntry, "instance_types">, instanceType: string | null | undefined): boolean {
 	return entry.instance_types === undefined || (typeof instanceType === "string" && entry.instance_types.includes(instanceType));
+}
+
+/** Whether a schedule entry runs on a same-Region AZ probe target. Only entries explicitly opting in with az_probe: true run on AZ probes. */
+export function appliesToAzTarget(
+	entry: Pick<BenchmarkEntry, "name" | "instance_types" | "scope" | "az_probe">,
+	target: Pick<AzTarget, "instance_type" | "benchmarks">,
+): boolean {
+	return entry.az_probe === true && entry.scope !== "remote" && target.benchmarks.includes(entry.name) && appliesTo(entry, target.instance_type);
 }
 
 /** JSON with object keys sorted, so two parameter sets that differ only in key order are the same. */
@@ -471,6 +508,18 @@ function checkEntry(where: string, entry: unknown, targetTypes: Set<string> | nu
 	if (entry.scope !== undefined && !(ENTRY_SCOPES as readonly unknown[]).includes(entry.scope)) {
 		problems.push(`${where}: scope must be one of ${ENTRY_SCOPES.join(", ")} (omitted runs on both primary and remote targets), got ${show(entry.scope)}`);
 	}
+	if (entry.az_probe !== undefined) {
+		if (entry.az_probe !== true) {
+			problems.push(`${where}: az_probe, when given, must be true (omit it when the entry does not run on az_targets), got ${show(entry.az_probe)}`);
+		} else {
+			if (entry.scope === "remote") {
+				problems.push(`${where}: an az_probe entry cannot have scope "remote"`);
+			}
+			if (typeof entry.service === "string" && entry.service in PEER_SERVICES) {
+				problems.push(`${where}: an az_probe entry cannot use peer service ${entry.service}`);
+			}
+		}
+	}
 	return problems.length === before;
 }
 
@@ -559,12 +608,122 @@ export function scheduleProblems(value: unknown): string[] {
 	value.benchmarks.forEach((entry: unknown, index) => {
 		if (checkEntry(`benchmarks[${index}]`, entry, listed.length > 0 ? types : null, problems)) entries.push(entry);
 	});
-	const valid = { benchmarks: entries, targets };
 
-	// Rule A: the most vCPUs held at once, peers included, fit beside what is
+	// Same-Region AZ probe targets: validated before Rule A so their vCPUs count toward us-east-2's quota.
+	const listedAz: unknown[] = Array.isArray(value.az_targets) ? value.az_targets : [];
+	const azTargets: AzTarget[] = [];
+	let azTargetsOk = true;
+	if (value.az_targets !== undefined) {
+		if (!Array.isArray(value.az_targets)) {
+			problems.push("az_targets must be a list of { instance_type, vcpus, zone, boots_utc, benchmarks }");
+			azTargetsOk = false;
+		} else {
+			const primaryZone = zones.length === 1 ? (zones[0] as string) : null;
+			const primaryRegion = primaryZone !== null ? primaryZone.slice(0, -1) : null;
+			const seenAz = new Set<string>();
+			value.az_targets.forEach((candidate: unknown, index: number) => {
+				const where = `az_targets[${index}]`;
+				const before = problems.length;
+				if (!isObject(candidate)) {
+					problems.push(`${where}: must be an object`);
+					azTargetsOk = false;
+					return;
+				}
+				unknownKeys(where, candidate, AZ_TARGET_KEYS, problems);
+				if (typeof candidate.instance_type !== "string" || !INSTANCE_TYPE.test(candidate.instance_type)) {
+					problems.push(`${where}: instance_type must be an EC2 instance type such as "c8i.2xlarge", got ${show(candidate.instance_type)}`);
+				}
+				if (!isCount(candidate.vcpus, 1)) {
+					problems.push(`${where}: vcpus must be the type's vCPUs as AWS counts them, a whole number of at least 1, got ${show(candidate.vcpus)}`);
+				}
+				if (typeof candidate.zone !== "string" || !ZONE.test(candidate.zone)) {
+					problems.push(`${where}: zone must be an availability zone such as "us-east-2b", got ${show(candidate.zone)}`);
+				} else if (primaryZone !== null && primaryRegion !== null) {
+					if (candidate.zone === primaryZone) {
+						problems.push(`${where}: zone ${candidate.zone} is the primary targets' zone; az_targets are for other Availability Zones in ${primaryRegion}`);
+					} else if (candidate.zone.slice(0, -1) !== primaryRegion) {
+						problems.push(`${where}: zone ${candidate.zone} must be in the primary targets' Region ${primaryRegion}`);
+					}
+				}
+				if (candidate.arch !== undefined && !(ARCHES as readonly unknown[]).includes(candidate.arch)) {
+					problems.push(`${where}: arch must be one of ${ARCHES.join(", ")} (x86_64 when absent), got ${show(candidate.arch)}`);
+				}
+				const boots = candidate.boots_utc;
+				if (!Array.isArray(boots) || boots.length === 0) {
+					problems.push(`${where}: boots_utc must be a non-empty list of times such as "04:35"`);
+				} else {
+					const seenTimes = new Set<string>();
+					const minutes: number[] = [];
+					for (const time of boots) {
+						if (typeof time !== "string" || !TIME.test(time)) {
+							problems.push(`${where}: boots_utc holds ${show(time)}, which is not a time of day as HH:MM, 00:00 to 23:59`);
+						} else if (seenTimes.has(time)) {
+							problems.push(`${where}: boots_utc lists ${time} twice`);
+						} else {
+							seenTimes.add(time);
+							minutes.push(minuteOfDay(time));
+						}
+					}
+					minutes.sort((a, b) => a - b);
+					if (minutes.length >= 2) {
+						minutes.forEach((minute, idx) => {
+							const next = idx + 1 < minutes.length ? (minutes[idx + 1] as number) : (minutes[0] as number) + MINUTES_PER_DAY;
+							if (next - minute < MIN_BOOT_GAP_MINUTES) {
+								overlapsItself = true;
+								problems.push(`${where}: boots must be at least ${MIN_BOOT_GAP_MINUTES} minutes apart`);
+							}
+						});
+					}
+				}
+				if (!Array.isArray(candidate.benchmarks) || candidate.benchmarks.length === 0) {
+					problems.push(`${where}: benchmarks must be a non-empty list of benchmark names`);
+				} else {
+					const seenBench = new Set<string>();
+					for (const name of candidate.benchmarks) {
+						if (typeof name !== "string" || !WORD.test(name)) {
+							problems.push(`${where}: benchmarks holds ${show(name)}, which is not a benchmark name`);
+							continue;
+						}
+						if (seenBench.has(name)) {
+							problems.push(`${where}: benchmarks lists ${name} twice`);
+							continue;
+						}
+						seenBench.add(name);
+						const matching = entries.filter(
+							(e) => e.name === name && e.az_probe === true && e.scope !== "remote" && typeof candidate.instance_type === "string" && appliesTo(e, candidate.instance_type),
+						);
+						if (matching.length === 0) {
+							problems.push(`${where}: benchmark ${name} has no matching az_probe schedule entry for ${show(candidate.instance_type)}`);
+						}
+						if (matching.some((e) => e.service !== undefined && e.service in PEER_SERVICES)) {
+							problems.push(`${where}: az_targets cannot run peer benchmark ${name}`);
+						}
+						for (const match of matching) {
+							for (const params of match.params) {
+								if (typeof params.disk === "string" && !(BUILT_IN_DISKS as readonly string[]).includes(params.disk)) {
+									problems.push(`${where}: benchmark ${name} uses attached volume ${show(params.disk)}, which az_targets do not attach`);
+								}
+							}
+						}
+					}
+				}
+				if (typeof candidate.instance_type === "string" && typeof candidate.zone === "string") {
+					const pair = `${candidate.instance_type}@${candidate.zone}`;
+					if (seenAz.has(pair)) problems.push(`az_targets: ${pair} is listed twice`);
+					seenAz.add(pair);
+				}
+				if (problems.length === before) azTargets.push(candidate as unknown as AzTarget);
+				else azTargetsOk = false;
+			});
+		}
+	}
+
+	const valid = { benchmarks: entries, targets, az_targets: azTargets };
+
+	// Rule A: the most vCPUs held at once, peers and az_targets included, fit beside what is
 	// reserved. Only once every target counts (a target left out would hide its
 	// vCPUs), and once no target overlaps itself (rule B says that, first).
-	if (quotaValid && targets.length > 0 && targets.length === listed.length && !overlapsItself) {
+	if (quotaValid && targets.length > 0 && targets.length === listed.length && azTargetsOk && azTargets.length === listedAz.length && !overlapsItself) {
 		const { limit, reserved_outside_schedule: reserved } = quota as unknown as VcpuQuota;
 		const peak = peakVcpus(valid);
 		if (peak.vcpus + reserved > limit) {
@@ -642,6 +801,32 @@ export function scheduleProblems(value: unknown): string[] {
 		});
 	}
 	for (const { message, types } of duplicates.values()) problems.push(`${message}, on ${types.join(", ")}`);
+
+	const seenAz = new Map<string, number>();
+	const azDuplicates = new Map<string, { message: string; targets: string[] }>();
+	for (const azTarget of azTargets) {
+		const targetLabel = `${azTarget.instance_type}@${azTarget.zone}`;
+		value.benchmarks.forEach((entry: unknown, index) => {
+			if (!entries.includes(entry as BenchmarkEntry)) return;
+			const valid = entry as BenchmarkEntry;
+			if (!appliesToAzTarget(valid, azTarget)) return;
+			for (const build of valid.builds) {
+				for (const params of valid.params) {
+					const key = canonical([valid.name, build, targetLabel, valid.service ?? null, params]);
+					const first = seenAz.get(key);
+					if (first === undefined) {
+						seenAz.set(key, index);
+						continue;
+					}
+					const message = `benchmarks[${index}]: ${valid.name} ${build} ${canonical(params)} is already run by benchmarks[${first}]`;
+					const duplicate = azDuplicates.get(message) ?? { message, targets: [] };
+					duplicate.targets.push(targetLabel);
+					azDuplicates.set(message, duplicate);
+				}
+			}
+		});
+	}
+	for (const { message, targets: dupTargets } of azDuplicates.values()) problems.push(`${message}, on ${dupTargets.join(", ")}`);
 
 	// Remote targets: optional lightweight probe boxes in other AWS Regions.
 	if (value.remote_targets !== undefined) {

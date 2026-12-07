@@ -7,6 +7,7 @@ import { LATEST_START_MS } from "../infra/runs/launch-event";
 import { MAX_AGE_MS } from "../infra/runs/reap-boxes";
 import {
 	appliesTo,
+	appliesToAzTarget,
 	BOX_WINDOW_MINUTES,
 	bootVcpus,
 	MAX_BOX_AGE_MINUTES,
@@ -94,6 +95,39 @@ describe("schedule.json", () => {
 		expect(FILE.peer_zone).toBe("us-east-2b");
 		// S3 Express One Zone is in use2-az1 and use2-az2 of us-east-2; us-east-2c is use2-az3 in both of the project's accounts.
 		expect(FILE.s3_express_zone).toBe("us-east-2b");
+		expect(FILE.az_targets).toEqual([
+			{
+				instance_type: "c8i.2xlarge",
+				vcpus: 8,
+				zone: "us-east-2a",
+				boots_utc: ["04:35", "10:35", "16:35", "22:35"],
+				benchmarks: ["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"],
+			},
+			{
+				instance_type: "c8i.2xlarge",
+				vcpus: 8,
+				zone: "us-east-2b",
+				boots_utc: ["04:40", "10:40", "16:40", "22:40"],
+				benchmarks: ["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"],
+			},
+		]);
+		for (const azTarget of FILE.az_targets ?? []) {
+			const matching = FILE.benchmarks.filter((b) => appliesToAzTarget(b, azTarget));
+			expect(matching).toHaveLength(11);
+			const executions = matching.reduce((sum, b) => sum + b.builds.length * b.params.length, 0);
+			expect(executions).toBe(23);
+			// Strictly us-east-2 S3 Express, S3 Standard (non-aged), and root EBS latency: never aged, cross-region, peers, or CPU/memory.
+			for (const b of matching) {
+				expect(b.az_probe).toBe(true);
+				expect(b.scope).not.toBe("remote");
+				expect(["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"]).toContain(b.name);
+				if (b.service !== undefined) expect(["s3_fixtures", "s3_scratch", "s3_express"]).toContain(b.service);
+				for (const p of b.params) {
+					expect(p.aged_days).toBeUndefined();
+					if (p.disk !== undefined) expect(p.disk).toBe("root_volume");
+				}
+			}
+		}
 	});
 
 	test("declares the account's 256-vCPU quota with 0 reserved; at most 232 vCPUs are up at once (wave 2), 192 in wave 3 with c8gn.16xlarge's two peers, 128 in wave 1, and 58 in wave 4", () => {
@@ -276,7 +310,7 @@ describe("the container test's http-get schedule", () => {
 		expect(file.benchmarks.filter((entry) => entry.name !== "http_get").map((entry) => entry.name)).toEqual(["syscall"]);
 		const pointed = FILE.benchmarks
 			.filter((entry) => entry.name === "http_get" && entry.service === "s3_fixtures" && entry.scope !== "remote" && entry.params.every((params) => params.key_pool_size === undefined))
-			.map(({ scope: _scope, ...entry }) => ({
+			.map(({ scope: _scope, az_probe: _azProbe, ...entry }) => ({
 				...entry,
 				params: entry.params.map((params) => ({ ...params, ca_file: "/lm-standin/ca.pem", resolv_conf: "/lm-standin/resolv.conf" })),
 			}));
@@ -667,6 +701,95 @@ describe("the schedule's check", () => {
 		test("may repeat under another build, or in another benchmark", () => {
 			expect(problemsAfter((s) => s.benchmarks.push({ ...entry(s, 0), builds: ["dynamic"] }))).toEqual([]);
 			expect(problemsAfter((s) => s.benchmarks.push({ ...entry(s, 0), name: "hash" }))).toEqual([]);
+		});
+	});
+
+	describe("additional primary-Region AZ probe targets (az_targets)", () => {
+		const withAz = (s: Schedule) => {
+			entry(s, 0).az_probe = true;
+			s.az_targets = [{ instance_type: "m5.large", vcpus: 2, zone: "us-east-2a", boots_utc: ["08:00", "20:00"], benchmarks: ["syscall"] }];
+		};
+
+		test("passes a valid az_targets entry and counts its vCPUs toward the primary Region's peak", () => {
+			expect(problemsAfter(withAz)).toEqual([]);
+			// Overlap c6i.8xlarge (32) + m5.large (2) at 04:20 with a 30-vCPU AZ probe at 04:30 -> 64 + 4 reserved = 68 > 64.
+			expect(
+				problemsAfter((s) => {
+					withAz(s);
+					s.az_targets = [{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2a", boots_utc: ["04:30"], benchmarks: ["syscall"] }];
+				})[0],
+			).toContain("c6i.8xlarge@us-east-2a at 04:30");
+			const peak = peakVcpus({
+				benchmarks: [],
+				targets: [{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["04:10"] }],
+				az_targets: [{ instance_type: "c8i.2xlarge", vcpus: 8, zone: "us-east-2a", boots_utc: ["04:20"], benchmarks: ["http_get"] }],
+			});
+			expect(peak).toEqual({ vcpus: 40, minute: 4 * 60 + 20, boots: ["c6i.8xlarge at 04:10", "c8i.2xlarge@us-east-2a at 04:20"] });
+		});
+
+		test("refuses az_probe: false, remote-scoped az_probe, peer services, or extra attached volumes on az_probe entries", () => {
+			expect(problemsAfter((s) => (entry(s, 0).az_probe = false))).toEqual([
+				"benchmarks[0]: az_probe, when given, must be true (omit it when the entry does not run on az_targets), got false",
+			]);
+			expect(
+				problemsAfter((s) => {
+					entry(s, 0).az_probe = true;
+					entry(s, 0).scope = "remote";
+				}),
+			).toEqual(['benchmarks[0]: an az_probe entry cannot have scope "remote"']);
+			expect(
+				problemsAfter((s) => {
+					entry(s, 0).az_probe = true;
+					entry(s, 0).service = "net_peer_same_az";
+				}),
+			).toEqual(["benchmarks[0]: an az_probe entry cannot use peer service net_peer_same_az"]);
+			expect(
+				problemsAfter((s) => {
+					target(s, 0).volumes = [{ name: "gp3_16k", device: "/dev/sdf", type: "gp3", size_gib: 32, iops: 16000 }];
+					s.benchmarks.push({
+						name: "disk_read_latency",
+						builds: ["static"],
+						samples: 10,
+						timeout_seconds: 60,
+						instance_types: ["c6i.8xlarge"],
+						az_probe: true,
+						params: [{ disk: "gp3_16k", dir: "/mnt/lm/gp3_16k" }],
+					});
+					s.az_targets = [{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2a", boots_utc: ["08:00"], benchmarks: ["disk_read_latency"] }];
+				}),
+			).toEqual(['az_targets[0]: benchmark disk_read_latency uses attached volume "gp3_16k", which az_targets do not attach']);
+		});
+
+		test("refuses az_targets in the primary zone, in another Region, with overlapping boots, duplicates, or no matching az_probe entry", () => {
+			expect(
+				problemsAfter((s) => {
+					withAz(s);
+					(s.az_targets as NonNullable<Schedule["az_targets"]>)[0]!.zone = "us-east-2c";
+				}),
+			).toEqual(["az_targets[0]: zone us-east-2c is the primary targets' zone; az_targets are for other Availability Zones in us-east-2"]);
+			expect(
+				problemsAfter((s) => {
+					withAz(s);
+					(s.az_targets as NonNullable<Schedule["az_targets"]>)[0]!.zone = "eu-west-1a";
+				}),
+			).toEqual(["az_targets[0]: zone eu-west-1a must be in the primary targets' Region us-east-2"]);
+			expect(
+				problemsAfter((s) => {
+					withAz(s);
+					(s.az_targets as NonNullable<Schedule["az_targets"]>)[0]!.boots_utc = ["08:00", "08:30"];
+				}),
+			).toEqual(["az_targets[0]: boots must be at least 90 minutes apart"]);
+			expect(
+				problemsAfter((s) => {
+					withAz(s);
+					s.az_targets?.push({ instance_type: "m5.large", vcpus: 2, zone: "us-east-2a", boots_utc: ["12:00"], benchmarks: ["syscall"] });
+				}),
+			).toEqual(["az_targets: m5.large@us-east-2a is listed twice"]);
+			expect(
+				problemsAfter((s) => {
+					s.az_targets = [{ instance_type: "m5.large", vcpus: 2, zone: "us-east-2a", boots_utc: ["08:00"], benchmarks: ["syscall"] }];
+				}),
+			).toEqual(['az_targets[0]: benchmark syscall has no matching az_probe schedule entry for "m5.large"']);
 		});
 	});
 });

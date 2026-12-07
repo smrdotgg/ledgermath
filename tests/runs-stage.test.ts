@@ -558,6 +558,42 @@ describe("the launch of a box, its volumes and its peers", () => {
 		expect(remoteUserData).toContain("export AWS_DEFAULT_REGION=us-east-2");
 	});
 
+	test("launches an additional primary-Region AZ probe box in its zone's subnet with primary SG/AMI/S3 Express and no peers or extra volumes", async () => {
+		const azFake = fakeEc2();
+		const slotA = { scheduledTime: "2026-12-07T04:35:00Z", instanceType: "c8i.2xlarge", zone: "us-east-2a" };
+		const slotB = { scheduledTime: "2026-12-07T04:35:00Z", instanceType: "c8i.2xlarge", zone: "us-east-2b" };
+		const slotC = { scheduledTime: "2026-12-07T04:35:00Z", instanceType: "c8i.2xlarge" };
+		// Unique client tokens per (instanceType, zone, scheduledTime) across all 3 AZs.
+		expect(new Set([clientToken("production-runs", slotA), clientToken("production-runs", slotB), clientToken("production-runs", slotC)]).size).toBe(3);
+
+		// Scheduled AZ target is accepted when in azTargets, refused otherwise.
+		expect(unscheduledType(slotA, SETTINGS.targetTypes, [], ["c8i.2xlarge@us-east-2a", "c8i.2xlarge@us-east-2b"])).toBeUndefined();
+		expect(unscheduledType(slotA, SETTINGS.targetTypes, [], [])).toContain("c8i.2xlarge@us-east-2a");
+
+		const azRes = await launch(slotA, new Date("2026-12-07T04:35:05Z"), azFake.client, {
+			...SETTINGS,
+			azTargets: ["c8i.2xlarge@us-east-2a", "c8i.2xlarge@us-east-2b"],
+			azSubnets: { "us-east-2a": "subnet-use2a", "us-east-2b": "subnet-use2b" },
+		});
+		expect(azRes.launched).toBe(true);
+		expect(azFake.sent).toHaveLength(1);
+		const req = azFake.sent[0]?.input as {
+			ImageId?: string;
+			BlockDeviceMappings?: unknown;
+			NetworkInterfaces?: Array<{ SubnetId?: string; Groups?: string[] }>;
+			UserData?: string;
+		};
+		expect(req.ImageId).toBe(SETTINGS.imageId);
+		expect(req.BlockDeviceMappings).toBeUndefined();
+		expect(req.NetworkInterfaces?.[0]?.SubnetId).toBe("subnet-use2a");
+		expect(req.NetworkInterfaces?.[0]?.Groups).toEqual([SETTINGS.securityGroupId]);
+		const azUserData = Buffer.from(req.UserData ?? "", "base64").toString("utf8");
+		expect(azUserData).toContain("export LEDGERMATH_S3EXPRESS_BUCKET=");
+		expect(azUserData).toContain("export LEDGERMATH_AZ_ZONE=us-east-2a");
+		expect(azUserData).not.toContain("LEDGERMATH_PEER_SAME_AZ");
+		expect(azUserData).not.toContain("LEDGERMATH_PEER_CROSS_AZ");
+	});
+
 	test("is given every setting it reads by the stack", () => {
 		for (const name of [
 			"LEDGERMATH_IMAGE_ID_ARM64: IMAGE_ID_ARM64,",
@@ -642,6 +678,8 @@ describe("where and when the stage launches", () => {
 			{ name: "BoxLaunchC8i24xlargeAt30", instanceType: "c8i.24xlarge", zone: "us-east-2c", boots: ["02:30", "08:30", "14:30", "20:30"], expression: "cron(30 2,8,14,20 * * ? *)", event: payload("c8i.24xlarge") },
 			{ name: "BoxLaunchC8a24xlargeAt35", instanceType: "c8a.24xlarge", zone: "us-east-2c", boots: ["02:35", "08:35", "14:35", "20:35"], expression: "cron(35 2,8,14,20 * * ? *)", event: payload("c8a.24xlarge") },
 			{ name: "BoxLaunchC8gn16xlargeAt30", instanceType: "c8gn.16xlarge", zone: "us-east-2c", boots: ["04:30", "10:30", "16:30", "22:30"], expression: "cron(30 4,10,16,22 * * ? *)", event: payload("c8gn.16xlarge") },
+			{ name: "BoxLaunchAzUsEast2aC8i2xlargeAt35", instanceType: "c8i.2xlarge", zone: "us-east-2a", boots: ["04:35", "10:35", "16:35", "22:35"], expression: "cron(35 4,10,16,22 * * ? *)", event: payload("c8i.2xlarge", "us-east-2a") },
+			{ name: "BoxLaunchAzUsEast2bC8i2xlargeAt40", instanceType: "c8i.2xlarge", zone: "us-east-2b", boots: ["04:40", "10:40", "16:40", "22:40"], expression: "cron(40 4,10,16,22 * * ? *)", event: payload("c8i.2xlarge", "us-east-2b") },
 			{ name: "BoxLaunchRemoteUsEast1aC8i2xlargeAt40", instanceType: "c8i.2xlarge", zone: "us-east-1a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("c8i.2xlarge", "us-east-1a") },
 			{ name: "BoxLaunchRemoteUsWest2aC8i2xlargeAt40", instanceType: "c8i.2xlarge", zone: "us-west-2a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("c8i.2xlarge", "us-west-2a") },
 			{ name: "BoxLaunchRemoteEuWest1aC8i2xlargeAt40", instanceType: "c8i.2xlarge", zone: "eu-west-1a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("c8i.2xlarge", "eu-west-1a") },
@@ -662,7 +700,7 @@ describe("where and when the stage launches", () => {
 	});
 
 	test("is made by the stack from placement.ts alone: one launch function, a CronV2 per schedule of the stage, nothing hard-coded", () => {
-		expect(STACK).toContain('import { PEER_ZONE, REMOTE_TARGETS, S3_EXPRESS_ZONE, scheduledRemoteTargets, scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";');
+		expect(STACK).toContain('import { AZ_TARGETS, PEER_ZONE, REMOTE_TARGETS, S3_EXPRESS_ZONE, scheduledAzTargets, scheduledRemoteTargets, scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";');
 		expect(STACK).toContain('{ name: "availability-zone", values: [PEER_ZONE] }');
 		expect(STACK).toContain("(await aws.getAvailabilityZone({ name: S3_EXPRESS_ZONE })).zoneId");
 		expect(STACK).toContain('new sst.aws.Function("BoxLaunchHandler", {');
@@ -686,7 +724,8 @@ describe("where and when the stage launches", () => {
 
 	test("lists every target and its schedules among the stack's outputs", () => {
 		expect(STACK).toContain("targets: TARGETS.map((target) => ({");
-		expect(STACK).toContain("schedules: launchSchedules.filter((schedule) => schedule.instanceType === target.instance_type)");
+		expect(STACK).toContain("azTargets: AZ_TARGETS.map((target) => ({");
+		expect(STACK).toContain(".filter((schedule) => schedule.instanceType === target.instance_type && schedule.zone === target.zone)");
 		expect(STACK).toContain("expression: `${schedule.expression} UTC`,");
 		expect(STACK).toContain("payload: schedule.event,");
 	});

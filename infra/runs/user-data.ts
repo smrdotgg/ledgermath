@@ -49,6 +49,8 @@ export interface BoxVariables {
 	ec2?: { endpoint: string; role: string };
 	/** The box's peers, each a private address and its zone, when the launch started them. */
 	peers?: { sameAz?: { host: string; zone: string }; crossAz?: { host: string; zone: string } };
+	/** When launched as an additional primary-Region AZ probe (schedule.json's az_targets), its intended zone so runner/run.py fails closed even if IMDS lacks placement/availability-zone. */
+	azZone?: string;
 }
 
 /** Characters that need no quoting in a shell word. */
@@ -91,6 +93,7 @@ export function boxAssignments(variables: BoxVariables): Array<[string, string]>
 	const { sameAz, crossAz } = variables.peers ?? {};
 	if (sameAz !== undefined) assignments.push(["LEDGERMATH_PEER_SAME_AZ", sameAz.host], ["LEDGERMATH_PEER_SAME_AZ_ZONE", sameAz.zone]);
 	if (crossAz !== undefined) assignments.push(["LEDGERMATH_PEER_CROSS_AZ", crossAz.host], ["LEDGERMATH_PEER_CROSS_AZ_ZONE", crossAz.zone]);
+	if (variables.azZone !== undefined) assignments.push(["LEDGERMATH_AZ_ZONE", variables.azZone]);
 	return assignments;
 }
 
@@ -103,7 +106,7 @@ export function buildUserData(boxScript: string, variables: BoxVariables): strin
 			`sourceCommit must be a full git commit id, got ${JSON.stringify(variables.sourceCommit)}`,
 		);
 	}
-	if (variables.role === "peer" && (variables.fixtures ?? variables.remoteFixtures ?? variables.scratch ?? variables.express ?? variables.ec2 ?? variables.peers) !== undefined) {
+	if (variables.role === "peer" && (variables.fixtures ?? variables.remoteFixtures ?? variables.scratch ?? variables.express ?? variables.ec2 ?? variables.peers ?? variables.azZone) !== undefined) {
 		throw new Error("a peer box is given no Service's values and no peers: it serves, and records nothing");
 	}
 	const assignments = boxAssignments(variables);

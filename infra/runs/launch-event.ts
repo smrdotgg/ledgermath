@@ -79,7 +79,7 @@ export function lateness(event: unknown, now: Date): string | undefined {
 	return `scheduled for ${scheduledTime} and invoked at ${now.toISOString()}, ${Math.round(late / 1000)} s late; a scheduled launch more than ${LATEST_START_MS / 60_000} minutes late is not started`;
 }
 
-/** Optional availability zone for a remote-region launch, such as {"instanceType": "m5.large", "zone": "eu-west-1a"}. */
+/** Optional availability zone for a zoned launch (remote Region or additional primary-Region AZ), such as {"instanceType": "c8i.2xlarge", "zone": "us-east-2a"}. */
 export function requestedZone(event: unknown): string | undefined {
 	const zone = field(event, "zone");
 	if (zone === undefined) return undefined;
@@ -90,19 +90,25 @@ export function requestedZone(event: unknown): string | undefined {
 }
 
 /**
- * Why a scheduled launch names an instance type (or remote target instanceType@zone)
+ * Why a scheduled launch names an instance type (or zoned target instanceType@zone)
  * the stage does not schedule, or undefined when it does not. A launch by hand may
- * name any type (and any configured remote zone).
+ * name any type (and any configured remote or primary-Region zone).
  */
-export function unscheduledType(event: unknown, targets: readonly string[], remoteTargets: readonly string[] = []): string | undefined {
+export function unscheduledType(
+	event: unknown,
+	targets: readonly string[],
+	remoteTargets: readonly string[] = [],
+	azTargets: readonly string[] = [],
+): string | undefined {
 	const scheduledTime = scheduledTimeOf(event);
 	if (scheduledTime === undefined) return undefined;
 	const instanceType = requestedInstanceType(event);
 	const zone = requestedZone(event);
 	if (zone !== undefined) {
 		const pair = `${instanceType}@${zone}`;
-		if (remoteTargets.includes(pair)) return undefined;
-		return `a launch scheduled for ${scheduledTime} names ${pair}, which is not a remote target of the deployed schedule (${remoteTargets.join(", ") || "none"}); only a launch by hand, without scheduledTime, may name another target`;
+		if (remoteTargets.includes(pair) || azTargets.includes(pair)) return undefined;
+		const allowed = [...remoteTargets, ...azTargets];
+		return `a launch scheduled for ${scheduledTime} names ${pair}, which is not a zoned target of the deployed schedule (${allowed.join(", ") || "none"}); only a launch by hand, without scheduledTime, may name another target`;
 	}
 	if (targets.includes(instanceType)) return undefined;
 	return `a launch scheduled for ${scheduledTime} names ${instanceType}, which is not a target of the deployed schedule (${targets.join(", ")}); only a launch by hand, without scheduledTime, may name another type`;

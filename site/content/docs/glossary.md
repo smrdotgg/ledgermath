@@ -10,7 +10,7 @@ Beside each percentile Method `requests` v1 reports, how many of the n requests 
 
 ## Availability Zone ID
 
-AWS's identifier of an Availability Zone, such as `use2-az3`, as the box reads it from the instance metadata service. It is part of a Series' key (`target.availability_zone_id`). A Run also records the zone's name (`provider.availability_zone`, such as `us-east-2c`). Met in: every Series' identity; [Machines](/docs/machines).
+AWS's identifier of an Availability Zone, such as `use2-az1`, `use2-az2` or `use2-az3`, as the box reads it from the instance metadata service. It is part of a Series' key (`target.availability_zone_id`), so measurements from different AZs of the same Region are distinct Series. A Run also records the zone's name (`provider.availability_zone`, such as `us-east-2c`). Met in: every Series' identity; [Machines](/docs/machines).
 
 ## benchmark
 
@@ -174,7 +174,7 @@ A Run's record of where it ran, in the provider's own words (`provider`). When t
 
 ## Region
 
-The AWS Region a box ran in, as the Run's provider names it (`provider.region`, such as `us-east-2`). LedgerMath runs its primary targets in `us-east-2` and remote-region targets in six other Regions (`us-east-1`, `us-west-2`, `eu-west-1`, `eu-central-1`, `ap-northeast-1`, `ap-southeast-1`; see [Machines](/docs/machines)); on a Series key, `target.availability_zone_id` identifies the source Region. Met in: `recorded.regions` of Method `requests` v1; `measured.region` in [price files](/docs/prices) (currently `us-east-2`).
+The AWS Region a box ran in, as the Run's provider names it (`provider.region`, such as `us-east-2`). LedgerMath runs its primary targets in `us-east-2c` (`use2-az3`), additional AZ probe targets in `us-east-2a` (`use2-az1`) and `us-east-2b` (`use2-az2`), and remote-region targets in six other Regions (`us-east-1`, `us-west-2`, `eu-west-1`, `eu-central-1`, `ap-northeast-1`, `ap-southeast-1`; see [Machines](/docs/machines)); on a Series key, `target.availability_zone_id` identifies the source Region and Availability Zone. Met in: `recorded.regions` of Method `requests` v1; `measured.region` in [price files](/docs/prices) (currently `us-east-2`).
 
 ## repetition
 

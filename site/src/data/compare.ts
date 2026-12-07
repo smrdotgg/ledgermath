@@ -17,7 +17,7 @@
  */
 import { formatBytes, formatCount } from "./figures";
 import { opData, type OpData, type OpRow, speedOf } from "./ops";
-import { candidates, cellOf, type CostKey, matchesRow, type RowDef, TIMETABLE_ROWS } from "./timetable";
+import { candidates, cellOf, type CostKey, expressLocalityBadge, matchesRow, type RowDef, TIMETABLE_ROWS, withLocalityBadge } from "./timetable";
 import { SHOWDOWN_META, type ShowdownMeta } from "./showdowns";
 import { instanceTypeOf, regionOf, type SeriesRow } from "./tree";
 
@@ -36,7 +36,7 @@ export function withTail(columns: readonly Column[]): Column[] {
 }
 
 /** What selects an entry's Series: a row of the home timetable by its key, or the same fields written out. */
-type Select = { row: string } | (Pick<RowDef, "benchmark" | "params"> & Partial<Pick<RowDef, "service" | "without" | "build" | "metric">>);
+type Select = { row: string; az?: string } | (Pick<RowDef, "benchmark" | "params"> & Partial<Pick<RowDef, "service" | "without" | "build" | "metric" | "az">>);
 
 type EntryDef = {
 	label: string;
@@ -96,9 +96,12 @@ const SAME_BOX = ["m6id.2xlarge", "i4i.2xlarge", "i4g.2xlarge"];
 const M6ID = ["m6id.2xlarge"];
 const M6ID_PENDING = "scheduled on m6id.2xlarge, which has reported no Run yet";
 const AGED_PENDING = "aged Runs fail until objects seeded two days earlier exist";
+const AZ1_PENDING = "scheduled in us-east-2a (use2-az1), awaiting its first counted Run";
+const AZ2_PENDING = "scheduled in us-east-2b (use2-az2), awaiting its first counted Run";
 const PEER = ["c8g.2xlarge", "c8i.2xlarge"];
 const S3 = ["c8i.2xlarge", "c8g.2xlarge", "c6i.8xlarge"];
-const S3_SAME_BOX = ["c8g.2xlarge", "c6i.8xlarge"];
+const S3_AZ = ["c8i.2xlarge"];
+const S3_SAME_BOX = ["c8i.2xlarge", "c8g.2xlarge", "c6i.8xlarge"];
 const MIB = 1048576;
 
 /** The disks of the NVMe-against-EBS showdown: the instance store, the root gp3 volume, and m6id.2xlarge's three attached EBS volumes. */
@@ -263,6 +266,27 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 				sweep: { benchmark: "s3_throughput", params: { object_bytes: 16 * MIB }, services: ["s3_fixtures", "s3_express"], title: "16 MiB GETs, 1 to 64 connections" },
 				race: "throughput",
 			},
+			{
+				key: "az",
+				title: "Same AZ vs. cross AZ",
+				note: "4 KiB objects on c8i.2xlarge, reused connection; the S3 Express directory bucket lives in us-east-2b (use2-az2), while S3 Standard spans the Region",
+				columns: ["p50", "p99", "tail", "cost"],
+				entries: [
+					{ label: "Express GET, same AZ", badges: ["One Zone", "same AZ", "use2-az2", "reused"], select: { row: "s3x-get", az: "use2-az2" }, machines: S3_AZ, pending: AZ2_PENDING },
+					{ label: "Express GET, cross AZ (use2-az1)", badges: ["One Zone", "cross AZ", "use2-az1", "reused"], select: { row: "s3x-get", az: "use2-az1" }, machines: S3_AZ, pending: AZ1_PENDING },
+					{ label: "Express GET, cross AZ (use2-az3)", badges: ["One Zone", "cross AZ", "use2-az3", "reused"], select: { row: "s3x-get", az: "use2-az3" }, machines: S3_AZ },
+					{ label: "Express HEAD, same AZ", badges: ["One Zone", "same AZ", "use2-az2", "reused"], select: { row: "s3x-head", az: "use2-az2" }, machines: S3_AZ, pending: AZ2_PENDING },
+					{ label: "Express HEAD, cross AZ (use2-az1)", badges: ["One Zone", "cross AZ", "use2-az1", "reused"], select: { row: "s3x-head", az: "use2-az1" }, machines: S3_AZ, pending: AZ1_PENDING },
+					{ label: "Express HEAD, cross AZ (use2-az3)", badges: ["One Zone", "cross AZ", "use2-az3", "reused"], select: { row: "s3x-head", az: "use2-az3" }, machines: S3_AZ },
+					{ label: "Express PUT, same AZ", badges: ["One Zone", "same AZ", "use2-az2", "unconditional"], select: { row: "s3x-put", az: "use2-az2" }, machines: S3_AZ, pending: AZ2_PENDING },
+					{ label: "Express PUT, cross AZ (use2-az1)", badges: ["One Zone", "cross AZ", "use2-az1", "unconditional"], select: { row: "s3x-put", az: "use2-az1" }, machines: S3_AZ, pending: AZ1_PENDING },
+					{ label: "Express PUT, cross AZ (use2-az3)", badges: ["One Zone", "cross AZ", "use2-az3", "unconditional"], select: { row: "s3x-put", az: "use2-az3" }, machines: S3_AZ },
+					{ label: "Standard GET (use2-az1)", badges: ["Standard", "use2-az1", "reused"], select: { row: "s3-get", az: "use2-az1" }, machines: S3_AZ, pending: AZ1_PENDING },
+					{ label: "Standard GET (use2-az2)", badges: ["Standard", "use2-az2", "reused"], select: { row: "s3-get", az: "use2-az2" }, machines: S3_AZ, pending: AZ2_PENDING },
+					{ label: "Standard GET (use2-az3)", badges: ["Standard", "use2-az3", "reused"], select: { row: "s3-get", az: "use2-az3" }, machines: S3_AZ },
+				],
+				charts: ["tail", "histogram"],
+			},
 		],
 	},
 	{
@@ -394,7 +418,7 @@ function defOf(select: Select): RowDef {
 	if ("row" in select) {
 		const row = TIMETABLE_ROWS.find((r) => r.key === select.row);
 		if (!row) throw new Error(`a showdown names the timetable row ${select.row}, which TIMETABLE_ROWS lacks`);
-		return row;
+		return select.az !== undefined ? { ...row, az: select.az } : row;
 	}
 	return { key: "", subsystem: "cpu", label: "", cost: null, badges: [], ref: [], ...select };
 }
@@ -450,7 +474,8 @@ export function compareData(series: readonly SeriesRow[], region: string, machin
 				}
 				if (def.metric) metrics.set(def.benchmark, def.metric);
 				const shown = (entry.show ?? []).flatMap((key) => (typeof row?.params[key] === "number" ? [SHOWN_PARAMS[key](row.params[key] as number)] : []));
-				return { label: entry.label, badges: [...entry.badges, ...shown], benchmark: def.benchmark, id: row?.id ?? null, machine, preferred: entry.machines[0]!, why, pending: entry.pending ?? def.pending ?? null, linked: present.has(def.benchmark) };
+				const locality = expressLocalityBadge(def.service, row?.target.availability_zone_id as string | null | undefined, region);
+				return { label: entry.label, badges: [...withLocalityBadge(entry.badges, locality), ...shown], benchmark: def.benchmark, id: row?.id ?? null, machine, preferred: entry.machines[0]!, why, pending: entry.pending ?? def.pending ?? null, linked: present.has(def.benchmark) };
 			});
 			let sweep: CompareSection["sweep"] = null;
 			if (section.sweep) {
@@ -490,7 +515,19 @@ export function statusOf(show: ShowdownData): ShowdownStatus {
 		const row = entryRow(show, entry);
 		return row !== null && speedOf(row) !== null;
 	});
-	const pending = [...new Set(all.filter((e) => !live.includes(e)).map((e) => e.pending ?? e.why ?? "no figure yet"))];
+	const pending = [
+		...new Set(
+			all
+				.filter((e) => !live.includes(e))
+				.map((e) => {
+					const row = entryRow(show, e);
+					if (row !== null && row.counted === 0 && row.failed > 0 && e.pending !== AGED_PENDING) {
+						return `${e.label} has no counted Run yet (recorded Runs failed)`;
+					}
+					return e.pending ?? e.why ?? "no figure yet";
+				}),
+		),
+	];
 	const fallbacks = new Map<string, string[]>();
 	for (const e of all) {
 		if (e.machine === null || e.machine === e.preferred) continue;

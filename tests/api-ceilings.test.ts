@@ -260,9 +260,9 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
  * 7x7 meshes to 967, and on 2026-12-03 by 74 more (hash, memory_write, sort, http_put and 256 KiB disk_read_io_uring variants) to 1,041.
  */
 const SCHEDULED = {
-	series: 1553,
-	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_throughput"], series: 641 },
-	requestsV2: { benchmarks: ["http_head", "http_put"], series: 73 },
+	series: 1603,
+	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_throughput"], series: 657 },
+	requestsV2: { benchmarks: ["http_head", "http_put"], series: 93 },
 };
 
 describe("each ceiling the four Methods raised rose by the most they can add, derived from the writer", () => {
@@ -317,13 +317,29 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 	test("schedule.json makes no more Series than the list's ceiling was derived for, of each kind", () => {
 		const schedule = JSON.parse(readFileSync(join(import.meta.dir, "..", "schedule.json"), "utf8")) as {
 			targets: Array<{ instance_type: string }>;
+			az_targets?: Array<{ instance_type: string; benchmarks: string[] }>;
 			remote_targets?: Array<{ instance_type: string; benchmarks: string[] }>;
-			benchmarks: Array<{ name: string; builds?: string[]; params?: unknown[]; instance_types?: string[]; scope?: string }>;
+			benchmarks: Array<{ name: string; builds?: string[]; params?: unknown[]; instance_types?: string[]; scope?: string; az_probe?: boolean }>;
 		};
 		const count = (which: (name: string) => boolean): number => {
 			const primary = schedule.benchmarks
 				.filter((entry) => entry.scope !== "remote" && which(entry.name))
 				.reduce((total, entry) => total + (entry.builds?.length ?? 1) * Math.max(entry.params?.length ?? 1, 1) * (entry.instance_types?.length ?? schedule.targets.length), 0);
+			const az = (schedule.az_targets ?? []).reduce(
+				(total, at) =>
+					total +
+					schedule.benchmarks
+						.filter(
+							(entry) =>
+								entry.az_probe === true &&
+								entry.scope !== "remote" &&
+								which(entry.name) &&
+								at.benchmarks.includes(entry.name) &&
+								(entry.instance_types === undefined || entry.instance_types.includes(at.instance_type)),
+						)
+						.reduce((sub, entry) => sub + (entry.builds?.length ?? 1) * Math.max(entry.params?.length ?? 1, 1), 0),
+				0,
+			);
 			const remote = (schedule.remote_targets ?? []).reduce(
 				(total, rt) =>
 					total +
@@ -338,7 +354,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 						.reduce((sub, entry) => sub + (entry.builds?.length ?? 1) * Math.max(entry.params?.length ?? 1, 1), 0),
 				0,
 			);
-			return primary + remote;
+			return primary + az + remote;
 		};
 		expect({ series: count(() => true) <= SCHEDULED.series, ops: count((name) => SCHEDULED.ops.benchmarks.includes(name)) <= SCHEDULED.ops.series, requestsV2: count((name) => SCHEDULED.requestsV2.benchmarks.includes(name)) <= SCHEDULED.requestsV2.series }).toEqual({
 			series: true,
@@ -357,20 +373,39 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		// IOPS and throughput).
 		const schedule = JSON.parse(readFileSync(join(import.meta.dir, "..", "schedule.json"), "utf8")) as {
 			targets: Array<{ zone: string }>;
+			az_targets?: Array<{ instance_type: string; zone: string; benchmarks: string[] }>;
 			remote_targets?: Array<{ zone: string }>;
-			benchmarks: Array<{ builds?: string[]; params?: Array<Record<string, unknown>>; instance_types?: string[] }>;
+			benchmarks: Array<{ name: string; builds?: string[]; params?: Array<Record<string, unknown>>; instance_types?: string[]; scope?: string; az_probe?: boolean }>;
 		};
-		const scheduledRegions = [...new Set([...schedule.targets, ...(schedule.remote_targets ?? [])].map((target) => target.zone.replace(/[a-z]$/, "")))].sort();
+		const scheduledRegions = [...new Set([...schedule.targets, ...(schedule.az_targets ?? []), ...(schedule.remote_targets ?? [])].map((target) => target.zone.replace(/[a-z]$/, "")))].sort();
 		expect(scheduledRegions).toEqual(["ap-northeast-1", "ap-southeast-1", "eu-central-1", "eu-west-1", "us-east-1", "us-east-2", "us-west-2"]);
 		const widest = (name: string) => ({ name, type: "standard", size_gib: 65536, iops: 256000, throughput_mib_s: 4000 });
-		const volumes = schedule.benchmarks.flatMap((entry) =>
+		const primaryVolumes = schedule.benchmarks.flatMap((entry) =>
 			(entry.params ?? []).flatMap((params) =>
 				typeof params.disk === "string" && params.disk !== "instance_store"
 					? Array.from({ length: (entry.builds?.length ?? 1) * (entry.instance_types?.length ?? schedule.targets.length) }, () => widest(params.disk as string))
 					: [],
 			),
 		);
-		expect(volumes.length).toBe(244);
+		const azVolumes = (schedule.az_targets ?? []).flatMap((at) =>
+			schedule.benchmarks
+				.filter(
+					(entry) =>
+						entry.az_probe === true &&
+						entry.scope !== "remote" &&
+						at.benchmarks.includes(entry.name) &&
+						(entry.instance_types === undefined || entry.instance_types.includes(at.instance_type)),
+				)
+				.flatMap((entry) =>
+					(entry.params ?? []).flatMap((params) =>
+						typeof params.disk === "string" && params.disk !== "instance_store"
+							? Array.from({ length: entry.builds?.length ?? 1 }, () => widest(params.disk as string))
+							: [],
+					),
+				),
+		);
+		const volumes = [...primaryVolumes, ...azVolumes];
+		expect(volumes.length).toBe(248);
 		const regions = scheduledRegions.map((region) => JSON.parse(JSON.stringify(fixture.economics.regions[0]).replaceAll("us-east-2", region)));
 		const words = {
 			ops_v1: { method: fixture.ops.method, definitions: fixture.ops.definitions, percentiles: fixture.ops.percentiles, histogram: fixture.ops.histogram, split_on: fixture.ops.split_on, left_out: fixture.ops.left_out },
@@ -389,10 +424,10 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		};
 		expect(fixture.economics.regions.map((region) => region.region)).toEqual(["us-east-2"]);
 		const headers = written({ methods: { runs_v1: {}, ...words } }, shapes["series-list"]) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
-		expect(headers).toBe(65_639);
+		expect(headers).toBe(66_059);
 		const perRow = adds({ economics_v1: summaries.economics_v1 }) + adds({ findings_v1: summaries.findings_v1 });
 		const bound = LAYOUT_3.list + SCHEDULED.series * perRow + SCHEDULED.ops.series * adds({ ops_v1: summaries.ops_v1 }) + SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) + headers;
-		expect(bound).toBe(4_966_175);
+		expect(bound).toBe(5_128_923);
 		expect([ceiling("the list of Series") >= bound, ceiling("the list of Series") - bound < 2_000]).toEqual([true, true]);
 	});
 

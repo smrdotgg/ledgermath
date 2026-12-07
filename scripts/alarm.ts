@@ -153,6 +153,18 @@ export function watchedSeries(schedule: Schedule): WatchedSeries[] {
 			}
 		}
 	}
+	for (const target of schedule.az_targets ?? []) {
+		const allowed = new Set(target.benchmarks);
+		for (const benchmark of schedule.benchmarks) {
+			if (!benchmark.az_probe || !allowed.has(benchmark.name) || benchmark.scope === "remote") continue;
+			if (!appliesTo(benchmark, target.instance_type)) continue;
+			for (const params of benchmark.params) {
+				for (const build of benchmark.builds) {
+					watched.push({ benchmark: benchmark.name, params, build, instanceType: target.instance_type, zone: target.zone });
+				}
+			}
+		}
+	}
 	return watched;
 }
 

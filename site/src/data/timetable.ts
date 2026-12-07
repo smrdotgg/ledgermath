@@ -65,6 +65,8 @@ export type RowDef = {
 	params: Record<string, Scalar | readonly Scalar[]>;
 	/** Params the Series must not have. */
 	without?: readonly string[];
+	/** Availability Zone ID to pin the row to (e.g. "use2-az2"); omitted uses the region's default AZ preference. */
+	az?: string;
 	/** The ops v1 metric whose per-operation percentiles fill P50 and P99. */
 	metric?: string;
 	/** What runs v1's time is the time of, where P50 comes from it ("64 B hash"). */
@@ -664,6 +666,30 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 /** The seven AWS Regions LedgerMath measures between: the home Region first, then the six remote ones. */
 export const AWS_REGIONS = ["us-east-2", "us-east-1", "us-west-2", "eu-west-1", "eu-central-1", "ap-northeast-1", "ap-southeast-1"] as const;
 
+/** Primary Availability Zone ID per Region (preferred default for non-Express rows when multi-AZ probes exist). */
+export const PRIMARY_AZ: Readonly<Record<string, string>> = { "us-east-2": "use2-az3" };
+
+/** Availability Zone ID of the S3 Express One Zone directory bucket per Region (preferred same-AZ Series once it has counted Runs). */
+export const S3_EXPRESS_AZ: Readonly<Record<string, string>> = { "us-east-2": "use2-az2" };
+
+/** Whether an S3 Express Series ran in the directory bucket's AZ ("same AZ") or another AZ ("cross AZ"); null for other Services or unknown AZ. */
+export function expressLocalityBadge(service: string | null | undefined, az: string | null | undefined, region: string): "same AZ" | "cross AZ" | null {
+	if (service !== "s3_express" || !az) return null;
+	const expressAz = S3_EXPRESS_AZ[region];
+	if (!expressAz) return null;
+	return az === expressAz ? "same AZ" : "cross AZ";
+}
+
+/** Inserts LOCALITY ("same AZ" or "cross AZ") into BADGES (replacing "same region" if present, else after "One Zone"), when not already stated. */
+export function withLocalityBadge(badges: readonly string[], locality: "same AZ" | "cross AZ" | null): string[] {
+	if (!locality || badges.includes("same AZ") || badges.includes("cross AZ")) return [...badges];
+	const sameRegion = badges.indexOf("same region");
+	if (sameRegion >= 0) return [...badges.slice(0, sameRegion), locality, ...badges.slice(sameRegion + 1)];
+	const oneZone = badges.indexOf("One Zone");
+	if (oneZone >= 0) return [...badges.slice(0, oneZone + 1), locality, ...badges.slice(oneZone + 1)];
+	return [...badges, locality];
+}
+
 /** The Service of a Region's S3 fixtures bucket: s3_fixtures for the home Region, s3_fixtures_eu_west_1 for eu-west-1. */
 export const s3FixturesService = (region: string) => (region === AWS_REGIONS[0] ? "s3_fixtures" : `s3_fixtures_${region.replace(/-/g, "_")}`);
 
@@ -709,7 +735,7 @@ export type TimetableCell = {
 
 export type Cells = (TimetableCell | { absent: string })[];
 
-export type TimetableRow = Omit<RowDef, "params" | "without" | "build" | "service" | "pending" | "destinations"> & {
+export type TimetableRow = Omit<RowDef, "params" | "without" | "build" | "service" | "pending" | "destinations" | "az"> & {
 	/** One per machine type, in the order of the page's machines: a cell, or why there is none. */
 	cells: Cells;
 	/** For a row with `destinations`: the same cells for each Region's bucket, in AWS_REGIONS' order; `self` is the row's own. */
@@ -729,6 +755,7 @@ export function matchesRow(def: RowDef, row: SeriesRow): boolean {
 		row.benchmark === def.benchmark &&
 		row.build === (def.build ?? "static") &&
 		row.service === (def.service ?? null) &&
+		(def.az === undefined || row.target.availability_zone_id === def.az) &&
 		Object.entries(def.params).every(([key, want]) => matchesParam(row.params[key], want)) &&
 		(def.without ?? []).every((key) => !(key in row.params))
 	);
@@ -802,13 +829,47 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 	};
 }
 
-/** The Series DEF selects among SERIES: measured on TYPE from REGION, most counted Runs first (then the newest, then the lowest id). */
+/** Counted Runs of ROW for the Method DEF reads from it. */
+function countedOf(def: RowDef, row: SeriesRow): number {
+	const d = row.derivations as Loose;
+	if (def.metric) return (d.ops_v1?.counted_runs ?? 0) as number;
+	if (d.requests_v2) return (d.requests_v2.counted_runs ?? 0) as number;
+	if (d.requests_v1) return (d.requests_v1.counted_runs ?? 0) as number;
+	return (d.runs_v1?.counted_runs ?? 0) as number;
+}
+
+/**
+ * AZ preference rank for multi-AZ Regions when DEF does not pin `az`:
+ *  - S3 Express: same-AZ (S3_EXPRESS_AZ, e.g. use2-az2) with counted Runs > 0 first,
+ *    then primary AZ (PRIMARY_AZ, e.g. use2-az3) with counted Runs > 0 as a clean fallback
+ *    while the same-AZ probe has 0 counted Runs, then any other AZ with counted Runs,
+ *    then 0-run Series in the same preference order.
+ *  - Non-Express: primary AZ (PRIMARY_AZ, e.g. use2-az3) with counted Runs > 0 first,
+ *    then any other AZ with counted Runs, then 0-run Series in the same preference order.
+ */
+function azRank(def: RowDef, row: SeriesRow, region: string): number {
+	if (def.az !== undefined) return 0;
+	const az = row.target.availability_zone_id as string | null | undefined;
+	const hasRuns = countedOf(def, row) > 0;
+	const primaryAz = PRIMARY_AZ[region];
+	const expressAz = S3_EXPRESS_AZ[region];
+	if (def.service === "s3_express" && expressAz) {
+		if (hasRuns) return az === expressAz ? 0 : az === primaryAz ? 1 : 2;
+		return az === expressAz ? 3 : az === primaryAz ? 4 : 5;
+	}
+	if (hasRuns) return !primaryAz || az === primaryAz ? 0 : 1;
+	return !primaryAz || az === primaryAz ? 2 : 3;
+}
+
+/** The Series DEF selects among SERIES: measured on TYPE from REGION, preferred AZ first, then most counted Runs, newest Run, lowest id. */
 export function candidates(def: RowDef, series: readonly SeriesRow[], type: string, region: string): SeriesRow[] {
 	return series
 		.filter((row) => instanceTypeOf(row) === type && regionOf(row) === region && matchesRow(def, row))
 		.sort((a, b) => {
-			const ca = (a.derivations.runs_v1?.counted_runs ?? 0) as number;
-			const cb = (b.derivations.runs_v1?.counted_runs ?? 0) as number;
+			const rankDiff = azRank(def, a, region) - azRank(def, b, region);
+			if (rankDiff !== 0) return rankDiff;
+			const ca = countedOf(def, a);
+			const cb = countedOf(def, b);
 			return cb - ca || String(b.newest_run_started_at ?? "").localeCompare(String(a.newest_run_started_at ?? "")) || a.id.localeCompare(b.id);
 		});
 }
@@ -830,7 +891,7 @@ export function selectCells(def: RowDef, series: readonly SeriesRow[], machines:
 /** The timetable, from every Series of the tree, for MACHINES (in the page's order), in REGION. */
 export function timetable(series: readonly SeriesRow[], machines: readonly string[], region: string, notes: string[] = []): TimetableRow[] {
 	return TIMETABLE_ROWS.map((def): TimetableRow => {
-		const { params: _p, without: _w, build: _b, service: _s, pending: _n, destinations: _d, ...shown } = def;
+		const { params: _p, without: _w, build: _b, service: _s, pending: _n, destinations: _d, az: _a, ...shown } = def;
 		const cells = selectCells(def, series, machines, region);
 		const at = def.ref.map((type) => machines.indexOf(type)).filter((i) => i >= 0);
 		const has = (i: number, figure: boolean) => {
@@ -839,7 +900,10 @@ export function timetable(series: readonly SeriesRow[], machines: readonly strin
 		};
 		const refIndex = at.find((i) => has(i, true)) ?? at.find((i) => has(i, false)) ?? at[0] ?? null;
 		if (refIndex === null || !has(refIndex, true)) notes.push(`timetable row ${def.key}: no machine of its Reference stack has a figure, so it shows a dash`);
-		const row: TimetableRow = { ...shown, cells, refIndex };
+		const refCell = refIndex !== null ? cells[refIndex] : undefined;
+		const refAz = refCell && "id" in refCell ? refCell.az : null;
+		const badges = withLocalityBadge(def.badges, expressLocalityBadge(def.service, refAz, region));
+		const row: TimetableRow = { ...shown, badges, cells, refIndex };
 		if (def.destinations) {
 			const all = AWS_REGIONS.map((to) => selectCells({ ...def, service: s3FixturesService(to) }, series, machines, region));
 			row.destinations = { regions: AWS_REGIONS, cells: all, self: AWS_REGIONS.findIndex((to) => s3FixturesService(to) === def.service) };

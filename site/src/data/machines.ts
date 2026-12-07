@@ -22,7 +22,7 @@
  */
 import type { Machine, SiteData } from "./index";
 import { opBenchmarks } from "./ops";
-import { SUBSYSTEMS, type Subsystem, type TimetableCell, type TimetableRow, TIMETABLE_ROWS } from "./timetable";
+import { expressLocalityBadge, type RowDef, SUBSYSTEMS, type Subsystem, type TimetableCell, type TimetableRow, TIMETABLE_ROWS, withLocalityBadge } from "./timetable";
 import { instanceTypeOf, regionOf, type SeriesRow } from "./tree";
 
 /** The address of the directory, and of a type's profile. */
@@ -178,24 +178,29 @@ export function spotOf(type: string, series: readonly SeriesRow[]): Spot {
 	return { probes };
 }
 
-const profileRow = (row: TimetableRow, index: number, linked: ReadonlySet<string>): ProfileRow => ({
-	key: row.key,
-	subsystem: row.subsystem,
-	label: row.label,
-	benchmark: row.benchmark,
-	...(row.per ? { per: row.per } : {}),
-	...(row.perCount ? { perCount: row.perCount } : {}),
-	...(row.rate ? { rate: row.rate } : {}),
-	cost: row.cost,
-	badges: row.badges,
-	cell: row.cells[index] ?? { absent: "the data give none" },
-	linked: linked.has(row.benchmark),
-});
+const profileRow = (row: TimetableRow, def: RowDef | undefined, index: number, region: string, linked: ReadonlySet<string>): ProfileRow => {
+	const cell: MachineCell = row.cells[index] ?? { absent: "the data give none" };
+	const cellAz = isMachineCell(cell) ? cell.az : null;
+	const badges = def ? withLocalityBadge(def.badges, expressLocalityBadge(def.service, cellAz, region)) : row.badges;
+	return {
+		key: row.key,
+		subsystem: row.subsystem,
+		label: row.label,
+		benchmark: row.benchmark,
+		...(row.per ? { per: row.per } : {}),
+		...(row.perCount ? { perCount: row.perCount } : {}),
+		...(row.rate ? { rate: row.rate } : {}),
+		cost: row.cost,
+		badges,
+		cell,
+		linked: linked.has(row.benchmark),
+	};
+};
 
 /** The directory and every profile, from DATA (siteData's): one entry and one profile per machine type, in DATA's order. */
 export function machinesData(data: Pick<SiteData, "machines" | "series" | "timetable" | "region">): { entries: DirectoryEntry[]; profiles: MachineProfile[] } {
 	const linked = new Set(opBenchmarks(data.series));
-	const refOf = new Map(TIMETABLE_ROWS.map((def) => [def.key, def.ref]));
+	const defByKey = new Map(TIMETABLE_ROWS.map((def) => [def.key, def]));
 	const entries: DirectoryEntry[] = [];
 	const profiles: MachineProfile[] = [];
 	data.machines.forEach((machine, index) => {
@@ -205,7 +210,7 @@ export function machinesData(data: Pick<SiteData, "machines" | "series" | "timet
 		const rowOf = (key: string) => {
 			const row = data.timetable.find((r) => r.key === key);
 			if (!row) throw new Error(`src/data/machines.ts names the timetable row ${key}, which src/data/timetable.ts no longer has`);
-			return profileRow(row, index, linked);
+			return profileRow(row, defByKey.get(row.key), index, data.region, linked);
 		};
 		const figures = Object.fromEntries(DIRECTORY_FIGURES.map((f) => [f.key, rowOf(f.row)])) as Record<DirectoryFigure, ProfileRow>;
 		entries.push({ facts, spot, figures });
@@ -214,9 +219,10 @@ export function machinesData(data: Pick<SiteData, "machines" | "series" | "timet
 			const elsewhere: string[] = [];
 			for (const row of data.timetable) {
 				if (!group.subsystems.includes(row.subsystem)) continue;
-				const shown = profileRow(row, index, linked);
+				const def = defByKey.get(row.key);
+				const shown = profileRow(row, def, index, data.region, linked);
 				const tier = tierOf(row.subsystem);
-				if (isMachineCell(shown.cell) || (refOf.get(row.key) ?? []).includes(type)) rows.push(shown);
+				if (isMachineCell(shown.cell) || (def?.ref ?? []).includes(type)) rows.push(shown);
 				else elsewhere.push(tier ? `${row.label} (${tier})` : row.label);
 			}
 			return { key: group.key, title: group.title, rows, elsewhere };

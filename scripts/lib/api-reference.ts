@@ -994,14 +994,23 @@ export function overviewPage(): string {
 
 interface Schedule {
 	targets: Array<{ instance_type: string; vcpus: number; zone: string; boots_utc: string[] }>;
+	az_targets?: Array<{ instance_type: string; vcpus: number; zone: string; boots_utc: string[]; benchmarks: string[] }>;
 	remote_targets?: Array<{ instance_type: string; zone: string; boots_utc: string[]; benchmarks: string[] }>;
-	benchmarks: Array<{ name: string; params: unknown[]; instance_types?: string[]; service?: string; scope?: string }>;
+	benchmarks: Array<{ name: string; params: unknown[]; instance_types?: string[]; service?: string; scope?: string; az_probe?: boolean }>;
 }
 
 /** The machines page, /docs/machines, from schedule.json. */
 export function machinesPage(schedule: Schedule): string {
 	const rows = schedule.targets.map((target) => `| ${markdownText(target.instance_type)} | ${target.vcpus} | ${markdownText(target.zone)} | ${target.boots_utc.join(", ")} |`);
 	const blocks = [`# ${MACHINES.title}`, MACHINES.intro(schedule.targets.length), MACHINES.boot, [MACHINES.columns, "|---|---:|---|---|", ...rows].join("\n"), MACHINES.after];
+	const azTargets = schedule.az_targets ?? [];
+	if (azTargets.length > 0) {
+		const azRows = azTargets.map((target) => {
+			const benches = target.benchmarks.map((name) => `[${markdownText(name)}](/docs/benchmarks/${name})`).join(", ");
+			return `| ${markdownText(target.instance_type)} | ${target.vcpus} | ${markdownText(target.zone)} | ${target.boots_utc.join(", ")} | ${benches} |`;
+		});
+		blocks.push(MACHINES.azHeading, MACHINES.azIntro, [MACHINES.azColumns, "|---|---:|---|---|---|", ...azRows].join("\n"));
+	}
 	const remoteTargets = schedule.remote_targets ?? [];
 	if (remoteTargets.length > 0) {
 		const remoteRows = remoteTargets.map((target) => {

@@ -26,7 +26,7 @@ interface BootSummary {
 	runs: Array<Execution & { id: string }>;
 	not_run: Execution[];
 	build_failures: unknown[];
-	left_out: Array<Execution & { instance_types: string[] }>;
+	left_out: Array<Execution & { instance_types?: string[]; az_zone?: string }>;
 }
 
 interface Outcome {
@@ -158,6 +158,49 @@ describe("a schedule naming instance types", () => {
 			]);
 			// The summary accounts for every execution the schedule names.
 			expect(boot.runs.length + boot.not_run.length + boot.left_out.length).toBe(7);
+		},
+		SLOW,
+	);
+
+	test(
+		"on an az_targets box in us-east-2a, runs strictly az_probe entries in its benchmarks list and leaves out the rest without building unlisted benchmarks",
+		() => {
+			const { status, runs, boot, builds } = race("az-probe");
+			expectValid(runs);
+			expect(status).toBe(0);
+			expect(boot.provider).toMatchObject({ instance_type: "c8i.2xlarge", availability_zone: "us-east-2a", availability_zone_id: "use2-az1" });
+			expect(runs.map((run) => run.params)).toEqual([
+				{ mode: "quick", n: 1 },
+				{ mode: "quick", n: 2 },
+			]);
+			expect(builds).toEqual([["benchmarks/fake", "BUILD=static"]]);
+			expect(boot.build_failures).toEqual([]);
+			expect(boot.not_run).toEqual([]);
+			expect(boot.left_out).toEqual([
+				{ benchmark: "fake", build: "static", params: { mode: "quick", n: 3 }, az_zone: "us-east-2a" },
+				{ benchmark: "fake", build: "static", params: { mode: "quick", n: 4 }, az_zone: "us-east-2a" },
+				{ benchmark: "absent", build: "static", params: { n: 5 }, az_zone: "us-east-2a" },
+			]);
+		},
+		SLOW,
+	);
+
+	test(
+		"on an az_targets box whose IMDS omits placement/availability-zone, LEDGERMATH_AZ_ZONE still restricts execution to az_probe entries",
+		() => {
+			const { status, runs, boot, builds } = race("az-probe-no-imds-zone");
+			expectValid(runs);
+			expect(status).toBe(0);
+			expect(runs.map((run) => run.params)).toEqual([
+				{ mode: "quick", n: 1 },
+				{ mode: "quick", n: 2 },
+			]);
+			expect(builds).toEqual([["benchmarks/fake", "BUILD=static"]]);
+			expect(boot.left_out).toEqual([
+				{ benchmark: "fake", build: "static", params: { mode: "quick", n: 3 }, az_zone: "us-east-2a" },
+				{ benchmark: "fake", build: "static", params: { mode: "quick", n: 4 }, az_zone: "us-east-2a" },
+				{ benchmark: "absent", build: "static", params: { n: 5 }, az_zone: "us-east-2a" },
+			]);
 		},
 		SLOW,
 	);

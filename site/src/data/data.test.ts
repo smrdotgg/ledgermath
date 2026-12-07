@@ -26,6 +26,7 @@ import {
 	siteData,
 	type SiteData,
 } from ".";
+import { machinesData } from "./machines";
 import { compareMoments, instanceTypeOf, parseSeriesList, readTree, type SeriesRow, type Tree } from "./tree";
 
 const FIXTURE = join(import.meta.dir, "..", "..", "fixtures", "tree");
@@ -240,6 +241,74 @@ describe("the headline selection", () => {
 		const d = siteData(variant((t) => t.seriesList.series.push(pool)));
 		const cell = d.headline.find((row) => row.choice.benchmark === "http_get")!.cells.find((c) => c.machine.instanceType === "m5.large")!;
 		expect(cell.series?.id).toBe(single.id);
+	});
+
+	test("multi-AZ Series in us-east-2: non-Express prefers use2-az3; S3 Express prefers same-AZ use2-az2 once counted and falls back to use2-az3 when 0 counted", () => {
+		const httpGetChoice = HEADLINE_CHOICES.find((c) => c.benchmark === "http_get")!;
+		const baseGet = data.series.find((row) => matchesChoice(httpGetChoice, row) && instanceTypeOf(row) === "c8i.2xlarge")!;
+		const baseGetC6i = data.series.find((row) => matchesChoice(httpGetChoice, row) && instanceTypeOf(row) === "c6i.8xlarge")!;
+		const cloneAs = (base: SeriesRow, id: string, az: string, opts: { service?: string; auth?: string; counted?: number } = {}): SeriesRow => {
+			const row = structuredClone(base);
+			row.id = id;
+			row.url = `https://api.ledgermath.com/v1/series/${id}.json`;
+			row.target = { provider: "aws", instance_type: base.target.instance_type, availability_zone_id: az };
+			if (opts.service !== undefined) row.service = opts.service;
+			if (opts.auth !== undefined) row.params = { ...row.params, auth: opts.auth };
+			if (opts.counted !== undefined) {
+				row.derivations.runs_v1!.counted_runs = opts.counted;
+				const req = row.derivations.requests_v1 as Record<string, unknown> | undefined;
+				if (req) {
+					req.counted_runs = opts.counted;
+					if (opts.counted === 0) req.pool = { runs: 0, requests: 0, failed: 0, phases: {} };
+				}
+			}
+			return row;
+		};
+
+		// 1. Standard GET across all 3 AZs (with MORE runs in az1/az2): headline & timetable stay on use2-az3.
+		// 2. S3 Express across az3 (counted) and az2 (0 counted): falls back to use2-az3 with "cross AZ" badge.
+		const fallbackTree = variant((t) => {
+			t.seriesList.series.push(
+				cloneAs(baseGet, "aaa000000001", "use2-az1", { counted: 500 }),
+				cloneAs(baseGet, "aaa000000002", "use2-az2", { counted: 500 }),
+				cloneAs(baseGet, "bbb000000003", "use2-az3", { service: "s3_express", auth: "s3express", counted: 10 }),
+				cloneAs(baseGet, "bbb000000002", "use2-az2", { service: "s3_express", auth: "s3express", counted: 0 }),
+				cloneAs(baseGetC6i, "ccc000000003", "use2-az3", { service: "s3_express", auth: "s3express", counted: 10 }),
+			);
+		});
+		const fallbackData = siteData(fallbackTree);
+		const headlineC8i = fallbackData.headline.find((r) => r.choice.benchmark === "http_get")!.cells.find((c) => c.machine.instanceType === "c8i.2xlarge")!;
+		expect(headlineC8i.series?.id).toBe(baseGet.id);
+		const c8iIdx = fallbackData.machines.findIndex((m) => m.instanceType === "c8i.2xlarge");
+		const stdRow = fallbackData.timetable.find((r) => r.key === "s3-get")!;
+		expect((stdRow.cells[c8iIdx] as { id: string }).id).toBe(baseGet.id);
+		const expFallbackRow = fallbackData.timetable.find((r) => r.key === "s3x-get")!;
+		expect((expFallbackRow.cells[c8iIdx] as { id: string }).id).toBe("bbb000000003");
+		expect(expFallbackRow.badges).toContain("cross AZ");
+		expect(expFallbackRow.badges).not.toContain("same AZ");
+
+		// 3. Once use2-az2 has counted Runs for S3 Express, it wins on c8i.2xlarge ("same AZ") while c6i.8xlarge stays on use2-az3 ("cross AZ").
+		const liveAz2Tree = variant((t) => {
+			t.seriesList.series.push(
+				cloneAs(baseGet, "aaa000000001", "use2-az1", { counted: 500 }),
+				cloneAs(baseGet, "aaa000000002", "use2-az2", { counted: 500 }),
+				cloneAs(baseGet, "bbb000000001", "use2-az1", { service: "s3_express", auth: "s3express", counted: 20 }),
+				cloneAs(baseGet, "bbb000000003", "use2-az3", { service: "s3_express", auth: "s3express", counted: 50 }),
+				cloneAs(baseGet, "bbb000000002", "use2-az2", { service: "s3_express", auth: "s3express", counted: 2 }),
+				cloneAs(baseGetC6i, "ccc000000003", "use2-az3", { service: "s3_express", auth: "s3express", counted: 10 }),
+			);
+		});
+		const liveData = siteData(liveAz2Tree);
+		const expLiveRow = liveData.timetable.find((r) => r.key === "s3x-get")!;
+		expect((expLiveRow.cells[c8iIdx] as { id: string }).id).toBe("bbb000000002");
+		expect(expLiveRow.badges).toContain("same AZ");
+		expect(expLiveRow.badges).not.toContain("cross AZ");
+
+		const { profiles } = machinesData(liveData);
+		const c8iProfileRow = profiles.find((p) => p.facts.instanceType === "c8i.2xlarge")!.groups.flatMap((g) => g.rows).find((r) => r.key === "s3x-get")!;
+		const c6iProfileRow = profiles.find((p) => p.facts.instanceType === "c6i.8xlarge")!.groups.flatMap((g) => g.rows).find((r) => r.key === "s3x-get")!;
+		expect(c8iProfileRow.badges).toContain("same AZ");
+		expect(c6iProfileRow.badges).toContain("cross AZ");
 	});
 });
 

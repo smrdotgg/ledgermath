@@ -1145,7 +1145,7 @@ def main():
     for option, variable in (("scratch-role", "SCRATCH_ROLE"), ("s3express-endpoint", "S3EXPRESS_ENDPOINT"), ("s3express-bucket", "S3EXPRESS_BUCKET"),
                              ("s3express-zone-id", "S3EXPRESS_ZONE_ID"), ("s3express-role", "S3EXPRESS_ROLE"), ("ec2-endpoint", "EC2_ENDPOINT"),
                              ("ec2-role", "EC2_ROLE"), ("peer-same-az", "PEER_SAME_AZ"), ("peer-same-az-zone", "PEER_SAME_AZ_ZONE"),
-                             ("peer-cross-az", "PEER_CROSS_AZ"), ("peer-cross-az-zone", "PEER_CROSS_AZ_ZONE")):
+                             ("peer-cross-az", "PEER_CROSS_AZ"), ("peer-cross-az-zone", "PEER_CROSS_AZ_ZONE"), ("az-zone", "AZ_ZONE")):
         parser.add_argument("--" + option, default=os.environ.get("LEDGERMATH_" + variable) or None, help="default: $LEDGERMATH_" + variable)
     parser.add_argument("--peer-port-first", type=int, default=PEER_PORT_FIRST, help=argparse.SUPPRESS)
     parser.add_argument("--peer-wait-seconds", type=float, default=300, help=argparse.SUPPRESS)
@@ -1235,6 +1235,26 @@ def main():
                 remote_allowed = set(remote_target.get("benchmarks") or [])
                 if remote_target.get("instance_type") == instance_type:
                     break
+    # If this box booted as an az_targets probe (either explicitly declared by
+    # user-data LEDGERMATH_AZ_ZONE / --az-zone, or detected from IMDS
+    # placement/availability-zone), run strictly the entries marked az_probe: true
+    # whose benchmark is in that AZ target's benchmarks list. When --az-zone is
+    # given explicitly, fail closed if it matches no az_targets entry so a
+    # missing IMDS zone read can never fall through to the primary workload.
+    az_allowed = None
+    az_zone_label = None
+    if remote_allowed is None:
+        effective_az_zone = args.az_zone or availability_zone
+        for az_target in schedule.get("az_targets") or []:
+            if effective_az_zone is not None and az_target.get("zone") == effective_az_zone:
+                if az_target.get("instance_type") == instance_type or az_allowed is None:
+                    az_allowed = set(az_target.get("benchmarks") or [])
+                    az_zone_label = effective_az_zone
+                    if az_target.get("instance_type") == instance_type:
+                        break
+        if args.az_zone is not None and az_allowed is None:
+            az_allowed = set()
+            az_zone_label = args.az_zone
     # (benchmark, build) -> what build() returned, or None when it failed. Two
     # entries of one benchmark share its binaries.
     builds = {}
@@ -1252,6 +1272,15 @@ def main():
                                                         "remote_zone": availability_zone})
                     log("left out %s: remote target in %s runs %s only (scope=%s)"
                         % (name, availability_zone, ", ".join(sorted(remote_allowed)), scope or "all"))
+                    continue
+            elif az_allowed is not None:
+                if not benchmark.get("az_probe") or name not in az_allowed or scope == "remote":
+                    for params in benchmark["params"]:
+                        for build_name in benchmark["builds"]:
+                            summary["left_out"].append({"benchmark": name, "build": build_name, "params": params,
+                                                        "az_zone": az_zone_label})
+                    log("left out %s: AZ probe target in %s runs az_probe entries of %s only"
+                        % (name, az_zone_label, ", ".join(sorted(az_allowed))))
                     continue
             elif scope == "remote":
                 for params in benchmark["params"]:

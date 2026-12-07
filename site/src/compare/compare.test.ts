@@ -3,9 +3,9 @@
 // its data-entry) whatever the order.
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { compareData, type Column, SHOWDOWNS, withTail } from "../data/compare";
+import { compareData, type Column, SHOWDOWNS, statusOf, withTail } from "../data/compare";
 import { siteData } from "../data/index";
-import { readTree } from "../data/tree";
+import { readTree, type SeriesRow } from "../data/tree";
 import { isFig } from "../op/said";
 import { type Order, sortRows } from "../tables/sort";
 import { COLUMN_HEAD, COMPARE_FIRST, type CompareSort, entryBadges, entryItems, entrySortValue } from "./said";
@@ -92,5 +92,87 @@ describe("a showdown's table sorts", () => {
 		expect(entrySortValue(item, "variant")).toBe(entryBadges(item.entry).join(" "));
 		expect(entrySortValue(item, "setup")).toBe(item.entry.label);
 		expect(entrySortValue(item, "machine")).toBe(item.row?.type ?? item.entry.preferred);
+	});
+});
+
+describe("S3 showdown: Same AZ vs. cross AZ", () => {
+	test("renders 12 AZ entries with graceful pending notes before az1/az2 Series exist", () => {
+		const s3 = shows.find((s) => s.slug === "s3")!;
+		const az = s3.sections.find((sec) => sec.key === "az")!;
+		expect(az.title).toBe("Same AZ vs. cross AZ");
+		expect(az.entries).toHaveLength(12);
+		const az1Get = az.entries.find((e) => e.label === "Express GET, cross AZ (use2-az1)")!;
+		const az2Get = az.entries.find((e) => e.label === "Express GET, same AZ")!;
+		expect(az1Get.id).toBeNull();
+		expect(az1Get.why).toContain("us-east-2a (use2-az1)");
+		expect(az2Get.id).toBeNull();
+		expect(az2Get.why).toContain("us-east-2b (use2-az2)");
+	});
+
+	test("reports recorded failed Runs honestly instead of claiming no Run yet", () => {
+		const stdGet = data.series.find(
+			(r) => r.benchmark === "http_get" && r.service === "s3_fixtures" && r.target.instance_type === "c8i.2xlarge" && r.params.connection === "reused" && r.params.object_bytes === 4096,
+		)!;
+		const failed = structuredClone(stdGet);
+		failed.id = "exp-get-az1-failed";
+		failed.service = "s3_express";
+		failed.params = { auth: "s3express", connection: "reused", object_bytes: 4096 };
+		failed.target = { provider: "aws", instance_type: "c8i.2xlarge", availability_zone_id: "use2-az1" };
+		failed.derivations = {
+			runs_v1: { counted_runs: 0, failed_runs: 2, groups: 0, percentiles: { time_per_repetition_ns: null, bytes_per_second: null } },
+			requests_v2: { counted_runs: 0, failed_runs: 2, pool: null },
+		};
+		const showsWithFailed = compareData([...data.series, failed], data.region, data.machines.map((m) => m.instanceType));
+		const s3 = showsWithFailed.find((s) => s.slug === "s3")!;
+		const status = statusOf(s3);
+		expect(status.pending.some((p) => p.includes("Express GET, cross AZ (use2-az1)") && p.includes("recorded Runs failed"))).toBe(true);
+	});
+
+	test("pins each Same AZ vs. cross AZ row to its exact AZ and upgrades S3 Express overview rows to same-AZ use2-az2", () => {
+		const stdGet = data.series.find((r) => r.benchmark === "http_get" && r.service === "s3_fixtures" && r.target.instance_type === "c8i.2xlarge" && r.params.object_bytes === 4096 && r.params.connection === "reused" && !("key_pool_size" in r.params))!;
+		const mk = (id: string, benchmark: string, service: string, az: string, params: Record<string, string | number | boolean>): SeriesRow => {
+			const row = structuredClone(stdGet);
+			row.id = id;
+			row.url = `https://api.ledgermath.com/v1/series/${id}.json`;
+			row.benchmark = benchmark;
+			row.service = service;
+			row.params = params;
+			row.target = { provider: "aws", instance_type: "c8i.2xlarge", availability_zone_id: az };
+			return row;
+		};
+		const extra: SeriesRow[] = [];
+		for (const az of ["use2-az1", "use2-az2", "use2-az3"]) {
+			extra.push(
+				mk(`exp-get-${az}`, "http_get", "s3_express", az, { auth: "s3express", connection: "reused", object_bytes: 4096 }),
+				mk(`exp-head-${az}`, "http_head", "s3_express", az, { auth: "s3express", connection: "reused" }),
+				mk(`exp-put-${az}`, "http_put", "s3_express", az, { auth: "s3express", connection: "reused", condition: "none", object_bytes: 4096 }),
+			);
+			if (az !== "use2-az3") {
+				extra.push(mk(`std-get-${az}`, "http_get", "s3_fixtures", az, { ...stdGet.params }));
+			}
+		}
+		const multi = compareData([...data.series, ...extra], data.region, data.machines.map((m) => m.instanceType));
+		const s3 = multi.find((s) => s.slug === "s3")!;
+		const az = s3.sections.find((sec) => sec.key === "az")!;
+		expect(az.entries.map((e) => [e.label, e.id])).toEqual([
+			["Express GET, same AZ", "exp-get-use2-az2"],
+			["Express GET, cross AZ (use2-az1)", "exp-get-use2-az1"],
+			["Express GET, cross AZ (use2-az3)", "exp-get-use2-az3"],
+			["Express HEAD, same AZ", "exp-head-use2-az2"],
+			["Express HEAD, cross AZ (use2-az1)", "exp-head-use2-az1"],
+			["Express HEAD, cross AZ (use2-az3)", "exp-head-use2-az3"],
+			["Express PUT, same AZ", "exp-put-use2-az2"],
+			["Express PUT, cross AZ (use2-az1)", "exp-put-use2-az1"],
+			["Express PUT, cross AZ (use2-az3)", "exp-put-use2-az3"],
+			["Standard GET (use2-az1)", "std-get-use2-az1"],
+			["Standard GET (use2-az2)", "std-get-use2-az2"],
+			["Standard GET (use2-az3)", stdGet.id],
+		]);
+		const small = s3.sections.find((sec) => sec.key === "small")!;
+		const expGet = small.entries.find((e) => e.label === "Express GET")!;
+		const stdGetEntry = small.entries.find((e) => e.label === "Standard repeated-key GET")!;
+		expect(expGet.id).toBe("exp-get-use2-az2");
+		expect(expGet.badges).toContain("same AZ");
+		expect(stdGetEntry.id).toBe(stdGet.id);
 	});
 });

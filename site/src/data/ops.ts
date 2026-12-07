@@ -167,6 +167,7 @@ export type OpData = {
 const DIM_LABELS: Record<string, string> = {
 	service: "Service",
 	from: "From",
+	az: "AZ",
 	build: "Build",
 	arch: "CPU",
 	algorithm: "Algorithm",
@@ -202,10 +203,11 @@ const DIM_LABELS: Record<string, string> = {
 /** Whether an instance type is a Graviton (arm64) one: c8g, i4g, m6gd. */
 export const isGraviton = (type: string | null) => !!type && /^[a-z]+\d+[a-z]*g[a-z]*\./.test(type);
 
-/** A row's value of DIM: its Service, the Region it ran from, its build, its CPU, or a param (null when it has none). */
+/** A row's value of DIM: its Service, the Region it ran from, its AZ, its build, its CPU, or a param (null when it has none). */
 export function dimValue(data: Pick<OpData, "fixed">, row: OpRow, key: string): Scalar | null {
 	if (key === "service") return row.service;
 	if (key === "from") return row.region;
+	if (key === "az") return row.az;
 	if (key === "build") return row.build;
 	if (key === "arch") return row.type ? (isGraviton(row.type) ? "Graviton" : "x86") : null;
 	return row.p[key] ?? data.fixed[key] ?? null;
@@ -327,8 +329,16 @@ export function opData(benchmark: string, series: readonly SeriesRow[], home: st
 		for (const key of varying) if (key in row.params) rows[i]!.p[key] = row.params[key]!;
 	});
 
-	// The dims: the Service, the Region a Series ran from, the build, the CPU (where both kinds ran), and every param that varies and says what is measured.
-	const candidates = ["service", "from", "build", "arch", ...varying.filter((key) => !SETUP_PARAMS.has(key))];
+	// Expose AZ as a filter/badge dim whenever any single Region has Series from multiple Availability Zones.
+	const azsByRegion = new Map<string, Set<string>>();
+	for (const row of rows) {
+		if (!row.region || !row.az) continue;
+		azsByRegion.set(row.region, (azsByRegion.get(row.region) ?? new Set()).add(row.az));
+	}
+	const multiAzInRegion = [...azsByRegion.values()].some((azs) => azs.size > 1);
+
+	// The dims: the Service, the Region a Series ran from, the AZ (where a Region has multiple), the build, the CPU (where both kinds ran), and every param that varies and says what is measured.
+	const candidates = ["service", "from", ...(multiAzInRegion ? ["az"] : []), "build", "arch", ...varying.filter((key) => !SETUP_PARAMS.has(key))];
 	const partial: Pick<OpData, "fixed"> = { fixed };
 	const dims: OpDim[] = [];
 	for (const key of candidates) {
@@ -336,8 +346,8 @@ export function opData(benchmark: string, series: readonly SeriesRow[], home: st
 		if (values.length < 2) continue;
 		dims.push({ key, label: DIM_LABELS[key] ?? key.replace(/_/g, " "), values });
 	}
-	// A sweep page walks its sweep param last; the "From" Region and the Service lead.
-	const order = (key: string) => (key === meta.sweep ? 99 : key === "from" ? 0 : key === "service" ? 1 : 2);
+	// A sweep page walks its sweep param last; the "From" Region, AZ and Service lead.
+	const order = (key: string) => (key === meta.sweep ? 99 : key === "from" ? 0 : key === "az" ? 1 : key === "service" ? 2 : 3);
 	dims.sort((a, b) => order(a.key) - order(b.key));
 
 	// A setup param that tells apart rows the dims and the machine type do not: said in the row's note.
@@ -376,7 +386,7 @@ export function opData(benchmark: string, series: readonly SeriesRow[], home: st
 		if (dim.key === "from") want = dim.values.includes(home) ? home : "*";
 		else if (dim.key === "service" && def && !meta.open?.includes("service")) want = def.service ?? null;
 		else if (dim.key === "build") want = dim.values.includes("static") ? "static" : "*";
-		else if (dim.key === meta.sweep || dim.key === "arch" || meta.open?.includes(dim.key)) want = "*";
+		else if (dim.key === meta.sweep || dim.key === "arch" || dim.key === "az" || meta.open?.includes(dim.key)) want = "*";
 		else if (def && dim.key in def.params) {
 			const p = def.params[dim.key]!;
 			want = Array.isArray(p) ? ((p as Scalar[]).find((v) => dim.values.includes(v)) ?? "*") : (p as Scalar);
