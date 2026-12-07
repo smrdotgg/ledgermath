@@ -114,7 +114,9 @@ header nav a.on, header nav a[aria-current="page"], footer a[aria-current="page"
 footer.wrap { display: flex; justify-content: center; flex-wrap: wrap; gap: .5rem 1.75rem; padding-top: 4rem; padding-bottom: 1.75rem; color: var(--muted); }
 
 /* ---------------------------------------------------------------- headline and latest runs */
-.hero { display: grid; grid-template-columns: minmax(0, 1fr) 21rem; gap: 2rem 4rem; align-items: end; padding: 3.5rem 0 3rem; }
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) 21rem; gap: 2rem 4rem; align-items: end; padding: 2rem 0 3rem; }
+.agent-note { margin-bottom: 1.25rem; font-size: .8125rem; line-height: 1.45; color: var(--hero-muted); }
+.agent-note b { font-weight: 600; color: var(--fg); }
 
 /* The headline is one column as wide as its longer line; the shorter line ends in dot art that
    runs to the same edge, as the daisies and the church fill the last line on smr.gg. The longer
@@ -160,7 +162,8 @@ h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
 .small { font-size: .75rem; line-height: 1.4; }
 .numbers { padding-top: 0; }
 .numbers h2 { font-size: 1.5rem; line-height: 2rem; }
-.tt-top .note { margin-top: .4rem; max-width: 54rem; }
+.tt-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem 1rem; }
+.tt-top .note { margin-top: 0; font-size: .8125rem; }
 
 /* The controls: rows of pills, the one chosen filled. */
 .controls { margin-top: 1.5rem; display: grid; gap: .75rem; }
@@ -807,7 +810,7 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
 
 /* ---------------------------------------------------------------- narrower screens */
 @media (max-width: 66rem) {
-  .hero { grid-template-columns: minmax(0, 1fr); align-items: start; padding: 3.5rem 0 4rem; }
+  .hero { grid-template-columns: minmax(0, 1fr); align-items: start; padding: 2rem 0 4rem; }
   .latest { max-width: 34rem; }
   .numbers { padding-top: .5rem; }
 }
@@ -819,7 +822,8 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
   header.wrap { gap: 1rem; }
   .mark { font-size: 1.125rem; }
   nav { gap: .35rem .8rem; flex-wrap: wrap; justify-content: flex-end; }
-  .hero { padding: 2.5rem 0 3.5rem; }
+  .hero { padding: 1.5rem 0 3.5rem; }
+  .agent-note { margin-bottom: 1rem; }
   .sub { margin-top: 1rem; font-size: 1.25rem; line-height: 1.75rem; }
   [data-napkin] .closing { gap: 1.25rem; padding-top: 4.5rem; }
   .closing p { font-size: 1.25rem; line-height: 1.75rem; }

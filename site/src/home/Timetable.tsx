@@ -7,7 +7,7 @@
 // What the build renders is the default state: the Reference stack, every subsystem, no row open.
 // The application takes that over as it is and changes it only when the reader asks.
 import { createSignal, For, onSettled, Show } from "solid-js";
-import { benchmarkDocsUrl, COST_UNITS, formatCount, formatMoment, type PageData, type PageMachine, type Subsystem, SUBSYSTEMS, type TimetableCell, type TimetableRow, formatUsd } from "../data";
+import { benchmarkDocsUrl, COST_UNITS, formatCount, type PageData, type PageMachine, SUBSYSTEMS, type TimetableCell, type TimetableRow, formatUsd } from "../data";
 import { costSaid, duration, exactly, rate, said, tail } from "./format";
 import { createLoader, Inspector } from "./Inspector";
 import { savesData } from "./loader";
@@ -61,9 +61,6 @@ function Destinations(props: { from: string; regions: readonly string[]; cells: 
 export function Timetable(props: { data: PageData; timetable: readonly TimetableRow[]; drawers?: string | null }) {
 	const { machines } = props.data;
 	const rows = props.timetable;
-	/** -1: the Reference stack; else an index into machines. */
-	const [slice, setSlice] = createSignal(-1);
-	const [filter, setFilter] = createSignal<Subsystem | "all">("all");
 	const [open, setOpen] = createSignal<Set<string>>(new Set());
 	// Every drawer's Series file, from the site's drawers pack: one same-origin request once the page
 	// has loaded, so that a drawer opens at once and nothing goes to the data API (./loader.ts).
@@ -71,7 +68,7 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 	onSettled(() => void (savesData() || loader.warm()));
 
 	const pick = (row: TimetableRow): Picked => {
-		const index = slice() === -1 ? row.refIndex : slice();
+		const index = row.refIndex;
 		if (index === null) return { index: -1, cell: null, absent: "no machine type is priced for this row" };
 		const c = row.cells[index];
 		return { index, cell: isCell(c) ? c : null, absent: c && "absent" in c && c.absent ? c.absent : "the data give none" };
@@ -84,64 +81,14 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 			return next;
 		});
 
-	const newest = props.data.newestRunStartedAt ? formatMoment(props.data.newestRunStartedAt) : null;
-
 	return (
 		<section class="numbers" aria-labelledby="numbers">
 			<div class="tt-top">
-				<h2 id="numbers">Timetable</h2>
-				<p class="note">
-					AWS {props.data.region}
-					{newest && (
-						<>
-							{" · "}
-							<time datetime={newest.iso} title={newest.full}>
-								{newest.longDate}, {newest.minute} UTC
-							</time>
-							{" · "}prices {props.data.priceDate}
-						</>
-					)}
-				</p>
+				<h2 id="numbers">Selected numbers</h2>
+				<p class="note">AWS {props.data.region} · click any row to explore more</p>
 			</div>
 
-			<div class="controls">
-				<div class="control">
-					<span class="control-name" id="slice-name">
-						Machines
-					</span>
-					<div class="pills" role="group" aria-labelledby="slice-name">
-						<button type="button" class="pill" aria-pressed={slice() === -1 ? "true" : "false"} onClick={() => setSlice(-1)} title="For each row, the host that tier is usually measured on">
-							Reference stack
-						</button>
-						<For each={machines}>
-							{(m, i) => (
-								<button type="button" class="pill" aria-pressed={slice() === i() ? "true" : "false"} onClick={() => setSlice(i())} title={hostTitle(m, null)}>
-									{m.instanceType}
-								</button>
-							)}
-						</For>
-					</div>
-				</div>
-				<div class="control">
-					<span class="control-name" id="filter-name">
-						Subsystem
-					</span>
-					<div class="pills" role="group" aria-labelledby="filter-name">
-						<button type="button" class="pill" aria-pressed={filter() === "all" ? "true" : "false"} onClick={() => setFilter("all")}>
-							All
-						</button>
-						<For each={SUBSYSTEMS}>
-							{(s) => (
-								<button type="button" class="pill" aria-pressed={filter() === s.id ? "true" : "false"} onClick={() => setFilter(s.id)}>
-									{s.pill}
-								</button>
-							)}
-						</For>
-					</div>
-				</div>
-			</div>
-
-			<div class="scroll" tabindex="0" role="region" aria-label="The timetable">
+			<div class="scroll" tabindex="0" role="region" aria-label="Selected numbers">
 				<table class="tt">
 					<colgroup>
 						<col class="c-op" />
@@ -165,7 +112,7 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 					</thead>
 					<For each={SUBSYSTEMS}>
 						{(s) => (
-							<tbody hidden={filter() !== "all" && filter() !== s.id}>
+							<tbody>
 								<tr class="section">
 									<th scope="rowgroup" colspan={6}>
 										<span>{s.title}</span>
@@ -201,10 +148,10 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 		};
 		// Any other row: the drawer may inspect another machine than the page's (Across machines),
 		// until the reader picks other Machines above.
-		const [inspect, setInspect] = createSignal<{ at: number; index: number } | null>(null);
+		const [inspect, setInspect] = createSignal<number | null>(null);
 		const inspectedIndex = () => {
 			const o = inspect();
-			return o && o.at === slice() && isCell(row.cells[o.index]) ? o.index : picked().index;
+			return o !== null && isCell(row.cells[o]) ? o : picked().index;
 		};
 		const inspected = () => {
 			const c = row.cells[inspectedIndex()];
@@ -326,7 +273,7 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 								across={
 									row.destinations
 										? undefined
-										: { machines, cells: () => row.cells.map((c) => (isCell(c) ? c : null)), active: inspectedIndex, onPick: (index) => setInspect({ at: slice(), index }) }
+										: { machines, cells: () => row.cells.map((c) => (isCell(c) ? c : null)), active: inspectedIndex, onPick: setInspect }
 								}
 							/>
 						</td>
