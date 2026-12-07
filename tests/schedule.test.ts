@@ -792,6 +792,37 @@ describe("the schedule's check", () => {
 			).toEqual(['az_targets[0]: benchmark syscall has no matching az_probe schedule entry for "m5.large"']);
 		});
 	});
+	test("probes Spot prices for every unique (instance_type, zone) launched anywhere in schedule.json", () => {
+		const primaryRegion = FILE.targets[0]!.zone.replace(/[a-z]$/, "");
+		const measured = new Set<string>();
+		for (const t of FILE.targets) measured.add(`${t.instance_type}@${t.zone}`);
+		for (const t of FILE.az_targets ?? []) measured.add(`${t.instance_type}@${t.zone}`);
+		for (const t of FILE.remote_targets ?? []) measured.add(`${t.instance_type}@${t.zone}`);
+		if (FILE.peer_zone) {
+			for (const b of FILE.benchmarks) {
+				if (b.service === "net_peer_cross_az") {
+					const types = b.instance_types ?? FILE.targets.map((t) => t.instance_type);
+					for (const type of types) measured.add(`${type}@${FILE.peer_zone}`);
+				}
+			}
+		}
+		const probed = new Map<string, string>();
+		for (const b of FILE.benchmarks) {
+			if (b.name !== "ec2_launch_probe") continue;
+			for (const p of b.params) {
+				if (p.mode !== "spot_price") continue;
+				const key = `${p.target_instance_type}@${p.target_zone}`;
+				probed.set(key, b.service ?? "");
+			}
+		}
+		expect(measured.size).toBe(24);
+		for (const key of measured) {
+			const [, zone] = key.split("@") as [string, string];
+			const region = zone.replace(/[a-z]$/, "");
+			const wantService = region === primaryRegion ? "ec2_api" : `ec2_api_${region.replace(/-/g, "_")}`;
+			expect({ key, service: probed.get(key) }).toEqual({ key, service: wantService });
+		}
+	});
 });
 
 describe("an entry's instance types", () => {

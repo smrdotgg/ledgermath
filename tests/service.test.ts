@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { PEER_PORT_FIRST, PEER_SERVICES, parseSchedule, peerPorts, SERVICES } from "../infra/runs/schedule";
-import { EC2_API, NET_PEER_CROSS_AZ, NET_PEER_SAME_AZ, REMOTE_S3_SERVICES, S3_EXPRESS, S3_FIXTURES, S3_SCRATCH } from "../infra/runs/fixtures";
+import { EC2_API, NET_PEER_CROSS_AZ, NET_PEER_SAME_AZ, REMOTE_EC2_SERVICES, REMOTE_S3_SERVICES, S3_EXPRESS, S3_FIXTURES, S3_SCRATCH } from "../infra/runs/fixtures";
 import { readStream } from "../methods/run";
 import { checkBucketDirectory, describeErrors, loadValidators, type RunRecord } from "../scripts/check-runs";
 import { findSecrets, secretForms } from "../scripts/lib/secret-search";
@@ -372,7 +372,7 @@ describe("the secret search", () => {
 
 describe("the Services", () => {
 	test("the schedule accepts are the ones run.py knows and the stage makes", () => {
-		expect(SERVICES).toEqual([S3_FIXTURES, ...REMOTE_S3_SERVICES, S3_SCRATCH, S3_EXPRESS, NET_PEER_SAME_AZ, NET_PEER_CROSS_AZ, EC2_API]);
+		expect(SERVICES).toEqual([S3_FIXTURES, ...REMOTE_S3_SERVICES, S3_SCRATCH, S3_EXPRESS, NET_PEER_SAME_AZ, NET_PEER_CROSS_AZ, EC2_API, ...REMOTE_EC2_SERVICES]);
 		for (const [constant, value] of [
 			["S3_FIXTURES", S3_FIXTURES],
 			["S3_SCRATCH", S3_SCRATCH],
@@ -383,6 +383,7 @@ describe("the Services", () => {
 		]) {
 			expect(RUN_PY).toContain(`${constant} = "${value}"`);
 		}
+		expect(RUN_PY).toContain("REMOTE_EC2_SERVICES = {");
 		expect(RUN_PY).toContain(`PEER_SERVICES = {NET_PEER_SAME_AZ: "${PEER_SERVICES.net_peer_same_az}", NET_PEER_CROSS_AZ: "${PEER_SERVICES.net_peer_cross_az}"}`);
 		expect(RUN_PY).toContain(`PEER_PORT_FIRST = ${PEER_PORT_FIRST}`);
 	});

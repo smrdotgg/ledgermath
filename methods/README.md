@@ -24,7 +24,7 @@ which Series it derives (its definition `applies_to`) and what it makes of them,
 its own groups (`split_on`, `left_out`, what differed), which are a judgement about
 comparability and versioned with it.
 
-Six Methods exist, each with a name and a version:
+Seven Methods exist, each with a name and a version:
 
 - **`runs`**, version 1, in `runs/v1/`: every Series, one number per Run, percentiles across
   Runs. It was named `series` until 2026-11-30, when the Series stopped being its own.
@@ -38,6 +38,10 @@ Six Methods exist, each with a name and a version:
 - **`requests`**, version 2, in `requests/v2/`: the Series whose requests end in
   `http_op_ended` or `http_op_failed` (`http_head`, `http_put`), the same phases and
   arithmetic as version 1, with each response's status and the bytes sent.
+- **`probes`**, version 1, in `probes/v1/`: the Series whose streams emit `ec2_probe` events
+  (`ec2_launch_probe` in `spot_price` or `launch_ready` mode, and any later benchmark that
+  does), tallying probe outcomes, Spot prices and launch-to-running latencies per Run and
+  pooled.
 - **`economics`**, version 1, in `economics/v1/`: every Series of `runs` v1, priced: the
   instance's (and an attached volume's) On-Demand price, and the ratios that apply to its
   benchmark, each figure citing the prices it was made from in the daily price files.
@@ -78,6 +82,9 @@ never does. Each Method goes in `<name>/v<n>/`.
 | `requests/v2/index.ts` | Method `requests` v2: `gather()`, `derive()`, `serialize()` |
 | `requests/v2/requests.ts` | A stream read request by request, ending in `http_op_ended` or `http_op_failed` |
 | `requests/v2/record.ts` | Its reduced record of a stream |
+| `probes/v1/index.ts` | Method `probes` v1: `gather()`, `derive()`, `serialize()` |
+| `probes/v1/probes.ts` | `ec2_probe` events read and checked, probe counts, Spot price and launch latency summaries |
+| `probes/v1/record.ts` | Its reduced record of a stream |
 | `economics/v1/index.ts` | Method `economics` v1: `derive()` from `runs` v1's file and the price files, `serialize()` |
 | `economics/v1/prices.ts` | The price files read into rows, each price found by AWS's own attributes |
 | `economics/v1/ratios.ts` | Which figures apply to a benchmark, and the volumes' prices |
@@ -541,6 +548,30 @@ response is counted by status (`statuses`), the bytes the succeeded requests sen
 (`bytes_sent`), and each Run gives how many distinct targets its requests went to. Its
 request facts add the service a request was signed for (`signing_service`) and a write's
 `condition`, and leave out its `target`.
+
+## Method `probes`, version 1
+
+**Which Series.** A Series any of whose Runs' streams holds an `ec2_probe` event carrying a
+string `status`; every Run of it is then shown, counted or not. Covers both `spot_price` and
+`launch_ready` modes of `ec2_launch_probe` (and any later benchmark that emits `ec2_probe`)
+with one Method.
+
+**Per Run and pooled** (across the counted Runs of the Series and of each group, `runs` v1's
+split facts and letters): probe outcome counts (`total`, `ok`, `capacity_error`, `timeout`,
+`error`, `offering_available_true`, `offering_available_false`), Spot price summary over
+counted `ok` events when any observed `spot_price_usd` (`count`, `latest_usd`, `min_usd`,
+`p50_usd`, `max_usd`, plus `runs` and `latest_at` on a pool), and launch-to-running latency
+summary over counted `ok` events when any observed `launch_to_running_ns` (`count`, `min_ns`,
+`p50_ns`, `p95_ns`, `max_ns`, plus `runs` on a pool). Warmup samples' `ec2_probe` events are
+left out.
+
+**Which Runs count**: exit 0 or 4; every check of `runs` v1's stream rules; counted sample
+count matching the Run's `samples`; every counted sample having exactly one valid `ec2_probe`
+event.
+
+**Memory and the record.** Each stream is read once into a record of its probe counts, Spot
+prices, launch latencies and problems (`probes/v1/record.ts`, keyed `probes-v1-<digest>`),
+kept between runs like every other Method's.
 
 ## Method `economics`, version 1
 

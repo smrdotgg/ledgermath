@@ -1,11 +1,11 @@
 // The machine pages' data (./machines.ts), from the fixture tree: every figure a timetable cell,
-// every fact AWS's words, and no Spot price, since the Series list carries none.
+// every fact AWS's words, and Spot prices read from Method probes v1 (falling back to a dash when absent).
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { siteData } from "./index";
-import { archOf, DIRECTORY_FIGURES, isMachineCell, machineChunk, machinesData, spotOf } from "./machines";
+import { archOf, DIRECTORY_FIGURES, isMachineCell, machineChunk, machinesData, primarySpotProbe, spotOf } from "./machines";
 import { readTree, type SeriesRow } from "./tree";
-import { directoryCell, isFig, priceFig, profileCells, sortValue, spotWhy } from "../machines/said";
+import { directoryCell, isFig, priceFig, profileCells, sortValue, spotCell, spotWhy } from "../machines/said";
 
 const tree = readTree(join(import.meta.dir, "..", "..", "fixtures", "tree"));
 const data = siteData(tree);
@@ -86,22 +86,78 @@ describe("machinesData", () => {
 });
 
 describe("the Spot price", () => {
-	const probe = (type: string, zone: string): SeriesRow =>
+	const probe = (
+		type: string,
+		zone: string,
+		spotPrice?: { runs: number; count: number; latest_usd: number; latest_at: string; min_usd: number; p50_usd: number; max_usd: number } | null,
+		id = `probe-${type}`,
+	): SeriesRow =>
 		({
-			id: `probe-${type}`,
-			url: `https://api.ledgermath.com/v1/series/probe-${type}.json`,
+			id,
+			url: `https://api.ledgermath.com/v1/series/${id}.json`,
 			benchmark: "ec2_launch_probe",
 			params: { mode: "spot_price", target_instance_type: type, target_zone: zone },
 			build: "static",
 			target: { provider: "aws", instance_type: "m5.large", availability_zone_id: "use2-az3" },
 			service: "ec2_api",
-			derivations: { ops_v1: { counted_runs: 3, pool: { metrics: { ec2_probe_latency: { p50_ns: 64225280, count: 15 } } } } },
+			derivations: {
+				ops_v1: { counted_runs: 3, pool: { metrics: { ec2_probe_latency: { p50_ns: 64225280, count: 15 } } } },
+				...(spotPrice === undefined
+					? {}
+					: {
+							probes_v1: {
+								method: { name: "probes", version: 1 },
+								counted_runs: 3,
+								failed_runs: 0,
+								groups: 1,
+								pool: { runs: 3, counts: { total: 15, ok: 15, capacity_error: 0, timeout: 0, error: 0, offering_available_true: 15, offering_available_false: 0 }, spot_price: spotPrice, launch_latency: null },
+							},
+						}),
+			},
 		}) as unknown as SeriesRow;
 
-	test("is a dash: a probe gives the Series list only the time of its calls, which the profile shows", () => {
+	test("falls back to a dash when no counted probes v1 Spot price exists yet", () => {
 		const spot = spotOf("c8g.2xlarge", [probe("c8g.2xlarge", "us-east-2c"), probe("c8i.2xlarge", "us-east-2c")]);
-		expect(spot.probes).toEqual([{ id: "probe-c8g.2xlarge", url: "https://api.ledgermath.com/v1/series/probe-c8g.2xlarge.json", zone: "us-east-2c", from: "m5.large", p50: 64225280, calls: 15, counted: 3 }]);
-		expect(spotWhy("c8g.2xlarge", spot)).toBe("ec2_launch_probe reads the Spot price of c8g.2xlarge in us-east-2c, and the Series list gives it only the time of its EC2 calls, not the price read");
+		expect(spot.probes).toEqual([{ id: "probe-c8g.2xlarge", url: "https://api.ledgermath.com/v1/series/probe-c8g.2xlarge.json", zone: "us-east-2c", from: "m5.large", p50: 64225280, calls: 15, counted: 3, spotPrice: null }]);
+		expect(primarySpotProbe(spot)).toBeNull();
+		expect(spotWhy("c8g.2xlarge", spot)).toBe("ec2_launch_probe reads the Spot price of c8g.2xlarge in us-east-2c, and no counted probes v1 Spot price observation is published yet");
+		expect(spotCell("c8g.2xlarge", spot)).toEqual({ why: spotWhy("c8g.2xlarge", spot) });
 		expect(spotWhy("m5.large", spotOf("m5.large", []))).toBe("no ec2_launch_probe Series reads the Spot price of m5.large");
+		expect(spotCell("c8g.2xlarge", spotOf("c8g.2xlarge", [probe("c8g.2xlarge", "us-east-2c", null)]))).toEqual({
+			why: "ec2_launch_probe reads the Spot price of c8g.2xlarge in us-east-2c, and no counted probes v1 Spot price observation is published yet",
+		});
+	});
+
+	test("surfaces real Spot prices from probes v1 formatted like On-Demand, picking the newest probe when multiple exist", () => {
+		const older = probe(
+			"c8g.2xlarge",
+			"us-east-2a",
+			{ runs: 2, count: 10, latest_usd: 0.145, latest_at: "2026-12-01T10:00:00.000000000Z", min_usd: 0.14, p50_usd: 0.1425, max_usd: 0.145 },
+			"probe-a",
+		);
+		const newer = probe(
+			"c8g.2xlarge",
+			"us-east-2c",
+			{ runs: 4, count: 20, latest_usd: 0.1315, latest_at: "2026-12-02T10:00:00.000000000Z", min_usd: 0.128, p50_usd: 0.13, max_usd: 0.135 },
+			"probe-c",
+		);
+		const spot = spotOf("c8g.2xlarge", [older, newer]);
+		expect(primarySpotProbe(spot)?.id).toBe("probe-c");
+		// A newer remote-Region quote never replaces the page's Region alongside its On-Demand price.
+		const regional = spotOf(
+			"c8g.2xlarge",
+			[
+				probe("c8g.2xlarge", "us-east-2c", { runs: 2, count: 10, latest_usd: 0.1315, latest_at: "2026-12-07T06:00:00Z", min_usd: 0.13, p50_usd: 0.1315, max_usd: 0.132 }, "probe-ohio"),
+				probe("c8g.2xlarge", "eu-west-1a", { runs: 2, count: 10, latest_usd: 0.19, latest_at: "2026-12-07T18:00:00Z", min_usd: 0.19, p50_usd: 0.19, max_usd: 0.19 }, "probe-eu"),
+			],
+			"us-east-2",
+		);
+		expect(primarySpotProbe(regional)?.id).toBe("probe-ohio");
+		expect(primarySpotProbe(spotOf("c8g.2xlarge", [probe("c8g.2xlarge", "eu-west-1a", { runs: 1, count: 5, latest_usd: 0.19, latest_at: "2026-12-07T18:00:00Z", min_usd: 0.19, p50_usd: 0.19, max_usd: 0.19 }, "probe-eu")], "us-east-2"))).toBeNull();
+		expect(spotCell("c8g.2xlarge", spot)).toEqual({
+			short: "$0.1315",
+			unit: "/h",
+			title: "us-east-2c: latest $0.1315/h · P50 $0.13/h ($0.128–$0.135) over 20 observations across 4 Runs (probes v1), Series probe-c",
+		});
 	});
 });

@@ -158,6 +158,7 @@ import { isServedKey } from "../../infra/runs/public-blobs";
 import type { EconomicsFile } from "../../methods/economics/v1";
 import type { FindingsFile } from "../../methods/findings/v1";
 import type { DerivationsFile as OpsFile } from "../../methods/ops/v1";
+import type { DerivationsFile as ProbesFile } from "../../methods/probes/v1";
 import type { DerivationsFile as RequestsFile } from "../../methods/requests/v1/output";
 import type { DerivationsFile as RequestsV2File } from "../../methods/requests/v2";
 import type { DerivationsFile as RunsFile } from "../../methods/runs/v1/output";
@@ -180,6 +181,8 @@ export interface CheckSources {
 	ops?: OpsFile | null;
 	/** Method requests v2's, likewise. */
 	requestsV2?: RequestsV2File | null;
+	/** Method probes v1's, likewise. */
+	probes?: ProbesFile | null;
 	/** Method economics v1's, likewise. */
 	economics?: EconomicsFile | null;
 	/** Method findings v1's, likewise. */
@@ -352,9 +355,9 @@ export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number
 	{
 		kind: "the list of Series",
 		path: /^v1\/series\.json$/,
-		bytes: 5_130_000,
+		bytes: 5_250_000,
 		whenHit:
-			"a row is about 1 KB, so this is about 1,000 Series (1,000,000 at layout 1, raised by the 4.9% at most a row's boots add, and by the 9.8% a row's target and service add, for aws and s3_fixtures, and what a Series is, once, at layout 3; a longer provider's or Service's name adds its extra length to each of its rows); on 2026-12-02 raised by the 1,103,518 bytes the four Methods' summaries can add at most to the 504 Series schedule.json made then, and their words, once, again by the 13,808 bytes economics v1's words can add once it read each EBS volume from the Runs (longer definitions, and its volumes, each distinct spec once: as many as one for each Series of the schedule on an EBS disk, 122 then, since two Series' newest groups can come from different boots, each spec at its widest), and again by 1,333,921 bytes for the full 7x7 global mesh (net_region_mesh) and 7x7 S3 mesh (s3_throughput and warm + aged read-once http_get across all 7 Regions: 967 scheduled Series total, 432 ops_v1), and on 2026-12-03 by 119,769 bytes for 74 more (hash at 1 MiB and 100 MiB, memory_write on every CPU, sort of 64 MiB, http_put of 16 MiB, and 256 KiB sequential disk_read_io_uring, whose 11 EBS Series add as many volume specs: 1,041 scheduled Series total, 446 ops_v1, 34 requests v2), and again by 4,706 bytes for economics v1's Regions, one for each of the 7 Regions the schedule's targets are in (us-east-2, and the remote targets' six), and on 2026-12-04 by 1,235,453 bytes for the six v2 targets running alongside v1 during the soak (c8gn.24xlarge with gp3/io2 EBS and c=128/256 S3 sweeps, c8i.24xlarge, c8a.24xlarge, c8gn.16xlarge with 16/32-stream peers, i8g.4xlarge, i7i.4xlarge, and i4g/i7i/i8g S3 throughput sweeps: 1,553 scheduled Series total, 641 ops_v1, 73 requests v2, 244 EBS volume specs), and on 2026-12-07 by 162,748 bytes for the us-east-2a and us-east-2b multi-AZ probes (c8i.2xlarge S3 Express, S3 Standard, and root EBS latency probes across all 3 AZs: 1,603 scheduled Series total, 657 ops_v1, 93 requests v2, 248 EBS volume specs); a schedule that makes more Series fails tests/api-ceilings.test.ts before it brings the list here; one Run's long params can bring it here sooner, which #81 is to bound; splitting the list (by benchmark, say) changes what v1/series.json holds, a v2 change, so decide it with the maintainer; each benchmark's list already holds its rows, so a reader seldom needs this one",
+			"a row is about 1 KB, so this is about 1,000 Series (1,000,000 at layout 1, raised by the 4.9% at most a row's boots add, and by the 9.8% a row's target and service add, for aws and s3_fixtures, and what a Series is, once, at layout 3; a longer provider's or Service's name adds its extra length to each of its rows); on 2026-12-02 raised by the 1,103,518 bytes the four Methods' summaries can add at most to the 504 Series schedule.json made then, and their words, once, again by the 13,808 bytes economics v1's words can add once it read each EBS volume from the Runs (longer definitions, and its volumes, each distinct spec once: as many as one for each Series of the schedule on an EBS disk, 122 then, since two Series' newest groups can come from different boots, each spec at its widest), and again by 1,333,921 bytes for the full 7x7 global mesh (net_region_mesh) and 7x7 S3 mesh (s3_throughput and warm + aged read-once http_get across all 7 Regions: 967 scheduled Series total, 432 ops_v1), and on 2026-12-03 by 119,769 bytes for 74 more (hash at 1 MiB and 100 MiB, memory_write on every CPU, sort of 64 MiB, http_put of 16 MiB, and 256 KiB sequential disk_read_io_uring, whose 11 EBS Series add as many volume specs: 1,041 scheduled Series total, 446 ops_v1, 34 requests v2), and again by 4,706 bytes for economics v1's Regions, one for each of the 7 Regions the schedule's targets are in (us-east-2, and the remote targets' six), and on 2026-12-04 by 1,235,453 bytes for the six v2 targets running alongside v1 during the soak (c8gn.24xlarge with gp3/io2 EBS and c=128/256 S3 sweeps, c8i.24xlarge, c8a.24xlarge, c8gn.16xlarge with 16/32-stream peers, i8g.4xlarge, i7i.4xlarge, and i4g/i7i/i8g S3 throughput sweeps: 1,553 scheduled Series total, 641 ops_v1, 73 requests v2, 244 EBS volume specs), and on 2026-12-07 by 162,748 bytes for the us-east-2a and us-east-2b multi-AZ probes (c8i.2xlarge S3 Express, S3 Standard, and root EBS latency probes across all 3 AZs: 1,603 scheduled Series total, 657 ops_v1, 93 requests v2, 248 EBS volume specs), and on 2026-12-07 by 119,424 bytes for Method probes v1 (862 bytes per row at most across 24 ec2_launch_probe Series covering every measured (instance_type, zone), its words once at 5,475 bytes, plus the 21 added Spot probe Series: 1,624 scheduled Series total, 678 ops_v1, 93 requests v2, 24 probes v1); a schedule that makes more Series fails tests/api-ceilings.test.ts before it brings the list here; one Run's long params can bring it here sooner, which #81 is to bound; splitting the list (by benchmark, say) changes what v1/series.json holds, a v2 change, so decide it with the maintainer; each benchmark's list already holds its rows, so a reader seldom needs this one",
 	},
 	{
 		kind: "a benchmark's list of Series",
@@ -516,19 +519,21 @@ type RunsDerivation = RunsFile["derivations"][number];
 type RequestsDerivation = RequestsFile["derivations"][number];
 type OpsDerivation = OpsFile["derivations"][number];
 type RequestsV2Derivation = RequestsV2File["derivations"][number];
+type ProbesDerivation = ProbesFile["derivations"][number];
 type SeriesEconomics = EconomicsFile["derivations"][number];
 type Finding = FindingsFile["findings"][number];
-type PointDerivation = RunsDerivation | RequestsDerivation | OpsDerivation | RequestsV2Derivation;
+type PointDerivation = RunsDerivation | RequestsDerivation | OpsDerivation | RequestsV2Derivation | ProbesDerivation;
 type CitedRun = RunsDerivation["runs"][number];
 type AnyPoint = PointDerivation["points"][number];
 /** The Methods whose Derivations hold a point per Run, by key, in the order the files give them, with their names in words. */
-const POINT_KEYS = ["runs_v1", "requests_v1", "ops_v1", "requests_v2"] as const;
+const POINT_KEYS = ["runs_v1", "requests_v1", "ops_v1", "requests_v2", "probes_v1"] as const;
 type PointKey = (typeof POINT_KEYS)[number];
 const WORDS: Readonly<Record<PointKey | "economics_v1" | "findings_v1", string>> = {
 	runs_v1: "runs v1",
 	requests_v1: "requests v1",
 	ops_v1: "ops v1",
 	requests_v2: "requests v2",
+	probes_v1: "probes v1",
 	economics_v1: "economics v1",
 	findings_v1: "findings v1",
 };
@@ -623,13 +628,15 @@ export function checkApi(sources: CheckSources): CheckResult {
 	const requestsV1 = new Map<string, RequestsDerivation>();
 	const opsV1 = new Map<string, OpsDerivation>();
 	const requestsV2 = new Map<string, RequestsV2Derivation>();
-	const byKey: Record<PointKey, Map<string, PointDerivation>> = { runs_v1: runsV1, requests_v1: requestsV1, ops_v1: opsV1, requests_v2: requestsV2 };
+	const probesV1 = new Map<string, ProbesDerivation>();
+	const byKey: Record<PointKey, Map<string, PointDerivation>> = { runs_v1: runsV1, requests_v1: requestsV1, ops_v1: opsV1, requests_v2: requestsV2, probes_v1: probesV1 };
 	/** Each point-bearing Method's file the check was given, by key, in POINT_KEYS' order. */
 	const pointFiles: Array<{ key: PointKey; file: { method: { name: string; version: number }; runs_read: number; unreadable: RunsFile["unreadable"]; derivations: readonly PointDerivation[] } }> = [
 		{ key: "runs_v1", file: sources.runsV1 },
 		{ key: "requests_v1", file: sources.requests },
 		...(sources.ops ? [{ key: "ops_v1" as const, file: sources.ops }] : []),
 		...(sources.requestsV2 ? [{ key: "requests_v2" as const, file: sources.requestsV2 }] : []),
+		...(sources.probes ? [{ key: "probes_v1" as const, file: sources.probes }] : []),
 	];
 	const methodOf = new Map(pointFiles.map(({ key, file }) => [key, file.method] as const));
 	const idOk = (name: string, derivation: PointDerivation): void => {
@@ -1117,6 +1124,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 		const ofRequests = requestsV1.get(id);
 		const ofOps = opsV1.get(id);
 		const ofRequestsV2 = requestsV2.get(id);
+		const ofProbes = probesV1.get(id);
 		const ofEconomics = economicsV1.get(id);
 		const ofFindings = findingsV1.get(id);
 		const months = monthsOf.get(id) ?? new Map<string, number[]>();
@@ -1263,6 +1271,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 				["requests_v1", ofRequests],
 				["ops_v1", ofOps],
 				["requests_v2", ofRequestsV2],
+				["probes_v1", ofProbes],
 			] as const) {
 				if (of === undefined) continue;
 				const points = pointsInOrder.get(key) as Json[];
@@ -1402,6 +1411,19 @@ export function checkApi(sources: CheckSources): CheckResult {
 							groups: ofRequestsV2.groups.map((group) => ({ id: group.id, facts: group.facts, ...restsOn("requests v2", ofRequestsV2.points, group.id), pool: group.pool })),
 						},
 					}),
+			...(ofProbes === undefined || !sources.probes
+				? {}
+				: {
+						probes_v1: {
+							method: sources.probes.method,
+							definitions: sources.probes.definitions,
+							split_on: sources.probes.split_on,
+							left_out: sources.probes.left_out,
+							...counts(ofProbes.points),
+							pool: ofProbes.pool,
+							groups: ofProbes.groups.map((group) => ({ id: group.id, facts: group.facts, ...restsOn("probes v1", ofProbes.points, group.id), pool: group.pool })),
+						},
+					}),
 		};
 		for (const { key, name } of methods) {
 			const block = derivations[key];
@@ -1512,7 +1534,15 @@ export function checkApi(sources: CheckSources): CheckResult {
 				link(LIST, run.evidence);
 			}
 			const methods = isObject(value.methods) ? value.methods : {};
-			members(`${LIST}: methods`, methods, ["runs_v1", "requests_v1", ...(sources.ops ? ["ops_v1"] : []), ...(sources.requestsV2 ? ["requests_v2"] : []), ...(sources.economics ? ["economics_v1"] : []), ...(sources.findings ? ["findings_v1"] : [])]);
+			members(`${LIST}: methods`, methods, [
+				"runs_v1",
+				"requests_v1",
+				...(sources.ops ? ["ops_v1"] : []),
+				...(sources.requestsV2 ? ["requests_v2"] : []),
+				...(sources.probes ? ["probes_v1"] : []),
+				...(sources.economics ? ["economics_v1"] : []),
+				...(sources.findings ? ["findings_v1"] : []),
+			]);
 			const words: Array<[string, Json, string]> = [
 				[
 					"runs_v1",
@@ -1560,6 +1590,9 @@ export function checkApi(sources: CheckSources): CheckResult {
 								"requests v2's file of Derivations",
 							],
 						] as Array<[string, Json, string]>)
+					: []),
+				...(sources.probes
+					? ([["probes_v1", { method: sources.probes.method, definitions: sources.probes.definitions, split_on: sources.probes.split_on, left_out: sources.probes.left_out }, "probes v1's file of Derivations"]] as Array<[string, Json, string]>)
 					: []),
 				// The price files economics v1 read are left out: they are the ones the table of contents lists (the build refuses others).
 				...(sources.economics
@@ -2088,6 +2121,17 @@ function rowOf(file: Json): Json {
 			pool: { runs: pool.runs, metrics: withoutHistograms(Object.fromEntries(listed.map((name) => [name, metrics[name]]))), metrics_left_out: names.length - listed.length, bytes_per_second: pool.bytes_per_second },
 		};
 	}
+	// probes v1: the pool as-is (fixed shape, no histograms).
+	const probes = derivations.probes_v1 as Json | undefined;
+	if (probes !== undefined) {
+		(row.derivations as Json).probes_v1 = {
+			method: probes.method,
+			counted_runs: probes.counted_runs,
+			failed_runs: probes.failed_runs,
+			groups: (probes.groups as unknown[]).length,
+			pool: probes.pool,
+		};
+	}
 	// economics v1: whether the instance is priced, and each of ROW_ECONOMICS' figures' values, null where not covered or not applying.
 	const economics = derivations.economics_v1 as Json | undefined;
 	if (economics !== undefined) {
@@ -2340,6 +2384,7 @@ export const LATE_RUN_MAY_CHANGE: Readonly<Record<string, readonly string[]>> = 
 	requests_v1: ["group", "through", "group_through_as_of_run"],
 	ops_v1: ["group"],
 	requests_v2: ["group", "through", "group_through_as_of_run"],
+	probes_v1: ["group"],
 };
 
 /** The Methods whose points carry through, the Series' pooled figures through each Run, whose counts a late Run is checked against (throughProblem()). */

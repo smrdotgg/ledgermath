@@ -217,11 +217,12 @@ jobs:
       # others' Derivations, a note in place of the failed one's
       # (page/<name>.failed.json), and exits 1. The page is then built from
       # what there is and says which part is missing and why, the artifact is
-      # kept, and the run still ends as failed, so the failure is seen. Six
-      # Methods: runs v1, requests v1, ops v1 and requests v2 read the streams
-      # (each stream fetched once for all four, its records kept); economics
-      # v1 is made from runs v1's Derivations and the Runs repository's price
-      # files, and findings v1 from runs v1's and economics v1's.
+      # kept, and the run still ends as failed, so the failure is seen. Seven
+      # Methods: runs v1, requests v1, ops v1, requests v2 and probes v1 read
+      # the streams (each stream fetched once for all five, its records kept);
+      # economics v1 is made from runs v1's Derivations and the Runs
+      # repository's price files, and findings v1 from runs v1's and economics
+      # v1's.
       #
       # Its own 40 minutes, inside the job's 60: a derive step that runs long
       # is stopped there, and the job still has 20 minutes for the save after
@@ -229,7 +230,7 @@ jobs:
       # the job itself is out of time) and for the page and the alarm. A cold
       # rebuild of 11,758 streams took under two minutes from inside AWS on
       # 2026-11-27, and the retries of one read pause 31.5 seconds at most.
-      - name: Derive every Series with each Method (runs v1, requests v1, ops v1, requests v2, economics v1, findings v1)
+      - name: Derive every Series with each Method (runs v1, requests v1, ops v1, requests v2, probes v1, economics v1, findings v1)
         id: derive
         timeout-minutes: 40
         run: >-
@@ -237,6 +238,7 @@ jobs:
           --cache .cache/blobs --records .cache/records
           --out page/derivations.json --requests-out page/requests-derivations.json
           --ops-out page/ops-derivations.json --requests-v2-out page/requests-v2-derivations.json
+          --probes-out page/probes-derivations.json
           --economics-out page/economics-derivations.json --findings-out page/findings-derivations.json
 
       # What the derive step fetched and reduced, saved as soon as it ends,
@@ -290,6 +292,7 @@ jobs:
           bun scripts/build-api.ts --derivations page/derivations.json
           --requests-derivations page/requests-derivations.json --runs ledgermath-runs --out api
           --ops page/ops-derivations.json --requests-v2 page/requests-v2-derivations.json
+          --probes page/probes-derivations.json
           --economics page/economics-derivations.json --findings page/findings-derivations.json
 
       # The artifact api of the latest run on main created before this one
@@ -322,6 +325,7 @@ jobs:
           bun scripts/check-api.ts --tree api --derivations page/derivations.json
           --requests-derivations page/requests-derivations.json --runs ledgermath-runs
           --ops page/ops-derivations.json --requests-v2 page/requests-v2-derivations.json
+          --probes page/probes-derivations.json
           --economics page/economics-derivations.json --findings page/findings-derivations.json
           --previous api-previous ${{ inputs.new_baseline == true && '--allow-no-previous' || '' }}
 

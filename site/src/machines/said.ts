@@ -3,8 +3,8 @@
 // dash), a price in AWS's words, and every other word with a digit the pages show (instance types,
 // row labels, badges, zones), listed by knownWords, which scripts/check-figures.ts holds the pages
 // to. Plain TypeScript, so the checks import it.
-import { COST_UNITS, formatCount, formatUsd } from "../data";
-import { DIRECTORY_FIGURES, type DirectoryEntry, type DirectoryFigure, isMachineCell, type MachineFacts, type MachineProfile, type ProfileRow, type Spot, tierOf } from "../data/machines";
+import { COST_UNITS, formatCount, formatUsd, plain } from "../data";
+import { DIRECTORY_FIGURES, type DirectoryEntry, type DirectoryFigure, isMachineCell, type MachineFacts, type MachineProfile, primarySpotProbe, type ProfileRow, type Spot, tierOf } from "../data/machines";
 import { costSaid, duration, exactly, rate, tail } from "../home/format";
 import { type Direction, grouped, nextOrder as nextSortOrder, runsSortValue, type Order as SortOrder, sortRows, type SortValue } from "../tables/sort";
 
@@ -69,8 +69,8 @@ export function directoryCell(entry: DirectoryEntry, key: DirectoryFigure): Cell
 	return { ...cell, title: `${row.label}: ${cell.title}` };
 }
 
-/** A column the directory sorts by: Machine, Arch, vCPU, RAM, Local disk, $/hr and the three figures (Spot is always a dash). */
-export type DirectorySort = "name" | "arch" | "vcpu" | "ram" | "disk" | "price" | DirectoryFigure;
+/** A column the directory sorts by: Machine, Arch, vCPU, RAM, Local disk, $/hr, Spot and the three figures. */
+export type DirectorySort = "name" | "arch" | "vcpu" | "ram" | "disk" | "price" | "spot" | DirectoryFigure;
 export type { Direction };
 export type Order = SortOrder<DirectorySort>;
 
@@ -82,6 +82,7 @@ export const DIRECTORY_SORTS: readonly { key: DirectorySort; head: string; first
 	{ key: "ram", head: "RAM", first: "descending" },
 	{ key: "disk", head: "Local disk", first: "descending" },
 	{ key: "price", head: "$/hr", first: "ascending" },
+	{ key: "spot", head: "Spot", first: "ascending" },
 	...DIRECTORY_FIGURES.map((f) => ({ key: f.key, head: f.head, first: f.key === "memory" ? ("descending" as const) : ("ascending" as const) })),
 ];
 
@@ -125,6 +126,8 @@ export function sortValue(entry: DirectoryEntry, key: DirectorySort): number | s
 		}
 		case "price":
 			return Number(f.price.usdPerHour);
+		case "spot":
+			return primarySpotProbe(entry.spot)?.spotPrice?.latestUsd ?? null;
 	}
 	const row = entry.figures[key];
 	if (key === "nvme" && !f.localDisk) return null;
@@ -178,11 +181,28 @@ export function priceFig(facts: Pick<MachineFacts, "price">): Fig {
 	return { short: `$${usd.short}`, unit: "/h", title: `${facts.price.description} (the price file: ${usd.source})` };
 }
 
-/** Why the Spot price is a dash: the Series list gives a probe only the time of its calls; or no probe reads the type's price. */
+/** Why the Spot price is a dash when no counted probes v1 Spot price observation is published yet. */
 export function spotWhy(type: string, spot: Spot): string {
 	if (spot.probes.length === 0) return `no ec2_launch_probe Series reads the Spot price of ${type}`;
 	const zones = [...new Set(spot.probes.map((p) => p.zone ?? "an unnamed zone"))].join(", ");
-	return `ec2_launch_probe reads the Spot price of ${type} in ${zones}, and the Series list gives it only the time of its EC2 calls, not the price read`;
+	return `ec2_launch_probe reads the Spot price of ${type} in ${zones}, and no counted probes v1 Spot price observation is published yet`;
+}
+
+/** The Spot hourly price from Method probes v1 when published, formatted like On-Demand ($0.1315 /h), else a dash explaining why. */
+export function spotCell(type: string, spot: Spot): Cell {
+	const probe = primarySpotProbe(spot);
+	if (!probe || !probe.spotPrice) return { why: spotWhy(type, spot) };
+	const sp = probe.spotPrice;
+	const latest = formatUsd(plain(sp.latestUsd));
+	const p50 = formatUsd(plain(sp.p50Usd));
+	const min = formatUsd(plain(sp.minUsd));
+	const max = formatUsd(plain(sp.maxUsd));
+	const zone = probe.zone ?? "an unnamed zone";
+	return {
+		short: `$${latest.short}`,
+		unit: "/h",
+		title: `${zone}: latest $${latest.full}/h · P50 $${p50.full}/h ($${min.full}–$${max.full}) over ${formatCount(sp.count).full} observations across ${formatCount(sp.runs).full} Runs (probes v1), Series ${probe.id}`,
+	};
 }
 
 /** A Spot probe's calls, as the profile says them: their median time and how many probe samples (each times both EC2 calls). */

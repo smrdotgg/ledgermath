@@ -3,13 +3,14 @@
  * from the files of Derivations and a checkout of the Runs repository:
  *
  *     bun scripts/build-api.ts --derivations FILE --requests-derivations FILE --runs DIR --out DIR
- *                              [--ops FILE] [--requests-v2 FILE] [--economics FILE] [--findings FILE]
+ *                              [--ops FILE] [--requests-v2 FILE] [--probes FILE] [--economics FILE] [--findings FILE]
  *                              [--base URL] [--docs URL]
  *
  *   --derivations FILE           Method runs v1's Derivations (page/derivations.json)
  *   --requests-derivations FILE  Method requests v1's (page/requests-derivations.json)
  *   --ops FILE                   Method ops v1's, when it is to be in the tree (page/ops-derivations.json)
  *   --requests-v2 FILE           Method requests v2's (page/requests-v2-derivations.json)
+ *   --probes FILE                Method probes v1's (page/probes-derivations.json)
  *   --economics FILE             Method economics v1's (page/economics-derivations.json)
  *   --findings FILE              Method findings v1's (page/findings-derivations.json)
  *   --runs DIR                   the Runs repository: its price files are copied into the
@@ -35,6 +36,7 @@ import { parseArgs } from "node:util";
 import type { EconomicsFile } from "../methods/economics/v1";
 import type { FindingsFile } from "../methods/findings/v1";
 import type { DerivationsFile as OpsFile } from "../methods/ops/v1";
+import type { DerivationsFile as ProbesFile } from "../methods/probes/v1";
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
 import type { DerivationsFile as RequestsV2File } from "../methods/requests/v2";
 import type { DerivationsFile as RunsFile } from "../methods/runs/v1/output";
@@ -42,7 +44,7 @@ import { buildApi, DEFAULT_BASE, DEFAULT_DOCS, readApiSchemas, readBootFiles, re
 
 const USAGE =
 	"usage: bun scripts/build-api.ts --derivations FILE --requests-derivations FILE --runs DIR --out DIR " +
-	"[--ops FILE] [--requests-v2 FILE] [--economics FILE] [--findings FILE] [--base URL] [--docs URL]";
+	"[--ops FILE] [--requests-v2 FILE] [--probes FILE] [--economics FILE] [--findings FILE] [--base URL] [--docs URL]";
 
 function main(): void {
 	const { values } = parseArgs({
@@ -51,6 +53,7 @@ function main(): void {
 			"requests-derivations": { type: "string" },
 			ops: { type: "string" },
 			"requests-v2": { type: "string" },
+			probes: { type: "string" },
 			economics: { type: "string" },
 			findings: { type: "string" },
 			runs: { type: "string" },
@@ -75,6 +78,7 @@ function main(): void {
 		requests: readDerivations<RequestsFile>(values["requests-derivations"], "requests"),
 		ops: values.ops === undefined ? null : readDerivations<OpsFile>(values.ops, "ops"),
 		requestsV2: values["requests-v2"] === undefined ? null : readDerivations<RequestsV2File>(values["requests-v2"], "requests", 2),
+		probes: values.probes === undefined ? null : readDerivations<ProbesFile>(values.probes, "probes"),
 		economics: values.economics === undefined ? null : readDerivations<EconomicsFile>(values.economics, "economics"),
 		findings: values.findings === undefined ? null : readDerivations<FindingsFile>(values.findings, "findings"),
 		prices: readPriceFiles(values.runs),

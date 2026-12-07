@@ -127,6 +127,12 @@ export const SERVICES = [
 	"net_peer_same_az",
 	"net_peer_cross_az",
 	"ec2_api",
+	"ec2_api_us_east_1",
+	"ec2_api_us_west_2",
+	"ec2_api_eu_west_1",
+	"ec2_api_eu_central_1",
+	"ec2_api_ap_northeast_1",
+	"ec2_api_ap_southeast_1",
 ] as const;
 export type Service = (typeof SERVICES)[number];
 

@@ -26,14 +26,15 @@
     "oldest_run_started_at": { "description": "When the oldest of them started.", "$ref": "#/$defs/time" },
     "newest_run_started_at": { "description": "When the newest of them started.", "$ref": "#/$defs/time" },
     "derivations": {
-      "description": "Each Method's points of the month, keyed <method name>_v<version> as in the Series' file: a key for each Method that derives the Series, at least one. Method runs v1 derives every Series; Method requests v1 only those whose samples are requests, and its key is absent from the others. Method ops v1 derives the Series whose streams tally op_histograms; Method requests v2 those whose requests end in http_op_ended, none of them requests v1's. Each key appears in every month file of a Series once its Method first derives the Series.",
+      "description": "Each Method's points of the month, keyed <method name>_v<version> as in the Series' file: a key for each Method that derives the Series, at least one. Method runs v1 derives every Series; Method requests v1 only those whose samples are requests, and its key is absent from the others. Method ops v1 derives the Series whose streams tally op_histograms; Method requests v2 those whose requests end in http_op_ended, none of them requests v1's; Method probes v1 those whose streams emit ec2_probe events. Each key appears in every month file of a Series once its Method first derives the Series.",
       "type": "object",
       "minProperties": 1,
       "properties": {
         "runs_v1": { "$ref": "#/$defs/runs_v1_month" },
         "requests_v1": { "$ref": "#/$defs/requests_v1_month" },
         "ops_v1": { "$ref": "#/$defs/ops_v1_month" },
-        "requests_v2": { "$ref": "#/$defs/requests_v2_month" }
+        "requests_v2": { "$ref": "#/$defs/requests_v2_month" },
+        "probes_v1": { "$ref": "#/$defs/probes_v1_month" }
       }
     }
   },
@@ -416,6 +417,78 @@
       "type": "object",
       "required": ["method", "points"],
       "properties": { "method": { "$ref": "#/$defs/method_requests_v2" }, "points": { "description": "One point per Run of the Series that started this month, counted or not, in time order.", "type": "array", "items": { "$ref": "#/$defs/requests_v2_point" } } }
+    },
+    "method_probes": {
+      "description": "The Method, by name and version: probes, version 1.",
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": { "name": { "description": "The Method's name: probes.", "const": "probes" }, "version": { "description": "The Method's version: 1.", "const": 1 } }
+    },
+    "probes_counts": {
+      "description": "Counts of counted ec2_probe events by outcome and offering availability.",
+      "type": "object",
+      "required": ["total", "ok", "capacity_error", "timeout", "error", "offering_available_true", "offering_available_false"],
+      "properties": {
+        "total": { "description": "Counted ec2_probe events in all.", "type": "integer", "minimum": 0 },
+        "ok": { "description": "Events whose status is ok.", "type": "integer", "minimum": 0 },
+        "capacity_error": { "description": "Events whose status is capacity_error.", "type": "integer", "minimum": 0 },
+        "timeout": { "description": "Events whose status is timeout.", "type": "integer", "minimum": 0 },
+        "error": { "description": "Events whose status is error, ended_before_running or interrupted.", "type": "integer", "minimum": 0 },
+        "offering_available_true": { "description": "Events that reported offering_available true.", "type": "integer", "minimum": 0 },
+        "offering_available_false": { "description": "Events that reported offering_available false.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "probes_run_spot_price": {
+      "description": "Spot price summary of one counted Run's ok ec2_probe events, in USD per hour.",
+      "type": "object",
+      "required": ["count", "latest_usd", "min_usd", "p50_usd", "max_usd"],
+      "properties": {
+        "count": { "description": "Spot price observations collected in the Run.", "type": "integer", "minimum": 1 },
+        "latest_usd": { "description": "The last Spot price observation in stream order, in USD per hour.", "type": "number", "minimum": 0 },
+        "min_usd": { "description": "The least Spot price observed in the Run, in USD per hour.", "type": "number", "minimum": 0 },
+        "p50_usd": { "description": "The 50th percentile Spot price across the Run's observations (by linear interpolation between closest ranks, R type 7), in USD per hour.", "type": "number", "minimum": 0 },
+        "max_usd": { "description": "The greatest Spot price observed in the Run, in USD per hour.", "type": "number", "minimum": 0 }
+      }
+    },
+    "probes_run_launch_latency": {
+      "description": "Launch-to-running latency summary of one counted Run's ok ec2_probe events, in nanoseconds.",
+      "type": "object",
+      "required": ["count", "min_ns", "p50_ns", "p95_ns", "max_ns"],
+      "properties": {
+        "count": { "description": "Launch-to-running latency observations collected in the Run.", "type": "integer", "minimum": 1 },
+        "min_ns": { "description": "The least launch-to-running latency observed in the Run, in nanoseconds.", "type": "number", "minimum": 0 },
+        "p50_ns": { "description": "The 50th percentile launch-to-running latency across the Run's observations (by linear interpolation between closest ranks, R type 7), in nanoseconds.", "type": "number", "minimum": 0 },
+        "p95_ns": { "description": "The 95th percentile launch-to-running latency across the Run's observations (by linear interpolation between closest ranks, R type 7), in nanoseconds.", "type": "number", "minimum": 0 },
+        "max_ns": { "description": "The greatest launch-to-running latency observed in the Run, in nanoseconds.", "type": "number", "minimum": 0 }
+      }
+    },
+    "probes_point": {
+      "description": "One Run of the Series, as Method probes v1 reads it, with the sha256 of its Run file and the addresses of its evidence.",
+      "type": "object",
+      "required": ["run", "path", "sha256", "evidence", "boot_summary", "started_at", "boot", "group", "counted", "failure", "exit_code", "counted_samples", "counts", "spot_price", "launch_latency"],
+      "properties": {
+        "run": { "$ref": "#/$defs/point_run" },
+        "path": { "$ref": "#/$defs/point_path" },
+        "sha256": { "$ref": "#/$defs/point_sha256" },
+        "evidence": { "$ref": "#/$defs/point_evidence" },
+        "boot_summary": { "$ref": "#/$defs/point_boot_summary" },
+        "started_at": { "$ref": "#/$defs/point_started_at" },
+        "boot": { "$ref": "#/$defs/point_boot" },
+        "group": { "$ref": "#/$defs/point_group" },
+        "counted": { "$ref": "#/$defs/point_counted" },
+        "failure": { "$ref": "#/$defs/point_failure" },
+        "exit_code": { "description": "The binary's exit code, or null when a signal ended it.", "anyOf": [{ "type": "integer" }, { "type": "null" }] },
+        "counted_samples": { "description": "Counted samples in its stream; null when there was none to count.", "anyOf": [{ "type": "integer" }, { "type": "null" }] },
+        "counts": { "$ref": "#/$defs/probes_counts" },
+        "spot_price": { "description": "Spot price summary of its counted ok ec2_probe events; null when none or for a Run not counted.", "anyOf": [{ "$ref": "#/$defs/probes_run_spot_price" }, { "type": "null" }] },
+        "launch_latency": { "description": "Launch-to-running latency summary of its counted ok ec2_probe events; null when none or for a Run not counted.", "anyOf": [{ "$ref": "#/$defs/probes_run_launch_latency" }, { "type": "null" }] }
+      }
+    },
+    "probes_v1_month": {
+      "description": "Method probes v1's part of the month: the points of the Series' Runs that started in it.",
+      "type": "object",
+      "required": ["method", "points"],
+      "properties": { "method": { "$ref": "#/$defs/method_probes" }, "points": { "description": "One point per Run of the Series that started this month, counted or not, in time order.", "type": "array", "items": { "$ref": "#/$defs/probes_point" } } }
     }
   }
 }

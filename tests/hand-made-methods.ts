@@ -34,6 +34,7 @@ import { dirname, join } from "node:path";
 import * as economics from "../methods/economics/v1";
 import * as findings from "../methods/findings/v1";
 import * as ops from "../methods/ops/v1";
+import * as probes from "../methods/probes/v1";
 import * as requests from "../methods/requests/v1";
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
 import * as requestsV2 from "../methods/requests/v2";
@@ -52,10 +53,12 @@ export interface MethodsFixture {
 	requests: RequestsFile;
 	ops: ops.DerivationsFile;
 	requestsV2: requestsV2.DerivationsFile;
+	probes: probes.DerivationsFile;
 	economics: economics.EconomicsFile;
 	findings: findings.FindingsFile;
 	/** The Series of each kind. */
 	netRtt: string;
+	ec2Probe: string;
 	head: string;
 	get: string;
 	syscall: string;
@@ -121,6 +124,51 @@ function opsStream(samples: number, metrics: ReadonlyArray<{ metric: string; tim
 	}
 	for (const { metric, times, interval } of metrics) events.push(opHistogram(metric, times, (t += 1000), interval));
 	events.push({ event: "verified", t: (t += 1000), checksum: "0x00000000000000aa" });
+	events.push({ event: "finished", t: (t += 1000) });
+	return `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
+}
+
+/** A stream of ec2_launch_probe in spot_price mode: warmup + `prices.length` counted samples, with both ec2_probe and op_histogram events. */
+function ec2ProbeStream(prices: readonly string[], times: readonly number[]): string {
+	const events: RunEvent[] = [];
+	let t = 1_000_000;
+	events.push({ event: "started", t, schema: "ledgermath.events/1", wall_utc: "2026-11-12T10:00:00.000000000Z", clock: "CLOCK_MONOTONIC_RAW", clock_read_ns: 20, quick: false });
+	events.push({ event: "observed", t: (t += 1000), values: { mode: "spot_price", target_type: "c6i.8xlarge", target_zone: "us-east-2c" } });
+	events.push({ event: "sample_started", t: (t += 1000), sample: 0, warmup: true, repetitions: 1 });
+	events.push({ event: "sample_ended", t: (t += 2_000_000), sample: 0 });
+	events.push({
+		event: "ec2_probe",
+		t,
+		sample: 0,
+		mode: "spot_price",
+		target_type: "c6i.8xlarge",
+		target_zone: "us-east-2c",
+		status: "ok",
+		capacity_error: false,
+		offering_available: true,
+		spot_price_usd: prices[0] ?? "0.420000",
+		launch_to_running_ns: null,
+	});
+	prices.forEach((price, i) => {
+		const sample = i + 1;
+		events.push({ event: "sample_started", t: (t += 1000), sample, warmup: false, repetitions: 1 });
+		events.push({ event: "sample_ended", t: (t += times[i] ?? 50_000_000), sample });
+		events.push({
+			event: "ec2_probe",
+			t,
+			sample,
+			mode: "spot_price",
+			target_type: "c6i.8xlarge",
+			target_zone: "us-east-2c",
+			status: "ok",
+			capacity_error: false,
+			offering_available: true,
+			spot_price_usd: price,
+			launch_to_running_ns: null,
+		});
+	});
+	events.push(opHistogram("spot_price_api", times, (t += 1000), "ec2_probe"));
+	events.push({ event: "verified", t: (t += 1000), checksum: "0x00000000000000bb" });
 	events.push({ event: "finished", t: (t += 1000) });
 	return `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
 }
@@ -246,6 +294,18 @@ export function methodsRuns(options: { lateHead?: boolean } = {}): HandMade {
 		});
 	netRtt("2026-11-12T04:14:00Z", 7, FIRST_BOOT);
 	netRtt("2026-12-01T04:14:00Z", 11);
+	const ec2Probe = (startedAt: string, prices: readonly string[], seed: number): Run =>
+		made.run({
+			startedAt,
+			benchmark: "ec2_launch_probe",
+			binary: "ec2_launch_probe",
+			instanceType: "m5.large",
+			params: { mode: "spot_price", target_type: "c6i.8xlarge", target_zone: "us-east-2c" },
+			samples: prices.length,
+			stdout: ec2ProbeStream(prices, spreadTimes(prices.length, 40_000_000, 10_000_000, seed)),
+		});
+	ec2Probe("2026-11-12T04:16:00Z", ["0.410000", "0.415000", "0.420000"], 13);
+	ec2Probe("2026-12-01T04:16:00Z", ["0.425000", "0.430000", "0.435000"], 17);
 	headRun(made, { startedAt: "2026-11-12T04:15:00Z", n: 12, from: 30_000_000, step: 100_000, failAt: [5], exit: { code: 4 }, boot: FIRST_BOOT });
 	headRun(made, { startedAt: "2026-11-13T04:15:00Z", n: 12, from: 31_000_000, step: 100_000 });
 	headRun(made, { startedAt: "2026-12-01T04:15:00Z", n: 12, from: 29_000_000, step: 100_000, processor: "Intel(R) Xeon(R) Platinum 8259CL" });
@@ -280,7 +340,8 @@ export async function makeMethodsFixture(options: { lateHead?: boolean } = {}): 
 	const requestsV1 = JSON.parse(requests.serialize(requests.derive(files, await requests.gather(files, made.fetch)))) as RequestsFile;
 	const opsFile = JSON.parse(ops.serialize(ops.derive(files, await ops.gather(files, made.fetch)))) as ops.DerivationsFile;
 	const requestsV2File = JSON.parse(requestsV2.serialize(requestsV2.derive(files, await requestsV2.gather(files, made.fetch)))) as requestsV2.DerivationsFile;
-	const others = [requestsV1, opsFile, requestsV2File];
+	const probesFile = JSON.parse(probes.serialize(probes.derive(files, await probes.gather(files, made.fetch)))) as probes.DerivationsFile;
+	const others = [requestsV1, opsFile, requestsV2File, probesFile];
 	const economicsFile = JSON.parse(
 		economics.serialize(economics.derive({ runs: runsV1, prices: readPriceDirectory(join(runs, "prices")), evidence: await economics.gather(files, runsV1, made.fetch), others })),
 	) as economics.EconomicsFile;
@@ -297,9 +358,11 @@ export async function makeMethodsFixture(options: { lateHead?: boolean } = {}): 
 		requests: requestsV1,
 		ops: opsFile,
 		requestsV2: requestsV2File,
+		probes: probesFile,
 		economics: economicsFile,
 		findings: findingsFile,
 		netRtt: id((series) => series.benchmark === "net_rtt"),
+		ec2Probe: id((series) => series.benchmark === "ec2_launch_probe"),
 		head: id((series) => series.benchmark === "http_head"),
 		get: id((series) => series.benchmark === "http_get"),
 		syscall: id((series) => series.benchmark === "syscall"),

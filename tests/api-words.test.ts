@@ -233,6 +233,7 @@ beforeAll(async () => {
 		requests: methods.requests,
 		ops: methods.ops,
 		requestsV2: methods.requestsV2,
+		probes: methods.probes,
 		economics: methods.economics,
 		findings: methods.findings,
 		prices: readPriceFiles(methods.runs),
@@ -278,6 +279,10 @@ describe("the words the data API publishes", () => {
 			"/methods/ops_v1/histogram/definition",
 			"/methods/requests_v2/definitions/applies_to",
 			"/methods/requests_v2/phases/0/interval",
+			"/methods/probes_v1/definitions/applies_to",
+			"/methods/probes_v1/definitions/ec2_probe",
+			"/methods/probes_v1/definitions/spot_price",
+			"/methods/probes_v1/definitions/launch_latency",
 			"/methods/economics_v1/definitions/prices",
 			"/methods/findings_v1/definitions/order",
 		]) {
@@ -286,7 +291,7 @@ describe("the words the data API publishes", () => {
 		expect(at("v1/index.json").has("/findings/about")).toBe(true);
 		expect([...at("v1/index.json")].filter((pointer) => pointer.startsWith("/findings/list"))).toEqual([]);
 		const seriesFiles = [...scanned.keys()].filter((path) => writtenSchemaOf(path) === "series");
-		for (const key of ["ops_v1", "requests_v2", "economics_v1", "findings_v1"]) {
+		for (const key of ["ops_v1", "requests_v2", "probes_v1", "economics_v1", "findings_v1"]) {
 			expect([key, seriesFiles.some((path) => at(path).has(`/derivations/${key}/definitions/applies_to`))]).toEqual([key, true]);
 		}
 		// A finding's summary and a figure's formula are data: they name the Series' benchmark, params and instance type.

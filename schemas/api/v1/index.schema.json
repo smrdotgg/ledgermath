@@ -135,7 +135,7 @@
         "type": "object",
         "required": ["key", "method", "series"],
         "properties": {
-          "key": { "description": "Its key under each file's derivations: runs_v1, requests_v1, ops_v1, requests_v2, economics_v1 or findings_v1.", "type": "string" },
+          "key": { "description": "Its key under each file's derivations: runs_v1, requests_v1, ops_v1, requests_v2, probes_v1, economics_v1 or findings_v1.", "type": "string" },
           "method": {
             "description": "The Method, by name and version.",
             "type": "object",

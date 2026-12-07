@@ -17,6 +17,7 @@ import { HandMade, rampRequests, requestRun } from "./hand-made-requests";
 import { methodsRuns } from "./hand-made-methods";
 import { SAMPLE_FILE } from "./prices-fixtures";
 import { OPS_RECORD_KEY } from "../methods/ops/v1/record";
+import { PROBES_RECORD_KEY } from "../methods/probes/v1/record";
 import { REQUESTS_V2_RECORD_KEY } from "../methods/requests/v2/record";
 
 // Each test runs the scripts as the workflow does, as processes; a loaded machine can take a while.
@@ -135,8 +136,8 @@ describe("scripts/derive.ts", () => {
 	});
 });
 
-describe("scripts/derive.ts with all six Methods, as the workflow runs it", () => {
-	/** The six outputs, in a directory of their own, as the workflow names them. */
+describe("scripts/derive.ts with all seven Methods, as the workflow runs it", () => {
+	/** The seven outputs, in a directory of their own, as the workflow names them. */
 	const outputs = (dir: string, page: string): string[] => [
 		"--out",
 		join(dir, page, "derivations.json"),
@@ -146,14 +147,16 @@ describe("scripts/derive.ts with all six Methods, as the workflow runs it", () =
 		join(dir, page, "ops-derivations.json"),
 		"--requests-v2-out",
 		join(dir, page, "requests-v2-derivations.json"),
+		"--probes-out",
+		join(dir, page, "probes-derivations.json"),
 		"--economics-out",
 		join(dir, page, "economics-derivations.json"),
 		"--findings-out",
 		join(dir, page, "findings-derivations.json"),
 	];
-	const names = ["derivations", "requests-derivations", "ops-derivations", "requests-v2-derivations", "economics-derivations", "findings-derivations"];
+	const names = ["derivations", "requests-derivations", "ops-derivations", "requests-v2-derivations", "probes-derivations", "economics-derivations", "findings-derivations"];
 
-	test("writes each Method's Derivations, the same bytes records kept or not; reads each stream once for the four that read streams; build-api and check-api take all six", () => {
+	test("writes each Method's Derivations, the same bytes records kept or not; reads each stream once for the five that read streams; build-api and check-api take all seven", () => {
 		const dir = join(scratch, "six");
 		methodsRuns().writeTo(dir);
 		mkdirSync(join(dir, "prices", "2026", "11", "11"), { recursive: true });
@@ -163,10 +166,11 @@ describe("scripts/derive.ts with all six Methods, as the workflow runs it", () =
 		expect([kept.code, kept.stderr]).toEqual([0, ""]);
 		expect(kept.stdout).toContain("method ops v1: ");
 		expect(kept.stdout).toContain("method requests v2: ");
+		expect(kept.stdout).toContain("method probes v1: ");
 		expect(kept.stdout).toContain("1 price files read from");
 		expect(kept.stdout).toContain("method findings v1: 2 findings (2 high, 0 medium, 0 info)");
 		// One record directory per Method that reads streams, each its current key.
-		expect(readdirSync(records).sort()).toEqual([RUNS_RECORD_KEY, REQUESTS_RECORD_KEY, OPS_RECORD_KEY, REQUESTS_V2_RECORD_KEY].sort());
+		expect(readdirSync(records).sort()).toEqual([RUNS_RECORD_KEY, REQUESTS_RECORD_KEY, OPS_RECORD_KEY, REQUESTS_V2_RECORD_KEY, PROBES_RECORD_KEY].sort());
 		const again = run("derive.ts", ["--runs", dir, "--blobs", join(dir, "blobs"), "--records", records, ...outputs(dir, "again")]);
 		expect(again.code).toBe(0);
 		expect(again.stdout).toContain("streams: 0 fetched and reduced");
@@ -181,9 +185,11 @@ describe("scripts/derive.ts with all six Methods, as the workflow runs it", () =
 		// economics v1 names the other Methods that derived each Series.
 		const head = economics.derivations.find((one: { series: { benchmark: string } }) => one.series.benchmark === "http_head");
 		expect(head.derived_by).toEqual([{ name: "requests", version: 2 }]);
+		const ec2Probe = economics.derivations.find((one: { series: { benchmark: string } }) => one.series.benchmark === "ec2_launch_probe");
+		expect(ec2Probe.derived_by).toEqual([{ name: "ops", version: 1 }, { name: "probes", version: 1 }]);
 
 		const page = (name: string): string => join(dir, "kept", `${name}.json`);
-		const api = ["--ops", page("ops-derivations"), "--requests-v2", page("requests-v2-derivations"), "--economics", page("economics-derivations"), "--findings", page("findings-derivations")];
+		const api = ["--ops", page("ops-derivations"), "--requests-v2", page("requests-v2-derivations"), "--probes", page("probes-derivations"), "--economics", page("economics-derivations"), "--findings", page("findings-derivations")];
 		const built = run("build-api.ts", ["--derivations", page("derivations"), "--requests-derivations", page("requests-derivations"), "--runs", dir, "--out", join(dir, "api"), ...api]);
 		expect([built.code, built.stderr]).toEqual([0, ""]);
 		const checked = run("check-api.ts", ["--tree", join(dir, "api"), "--derivations", page("derivations"), "--requests-derivations", page("requests-derivations"), "--runs", dir, ...api]);
@@ -213,7 +219,7 @@ describe("scripts/derive.ts with all six Methods, as the workflow runs it", () =
 		}
 		const note = JSON.parse(readFileSync(failurePath(join(dir, "page", "economics-derivations.json")), "utf8")) as MethodFailure;
 		expect(note).toEqual({ schema: "ledgermath.method-failure/1", method: { name: "economics", version: 1 }, error: expect.stringContaining("made from Method runs v1's Derivations, which failed") });
-		for (const name of ["requests-derivations", "ops-derivations", "requests-v2-derivations"]) expect([name, existsSync(join(dir, "page", `${name}.json`))]).toEqual([name, true]);
+		for (const name of ["requests-derivations", "ops-derivations", "requests-v2-derivations", "probes-derivations"]) expect([name, existsSync(join(dir, "page", `${name}.json`))]).toEqual([name, true]);
 	});
 });
 
