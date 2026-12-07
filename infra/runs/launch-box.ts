@@ -135,6 +135,8 @@ export interface LaunchSettings {
 	remoteFixturesBuckets?: Partial<Record<RemoteS3Region, string>>;
 	subnetId: string;
 	zone: string;
+	/** Set when launching an additional primary-Region AZ probe so user-data passes LEDGERMATH_AZ_ZONE. */
+	azZone?: string;
 	/** The cross-AZ peers' subnet and zone; null when the schedule names no peer_zone. */
 	peerSubnetId: string | null;
 	peerZone: string | null;
@@ -241,6 +243,7 @@ export function boxVariables(settings: LaunchSettings, peers: readonly LaunchedP
 						...(crossAz === undefined ? {} : { crossAz: { host: crossAz.host, zone: settings.peerZone as string } }),
 					},
 				}),
+		...(settings.azZone === undefined ? {} : { azZone: settings.azZone }),
 	};
 }
 
@@ -391,6 +394,7 @@ export async function launch(event: unknown, now: Date, ec2?: Ec2, settings?: La
 			config = {
 				...baseConfig,
 				zone,
+				azZone: zone,
 				subnetId: azSubnet,
 				peerSubnetId: null,
 				peerZone: null,

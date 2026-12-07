@@ -107,9 +107,9 @@ function oneBoot(made: HandMade, startedAt: string, schedule: Schedule = SCHEDUL
 }
 
 describe("the watched Series", () => {
-	test("are every parameter set and build of schedule.json, on every target the entry is for, the targets the stage launches", () => {
+	test("are every parameter set and build of schedule.json, on every primary and AZ probe target the entry is for", () => {
 		const watched = watchedSeries(REAL_SCHEDULE);
-		const planned = REAL_SCHEDULE.targets.reduce(
+		const plannedPrimary = REAL_SCHEDULE.targets.reduce(
 			(sum, target) =>
 				sum +
 				REAL_SCHEDULE.benchmarks
@@ -117,12 +117,27 @@ describe("the watched Series", () => {
 					.reduce((inner, b) => inner + b.builds.length * b.params.length, 0),
 			0,
 		);
-		expect(watched.length).toBe(planned);
+		const plannedAz = (REAL_SCHEDULE.az_targets ?? []).reduce(
+			(sum, target) =>
+				sum +
+				REAL_SCHEDULE.benchmarks
+					.filter(
+						(b) =>
+							b.az_probe === true &&
+							target.benchmarks.includes(b.name) &&
+							b.scope !== "remote" &&
+							(b.instance_types === undefined || b.instance_types.includes(target.instance_type)),
+					)
+					.reduce((inner, b) => inner + b.builds.length * b.params.length, 0),
+			0,
+		);
+		expect(plannedAz).toBe(46);
+		expect(watched.length).toBe(plannedPrimary + plannedAz);
 		expect(REAL_SCHEDULE.targets).toEqual([...TARGETS]);
 		expect(new Set(watched.map((series) => series.instanceType))).toEqual(new Set(TARGETS.map((target) => target.instance_type)));
-		for (const series of watched) expect(series.zone).toBe("us-east-2c");
+		expect(new Set(watched.map((series) => series.zone))).toEqual(new Set(["us-east-2a", "us-east-2b", "us-east-2c"]));
 		for (const target of TARGETS) {
-			const here = watched.filter((series) => series.instanceType === target.instance_type);
+			const here = watched.filter((series) => series.instanceType === target.instance_type && series.zone === target.zone);
 			expect(new Set(here.map((series) => series.benchmark))).toEqual(
 				new Set(
 					REAL_SCHEDULE.benchmarks
@@ -133,11 +148,13 @@ describe("the watched Series", () => {
 		}
 	});
 
-	test("include http_get's core eight sets on each target plus same-region aged and 6-region cross-region sets on c8i.2xlarge", () => {
+	test("include http_get's core eight sets on each target plus same-region aged, 6-region cross-region, and AZ probe sets", () => {
 		const httpGet = watchedSeries(REAL_SCHEDULE).filter((series) => series.benchmark === "http_get");
-		expect(httpGet.length).toBe(8 * TARGETS.length + 26);
+		const azHttpGet = httpGet.filter((series) => series.zone !== "us-east-2c");
+		expect(azHttpGet.length).toBe(14);
+		expect(httpGet.length).toBe(8 * TARGETS.length + 26 + 14);
 		for (const target of TARGETS) {
-			const here = httpGet.filter((series) => series.instanceType === target.instance_type);
+			const here = httpGet.filter((series) => series.instanceType === target.instance_type && series.zone === target.zone);
 			const base = [
 				[4096, "new", "sigv4", null, "static"],
 				[4096, "reused", "sigv4", null, "static"],
@@ -168,9 +185,22 @@ describe("the watched Series", () => {
 		}
 	});
 
-	test("are all kept fresh by one boot of schedule.json on each target", () => {
+	test("are all kept fresh by one boot of schedule.json on each target and AZ probe target", () => {
 		const boots = new HandMade();
 		for (const target of REAL_SCHEDULE.targets) oneBoot(boots, "2026-11-12T22:10:00Z", REAL_SCHEDULE, target);
+		for (const target of REAL_SCHEDULE.az_targets ?? []) {
+			let minute = 0;
+			for (const benchmark of REAL_SCHEDULE.benchmarks) {
+				if (!benchmark.az_probe || !target.benchmarks.includes(benchmark.name) || benchmark.scope === "remote") continue;
+				if (benchmark.instance_types !== undefined && !benchmark.instance_types.includes(target.instance_type)) continue;
+				for (const params of benchmark.params) {
+					for (const build of benchmark.builds) {
+						const at = new Date(Date.parse("2026-11-12T22:35:00Z") + minute++ * 60_000).toISOString();
+						boots.run({ startedAt: at, benchmark: benchmark.name, params, build, instanceType: target.instance_type, zone: target.zone });
+					}
+				}
+			}
+		}
 		expect(staleSeries(watchedSeries(REAL_SCHEDULE), boots.files, new Date("2026-11-13T22:10:00Z"), SETTLED)).toEqual([]);
 	});
 });

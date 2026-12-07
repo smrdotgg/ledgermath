@@ -3,7 +3,7 @@
 // its data-entry) whatever the order.
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { compareData, type Column, SHOWDOWNS, withTail } from "../data/compare";
+import { compareData, type Column, SHOWDOWNS, statusOf, withTail } from "../data/compare";
 import { siteData } from "../data/index";
 import { readTree, type SeriesRow } from "../data/tree";
 import { isFig } from "../op/said";
@@ -107,6 +107,25 @@ describe("S3 showdown: Same AZ vs. cross AZ", () => {
 		expect(az1Get.why).toContain("us-east-2a (use2-az1)");
 		expect(az2Get.id).toBeNull();
 		expect(az2Get.why).toContain("us-east-2b (use2-az2)");
+	});
+
+	test("reports recorded failed Runs honestly instead of claiming no Run yet", () => {
+		const stdGet = data.series.find(
+			(r) => r.benchmark === "http_get" && r.service === "s3_fixtures" && r.target.instance_type === "c8i.2xlarge" && r.params.connection === "reused" && r.params.object_bytes === 4096,
+		)!;
+		const failed = structuredClone(stdGet);
+		failed.id = "exp-get-az1-failed";
+		failed.service = "s3_express";
+		failed.params = { auth: "s3express", connection: "reused", object_bytes: 4096 };
+		failed.target = { provider: "aws", instance_type: "c8i.2xlarge", availability_zone_id: "use2-az1" };
+		failed.derivations = {
+			runs_v1: { counted_runs: 0, failed_runs: 2, groups: 0, percentiles: { time_per_repetition_ns: null, bytes_per_second: null } },
+			requests_v2: { counted_runs: 0, failed_runs: 2, pool: null },
+		};
+		const showsWithFailed = compareData([...data.series, failed], data.region, data.machines.map((m) => m.instanceType));
+		const s3 = showsWithFailed.find((s) => s.slug === "s3")!;
+		const status = statusOf(s3);
+		expect(status.pending.some((p) => p.includes("Express GET, cross AZ (use2-az1)") && p.includes("recorded Runs failed"))).toBe(true);
 	});
 
 	test("pins each Same AZ vs. cross AZ row to its exact AZ and upgrades S3 Express overview rows to same-AZ use2-az2", () => {

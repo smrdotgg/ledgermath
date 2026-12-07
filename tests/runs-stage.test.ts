@@ -589,6 +589,7 @@ describe("the launch of a box, its volumes and its peers", () => {
 		expect(req.NetworkInterfaces?.[0]?.Groups).toEqual([SETTINGS.securityGroupId]);
 		const azUserData = Buffer.from(req.UserData ?? "", "base64").toString("utf8");
 		expect(azUserData).toContain("export LEDGERMATH_S3EXPRESS_BUCKET=");
+		expect(azUserData).toContain("export LEDGERMATH_AZ_ZONE=us-east-2a");
 		expect(azUserData).not.toContain("LEDGERMATH_PEER_SAME_AZ");
 		expect(azUserData).not.toContain("LEDGERMATH_PEER_CROSS_AZ");
 	});

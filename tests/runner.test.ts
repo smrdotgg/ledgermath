@@ -186,6 +186,26 @@ describe("a schedule naming instance types", () => {
 	);
 
 	test(
+		"on an az_targets box whose IMDS omits placement/availability-zone, LEDGERMATH_AZ_ZONE still restricts execution to az_probe entries",
+		() => {
+			const { status, runs, boot, builds } = race("az-probe-no-imds-zone");
+			expectValid(runs);
+			expect(status).toBe(0);
+			expect(runs.map((run) => run.params)).toEqual([
+				{ mode: "quick", n: 1 },
+				{ mode: "quick", n: 2 },
+			]);
+			expect(builds).toEqual([["benchmarks/fake", "BUILD=static"]]);
+			expect(boot.left_out).toEqual([
+				{ benchmark: "fake", build: "static", params: { mode: "quick", n: 3 }, az_zone: "us-east-2a" },
+				{ benchmark: "fake", build: "static", params: { mode: "quick", n: 4 }, az_zone: "us-east-2a" },
+				{ benchmark: "absent", build: "static", params: { n: 5 }, az_zone: "us-east-2a" },
+			]);
+		},
+		SLOW,
+	);
+
+	test(
 		"on a box whose type is unknown, runs only the entries for every type",
 		() => {
 			const { status, runs, boot } = race("no-instance-type");

@@ -44,7 +44,7 @@ WAIT_SECONDS = 120  # the most any condition is waited for
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CASES = ("timeout-kills", "alarm-after-exit", "stop-while-running", "stop-after-exit", "stop-in-after-dump",
-         "instance-types", "no-instance-type", "az-probe")
+         "instance-types", "no-instance-type", "az-probe", "az-probe-no-imds-zone")
 
 # What IMDS answers in the instance-types case: the documentation's example ids.
 M5_LARGE = {
@@ -108,7 +108,7 @@ def main():
             # No directory: building it would fail, so a left-out entry is never built.
             dict(entry([{"n": 4}, {"n": 5}], instance_types=["c8a.2xlarge"]), name="absent", builds=["static", "dynamic"]),
         ]
-    elif case == "az-probe":
+    elif case in ("az-probe", "az-probe-no-imds-zone"):
         def entry(params, **more):
             return dict({"name": "fake", "builds": ["static"], "samples": 1, "timeout_seconds": 60, "params": params}, **more)
         schedule["vcpu_quota"] = {"limit": 64, "reserved_outside_schedule": 4}
@@ -129,7 +129,15 @@ def main():
     with open(archive, "wb") as handle:
         handle.write(b"a stand-in source archive\n")
 
-    metadata = M5_LARGE if case == "instance-types" else C8I_2XLARGE_AZ1 if case == "az-probe" else {}
+    if case == "instance-types":
+        metadata = M5_LARGE
+    elif case == "az-probe":
+        metadata = C8I_2XLARGE_AZ1
+    elif case == "az-probe-no-imds-zone":
+        metadata = {k: v for k, v in C8I_2XLARGE_AZ1.items() if k != "meta-data/placement/availability-zone"}
+        os.environ["LEDGERMATH_AZ_ZONE"] = "us-east-2a"
+    else:
+        metadata = {}
     run.Imds.get = lambda self, path: metadata.get(path)
     run.dump_sections = lambda cpuid_tool, imds: {"kernel": {"stub": "the dump is stubbed in this test"}}
     # No EC2 API call from a test, whatever credentials this machine has.

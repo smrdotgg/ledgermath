@@ -96,8 +96,8 @@ const SAME_BOX = ["m6id.2xlarge", "i4i.2xlarge", "i4g.2xlarge"];
 const M6ID = ["m6id.2xlarge"];
 const M6ID_PENDING = "scheduled on m6id.2xlarge, which has reported no Run yet";
 const AGED_PENDING = "aged Runs fail until objects seeded two days earlier exist";
-const AZ1_PENDING = "scheduled in us-east-2a (use2-az1), which has reported no Run yet";
-const AZ2_PENDING = "scheduled in us-east-2b (use2-az2), which has reported no Run yet";
+const AZ1_PENDING = "scheduled in us-east-2a (use2-az1), awaiting its first counted Run";
+const AZ2_PENDING = "scheduled in us-east-2b (use2-az2), awaiting its first counted Run";
 const PEER = ["c8g.2xlarge", "c8i.2xlarge"];
 const S3 = ["c8i.2xlarge", "c8g.2xlarge", "c6i.8xlarge"];
 const S3_AZ = ["c8i.2xlarge"];
@@ -515,7 +515,19 @@ export function statusOf(show: ShowdownData): ShowdownStatus {
 		const row = entryRow(show, entry);
 		return row !== null && speedOf(row) !== null;
 	});
-	const pending = [...new Set(all.filter((e) => !live.includes(e)).map((e) => e.pending ?? e.why ?? "no figure yet"))];
+	const pending = [
+		...new Set(
+			all
+				.filter((e) => !live.includes(e))
+				.map((e) => {
+					const row = entryRow(show, e);
+					if (row !== null && row.counted === 0 && row.failed > 0 && e.pending !== AGED_PENDING) {
+						return `${e.label} has no counted Run yet (recorded Runs failed)`;
+					}
+					return e.pending ?? e.why ?? "no figure yet";
+				}),
+		),
+	];
 	const fallbacks = new Map<string, string[]>();
 	for (const e of all) {
 		if (e.machine === null || e.machine === e.preferred) continue;

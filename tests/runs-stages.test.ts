@@ -233,10 +233,14 @@ describe("the one scheduled stage", () => {
 		]);
 	});
 
-	test("launches what the alarm watches: the alarm's Series are on exactly the scheduled stage's targets", () => {
-		const watchedTypes = new Set(watchedSeries(SCHEDULE).map((series) => series.instanceType));
-		const scheduledTypes = new Set(stageLaunchSchedules(SCHEDULED_STAGE).map((schedule) => schedule.instanceType));
-		expect([...watchedTypes].sort()).toEqual([...scheduledTypes].sort());
-		expect(new Set(watchedSeries(SCHEDULE).map((series) => series.zone))).toEqual(new Set(["us-east-2c"]));
+	test("launches what the alarm watches: the alarm's Series are on exactly the scheduled stage's primary and AZ probe targets", () => {
+		const watchedPairs = new Set(watchedSeries(SCHEDULE).map((series) => `${series.instanceType}@${series.zone}`));
+		const scheduledPrimaryAndAzPairs = new Set(
+			stageLaunchSchedules(SCHEDULED_STAGE)
+				.filter((schedule) => schedule.zone.startsWith("us-east-2"))
+				.map((schedule) => `${schedule.instanceType}@${schedule.zone}`),
+		);
+		expect([...watchedPairs].sort()).toEqual([...scheduledPrimaryAndAzPairs].sort());
+		expect(new Set(watchedSeries(SCHEDULE).map((series) => series.zone))).toEqual(new Set(["us-east-2a", "us-east-2b", "us-east-2c"]));
 	});
 });
