@@ -96,6 +96,16 @@ export const REMOTE_S3_SERVICES = [
 ] as const;
 export type RemoteS3Service = (typeof REMOTE_S3_SERVICES)[number];
 
+export const REMOTE_EC2_SERVICES = [
+	"ec2_api_us_east_1",
+	"ec2_api_us_west_2",
+	"ec2_api_eu_west_1",
+	"ec2_api_eu_central_1",
+	"ec2_api_ap_northeast_1",
+	"ec2_api_ap_southeast_1",
+] as const;
+export type RemoteEc2Service = (typeof REMOTE_EC2_SERVICES)[number];
+
 export interface Fixture {
 	/** The object's key in the fixtures bucket. */
 	key: string;
