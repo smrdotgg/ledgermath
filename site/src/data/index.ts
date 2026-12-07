@@ -207,11 +207,22 @@ export function whyNoFigure(choice: HeadlineChoice, row: SeriesRow): string | nu
 
 function machine(prices: PriceFile, instanceType: string, series: readonly SeriesRow[]): Machine {
 	const file = "the newest price file";
+	const inPrimaryRegion = (product: { attributes: Record<string, string> } | undefined): boolean =>
+		product !== undefined && (product.attributes.regionCode === undefined || product.attributes.regionCode === prices.measured.region);
 	const source = prices.sources.find((s) =>
-		s.selections.some((selection) => selection.rule === "ec2-instance-on-demand-linux" && selection.skus.some((sku) => s.products[sku]?.attributes.instanceType === instanceType)),
+		s.selections.some(
+			(selection) =>
+				selection.rule === "ec2-instance-on-demand-linux" &&
+				selection.skus.some((sku) => {
+					const product = s.products[sku];
+					return inPrimaryRegion(product) && product?.attributes.instanceType === instanceType;
+				}),
+		),
 	);
 	if (!source) throw new Error(`${file} has no On-Demand Linux product for ${instanceType}`);
-	const products = Object.values(source.products).filter((p) => p.attributes.instanceType === instanceType && p.attributes.operatingSystem === "Linux");
+	const products = Object.values(source.products).filter(
+		(p) => inPrimaryRegion(p) && p.attributes.instanceType === instanceType && p.attributes.operatingSystem === "Linux",
+	);
 	if (products.length !== 1) throw new Error(`${file} has ${products.length} Linux products for ${instanceType}, not one`);
 	const product = products[0]!;
 	const terms = Object.values(source.terms.OnDemand[product.sku] ?? {});

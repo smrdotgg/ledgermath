@@ -21,6 +21,10 @@ export const SAMPLE_FILE = join(SAMPLE_REPOSITORY, SAMPLE_PATH);
 /** A historical version 1 price file (cut with RULE_SETS.get(1)), to verify check-prices.ts still validates older rule sets. */
 export const SAMPLE_V1_PATH = "prices/2026/11/10/aws.json";
 export const SAMPLE_V1_FILE = join(SAMPLE_REPOSITORY, SAMPLE_V1_PATH);
+/** A historical version 2 price file (cut with RULE_SETS.get(2)), to verify check-prices.ts still validates stored version 2 files. */
+export const SAMPLE_V2_PATH = "prices/2026/11/11/aws.json";
+export const SAMPLE_V2_REPOSITORY = join(PRICE_SAMPLES, "historical-v2");
+export const SAMPLE_V2_FILE = join(SAMPLE_V2_REPOSITORY, SAMPLE_V2_PATH);
 
 /** What the tests measure: three of the excerpts' instance types, so c8i.2xlarge is one nothing measures. */
 export const MEASURED: Measured = { region: "us-east-2", instance_types: ["c6i.8xlarge", "i4i.2xlarge", "m5.large"] };

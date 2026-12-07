@@ -58,7 +58,7 @@ export interface PriceFileLike {
 	schema: string;
 	provider: string;
 	fetched_at: string;
-	measured: { region: string; instance_types: string[] };
+	measured: { region: string; instance_types: string[]; remote_regions?: Array<{ region: string; instance_types: string[] }> };
 	rules: { name: string; version: number };
 	sources: PriceSourceLike[];
 }

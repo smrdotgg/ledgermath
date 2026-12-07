@@ -1,0 +1,1268 @@
+{
+  "schema": "ledgermath.prices/1",
+  "provider": "aws",
+  "fetched_at": "2026-11-11T03:17:42.123Z",
+  "measured": {
+    "region": "us-east-2",
+    "instance_types": [
+      "c6i.8xlarge",
+      "i4i.2xlarge",
+      "m5.large"
+    ]
+  },
+  "rules": {
+    "name": "ledgermath.aws-price-rules",
+    "version": 2
+  },
+  "sources": [
+    {
+      "offer_code": "AmazonEC2",
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/20261110173852/us-east-2/index.json",
+      "version": "20261110173852",
+      "publication_date": "2026-11-10T17:38:52Z",
+      "bytes": 61247,
+      "sha256": "sha256:b9e0a42dba7fe52fa260a0e9935c619556b0eccaffe7bb258c67bafbabf07a64",
+      "header": {
+        "formatVersion": "v1.0",
+        "disclaimer": "This pricing list is for informational purposes only. All prices are subject to the additional terms included in the pricing pages on http://aws.amazon.com. All Free Tier prices are also subject to the terms included at https://aws.amazon.com/free/",
+        "offerCode": "AmazonEC2",
+        "version": "20261110173852",
+        "publicationDate": "2026-11-10T17:38:52Z",
+        "attributesList": {}
+      },
+      "selections": [
+        {
+          "rule": "ec2-instance-on-demand-linux",
+          "selects": "Each instance type in measured.instance_types, in measured.region: productFamily \"Compute Instance\" or \"Compute Instance (bare metal)\", operatingSystem \"Linux\", tenancy \"Shared\", preInstalledSw \"NA\", licenseModel \"No License required\", capacitystatus \"Used\", operation \"RunInstances\". Exactly one product per instance type. Not other tenancies, operating systems, licences, pre-installed software or capacity reservations.",
+          "skus": [
+            "8ESS9QXCJT48TMPH",
+            "8D49XP354UEYTHGM",
+            "NKB8DU47ZKKBXW65"
+          ]
+        },
+        {
+          "rule": "ebs-gp3-storage",
+          "selects": "EBS gp3 single-AZ storage in measured.region: productFamily \"Storage\", volumeApiName \"gp3\", usagetype ending \"EBS:VolumeUsage.gp3\" (not multi-AZ). Exactly one product.",
+          "skus": [
+            "M6UGCCQ3CDJQAA37"
+          ]
+        },
+        {
+          "rule": "ebs-gp3-iops",
+          "selects": "EBS gp3 single-AZ provisioned IOPS in measured.region: productFamily \"System Operation\", volumeApiName \"gp3\", group \"EBS IOPS\", usagetype ending \"EBS:VolumeP-IOPS.gp3\" (not multi-AZ). Exactly one product.",
+          "skus": [
+            "M7SNV383JPWT8MVX"
+          ]
+        },
+        {
+          "rule": "ebs-gp3-throughput",
+          "selects": "EBS gp3 single-AZ provisioned throughput in measured.region: productFamily \"Provisioned Throughput\", volumeApiName \"gp3\", group \"EBS Throughput\", usagetype ending \"EBS:VolumeP-Throughput.gp3\" (not multi-AZ). Exactly one product.",
+          "skus": [
+            "KZJJ34U6VU5DJ9CM"
+          ]
+        },
+        {
+          "rule": "ebs-io2-storage",
+          "selects": "EBS io2 single-AZ storage in measured.region: productFamily \"Storage\", volumeApiName \"io2\", usagetype ending \"EBS:VolumeUsage.io2\" (not multi-AZ). Exactly one product.",
+          "skus": [
+            "EDC2PZ5VP2ZNDT29"
+          ]
+        },
+        {
+          "rule": "ebs-io2-iops",
+          "selects": "EBS io2 single-AZ provisioned IOPS in measured.region: productFamily \"System Operation\", volumeApiName \"io2\", group \"EBS IOPS\" with usagetype ending \"EBS:VolumeP-IOPS.io2\" (up to 32,000 IOPS), group \"EBS IOPS Tier 2\" with usagetype ending \"EBS:VolumeP-IOPS.io2.tier2\" (32,001-64,000 IOPS), and group \"EBS IOPS Tier 3\" with usagetype ending \"EBS:VolumeP-IOPS.io2.tier3\" (over 64,000 IOPS). Exactly one product of each.",
+          "skus": [
+            "RTRGQ58T6YAMVZ5F",
+            "HTJV93CTRM97T4SW",
+            "U6RANKUEPJKXHDYH"
+          ]
+        }
+      ],
+      "products": {
+        "8ESS9QXCJT48TMPH": {
+          "sku": "8ESS9QXCJT48TMPH",
+          "productFamily": "Compute Instance",
+          "attributes": {
+            "servicecode": "AmazonEC2",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "instanceType": "i4i.2xlarge",
+            "currentGeneration": "Yes",
+            "instanceFamily": "Storage optimized",
+            "vcpu": "8",
+            "physicalProcessor": "Intel Xeon 8375C (Ice Lake)",
+            "clockSpeed": "3.5 GHz",
+            "memory": "64 GiB",
+            "storage": "1 x 1875 NVMe SSD",
+            "networkPerformance": "Up to 12 Gigabit",
+            "processorArchitecture": "64-bit",
+            "tenancy": "Shared",
+            "operatingSystem": "Linux",
+            "licenseModel": "No License required",
+            "usagetype": "USE2-BoxUsage:i4i.2xlarge",
+            "operation": "RunInstances",
+            "availabilityzone": "NA",
+            "capacitystatus": "Used",
+            "classicnetworkingsupport": "false",
+            "dedicatedEbsThroughput": "Up to 10000 Mbps",
+            "dedicatedEbsThroughputDescription": "2500 Mbps",
+            "ecu": "NA",
+            "enhancedNetworkingSupported": "Yes",
+            "gpuMemory": "NA",
+            "instanceFamilyCategory": "Storage Optimized",
+            "intelAvxAvailable": "Yes",
+            "intelAvx2Available": "Yes",
+            "intelTurboAvailable": "Yes",
+            "marketoption": "OnDemand",
+            "normalizationSizeFactor": "16",
+            "preInstalledSw": "NA",
+            "processorFeatures": "Intel AVX; Intel AVX2; Intel AVX512; Intel Turbo",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Elastic Compute Cloud",
+            "vpcnetworkingsupport": "true"
+          }
+        },
+        "M7SNV383JPWT8MVX": {
+          "sku": "M7SNV383JPWT8MVX",
+          "productFamily": "System Operation",
+          "attributes": {
+            "servicecode": "AmazonEC2",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "provisioned": "Yes",
+            "group": "EBS IOPS",
+            "groupDescription": "IOPS",
+            "usagetype": "USE2-EBS:VolumeP-IOPS.gp3",
+            "operation": "",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Elastic Compute Cloud",
+            "volumeApiName": "gp3"
+          }
+        },
+        "8D49XP354UEYTHGM": {
+          "sku": "8D49XP354UEYTHGM",
+          "productFamily": "Compute Instance",
+          "attributes": {
+            "servicecode": "AmazonEC2",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "instanceType": "m5.large",
+            "currentGeneration": "Yes",
+            "instanceFamily": "General purpose",
+            "vcpu": "2",
+            "physicalProcessor": "Intel Xeon Platinum 8175",
+            "clockSpeed": "3.1 GHz",
+            "memory": "8 GiB",
+            "storage": "EBS only",
+            "networkPerformance": "Up to 10 Gigabit",
+            "processorArchitecture": "64-bit",
+            "tenancy": "Shared",
+            "operatingSystem": "Linux",
+            "licenseModel": "No License required",
+            "usagetype": "USE2-BoxUsage:m5.large",
+            "operation": "RunInstances",
+            "availabilityzone": "NA",
+            "capacitystatus": "Used",
+            "classicnetworkingsupport": "false",
+            "dedicatedEbsThroughput": "Up to 2120 Mbps",
+            "dedicatedEbsThroughputDescription": "480 Mbps",
+            "ecu": "10",
+            "enhancedNetworkingSupported": "Yes",
+            "gpuMemory": "NA",
+            "instanceFamilyCategory": "General Purpose",
+            "intelAvxAvailable": "Yes",
+            "intelAvx2Available": "Yes",
+            "intelTurboAvailable": "Yes",
+            "marketoption": "OnDemand",
+            "normalizationSizeFactor": "4",
+            "preInstalledSw": "NA",
+            "processorFeatures": "Intel AVX; Intel AVX2; Intel AVX512; Intel Turbo",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Elastic Compute Cloud",
+            "vpcnetworkingsupport": "true"
+          }
+        },
+        "KZJJ34U6VU5DJ9CM": {
+          "sku": "KZJJ34U6VU5DJ9CM",
+          "productFamily": "Provisioned Throughput",
+          "attributes": {
+            "servicecode": "AmazonEC2",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "provisioned": "Yes",
+            "group": "EBS Throughput",
+            "groupDescription": "Charge per Provisioned mbps",
+            "usagetype": "USE2-EBS:VolumeP-Throughput.gp3",
+            "operation": "",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Elastic Compute Cloud",
+            "volumeApiName": "gp3"
+          }
+        },
+        "RTRGQ58T6YAMVZ5F": {
+          "sku": "RTRGQ58T6YAMVZ5F",
+          "productFamily": "System Operation",
+          "attributes": {
+            "servicecode": "AmazonEC2",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "provisioned": "Yes",
+            "group": "EBS IOPS",
+            "groupDescription": "IOPS",
+            "usagetype": "USE2-EBS:VolumeP-IOPS.io2",
+            "operation": "",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Elastic Compute Cloud",
+            "volumeApiName": "io2"
+          }
+        },
+        "M6UGCCQ3CDJQAA37": {
+          "sku": "M6UGCCQ3CDJQAA37",
+          "productFamily": "Storage",
+          "attributes": {
+            "servicecode": "AmazonEC2",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "storageMedia": "SSD-backed",
+            "volumeType": "General Purpose",
+            "maxVolumeSize": "64 TiB",
+            "maxIopsvolume": "80000",
+            "maxThroughputvolume": "2000 MiB/s",
+            "usagetype": "USE2-EBS:VolumeUsage.gp3",
+            "operation": "",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Elastic Compute Cloud",
+            "volumeApiName": "gp3"
+          }
+        },
+        "NKB8DU47ZKKBXW65": {
+          "sku": "NKB8DU47ZKKBXW65",
+          "productFamily": "Compute Instance",
+          "attributes": {
+            "servicecode": "AmazonEC2",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "instanceType": "c6i.8xlarge",
+            "currentGeneration": "Yes",
+            "instanceFamily": "Compute optimized",
+            "vcpu": "32",
+            "physicalProcessor": "Intel Xeon 8375C (Ice Lake)",
+            "clockSpeed": "3.5 GHz",
+            "memory": "64 GiB",
+            "storage": "EBS only",
+            "networkPerformance": "12500 Megabit",
+            "processorArchitecture": "64-bit",
+            "tenancy": "Shared",
+            "operatingSystem": "Linux",
+            "licenseModel": "No License required",
+            "usagetype": "USE2-BoxUsage:c6i.8xlarge",
+            "operation": "RunInstances",
+            "availabilityzone": "NA",
+            "capacitystatus": "Used",
+            "classicnetworkingsupport": "false",
+            "dedicatedEbsThroughput": "10000 Mbps",
+            "dedicatedEbsThroughputDescription": "10000 Mbps",
+            "ecu": "NA",
+            "enhancedNetworkingSupported": "Yes",
+            "gpuMemory": "NA",
+            "instanceFamilyCategory": "Compute Optimized",
+            "intelAvxAvailable": "Yes",
+            "intelAvx2Available": "Yes",
+            "intelTurboAvailable": "Yes",
+            "marketoption": "OnDemand",
+            "normalizationSizeFactor": "64",
+            "preInstalledSw": "NA",
+            "processorFeatures": "Intel AVX; Intel AVX2; Intel AVX512; Intel Turbo",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Elastic Compute Cloud",
+            "vpcnetworkingsupport": "true"
+          }
+        },
+        "EDC2PZ5VP2ZNDT29": {
+          "sku": "EDC2PZ5VP2ZNDT29",
+          "productFamily": "Storage",
+          "attributes": {
+            "servicecode": "AmazonEC2",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "storageMedia": "SSD-backed",
+            "volumeType": "Provisioned IOPS",
+            "maxVolumeSize": "64 TiB",
+            "maxIopsvolume": "256000",
+            "maxThroughputvolume": "4000 MiB/s",
+            "group": "EBS Storage",
+            "usagetype": "USE2-EBS:VolumeUsage.io2",
+            "operation": "",
+            "ebsAzConfiguration": "single-az",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Elastic Compute Cloud",
+            "volumeApiName": "io2"
+          }
+        },
+        "HTJV93CTRM97T4SW": {
+          "sku": "HTJV93CTRM97T4SW",
+          "productFamily": "System Operation",
+          "attributes": {
+            "servicecode": "AmazonEC2",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "provisioned": "Yes",
+            "group": "EBS IOPS Tier 2",
+            "groupDescription": "IOPS",
+            "usagetype": "USE2-EBS:VolumeP-IOPS.io2.tier2",
+            "operation": "",
+            "ebsAzConfiguration": "single-az",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Elastic Compute Cloud",
+            "volumeApiName": "io2"
+          }
+        },
+        "U6RANKUEPJKXHDYH": {
+          "sku": "U6RANKUEPJKXHDYH",
+          "productFamily": "System Operation",
+          "attributes": {
+            "servicecode": "AmazonEC2",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "provisioned": "Yes",
+            "group": "EBS IOPS Tier 3",
+            "groupDescription": "IOPS",
+            "usagetype": "USE2-EBS:VolumeP-IOPS.io2.tier3",
+            "operation": "",
+            "ebsAzConfiguration": "single-az",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Elastic Compute Cloud",
+            "volumeApiName": "io2"
+          }
+        }
+      },
+      "terms": {
+        "OnDemand": {
+          "8ESS9QXCJT48TMPH": {
+            "8ESS9QXCJT48TMPH.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "8ESS9QXCJT48TMPH",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "8ESS9QXCJT48TMPH.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "8ESS9QXCJT48TMPH.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.686 per On Demand Linux i4i.2xlarge Instance Hour",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "Hrs",
+                  "pricePerUnit": {
+                    "USD": "0.6860000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "M7SNV383JPWT8MVX": {
+            "M7SNV383JPWT8MVX.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "M7SNV383JPWT8MVX",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "M7SNV383JPWT8MVX.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "M7SNV383JPWT8MVX.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.005 per provisioned IOPS-month of gp3 - US East (Ohio)",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "IOPS-Mo",
+                  "pricePerUnit": {
+                    "USD": "0.0050000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "8D49XP354UEYTHGM": {
+            "8D49XP354UEYTHGM.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "8D49XP354UEYTHGM",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "8D49XP354UEYTHGM.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "8D49XP354UEYTHGM.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.096 per On Demand Linux m5.large Instance Hour",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "Hrs",
+                  "pricePerUnit": {
+                    "USD": "0.0960000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "KZJJ34U6VU5DJ9CM": {
+            "KZJJ34U6VU5DJ9CM.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "KZJJ34U6VU5DJ9CM",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "KZJJ34U6VU5DJ9CM.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "KZJJ34U6VU5DJ9CM.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.04 per provisioned MiBps-month of gp3 - US East (Ohio)",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "GiBps-mo",
+                  "pricePerUnit": {
+                    "USD": "40.9600000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "RTRGQ58T6YAMVZ5F": {
+            "RTRGQ58T6YAMVZ5F.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "RTRGQ58T6YAMVZ5F",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "RTRGQ58T6YAMVZ5F.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "RTRGQ58T6YAMVZ5F.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.065 per IOPS-month provisioned (io2) - US East (Ohio)",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "IOPS-Mo",
+                  "pricePerUnit": {
+                    "USD": "0.0650000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "M6UGCCQ3CDJQAA37": {
+            "M6UGCCQ3CDJQAA37.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "M6UGCCQ3CDJQAA37",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "M6UGCCQ3CDJQAA37.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "M6UGCCQ3CDJQAA37.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.08 per GB-month of General Purpose (gp3) provisioned storage - US East (Ohio)",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "GB-Mo",
+                  "pricePerUnit": {
+                    "USD": "0.0800000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "NKB8DU47ZKKBXW65": {
+            "NKB8DU47ZKKBXW65.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "NKB8DU47ZKKBXW65",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "NKB8DU47ZKKBXW65.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "NKB8DU47ZKKBXW65.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$1.36 per On Demand Linux c6i.8xlarge Instance Hour",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "Hrs",
+                  "pricePerUnit": {
+                    "USD": "1.3600000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "EDC2PZ5VP2ZNDT29": {
+            "EDC2PZ5VP2ZNDT29.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "EDC2PZ5VP2ZNDT29",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "EDC2PZ5VP2ZNDT29.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "EDC2PZ5VP2ZNDT29.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.125 per GB-month of Provisioned IOPS SSD (io2)  provisioned storage - US East (Ohio)",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "GB-month",
+                  "pricePerUnit": {
+                    "USD": "0.1250000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "HTJV93CTRM97T4SW": {
+            "HTJV93CTRM97T4SW.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "HTJV93CTRM97T4SW",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "HTJV93CTRM97T4SW.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "HTJV93CTRM97T4SW.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.046 per IOPS-month provisioned (io2) for 32001-64000 IOPS for a volume that has provisioned greater an 32000 IOPS",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "IOPS-Mo",
+                  "pricePerUnit": {
+                    "USD": "0.0455000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "U6RANKUEPJKXHDYH": {
+            "U6RANKUEPJKXHDYH.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "U6RANKUEPJKXHDYH",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "U6RANKUEPJKXHDYH.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "U6RANKUEPJKXHDYH.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.032 per IOPS-month provisioned (io2) for over 64000 IOPS for a volume that has provisioned greater an 64000 IOPS",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "IOPS-Mo",
+                  "pricePerUnit": {
+                    "USD": "0.0318500000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          }
+        }
+      }
+    },
+    {
+      "offer_code": "AmazonS3",
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/20261109154310/us-east-2/index.json",
+      "version": "20261109154310",
+      "publication_date": "2026-11-09T15:43:10Z",
+      "bytes": 24804,
+      "sha256": "sha256:e4bd2381a6da49e5424ba2297db6ece7bd12dbb7d665aa4ed1913213bdb06ad8",
+      "header": {
+        "formatVersion": "v1.0",
+        "disclaimer": "This pricing list is for informational purposes only. All prices are subject to the additional terms included in the pricing pages on http://aws.amazon.com. All Free Tier prices are also subject to the terms included at https://aws.amazon.com/free/",
+        "offerCode": "AmazonS3",
+        "version": "20261109154310",
+        "publicationDate": "2026-11-09T15:43:10Z",
+        "attributesList": {}
+      },
+      "selections": [
+        {
+          "rule": "s3-standard-storage",
+          "selects": "S3 Standard storage in measured.region: productFamily \"Storage\", storageClass \"General Purpose\", volumeType \"Standard\", usagetype ending \"-TimedStorage-ByteHrs\". Exactly one product.",
+          "skus": [
+            "YPGKVRB2EKTVDJDT"
+          ]
+        },
+        {
+          "rule": "s3-standard-requests",
+          "selects": "S3 Standard requests in measured.region: productFamily \"API Request\", group \"S3-API-Tier1\" with usagetype \"<prefix>-Requests-Tier1\" (PUT, COPY, POST, LIST) and group \"S3-API-Tier2\" with usagetype \"<prefix>-Requests-Tier2\" (GET and all other requests). Exactly one product of each.",
+          "skus": [
+            "GJKK9PMSTKPNGZS9",
+            "DJEKB32FV4HNZJZY"
+          ]
+        },
+        {
+          "rule": "s3-express-storage",
+          "selects": "S3 Express One Zone storage in measured.region: productFamily \"Storage\", storageClass \"High Performance\", volumeType \"Express One Zone\", usagetype ending \"TimedStorage-XZ-ByteHrs\". Exactly one product.",
+          "skus": [
+            "98P87VA5XYAYBT2G"
+          ]
+        },
+        {
+          "rule": "s3-express-requests",
+          "selects": "S3 Express One Zone requests in measured.region: productFamily \"API Request\", group \"S3-API-XZ-Tier1\" with usagetype ending \"Requests-XZ-Tier1\" (PUT, COPY, POST, LIST) and group \"S3-API-XZ-Tier2\" with usagetype ending \"Requests-XZ-Tier2\" (GET and all other requests). Exactly one product of each.",
+          "skus": [
+            "6CAR5QQ85TB5KCWW",
+            "V8V5J2XRP55ZRF46"
+          ]
+        },
+        {
+          "rule": "s3-express-data-access",
+          "selects": "S3 Express One Zone data access in measured.region: productFamily \"API Request\", group \"S3-API-XZ-Upload\" with usagetype ending \"Upload-XZ\" and group \"S3-API-XZ-Retrieval\" with usagetype ending \"Retrieval-XZ\" (per-GB upload and retrieval charges). Exactly one product of each.",
+          "skus": [
+            "WDQ4UTUVWED9MQVM",
+            "ZPVNT6GSUW38C8QS"
+          ]
+        }
+      ],
+      "products": {
+        "GJKK9PMSTKPNGZS9": {
+          "sku": "GJKK9PMSTKPNGZS9",
+          "productFamily": "API Request",
+          "attributes": {
+            "servicecode": "AmazonS3",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "group": "S3-API-Tier1",
+            "groupDescription": "PUT/COPY/POST or LIST requests",
+            "usagetype": "USE2-Requests-Tier1",
+            "operation": "",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Simple Storage Service"
+          }
+        },
+        "DJEKB32FV4HNZJZY": {
+          "sku": "DJEKB32FV4HNZJZY",
+          "productFamily": "API Request",
+          "attributes": {
+            "servicecode": "AmazonS3",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "group": "S3-API-Tier2",
+            "groupDescription": "GET and all other requests",
+            "usagetype": "USE2-Requests-Tier2",
+            "operation": "",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Simple Storage Service"
+          }
+        },
+        "YPGKVRB2EKTVDJDT": {
+          "sku": "YPGKVRB2EKTVDJDT",
+          "productFamily": "Storage",
+          "attributes": {
+            "servicecode": "AmazonS3",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "availability": "99.99%",
+            "storageClass": "General Purpose",
+            "volumeType": "Standard",
+            "usagetype": "USE2-TimedStorage-ByteHrs",
+            "operation": "",
+            "durability": "99.999999999%",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Simple Storage Service"
+          }
+        },
+        "98P87VA5XYAYBT2G": {
+          "sku": "98P87VA5XYAYBT2G",
+          "productFamily": "Storage",
+          "attributes": {
+            "servicecode": "AmazonS3",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "availability": "99.9%",
+            "storageClass": "High Performance",
+            "volumeType": "Express One Zone",
+            "usagetype": "USE2-TimedStorage-XZ-ByteHrs",
+            "operation": "",
+            "durability": "99.999999999%",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Simple Storage Service"
+          }
+        },
+        "6CAR5QQ85TB5KCWW": {
+          "sku": "6CAR5QQ85TB5KCWW",
+          "productFamily": "API Request",
+          "attributes": {
+            "servicecode": "AmazonS3",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "group": "S3-API-XZ-Tier1",
+            "groupDescription": "PUT/COPY/POST or LIST requests to Express One Zone",
+            "usagetype": "USE2-Requests-XZ-Tier1",
+            "operation": "",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Simple Storage Service"
+          }
+        },
+        "V8V5J2XRP55ZRF46": {
+          "sku": "V8V5J2XRP55ZRF46",
+          "productFamily": "API Request",
+          "attributes": {
+            "servicecode": "AmazonS3",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "group": "S3-API-XZ-Tier2",
+            "groupDescription": "GET and all other requests to Express One Zone",
+            "usagetype": "USE2-Requests-XZ-Tier2",
+            "operation": "",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Simple Storage Service"
+          }
+        },
+        "WDQ4UTUVWED9MQVM": {
+          "sku": "WDQ4UTUVWED9MQVM",
+          "productFamily": "API Request",
+          "attributes": {
+            "servicecode": "AmazonS3",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "group": "S3-API-XZ-Upload",
+            "groupDescription": "Object Upload in Express One Zone",
+            "usagetype": "USE2-Upload-XZ",
+            "operation": "",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Simple Storage Service"
+          }
+        },
+        "ZPVNT6GSUW38C8QS": {
+          "sku": "ZPVNT6GSUW38C8QS",
+          "productFamily": "API Request",
+          "attributes": {
+            "servicecode": "AmazonS3",
+            "location": "US East (Ohio)",
+            "locationType": "AWS Region",
+            "group": "S3-API-XZ-Retrieval",
+            "groupDescription": "Object Retrieval in Express One Zone",
+            "usagetype": "USE2-Retrieval-XZ",
+            "operation": "",
+            "regionCode": "us-east-2",
+            "servicename": "Amazon Simple Storage Service"
+          }
+        }
+      },
+      "terms": {
+        "OnDemand": {
+          "GJKK9PMSTKPNGZS9": {
+            "GJKK9PMSTKPNGZS9.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "GJKK9PMSTKPNGZS9",
+              "effectiveDate": "2026-10-01T00:00:00Z",
+              "priceDimensions": {
+                "GJKK9PMSTKPNGZS9.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "GJKK9PMSTKPNGZS9.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.005 per 1,000 PUT, COPY, POST, or LIST requests",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "Requests",
+                  "pricePerUnit": {
+                    "USD": "0.0000050000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "DJEKB32FV4HNZJZY": {
+            "DJEKB32FV4HNZJZY.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "DJEKB32FV4HNZJZY",
+              "effectiveDate": "2026-10-01T00:00:00Z",
+              "priceDimensions": {
+                "DJEKB32FV4HNZJZY.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "DJEKB32FV4HNZJZY.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.004 per 10,000 GET and all other requests",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "Requests",
+                  "pricePerUnit": {
+                    "USD": "0.0000004000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "YPGKVRB2EKTVDJDT": {
+            "YPGKVRB2EKTVDJDT.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "YPGKVRB2EKTVDJDT",
+              "effectiveDate": "2026-10-01T00:00:00Z",
+              "priceDimensions": {
+                "YPGKVRB2EKTVDJDT.JRTCKXETXF.PGHJ3S3EYE": {
+                  "rateCode": "YPGKVRB2EKTVDJDT.JRTCKXETXF.PGHJ3S3EYE",
+                  "description": "$0.023 per GB - first 50 TB / month of storage used",
+                  "beginRange": "0",
+                  "endRange": "51200",
+                  "unit": "GB-Mo",
+                  "pricePerUnit": {
+                    "USD": "0.0230000000"
+                  },
+                  "appliesTo": []
+                },
+                "YPGKVRB2EKTVDJDT.JRTCKXETXF.D42MF2PVJS": {
+                  "rateCode": "YPGKVRB2EKTVDJDT.JRTCKXETXF.D42MF2PVJS",
+                  "description": "$0.022 per GB - next 450 TB / month of storage used",
+                  "beginRange": "51200",
+                  "endRange": "512000",
+                  "unit": "GB-Mo",
+                  "pricePerUnit": {
+                    "USD": "0.0220000000"
+                  },
+                  "appliesTo": []
+                },
+                "YPGKVRB2EKTVDJDT.JRTCKXETXF.PXJDJ3YRG3": {
+                  "rateCode": "YPGKVRB2EKTVDJDT.JRTCKXETXF.PXJDJ3YRG3",
+                  "description": "$0.021 per GB - storage used / month over 500 TB",
+                  "beginRange": "512000",
+                  "endRange": "Inf",
+                  "unit": "GB-Mo",
+                  "pricePerUnit": {
+                    "USD": "0.0210000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "98P87VA5XYAYBT2G": {
+            "98P87VA5XYAYBT2G.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "98P87VA5XYAYBT2G",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "98P87VA5XYAYBT2G.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "98P87VA5XYAYBT2G.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.11 per GB-Mo of Storage in Express One Zone ",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "GB-Mo",
+                  "pricePerUnit": {
+                    "USD": "0.1100000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "6CAR5QQ85TB5KCWW": {
+            "6CAR5QQ85TB5KCWW.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "6CAR5QQ85TB5KCWW",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "6CAR5QQ85TB5KCWW.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "6CAR5QQ85TB5KCWW.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.00113 per 1,000 PUT Requests/COPY/POST or LIST Requests to Express One Zone",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "Requests",
+                  "pricePerUnit": {
+                    "USD": "0.0000011300"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "V8V5J2XRP55ZRF46": {
+            "V8V5J2XRP55ZRF46.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "V8V5J2XRP55ZRF46",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "V8V5J2XRP55ZRF46.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "V8V5J2XRP55ZRF46.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.00003 per 1,000 GET and All Other Requests to Express One Zone",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "Requests",
+                  "pricePerUnit": {
+                    "USD": "0.0000000300"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "WDQ4UTUVWED9MQVM": {
+            "WDQ4UTUVWED9MQVM.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "WDQ4UTUVWED9MQVM",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "WDQ4UTUVWED9MQVM.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "WDQ4UTUVWED9MQVM.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.0032 per GB for Object Upload in Express One Zone",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "GB",
+                  "pricePerUnit": {
+                    "USD": "0.0032000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "ZPVNT6GSUW38C8QS": {
+            "ZPVNT6GSUW38C8QS.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "ZPVNT6GSUW38C8QS",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "ZPVNT6GSUW38C8QS.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "ZPVNT6GSUW38C8QS.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.0006 per GB for Object Retrieval in Express One Zone",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "GB",
+                  "pricePerUnit": {
+                    "USD": "0.0006000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          }
+        }
+      }
+    },
+    {
+      "offer_code": "AWSDataTransfer",
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSDataTransfer/20261110232936/us-east-2/index.json",
+      "version": "20261110232936",
+      "publication_date": "2026-11-10T23:29:36Z",
+      "bytes": 23208,
+      "sha256": "sha256:b7dd21d8a825acaabe9653f3424aef8d60b535fb3f379fe55ae3fa514ef4721b",
+      "header": {
+        "formatVersion": "v1.0",
+        "disclaimer": "This pricing list is for informational purposes only. All prices are subject to the additional terms included in the pricing pages on http://aws.amazon.com. All Free Tier prices are also subject to the terms included at https://aws.amazon.com/free/",
+        "offerCode": "AWSDataTransfer",
+        "version": "20261110232936",
+        "publicationDate": "2026-11-10T23:29:36Z",
+        "attributesList": {}
+      },
+      "selections": [
+        {
+          "rule": "data-transfer-out-to-internet",
+          "selects": "Data transfer out of measured.region to the internet: productFamily \"Data Transfer\", transferType \"AWS Outbound\", fromRegionCode measured.region, toLocation \"External\", usagetype ending \"-DataTransfer-Out-Bytes\". Exactly one product.",
+          "skus": [
+            "36H7S3NU9B7S3UT5"
+          ]
+        },
+        {
+          "rule": "data-transfer-out-to-internet-global-free-tier",
+          "selects": "The global free tier of data transfer out to the internet, which the Region's first tier is beyond: productFamily \"Data Transfer\", transferType \"AWS Outbound\", fromLocation \"Global\", toLocation \"External\", usagetype \"Global-DataTransfer-Out-Bytes\". Exactly one product.",
+          "skus": [
+            "PB257JUQ8U6E6UPM"
+          ]
+        },
+        {
+          "rule": "data-transfer-intra-region",
+          "selects": "Regional (cross-AZ) data transfer within measured.region: productFamily \"Data Transfer\", transferType \"IntraRegion\", fromRegionCode and toRegionCode measured.region, fromLocationType and toLocationType \"AWS Region\", usagetype ending \"DataTransfer-Regional-Bytes\". Exactly one product.",
+          "skus": [
+            "KF338J7FCKZPUBD9"
+          ]
+        }
+      ],
+      "products": {
+        "PB257JUQ8U6E6UPM": {
+          "sku": "PB257JUQ8U6E6UPM",
+          "productFamily": "Data Transfer",
+          "attributes": {
+            "servicecode": "AWSDataTransfer",
+            "transferType": "AWS Outbound",
+            "fromLocation": "Global",
+            "fromLocationType": "AWS Region",
+            "toLocation": "External",
+            "toLocationType": "Other",
+            "usagetype": "Global-DataTransfer-Out-Bytes",
+            "operation": "",
+            "fromRegionCode": "",
+            "servicename": "AWS Data Transfer",
+            "toRegionCode": ""
+          }
+        },
+        "36H7S3NU9B7S3UT5": {
+          "sku": "36H7S3NU9B7S3UT5",
+          "productFamily": "Data Transfer",
+          "attributes": {
+            "servicecode": "AWSDataTransfer",
+            "transferType": "AWS Outbound",
+            "fromLocation": "US East (Ohio)",
+            "fromLocationType": "AWS Region",
+            "toLocation": "External",
+            "toLocationType": "Other",
+            "usagetype": "USE2-DataTransfer-Out-Bytes",
+            "operation": "",
+            "fromRegionCode": "us-east-2",
+            "servicename": "AWS Data Transfer",
+            "toRegionCode": ""
+          }
+        },
+        "KF338J7FCKZPUBD9": {
+          "sku": "KF338J7FCKZPUBD9",
+          "productFamily": "Data Transfer",
+          "attributes": {
+            "servicecode": "AWSDataTransfer",
+            "transferType": "IntraRegion",
+            "fromLocation": "US East (Ohio)",
+            "fromLocationType": "AWS Region",
+            "toLocation": "US East (Ohio)",
+            "toLocationType": "AWS Region",
+            "usagetype": "USE2-DataTransfer-Regional-Bytes",
+            "operation": "",
+            "fromRegionCode": "us-east-2",
+            "servicename": "AWS Data Transfer",
+            "toRegionCode": "us-east-2"
+          }
+        }
+      },
+      "terms": {
+        "OnDemand": {
+          "PB257JUQ8U6E6UPM": {
+            "PB257JUQ8U6E6UPM.A429C66SYZ": {
+              "offerTermCode": "A429C66SYZ",
+              "sku": "PB257JUQ8U6E6UPM",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "PB257JUQ8U6E6UPM.A429C66SYZ.ETY2894C67": {
+                  "rateCode": "PB257JUQ8U6E6UPM.A429C66SYZ.ETY2894C67",
+                  "description": "$0 for 100GB of data transfer out to the internet, aggregated globally, each month",
+                  "beginRange": "0",
+                  "endRange": "100",
+                  "unit": "GB",
+                  "pricePerUnit": {
+                    "USD": "0.0000000000"
+                  },
+                  "appliesTo": [
+                    "CRVNRMRA5H83V2WD",
+                    "RABTJMKDJXCS3HGB",
+                    "9AS8NERTGECRPGT7",
+                    "G76TPCZ2YZDWHBS7",
+                    "NRU3SDS8TSYM8YTF",
+                    "FS8D4ZBTZC7SUQMG",
+                    "X683FV9MX2WKH26R",
+                    "HQEH3ZWJVT46JHRG",
+                    "FSEU4E6BRE95JTX8",
+                    "AB77HZFG3K75SMFC",
+                    "HDAWR6N3TC9JG9B3",
+                    "P8W29YK9AEVGT94F",
+                    "42TWUMZ5BH3CJKRX",
+                    "MNNUSPE9NHX4S3B8",
+                    "HK88XZFB6UCBP764",
+                    "2PCT4VCE7VU9ZA9A",
+                    "299H935TQMDXYR6E",
+                    "B4FDZPU7PUPW9KQN",
+                    "XNRN4JUWNHCPRU5R",
+                    "SDHP4R7WGBVJPQPY",
+                    "36H7S3NU9B7S3UT5",
+                    "98NENJDZV28SBXQ6",
+                    "PMP8X4WW4QWE4MGM",
+                    "D6KTGXDAJPW2JW7H",
+                    "PXMGUQBUMZ57SWYS",
+                    "63T8CCVERN79A9UF",
+                    "ZUYBXJB9EDMGX4WE",
+                    "RWNAG8EPMAPN6VGR",
+                    "2FMZC5939UNK386P",
+                    "ECTP3BJUBCHZH4H7",
+                    "UC6KZM2N8C4EDSJ2",
+                    "PKX2UMMN9JAK89YN",
+                    "C9NU58VKT7GQUFST",
+                    "HDJ56KY2V23XMT23",
+                    "7W6FHP6D7SEAH4EE",
+                    "XYEEZU9NCKCCQ5EY",
+                    "AMWSPQUAP2ZAGZ4T",
+                    "54UAZFW2RBKVZV3G",
+                    "6UMEZT4ZXXYHPU5Z",
+                    "UT2RMGBHHJPCHBHS",
+                    "RFEMJE2PCZY94RM4",
+                    "QZ73H5RGR5JYYB4D",
+                    "VQMS46CX5NK8XV3M",
+                    "NQT5EFPTVXZE5ZHD",
+                    "X5BFEX42WPEB89TC",
+                    "993ZEFNY27ZBY7TZ",
+                    "T3ZB7Z9V83R7WSH5",
+                    "ZQXZURWQEX3KAWYA",
+                    "JQPUS395EKGJAF2K",
+                    "4HCFHP6H6VZVQ74A",
+                    "BXKEYE7ADT7EBZTW",
+                    "VUM2J8K8UJEJW4B8",
+                    "XGDSGND6MUTT3U74",
+                    "RHTV8JPY64EV6GXS",
+                    "N4GVKX3X58UM44HX",
+                    "6KD65M6RHV7V5Q2E",
+                    "DSDMYDNJ7MQXEU2V",
+                    "BCP69A6RVUZ9PMM8",
+                    "T8U8Q97DEK8DGHGG",
+                    "GEPD6SRNJK9DQTE8",
+                    "FAB99YP5WBFQW3XX",
+                    "5JMQ42BDCQF6C5XP",
+                    "NRC2X84NC7NGPKFS",
+                    "83AXNP3KVHM7SGFU",
+                    "FWPF54UVUR4G8P3A",
+                    "3XF9TZNT6VRZFE5U",
+                    "UJYCP67PNUR5V2VZ",
+                    "HJ4VVW3YMNA9Q26W",
+                    "SJS9GM3PBTUXSYNY",
+                    "SYDVGMW59NNGKNXA",
+                    "27T5YSJBHB3SGRQC",
+                    "R5JG2AF383HK4W9U",
+                    "CXWFSAS9ETSMBH2Y",
+                    "CMEYEEYC485JXPYQ",
+                    "72ZH453U7RKZCGDN",
+                    "YXY6GTQNQVZSBWUJ",
+                    "N44J3VJ5RHPRTG8D",
+                    "GZ7W292S58B6PZPH",
+                    "564JE6C26YQCZYX4",
+                    "M542U2SUZMNSA4AX",
+                    "KPEKDXDDQGKW7S6T",
+                    "F62Y6TKR8NC6Q2ZB",
+                    "48NJHP4M27UNGWY4",
+                    "TCQ8QCXJC69VEBRZ",
+                    "AHRNA43Y8M88C9BD",
+                    "WSS4ANBAWGXGXC34",
+                    "Z9CN5NK3WCBZ5KEP",
+                    "QKTPK3975YUWDU3Q",
+                    "G62VFTQ3CT4GZV9W",
+                    "DDAWHKW59YPAQTQN",
+                    "RXZRF5DV47TYQ2KB",
+                    "SBC36TANNE54BYU7",
+                    "6J7ZFAB6VQ5YYYQT",
+                    "EZ7K9ETAHN6BAKV8",
+                    "CEZ38U7Z5A3RB5US",
+                    "TYMC6C8YMFPJS2V8",
+                    "ZGDW3UE4SED9HUPP",
+                    "R887Y68H9V7ZQRQD",
+                    "5M4327XEUKBBTWAT",
+                    "DJGAW6CFP8PPSX6T",
+                    "4RDQASPKA563JSVH",
+                    "8M89HETR2MTWZ9SP",
+                    "MB9TZFPYFKH4SH6P",
+                    "UYN6VMC5ANUD4H6S",
+                    "5UF8HU3K3KB7SKF4",
+                    "7SD6RBHJZGEXD3Q6",
+                    "T44C9WQVFH9SJFEQ",
+                    "P6NMSM6BC3R6A5U9",
+                    "9ESU2G5WSY6FMZR3",
+                    "SHM374E6Z6QUJCK6",
+                    "MSZAHJKXS5P6AQS5",
+                    "529SK7Q2XMH8G9FP",
+                    "YF6GFTB9WP95A9XC",
+                    "ZMC8J4VZQ9XHJHU2",
+                    "A6YRDEXMRVAYW6TV",
+                    "QEYS8NHYJ5TRWRWZ",
+                    "DGR6MKFHTAYJ3QHP",
+                    "T5N4YHB64DQFUPDP",
+                    "6XEKAD627QFRWFAN",
+                    "NYJP6UWWB8B2SK29",
+                    "2V5MC7KNFF848QAH",
+                    "U5BGAY9MY9MU9UPN",
+                    "WF498XDS2SG5BUUC",
+                    "VMAJ645H6RR4RKP7",
+                    "UKQ34C8EAAJUUK8Q",
+                    "DRTM7T5YA7E492Z3",
+                    "EKHFDA69JK4PQAEQ",
+                    "ZUA6XEPU6ERRATJ6",
+                    "KRXM4TG87VW2NPHA",
+                    "UQV95YZYZFMZS7AN",
+                    "HJBGTC76QP7XKJ7V",
+                    "UDF3MCPTCEY4BX4Q",
+                    "8A562F3DJ7RB3YG4",
+                    "HVHAF7W356YRMBKT",
+                    "JMEVEQVMZEKRTJYK",
+                    "4GUWTT4HTDRUU6H5",
+                    "D74ZYPB8YW7KFWZX",
+                    "M338S9DAQY5JUT7X",
+                    "ZBCV9QFN6J64C7SR",
+                    "JMVAJYUBDVF3WGR9",
+                    "67T8V33BFQ7AUKD8",
+                    "Q3KWYZ3TM7ZT645U"
+                  ]
+                }
+              },
+              "termAttributes": {
+                "Restriction": "Limited SKU Usage"
+              }
+            }
+          },
+          "36H7S3NU9B7S3UT5": {
+            "36H7S3NU9B7S3UT5.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "36H7S3NU9B7S3UT5",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "36H7S3NU9B7S3UT5.JRTCKXETXF.Q3Z75P77EN": {
+                  "rateCode": "36H7S3NU9B7S3UT5.JRTCKXETXF.Q3Z75P77EN",
+                  "description": "$0.090 per GB - first 10 TB / month data transfer out beyond the global free tier",
+                  "beginRange": "0",
+                  "endRange": "10240",
+                  "unit": "GB",
+                  "pricePerUnit": {
+                    "USD": "0.0900000000"
+                  },
+                  "appliesTo": []
+                },
+                "36H7S3NU9B7S3UT5.JRTCKXETXF.VF6T3GAUKQ": {
+                  "rateCode": "36H7S3NU9B7S3UT5.JRTCKXETXF.VF6T3GAUKQ",
+                  "description": "$0.085 per GB - next 40 TB / month data transfer out",
+                  "beginRange": "10240",
+                  "endRange": "51200",
+                  "unit": "GB",
+                  "pricePerUnit": {
+                    "USD": "0.0850000000"
+                  },
+                  "appliesTo": []
+                },
+                "36H7S3NU9B7S3UT5.JRTCKXETXF.N9EW5UVVPA": {
+                  "rateCode": "36H7S3NU9B7S3UT5.JRTCKXETXF.N9EW5UVVPA",
+                  "description": "$0.070 per GB - next 100 TB / month data transfer out",
+                  "beginRange": "51200",
+                  "endRange": "153600",
+                  "unit": "GB",
+                  "pricePerUnit": {
+                    "USD": "0.0700000000"
+                  },
+                  "appliesTo": []
+                },
+                "36H7S3NU9B7S3UT5.JRTCKXETXF.GPHXDESFBB": {
+                  "rateCode": "36H7S3NU9B7S3UT5.JRTCKXETXF.GPHXDESFBB",
+                  "description": "$0.050 per GB - greater than 150 TB / month data transfer out",
+                  "beginRange": "153600",
+                  "endRange": "Inf",
+                  "unit": "GB",
+                  "pricePerUnit": {
+                    "USD": "0.0500000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          },
+          "KF338J7FCKZPUBD9": {
+            "KF338J7FCKZPUBD9.JRTCKXETXF": {
+              "offerTermCode": "JRTCKXETXF",
+              "sku": "KF338J7FCKZPUBD9",
+              "effectiveDate": "2026-11-01T00:00:00Z",
+              "priceDimensions": {
+                "KF338J7FCKZPUBD9.JRTCKXETXF.6YS6EN2CT7": {
+                  "rateCode": "KF338J7FCKZPUBD9.JRTCKXETXF.6YS6EN2CT7",
+                  "description": "$0.010 per GB - regional data transfer - in/out/between EC2 AZs or using elastic IPs or ELB",
+                  "beginRange": "0",
+                  "endRange": "Inf",
+                  "unit": "GB",
+                  "pricePerUnit": {
+                    "USD": "0.0100000000"
+                  },
+                  "appliesTo": []
+                }
+              },
+              "termAttributes": {}
+            }
+          }
+        }
+      }
+    }
+  ]
+}

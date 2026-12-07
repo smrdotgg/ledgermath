@@ -244,7 +244,7 @@ export type PriceSource = {
 export type PriceFile = {
 	schema: string;
 	fetched_at: string;
-	measured: { region: string; instance_types: string[] };
+	measured: { region: string; instance_types: string[]; remote_regions?: { region: string; instance_types: string[] }[] };
 	sources: PriceSource[];
 	[more: string]: unknown;
 };

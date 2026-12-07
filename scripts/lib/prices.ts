@@ -27,7 +27,7 @@ import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, writeSync } from "node:fs";
 
 import { scanOfferFile, parseVerbatim, type Span } from "./offer-file";
-import { type Measured, type OfferCode, offersOf, type Product, type RuleSet } from "./price-rules";
+import { type ExpectedSource, expectedSources, type Measured, type OfferCode, offersOf, type Product, remoteOffersOf, type RuleSet } from "./price-rules";
 
 export const PRICES_SCHEMA = "ledgermath.prices/1";
 export const PRICE_LIST_HOST = "https://pricing.us-east-1.amazonaws.com";
@@ -118,10 +118,11 @@ export class CutRefused extends Error {
 	}
 }
 
-/** Reads one offer file once: its hash and size, its header, and the products the offer's rules select with their On-Demand terms. */
-function cutSource(source: SourceFile, rules: RuleSet, measured: Measured, problems: string[]): PriceSource | null {
+/** Reads one offer file once: its hash and size, its header, and the products the expected rules select with their On-Demand terms. */
+function cutSource(source: SourceFile, expected: ExpectedSource, problems: string[]): PriceSource | null {
 	const where = `${source.offerCode} (${source.url})`;
-	const offerRules = rules.rules.filter((rule) => rule.offerCode === source.offerCode);
+	const offerRules = expected.rules;
+	const target = expected.target;
 	const hash = createHash("sha256");
 	let size = 0;
 	const header: Record<string, unknown> = {};
@@ -154,7 +155,7 @@ function cutSource(source: SourceFile, rules: RuleSet, measured: Measured, probl
 				const attributes = typeof product.attributes === "object" && product.attributes !== null ? product.attributes : {};
 				const shaped: Product = { sku: product.sku, productFamily: product.productFamily, attributes };
 				for (const rule of offerRules) {
-					if (!rule.matches(shaped, measured)) continue;
+					if (!rule.matches(shaped, target)) continue;
 					(matched.get(rule.name) as Product[]).push(shaped);
 					selected.set(span.key, span);
 				}
@@ -172,7 +173,7 @@ function cutSource(source: SourceFile, rules: RuleSet, measured: Measured, probl
 	if (url === null) local.push("its URL is not a versioned offer file's URL");
 	else {
 		if (url.offerCode !== source.offerCode) local.push(`its URL names the offer ${url.offerCode}`);
-		if (url.region !== measured.region) local.push(`its URL names the Region ${url.region}, not ${measured.region}`);
+		if (url.region !== expected.region) local.push(`its URL names the Region ${url.region}, not ${expected.region}`);
 		if (header.version !== url.version) local.push(`the file's version ${JSON.stringify(header.version)} is not its URL's ${url.version}`);
 	}
 	if (header.offerCode !== source.offerCode) local.push(`the file's offerCode is ${JSON.stringify(header.offerCode)}`);
@@ -182,7 +183,7 @@ function cutSource(source: SourceFile, rules: RuleSet, measured: Measured, probl
 	const selections: Selection[] = [];
 	for (const rule of offerRules) {
 		const products = matched.get(rule.name) as Product[];
-		const implausible = rule.implausible(products, measured);
+		const implausible = rule.implausible(products, target);
 		if (implausible !== null) local.push(`rule ${rule.name} ${implausible}`);
 		selections.push({ rule: rule.name, selects: rule.selects, skus: products.map((product) => product.sku) });
 	}
@@ -229,31 +230,99 @@ function cutSource(source: SourceFile, rules: RuleSet, measured: Measured, probl
 
 /**
  * The price file cut from local copies of the offer files: one source per
- * offer the rules read, in the rules' order. Throws CutRefused, listing every
+ * (offer, Region) the rules read, primary Region offers first then remote
+ * Regions in measured.remote_regions order. Throws CutRefused, listing every
  * problem, when an offer is missing, a file is not what its URL says, or a
  * rule selects an implausible set; then nothing is to be written.
  */
 export function cutPrices(options: { fetchedAt: Date; measured: Measured; rules: RuleSet; sources: readonly SourceFile[] }): PriceFile {
 	const problems: string[] = [];
-	const sources: PriceSource[] = [];
-	for (const offerCode of offersOf(options.rules)) {
+	const remotes = options.measured.remote_regions ?? [];
+	if (remotes.length > 0) {
+		if (remotes.some((r, i) => i > 0 && (remotes[i - 1] as { region: string }).region >= r.region)) {
+			problems.push("measured.remote_regions is not sorted and unique by region");
+		}
+		for (const remote of remotes) {
+			if (remote.region === options.measured.region) {
+				problems.push(`measured.remote_regions lists the primary Region ${remote.region}`);
+			}
+			if (remote.instance_types.length === 0) {
+				problems.push(`measured.remote_regions for ${remote.region} has no instance_types`);
+			} else if (remote.instance_types.some((type, i) => i > 0 && (remote.instance_types[i - 1] as string) >= type)) {
+				problems.push(`measured.remote_regions for ${remote.region}: instance_types is not sorted and unique`);
+			}
+		}
+		if (remoteOffersOf(options.rules).length === 0) {
+			problems.push(`${options.rules.name} version ${options.rules.version} has no rules for remote Regions (${remotes.map((r) => r.region).join(", ")})`);
+		}
+	}
+
+	const expected = expectedSources(options.rules, options.measured);
+	const expectedByOffer = new Map<OfferCode, ExpectedSource[]>();
+	for (const item of expected) {
+		const list = expectedByOffer.get(item.offerCode) ?? [];
+		list.push(item);
+		expectedByOffer.set(item.offerCode, list);
+	}
+
+	const cutByKey = new Map<string, PriceSource>();
+	const keyOf = (offerCode: OfferCode, region: string): string => `${offerCode}:${region}`;
+
+	for (const [offerCode, expectedForOffer] of expectedByOffer) {
 		const files = options.sources.filter((source) => source.offerCode === offerCode);
-		if (files.length !== 1) {
-			problems.push(`${offerCode}: ${files.length} source files given, and the rules read exactly one`);
+		if (expectedForOffer.length === 1) {
+			const target = expectedForOffer[0] as ExpectedSource;
+			if (files.length !== 1) {
+				problems.push(`${offerCode}: ${files.length} source files given, and the rules read exactly one`);
+				continue;
+			}
+			const cut = cutSource(files[0] as SourceFile, target, problems);
+			if (cut !== null) cutByKey.set(keyOf(offerCode, target.region), cut);
 			continue;
 		}
-		const cut = cutSource(files[0] as SourceFile, options.rules, options.measured, problems);
-		if (cut !== null) sources.push(cut);
+		const expectedRegions = new Set(expectedForOffer.map((item) => item.region));
+		const byRegion = new Map<string, SourceFile[]>();
+		for (const file of files) {
+			const parsed = parseVersionedUrl(file.url);
+			if (parsed === null) {
+				problems.push(`${file.offerCode} (${file.url}): its URL is not a versioned offer file's URL`);
+				continue;
+			}
+			if (!expectedRegions.has(parsed.region)) {
+				problems.push(`${file.offerCode} (${file.url}): its URL names the Region ${parsed.region}, which is not measured`);
+				continue;
+			}
+			const list = byRegion.get(parsed.region) ?? [];
+			list.push(file);
+			byRegion.set(parsed.region, list);
+		}
+		for (const item of expectedForOffer) {
+			const regionFiles = byRegion.get(item.region) ?? [];
+			if (regionFiles.length !== 1) {
+				problems.push(`${offerCode} (${item.region}): ${regionFiles.length} source files given, and the rules read exactly one`);
+				continue;
+			}
+			const cut = cutSource(regionFiles[0] as SourceFile, item, problems);
+			if (cut !== null) cutByKey.set(keyOf(offerCode, item.region), cut);
+		}
 	}
+
 	for (const source of options.sources) {
 		if (!offersOf(options.rules).includes(source.offerCode)) problems.push(`${source.offerCode}: given, and no rule reads it`);
 	}
 	if (problems.length > 0) throw new CutRefused(problems);
+
+	const sources = expected.map((item) => cutByKey.get(keyOf(item.offerCode, item.region)) as PriceSource);
+	const measuredOut: Measured = {
+		region: options.measured.region,
+		instance_types: [...options.measured.instance_types],
+		...(remotes.length > 0 ? { remote_regions: remotes.map((r) => ({ region: r.region, instance_types: [...r.instance_types] })) } : {}),
+	};
 	return {
 		schema: PRICES_SCHEMA,
 		provider: "aws",
 		fetched_at: options.fetchedAt.toISOString(),
-		measured: { region: options.measured.region, instance_types: [...options.measured.instance_types] },
+		measured: measuredOut,
 		rules: { name: options.rules.name, version: options.rules.version },
 		sources,
 	};
@@ -273,13 +342,20 @@ async function fetchJson(fetcher: Fetch, url: string): Promise<unknown> {
 }
 
 /**
- * The versioned URL of each offer file the rules read, for the Region:
- * offer index, then the offer's current region index, then the Region's
+ * The versioned URL of each offer file the rules read, for the primary Region
+ * and any remote Regions in `regionOrMeasured`: offer index, then each offer's
+ * current region index (fetched once per offer), then each Region's
  * currentVersionUrl, which must be a versioned URL.
  */
-export async function resolveSources(fetcher: Fetch, rules: RuleSet, region: string): Promise<Array<{ offerCode: OfferCode; url: string }>> {
+export async function resolveSources(
+	fetcher: Fetch,
+	rules: RuleSet,
+	regionOrMeasured: string | Measured,
+): Promise<Array<{ offerCode: OfferCode; url: string }>> {
+	const measured: Measured = typeof regionOrMeasured === "string" ? { region: regionOrMeasured, instance_types: [] } : regionOrMeasured;
+	const expected = expectedSources(rules, measured);
 	const index = (await fetchJson(fetcher, OFFER_INDEX_URL)) as { offers?: Record<string, { currentRegionIndexUrl?: unknown }> };
-	const resolved: Array<{ offerCode: OfferCode; url: string }> = [];
+	const regionIndexes = new Map<OfferCode, { url: string; regions?: Record<string, { currentVersionUrl?: unknown }> }>();
 	for (const offerCode of offersOf(rules)) {
 		const regionIndexPath = index.offers?.[offerCode]?.currentRegionIndexUrl;
 		if (typeof regionIndexPath !== "string" || !regionIndexPath.startsWith("/")) {
@@ -287,12 +363,18 @@ export async function resolveSources(fetcher: Fetch, rules: RuleSet, region: str
 		}
 		const regionIndexUrl = `${PRICE_LIST_HOST}${regionIndexPath}`;
 		const regionIndex = (await fetchJson(fetcher, regionIndexUrl)) as { regions?: Record<string, { currentVersionUrl?: unknown }> };
-		const versionPath = regionIndex.regions?.[region]?.currentVersionUrl;
-		if (typeof versionPath !== "string") throw new Error(`${regionIndexUrl} names no file for ${region}`);
+		regionIndexes.set(offerCode, { url: regionIndexUrl, regions: regionIndex.regions });
+	}
+	const resolved: Array<{ offerCode: OfferCode; url: string }> = [];
+	for (const { offerCode, region } of expected) {
+		const entry = regionIndexes.get(offerCode);
+		if (entry === undefined) throw new Error(`the offer index ${OFFER_INDEX_URL} names no region index for ${offerCode}`);
+		const versionPath = entry.regions?.[region]?.currentVersionUrl;
+		if (typeof versionPath !== "string") throw new Error(`${entry.url} names no file for ${region}`);
 		const url = `${PRICE_LIST_HOST}${versionPath}`;
 		const parts = parseVersionedUrl(url);
 		if (parts === null || parts.offerCode !== offerCode || parts.region !== region) {
-			throw new Error(`${regionIndexUrl} gives ${versionPath} for ${region}, which is not a versioned ${offerCode} file of ${region}`);
+			throw new Error(`${entry.url} gives ${versionPath} for ${region}, which is not a versioned ${offerCode} file of ${region}`);
 		}
 		resolved.push({ offerCode, url });
 	}

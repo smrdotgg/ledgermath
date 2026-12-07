@@ -20,13 +20,19 @@
       "additionalProperties": false,
       "required": ["region", "instance_types"],
       "properties": {
-        "region": { "description": "The Region of the schedule's zone.", "type": "string", "pattern": "^[a-z]{2}-[a-z]+-[0-9]$" },
+        "region": { "description": "The Region of the schedule's primary zone.", "type": "string", "pattern": "^[a-z]{2}-[a-z]+-[0-9]$" },
         "instance_types": {
-          "description": "The schedule's instance types, sorted.",
+          "description": "The schedule's primary Region instance types, sorted.",
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
           "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]*\\.[a-z0-9]+$" }
+        },
+        "remote_regions": {
+          "description": "Other AWS Regions the schedule's remote_targets run in, sorted by Region, each with the sorted instance types measured there. Absent when the schedule has no remote_targets or when the file was cut with an earlier rule set.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/measuredRegion" }
         }
       }
     },
@@ -48,6 +54,22 @@
     }
   },
   "$defs": {
+    "measuredRegion": {
+      "description": "One remote AWS Region the schedule's remote_targets run in, and the instance types measured there.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["region", "instance_types"],
+      "properties": {
+        "region": { "description": "The remote AWS Region, other than measured.region.", "type": "string", "pattern": "^[a-z]{2}-[a-z]+-[0-9]$" },
+        "instance_types": {
+          "description": "The remote Region's measured instance types, sorted.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]*\\.[a-z0-9]+$" }
+        }
+      }
+    },
     "source": {
       "description": "One offer file the rules read: the versioned URL its bytes were downloaded from, their size and SHA-256, the file's header, what each rule selected from it, and the selected products and their On-Demand terms, verbatim.",
       "type": "object",

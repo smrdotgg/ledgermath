@@ -12,7 +12,7 @@
   },
   "rules": {
     "name": "ledgermath.aws-price-rules",
-    "version": 2
+    "version": 3
   },
   "sources": [
     {
@@ -33,7 +33,7 @@
       "selections": [
         {
           "rule": "ec2-instance-on-demand-linux",
-          "selects": "Each instance type in measured.instance_types, in measured.region: productFamily \"Compute Instance\" or \"Compute Instance (bare metal)\", operatingSystem \"Linux\", tenancy \"Shared\", preInstalledSw \"NA\", licenseModel \"No License required\", capacitystatus \"Used\", operation \"RunInstances\". Exactly one product per instance type. Not other tenancies, operating systems, licences, pre-installed software or capacity reservations.",
+          "selects": "Each measured instance type in the source's Region (measured.instance_types in measured.region, and each entry's instance_types in measured.remote_regions): productFamily \"Compute Instance\" or \"Compute Instance (bare metal)\", operatingSystem \"Linux\", tenancy \"Shared\", preInstalledSw \"NA\", licenseModel \"No License required\", capacitystatus \"Used\", operation \"RunInstances\". Exactly one product per instance type. Not other tenancies, operating systems, licences, pre-installed software or capacity reservations.",
           "skus": [
             "8ESS9QXCJT48TMPH",
             "8D49XP354UEYTHGM",
