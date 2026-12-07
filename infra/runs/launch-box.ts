@@ -14,7 +14,7 @@ import { join } from "node:path";
 
 import { ec2Endpoint, fixturesEndpoint, REMOTE_S3_REGIONS, type RemoteS3Region, s3ExpressEndpoint } from "./fixtures";
 import { clientToken, lateness, peerClientToken, requestedArch, requestedInstanceType, requestedZone, unscheduledType } from "./launch-event";
-import { type LaunchPlan, launchPlan, REMOTE_TARGETS } from "./placement";
+import { AZ_TARGETS, type LaunchPlan, launchPlan, REMOTE_TARGETS } from "./placement";
 import type { PeerScope, TargetVolume } from "./schedule";
 import { type BoxVariables, buildUserData } from "./user-data";
 
@@ -125,6 +125,10 @@ export interface LaunchSettings {
 	targetTypes: string[];
 	/** Scheduled remote targets as instanceType@zone pairs. */
 	remoteTargets?: string[];
+	/** Scheduled additional primary-Region AZ probe targets as instanceType@zone pairs. */
+	azTargets?: string[];
+	/** Per-zone default subnet IDs for additional primary-Region AZ probe launches. */
+	azSubnets?: Record<string, string>;
 	/** Per-zone config for remote-region probe launches. */
 	remoteRegions?: Record<string, RemoteRegionConfig>;
 	/** Cross-region S3 fixtures buckets, keyed by Region. */
@@ -157,6 +161,8 @@ export function settingsFromEnvironment(): LaunchSettings {
 	const remoteRegionsRaw = process.env.LEDGERMATH_REMOTE_REGIONS;
 	const remoteFixturesRaw = process.env.LEDGERMATH_REMOTE_FIXTURES;
 	const remoteTargetsRaw = process.env.LEDGERMATH_REMOTE_TARGETS;
+	const azTargetsRaw = process.env.LEDGERMATH_AZ_TARGETS;
+	const azSubnetsRaw = process.env.LEDGERMATH_AZ_SUBNETS;
 	return {
 		stage: required("LEDGERMATH_STAGE"),
 		imageId: required("LEDGERMATH_IMAGE_ID"),
@@ -168,6 +174,8 @@ export function settingsFromEnvironment(): LaunchSettings {
 		region: required("AWS_REGION"),
 		targetTypes: required("LEDGERMATH_TARGET_INSTANCE_TYPES").split(","),
 		remoteTargets: remoteTargetsRaw ? remoteTargetsRaw.split(",").filter(Boolean) : [],
+		azTargets: azTargetsRaw ? azTargetsRaw.split(",").filter(Boolean) : [],
+		azSubnets: azSubnetsRaw ? (JSON.parse(azSubnetsRaw) as Record<string, string>) : {},
 		remoteRegions: remoteRegionsRaw ? (JSON.parse(remoteRegionsRaw) as Record<string, RemoteRegionConfig>) : {},
 		remoteFixturesBuckets: remoteFixturesRaw ? (JSON.parse(remoteFixturesRaw) as Partial<Record<RemoteS3Region, string>>) : {},
 		subnetId: required("LEDGERMATH_SUBNET_ID"),
@@ -365,7 +373,8 @@ export async function launch(event: unknown, now: Date, ec2?: Ec2, settings?: La
 	const instanceType = requestedInstanceType(event);
 	const zone = requestedZone(event);
 	const remoteTargets = settings?.remoteTargets ?? (process.env.LEDGERMATH_REMOTE_TARGETS ? process.env.LEDGERMATH_REMOTE_TARGETS.split(",").filter(Boolean) : []);
-	const unscheduled = unscheduledType(event, settings?.targetTypes ?? required("LEDGERMATH_TARGET_INSTANCE_TYPES").split(","), remoteTargets);
+	const azTargets = settings?.azTargets ?? (process.env.LEDGERMATH_AZ_TARGETS ? process.env.LEDGERMATH_AZ_TARGETS.split(",").filter(Boolean) : []);
+	const unscheduled = unscheduledType(event, settings?.targetTypes ?? required("LEDGERMATH_TARGET_INSTANCE_TYPES").split(","), remoteTargets, azTargets);
 	if (unscheduled !== undefined) {
 		console.log(JSON.stringify({ message: "refused a scheduled launch of a type that is not a target", reason: unscheduled }));
 		return { launched: false, reason: unscheduled };
@@ -377,27 +386,46 @@ export async function launch(event: unknown, now: Date, ec2?: Ec2, settings?: La
 	let plan: LaunchPlan;
 
 	if (zone !== undefined && zone !== baseConfig.zone) {
-		const remote = baseConfig.remoteRegions?.[zone];
-		if (remote === undefined) {
-			throw new Error(`no remote Region is configured for zone ${zone} (configured: ${Object.keys(baseConfig.remoteRegions ?? {}).join(", ") || "none"})`);
+		const azSubnet = baseConfig.azSubnets?.[zone];
+		if (azSubnet !== undefined) {
+			config = {
+				...baseConfig,
+				zone,
+				subnetId: azSubnet,
+				peerSubnetId: null,
+				peerZone: null,
+			};
+			client = ec2 ?? (defaultClient ??= new EC2Client({}) as unknown as Ec2);
+			const azTarget = AZ_TARGETS.find((candidate) => candidate.instance_type === instanceType && candidate.zone === zone);
+			plan = {
+				arch: azTarget?.arch ?? requestedArch(event) ?? "x86_64",
+				volumes: [],
+				peers: [],
+			};
+		} else {
+			const remote = baseConfig.remoteRegions?.[zone];
+			if (remote === undefined) {
+				const configured = [...Object.keys(baseConfig.azSubnets ?? {}), ...Object.keys(baseConfig.remoteRegions ?? {})];
+				throw new Error(`no subnet or remote Region is configured for zone ${zone} (configured: ${configured.join(", ") || "none"})`);
+			}
+			config = {
+				...baseConfig,
+				zone,
+				subnetId: remote.subnetId,
+				securityGroupId: remote.securityGroupId,
+				imageId: remote.imageId,
+				imageIdArm64: remote.imageIdArm64,
+				peerSubnetId: null,
+				peerZone: null,
+			};
+			client = clientForRegion(remote.region, ec2);
+			const remoteTarget = REMOTE_TARGETS.find((candidate) => candidate.instance_type === instanceType && candidate.zone === zone);
+			plan = {
+				arch: remoteTarget?.arch ?? requestedArch(event) ?? "x86_64",
+				volumes: [],
+				peers: [],
+			};
 		}
-		config = {
-			...baseConfig,
-			zone,
-			subnetId: remote.subnetId,
-			securityGroupId: remote.securityGroupId,
-			imageId: remote.imageId,
-			imageIdArm64: remote.imageIdArm64,
-			peerSubnetId: null,
-			peerZone: null,
-		};
-		client = clientForRegion(remote.region, ec2);
-		const remoteTarget = REMOTE_TARGETS.find((candidate) => candidate.instance_type === instanceType && candidate.zone === zone);
-		plan = {
-			arch: remoteTarget?.arch ?? requestedArch(event) ?? "x86_64",
-			volumes: [],
-			peers: [],
-		};
 	} else {
 		client = ec2 ?? (defaultClient ??= new EC2Client({}) as unknown as Ec2);
 		plan = launchPlan(instanceType, requestedArch(event));

@@ -170,6 +170,8 @@ describe("the one scheduled stage", () => {
 			["BoxLaunchC8i24xlargeAt30", "cron(30 2,8,14,20 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.24xlarge" }],
 			["BoxLaunchC8a24xlargeAt35", "cron(35 2,8,14,20 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8a.24xlarge" }],
 			["BoxLaunchC8gn16xlargeAt30", "cron(30 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.16xlarge" }],
+			["BoxLaunchAzUsEast2aC8i2xlargeAt35", "cron(35 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "us-east-2a" }],
+			["BoxLaunchAzUsEast2bC8i2xlargeAt40", "cron(40 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "us-east-2b" }],
 			["BoxLaunchRemoteUsEast1aC8i2xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "us-east-1a" }],
 			["BoxLaunchRemoteUsWest2aC8i2xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "us-west-2a" }],
 			["BoxLaunchRemoteEuWest1aC8i2xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "eu-west-1a" }],
@@ -214,10 +216,11 @@ describe("the one scheduled stage", () => {
 	});
 
 	test("is what the stack builds from: its launch schedules, their outputs and the launch's list of targets are the stage's", () => {
-		expect(STACK).toContain('import { PEER_ZONE, REMOTE_TARGETS, S3_EXPRESS_ZONE, scheduledRemoteTargets, scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";');
+		expect(STACK).toContain('import { AZ_TARGETS, PEER_ZONE, REMOTE_TARGETS, S3_EXPRESS_ZONE, scheduledAzTargets, scheduledRemoteTargets, scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";');
 		expect(STACK).toContain("const launchSchedules = stageLaunchSchedules($app.stage);\n\tfor (const schedule of launchSchedules) {");
-		expect(STACK).toContain("schedules: launchSchedules.filter((schedule) => schedule.instanceType === target.instance_type)");
+		expect(STACK).toContain(".filter((schedule) => schedule.instanceType === target.instance_type && schedule.zone === target.zone)");
 		expect(STACK).toContain("LEDGERMATH_TARGET_INSTANCE_TYPES: scheduledTargetTypes($app.stage),");
+		expect(STACK).toContain("LEDGERMATH_AZ_TARGETS: scheduledAzTargets($app.stage),");
 		expect(STACK).not.toContain("LAUNCH_SCHEDULES");
 		// The reaper, the buckets and the roles are made in every -runs stage; only the launch schedules and the daily aged-S3 seeder cron ask which stage it is.
 		expect(STACK.match(/stageLaunchSchedules|scheduledTargetTypes|isScheduledStage|SCHEDULED_STAGE/g)).toEqual([

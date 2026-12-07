@@ -253,11 +253,15 @@ export const MACHINES = {
 	address: "/docs/machines",
 	title: "Machines",
 	intro: (count: number): string =>
-		`LedgerMath's schedule runs its primary benchmarks on ${count} EC2 instance types in its primary Availability Zone, each booted fresh at fixed times of day, plus remote-region targets in six other AWS Regions: this page lists each target with its zone and the times the schedule boots it. A boot started by hand may be at another time, or of another type.`,
+		`LedgerMath's schedule runs its primary benchmarks on ${count} EC2 instance types in its primary Availability Zone, each booted fresh at fixed times of day, plus additional Availability Zone probe targets in the primary Region and remote-region targets in six other AWS Regions: this page lists each target with its zone and the times the schedule boots it. A boot started by hand may be at another time, or of another type.`,
 	boot: `${BOOT} See the [glossary](/docs/glossary); Runs and boot summaries are described in [the data API](/docs/api/).`,
 	columns: "| Instance type | vCPUs | Zone | Scheduled boots (UTC) |",
 	after:
 		"vCPUs is the type's default number of vCPUs, as the schedule declares it. The zone is named as the schedule names it; a Series is keyed by the zone's ID, not its name. Every Series' row and file has the member `target.availability_zone_id`, whose value is the ID or null, and a Run's `provider` gives both where the box could read them from the instance metadata service (`availability_zone_id`, `availability_zone`). The schedule names no processor and no count of cores or threads: each Run's environment dump records them where the dump took them, in its section `lscpu` (the processor's model name, its CPUs, cores per socket and threads per core), with the topology in its section `sys_cpu` (the environment dump, on [the data API](/docs/api/)). The catalog words a price file holds for a type (`physicalProcessor`, `vcpu`, `memory`) are AWS's, and need not name what a box recorded: for `m5.large`, AWS's words name the Intel Xeon Platinum 8175, and each of the 65 boots of it checked, from 2026-11-11 to 2026-11-26, recorded the Xeon Platinum 8259CL in its section `lscpu`.",
+	azHeading: "## Additional Availability Zone targets",
+	azIntro:
+		"Besides the primary Availability Zone above, the schedule boots lightweight probe boxes in the other Availability Zones of the primary Region to measure S3 Express One Zone (same-AZ vs. cross-AZ), S3 Standard, and root-volume EBS latency across all three AZs. Each probe box runs strictly the `az_probe` entries of the benchmarks listed for it below, and its Series carry that zone's `target.availability_zone_id`.",
+	azColumns: "| Instance type | vCPUs | Zone | Scheduled boots (UTC) | Benchmarks |",
 	remoteHeading: "## Remote-region targets",
 	remoteIntro:
 		"Besides the primary targets above, the schedule boots boxes in six other AWS Regions to measure the 7 × 7 inter-Region network mesh and 7 × 7 S3 mesh. Each remote box runs only the benchmarks listed for it below (skipping primary-only entries such as S3 Express One Zone in `us-east-2b`), and its Series carry that zone's `target.availability_zone_id`.",

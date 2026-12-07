@@ -1235,6 +1235,17 @@ def main():
                 remote_allowed = set(remote_target.get("benchmarks") or [])
                 if remote_target.get("instance_type") == instance_type:
                     break
+    # If this box booted in an az_targets zone (another Availability Zone in
+    # the primary Region), run strictly the entries marked az_probe: true whose
+    # benchmark is in that AZ target's benchmarks list.
+    az_allowed = None
+    if remote_allowed is None:
+        for az_target in schedule.get("az_targets") or []:
+            if availability_zone is not None and az_target.get("zone") == availability_zone:
+                if az_target.get("instance_type") == instance_type or az_allowed is None:
+                    az_allowed = set(az_target.get("benchmarks") or [])
+                    if az_target.get("instance_type") == instance_type:
+                        break
     # (benchmark, build) -> what build() returned, or None when it failed. Two
     # entries of one benchmark share its binaries.
     builds = {}
@@ -1252,6 +1263,15 @@ def main():
                                                         "remote_zone": availability_zone})
                     log("left out %s: remote target in %s runs %s only (scope=%s)"
                         % (name, availability_zone, ", ".join(sorted(remote_allowed)), scope or "all"))
+                    continue
+            elif az_allowed is not None:
+                if not benchmark.get("az_probe") or name not in az_allowed or scope == "remote":
+                    for params in benchmark["params"]:
+                        for build_name in benchmark["builds"]:
+                            summary["left_out"].append({"benchmark": name, "build": build_name, "params": params,
+                                                        "az_zone": availability_zone})
+                    log("left out %s: AZ probe target in %s runs az_probe entries of %s only"
+                        % (name, availability_zone, ", ".join(sorted(az_allowed))))
                     continue
             elif scope == "remote":
                 for params in benchmark["params"]:

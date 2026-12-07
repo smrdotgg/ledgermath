@@ -83,7 +83,7 @@ import {
 	writeFixtureFiles,
 } from "./fixtures";
 import { GITHUB_OIDC_AUDIENCE, GITHUB_OIDC_URL, readPolicy, trustPolicy } from "./github-role";
-import { PEER_ZONE, REMOTE_TARGETS, S3_EXPRESS_ZONE, scheduledRemoteTargets, scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";
+import { AZ_TARGETS, PEER_ZONE, REMOTE_TARGETS, S3_EXPRESS_ZONE, scheduledAzTargets, scheduledRemoteTargets, scheduledTargetTypes, stageLaunchSchedules, TARGETS, ZONE } from "./placement";
 import { PUBLIC_API, runsBucketArgs } from "./public-blobs";
 import { preparePublicApi } from "./public-blobs-stack";
 import { PEER_PORT_COUNT, PEER_PORT_FIRST } from "./schedule";
@@ -577,6 +577,24 @@ export async function runsStack() {
 			})),
 		]);
 	}
+	// Default subnets for additional primary-Region AZ probe targets (az_targets).
+	// Reuses peerSubnet when a probe zone is also peer_zone.
+	const azSubnetEntries: Array<[string, $util.Input<string>]> = [];
+	for (const azZone of [...new Set(AZ_TARGETS.map((target) => target.zone))]) {
+		if (peerSubnet !== null && azZone === PEER_ZONE) {
+			azSubnetEntries.push([azZone, peerSubnet.id]);
+		} else {
+			const azSubnet = aws.ec2.getSubnetOutput({
+				filters: [
+					{ name: "vpc-id", values: [vpc.id] },
+					{ name: "availability-zone", values: [azZone] },
+					{ name: "default-for-az", values: ["true"] },
+				],
+			});
+			azSubnetEntries.push([azZone, azSubnet.id]);
+		}
+	}
+	const azSubnetsJson = $resolve(Object.fromEntries(azSubnetEntries)).apply((resolved) => JSON.stringify(resolved));
 	const remoteRegionsJson = $resolve(Object.fromEntries(remoteZoneEntries)).apply((resolved) => JSON.stringify(resolved));
 	const remoteFixturesJson = $resolve(
 		Object.fromEntries([...remoteFixturesBuckets.entries()].map(([region, b]) => [region, b.bucket])),
@@ -599,6 +617,8 @@ export async function runsStack() {
 			LEDGERMATH_IMAGE_ID_ARM64: IMAGE_ID_ARM64,
 			LEDGERMATH_TARGET_INSTANCE_TYPES: scheduledTargetTypes($app.stage),
 			LEDGERMATH_REMOTE_TARGETS: scheduledRemoteTargets($app.stage),
+			LEDGERMATH_AZ_TARGETS: scheduledAzTargets($app.stage),
+			LEDGERMATH_AZ_SUBNETS: azSubnetsJson,
 			LEDGERMATH_REMOTE_REGIONS: remoteRegionsJson,
 			LEDGERMATH_REMOTE_FIXTURES: remoteFixturesJson,
 			LEDGERMATH_SUBNET_ID: subnet.id,
@@ -744,11 +764,26 @@ export async function runsStack() {
 			instanceType: target.instance_type,
 			zone: target.zone,
 			bootsUtc: target.boots_utc,
-			schedules: launchSchedules.filter((schedule) => schedule.instanceType === target.instance_type).map((schedule) => ({
-				name: schedule.name,
-				expression: `${schedule.expression} UTC`,
-				payload: schedule.event,
-			})),
+			schedules: launchSchedules
+				.filter((schedule) => schedule.instanceType === target.instance_type && schedule.zone === target.zone)
+				.map((schedule) => ({
+					name: schedule.name,
+					expression: `${schedule.expression} UTC`,
+					payload: schedule.event,
+				})),
+		})),
+		azTargets: AZ_TARGETS.map((target) => ({
+			instanceType: target.instance_type,
+			zone: target.zone,
+			bootsUtc: target.boots_utc,
+			benchmarks: target.benchmarks,
+			schedules: launchSchedules
+				.filter((schedule) => schedule.instanceType === target.instance_type && schedule.zone === target.zone)
+				.map((schedule) => ({
+					name: schedule.name,
+					expression: `${schedule.expression} UTC`,
+					payload: schedule.event,
+				})),
 		})),
 		imageId: IMAGE_ID,
 		imageIdArm64: IMAGE_ID_ARM64,

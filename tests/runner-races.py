@@ -44,7 +44,7 @@ WAIT_SECONDS = 120  # the most any condition is waited for
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CASES = ("timeout-kills", "alarm-after-exit", "stop-while-running", "stop-after-exit", "stop-in-after-dump",
-         "instance-types", "no-instance-type")
+         "instance-types", "no-instance-type", "az-probe")
 
 # What IMDS answers in the instance-types case: the documentation's example ids.
 M5_LARGE = {
@@ -54,6 +54,15 @@ M5_LARGE = {
     "meta-data/placement/region": "us-east-2",
     "meta-data/placement/availability-zone": "us-east-2c",
     "meta-data/placement/availability-zone-id": "use2-az3",
+}
+
+C8I_2XLARGE_AZ1 = {
+    "meta-data/instance-id": "i-0123456789abcdef1",
+    "meta-data/instance-type": "c8i.2xlarge",
+    "meta-data/ami-id": "ami-0123456789abcdef0",
+    "meta-data/placement/region": "us-east-2",
+    "meta-data/placement/availability-zone": "us-east-2a",
+    "meta-data/placement/availability-zone-id": "use2-az1",
 }
 
 
@@ -99,13 +108,28 @@ def main():
             # No directory: building it would fail, so a left-out entry is never built.
             dict(entry([{"n": 4}, {"n": 5}], instance_types=["c8a.2xlarge"]), name="absent", builds=["static", "dynamic"]),
         ]
+    elif case == "az-probe":
+        def entry(params, **more):
+            return dict({"name": "fake", "builds": ["static"], "samples": 1, "timeout_seconds": 60, "params": params}, **more)
+        schedule["vcpu_quota"] = {"limit": 64, "reserved_outside_schedule": 4}
+        schedule["targets"] = [{"instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2c", "boots_utc": ["00:40"]}]
+        schedule["az_targets"] = [
+            {"instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2a", "boots_utc": ["04:35"], "benchmarks": ["fake"]},
+        ]
+        schedule["benchmarks"] = [
+            entry([{"mode": "quick", "n": 1}], az_probe=True),
+            entry([{"mode": "quick", "n": 2}], az_probe=True, instance_types=["c8i.2xlarge"]),
+            entry([{"mode": "quick", "n": 3}]),  # not marked az_probe -> skipped
+            entry([{"mode": "quick", "n": 4}], scope="remote", az_probe=True),  # remote scope -> skipped
+            dict(entry([{"n": 5}], az_probe=True), name="absent"),  # not in az_target.benchmarks -> skipped without build
+        ]
     with open(os.path.join(out, "schedule.json"), "w") as handle:
         json.dump(schedule, handle)
     archive = os.path.join(out, "source.tar.gz")
     with open(archive, "wb") as handle:
         handle.write(b"a stand-in source archive\n")
 
-    metadata = M5_LARGE if case == "instance-types" else {}
+    metadata = M5_LARGE if case == "instance-types" else C8I_2XLARGE_AZ1 if case == "az-probe" else {}
     run.Imds.get = lambda self, path: metadata.get(path)
     run.dump_sections = lambda cpuid_tool, imds: {"kernel": {"stub": "the dump is stubbed in this test"}}
     # No EC2 API call from a test, whatever credentials this machine has.

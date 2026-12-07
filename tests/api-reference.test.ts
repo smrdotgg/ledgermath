@@ -516,22 +516,27 @@ describe("the API reference", () => {
 		for (const one of FILE_PAGES) expect(page(OVERVIEW.file)).toContain(`](${one.address})`);
 	});
 
-	test("the machines page gives every target and remote target of schedule.json: its vCPUs, its zone and the times it boots", () => {
+	test("the machines page gives every target, AZ probe target and remote target of schedule.json: its vCPUs, its zone and the times it boots", () => {
 		const schedule = readJson(join(ROOT, "schedule.json")) as {
 			targets: Array<{ instance_type: string; vcpus: number; zone: string; boots_utc: string[] }>;
+			az_targets?: Array<{ instance_type: string; vcpus: number; zone: string; boots_utc: string[]; benchmarks: string[] }>;
 			remote_targets?: Array<{ instance_type: string; zone: string; boots_utc: string[]; benchmarks: string[] }>;
 		};
 		const text = page(MACHINES.file);
 		for (const target of schedule.targets) expect(text).toContain(`| ${target.instance_type} | ${target.vcpus} | ${target.zone} | ${target.boots_utc.join(", ")} |`);
+		for (const az of schedule.az_targets ?? []) {
+			const benches = az.benchmarks.map((name) => `[${name}](/docs/benchmarks/${name})`).join(", ");
+			expect(text).toContain(`| ${az.instance_type} | ${az.vcpus} | ${az.zone} | ${az.boots_utc.join(", ")} | ${benches} |`);
+		}
 		for (const remote of schedule.remote_targets ?? []) {
 			const benches = remote.benchmarks.map((name) => `[${name}](/docs/benchmarks/${name})`).join(", ");
 			expect(text).toContain(`| ${remote.instance_type} | ${remote.zone} | ${remote.boots_utc.join(", ")} | ${benches} |`);
 		}
 		expect(text.split("\n").filter((line) => /^\| [a-z0-9]+\.[a-z0-9]+ \|/.test(line))).toHaveLength(
-			schedule.targets.length + (schedule.remote_targets?.length ?? 0),
+			schedule.targets.length + (schedule.az_targets?.length ?? 0) + (schedule.remote_targets?.length ?? 0),
 		);
 		expect(text).toContain("- [http_get](/docs/benchmarks/http_get) against `s3_fixtures`, 2 parameter sets, for c8i.2xlarge (remote targets only):");
-		expect(text).toContain("- [s3_throughput](/docs/benchmarks/s3_throughput) against `s3_express`, 4 parameter sets, for c6i.8xlarge, c8g.2xlarge, c8gn.24xlarge and c8i.24xlarge (primary targets only):");
+		expect(text).toContain("- [s3_throughput](/docs/benchmarks/s3_throughput) against `s3_express`, 4 parameter sets, for c6i.8xlarge, c8i.2xlarge, c8g.2xlarge, c8gn.24xlarge and c8i.24xlarge (primary targets only):");
 	});
 
 	test("the same input gives the same bytes, and writing refuses to overwrite", () => {

@@ -32,6 +32,10 @@
     { "instance_type": "c8a.24xlarge", "vcpus": 96, "zone": "us-east-2c", "boots_utc": ["02:35", "08:35", "14:35", "20:35"] },
     { "instance_type": "c8gn.16xlarge", "vcpus": 64, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["04:30", "10:30", "16:30", "22:30"] }
   ],
+  "az_targets": [
+    { "instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2a", "boots_utc": ["04:35", "10:35", "16:35", "22:35"], "benchmarks": ["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"] },
+    { "instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2b", "boots_utc": ["04:40", "10:40", "16:40", "22:40"], "benchmarks": ["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"] }
+  ],
   "remote_targets": [
     { "instance_type": "c8i.2xlarge", "zone": "us-east-1a", "boots_utc": ["01:40", "13:40"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] },
     { "instance_type": "c8i.2xlarge", "zone": "us-west-2a", "boots_utc": ["01:40", "13:40"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] },
@@ -260,6 +264,7 @@
       "builds": ["static"],
       "samples": 500,
       "timeout_seconds": 180,
+      "az_probe": true,
       "params": [
         { "disk": "root_volume", "dir": "/var/tmp/ledgermath/disk", "request_bytes": 8192, "span_bytes": 1073741824 }
       ]
@@ -291,6 +296,7 @@
       "builds": ["static"],
       "samples": 500,
       "timeout_seconds": 180,
+      "az_probe": true,
       "params": [
         { "disk": "root_volume", "dir": "/var/tmp/ledgermath/disk", "request_bytes": 8192, "sync": "fdatasync", "file_bytes": 268435456 }
       ]
@@ -419,6 +425,7 @@
       "samples": 100,
       "timeout_seconds": 180,
       "service": "s3_fixtures",
+      "az_probe": true,
       "params": [
         { "key": "http_get/v1/4096", "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
         { "key": "http_get/v1/4096", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
@@ -430,6 +437,7 @@
       "samples": 100,
       "timeout_seconds": 180,
       "service": "s3_express",
+      "az_probe": true,
       "instance_types": ["c8i.2xlarge", "c8g.2xlarge", "c8gn.24xlarge", "c8i.24xlarge", "c8a.24xlarge"],
       "params": [
         { "key": "http_get/v1/4096", "connection": "new", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
@@ -442,6 +450,7 @@
       "samples": 50,
       "timeout_seconds": 180,
       "service": "s3_scratch",
+      "az_probe": true,
       "instance_types": ["c8i.2xlarge", "c8g.2xlarge", "c8gn.24xlarge", "c8i.24xlarge", "c8a.24xlarge"],
       "params": [
         { "object_bytes": 4096, "key_prefix": "scratch/http_put/v1", "condition": "none", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
@@ -455,6 +464,7 @@
       "samples": 50,
       "timeout_seconds": 180,
       "service": "s3_express",
+      "az_probe": true,
       "instance_types": ["c8i.2xlarge", "c8g.2xlarge", "c8gn.24xlarge", "c8i.24xlarge", "c8a.24xlarge"],
       "params": [
         { "object_bytes": 4096, "key_prefix": "scratch/http_put/v1", "condition": "none", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 100, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
@@ -478,6 +488,7 @@
       "samples": 20,
       "timeout_seconds": 180,
       "service": "s3_express",
+      "az_probe": true,
       "instance_types": ["c8i.2xlarge", "c8g.2xlarge", "c8gn.24xlarge", "c8i.24xlarge", "c8a.24xlarge"],
       "params": [
         { "object_bytes": 16777216, "key_prefix": "scratch/http_put/v1", "condition": "none", "connection": "reused", "budget_seconds": 90, "gap_mean_ms": 100, "timeout_ms": 30000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
@@ -518,7 +529,8 @@
       "timeout_seconds": 180,
       "service": "s3_express",
       "scope": "primary",
-      "instance_types": ["c6i.8xlarge", "c8g.2xlarge", "c8gn.24xlarge", "c8i.24xlarge"],
+      "az_probe": true,
+      "instance_types": ["c6i.8xlarge", "c8i.2xlarge", "c8g.2xlarge", "c8gn.24xlarge", "c8i.24xlarge"],
       "params": [
         { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 1, "duration_ms": 1500, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
         { "object_bytes": 16777216, "key": "http_get/v1/16777216", "concurrency": 4, "duration_ms": 1500, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
@@ -741,6 +753,7 @@
       "timeout_seconds": 300,
       "service": "s3_fixtures",
       "scope": "primary",
+      "az_probe": true,
       "params": [
         { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "new", "budget_seconds": 240, "gap_mean_ms": 200, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
         { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "reused", "budget_seconds": 240, "gap_mean_ms": 200, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
@@ -766,6 +779,7 @@
       "timeout_seconds": 180,
       "service": "s3_fixtures",
       "scope": "primary",
+      "az_probe": true,
       "params": [
         { "object_bytes": 4096, "key": "http_get/v1/pool/4096", "key_pool_size": 64, "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 200, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
       ]
@@ -777,6 +791,7 @@
       "timeout_seconds": 180,
       "service": "s3_express",
       "scope": "primary",
+      "az_probe": true,
       "params": [
         { "object_bytes": 4096, "key": "http_get/v1/4096", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 200, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
         { "object_bytes": 131072, "key": "http_get/v1/131072", "connection": "reused", "budget_seconds": 120, "gap_mean_ms": 200, "timeout_ms": 10000, "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
