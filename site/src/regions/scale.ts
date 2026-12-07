@@ -6,9 +6,10 @@
 // Each arm keeps one hue and moves lightness and chroma linearly, so equal steps of the scale are
 // equal steps of OKLab distance (perceptually uniform), and the two arms meet at chroma 0. Each
 // theme has its own ramp: near-white to light tints under black text in the light scheme, near-black
-// to deep tints under white text in the dark; the unit beside a figure is a grey chosen for the same
-// contrast. The tests (./regions.test.ts) hold every point of both ramps to WCAG AA (4.5:1) against
-// both, and to the sRGB gamut. Drawing only: the cells' own figures carry the scale.
+// to deep tints under light grey text in the dark (the page's --fg, #d4d4d4); the unit beside a
+// figure is a grey chosen for the same contrast (the page's --mx-u). The tests (./regions.test.ts)
+// hold every point of both ramps to WCAG AA (4.5:1) against both, and to the sRGB gamut, and hold
+// TEXT to the page's own CSS tokens. Drawing only: the cells' own figures carry the scale.
 import type { Measure } from "./said";
 
 export type Theme = "light" | "dark";
@@ -27,7 +28,7 @@ export const RAMP: Record<Theme, { l0: number; l1: number; c1: number }> = {
 /** The text on a coloured cell, per theme: the figure, and its unit. */
 export const TEXT: Record<Theme, { fg: string; unit: string }> = {
 	light: { fg: "#000000", unit: "#3d3d3d" },
-	dark: { fg: "#ffffff", unit: "#c4c4c4" },
+	dark: { fg: "#d4d4d4", unit: "#bdbdbd" },
 };
 
 /** Whether a higher figure of MEASURE is the faster one. */

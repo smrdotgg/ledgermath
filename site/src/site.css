@@ -8,20 +8,22 @@
 @font-face { font-family: "Geist Pixel Square"; src: url("./fonts/GeistPixel-Square.woff2") format("woff2"); font-display: block; }
 @font-face { font-family: "Geist Serif"; src: url("./fonts/GeistSerif-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
 
-/* smr.gg's colours: white on black, one grey for what matters less, one darker grey for rules.
-   The light scheme is the same page turned over, in the Square pixel face. --dot is one dot of the
-   dot art: .038em. --far is the grey of the whiskers in the headline's art and of the napkin's embossing. */
+/* smr.gg's colours: light grey on black (#d4d4d4 rather than white, so the text stays crisp without
+   halating on pure black), one grey for what matters less, one darker grey for rules. The light
+   scheme is the same page turned over, in the Square pixel face. --dot is one dot of the dot art:
+   .038em. --far is the grey of the whiskers in the headline's art and of the napkin's embossing. */
 :root {
   color-scheme: dark light;
   --mono: "Geist Mono";
   --pixel: "Geist Pixel Circle";
   --serif: "Geist Serif";
   --bg: #000;
-  --fg: #fff;
+  --fg: #d4d4d4;
+  --hero-fg: #fff;
   --muted: #848484;
-  --hero-sub: #e5e5e5;
+  --hero-sub: #bdbdbd;
   --hero-muted: #a3a3a3;
-  --credit-underline: rgba(255, 255, 255, .35);
+  --credit-underline: rgba(212, 212, 212, .35);
   --rule: #444;
   --off: #262626;
   --far: #737373;
@@ -48,6 +50,7 @@
     --pixel: "Geist Pixel Square";
     --bg: #fff;
     --fg: #000;
+    --hero-fg: #000;
     --muted: #666;
     --hero-sub: #171717;
     --hero-muted: #525252;
@@ -122,7 +125,7 @@ footer.wrap { display: flex; justify-content: center; flex-wrap: wrap; gap: .5re
    runs to the same edge, as the daisies and the church fill the last line on smr.gg. The longer
    line is 230 dots wide, 8.74em: at 10.1vw it fits between the margins of a screen 320px wide. */
 h1 { display: grid; grid-template-columns: fit-content(100%); font-size: clamp(2rem, 8.8vw, 4.1rem); font-weight: 500; letter-spacing: -.03em; line-height: 1.12; }
-.hero h1 { font-family: var(--pixel), ui-monospace, Menlo, monospace; font-feature-settings: "ss09"; font-size: clamp(2rem, 10.1vw, 4.5rem); font-weight: 400; letter-spacing: 0; }
+.hero h1 { color: var(--hero-fg); font-family: var(--pixel), ui-monospace, Menlo, monospace; font-feature-settings: "ss09"; font-size: clamp(2rem, 10.1vw, 4.5rem); font-weight: 400; letter-spacing: 0; }
 h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
 
 /* The art (art.tsx), drawn on the font's own grid: 1 SVG unit is 1 dot of the font, y = 0 is the
@@ -346,7 +349,7 @@ tbody:first-of-type .section th { padding-top: 0; }
 .rg-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .5rem 2rem; padding-top: 2.5rem; }
 .rg-top h1 { font-size: clamp(1.75rem, 5vw, 2.5rem); line-height: 1.15; letter-spacing: -.02em; }
 /* The heatmap's colours (regions/scale.ts) and the views' accents: cool for faster, warm for slower. */
-.regions { --mx-u: #c4c4c4; --fast: oklch(.74 .11 235); --slow: oklch(.78 .13 65); --asym: oklch(.7 .16 42); }
+.regions { --mx-u: #bdbdbd; --fast: oklch(.74 .11 235); --slow: oklch(.78 .13 65); --asym: oklch(.7 .16 42); }
 @media (prefers-color-scheme: light) { .regions { --mx-u: #3d3d3d; --fast: oklch(.52 .13 240); --slow: oklch(.62 .14 62); --asym: oklch(.55 .17 38); } }
 .rg-opts { display: flex; flex-wrap: wrap; gap: .75rem 2.5rem; min-height: 1.75rem; }
 .rg-what { margin-top: 2rem; color: var(--muted); font-size: .8125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1070,3 +1073,21 @@ th.sorts-end > .sorter { flex-direction: row-reverse; }
 .rn-src + .rn-src { margin-top: .8rem; }
 .rn-src-name { display: flex; flex-wrap: wrap; gap: .25rem .6rem; align-items: baseline; font-size: .75rem; color: var(--muted); overflow-wrap: anywhere; }
 .rn-src-name code { color: var(--fg); min-width: 0; }
+
+/* ---------------------------------------------------------------- the dark text tuner (tuner/DarkColorTuner.tsx)
+   A panel fixed in the bottom-right corner, in the dark scheme only, folding to a chip that shows the
+   text's grey. Its controls are the race charts' (.seg, .rc-btn, .rc-speed). */
+.fg-tuner { position: fixed; right: 1rem; bottom: 1rem; z-index: 50; display: grid; gap: .6rem; width: 17.5rem; max-width: calc(100vw - 2rem); padding: .75rem; font-family: var(--mono), ui-monospace, Menlo, monospace; font-size: .75rem; line-height: 1.25; color: var(--fg); background: var(--bg); border: 1px solid var(--rule); }
+.fg-tuner-head { display: flex; align-items: center; justify-content: space-between; color: var(--muted); }
+.fg-tuner-head .rc-btn { padding: 0 .45rem; }
+.fg-tuner-row { display: flex; align-items: center; gap: .5rem; }
+.fg-tuner-row > span:first-child, .fg-tuner-label { width: 2.5rem; flex: none; color: var(--muted); }
+.fg-tuner .rc-speed input { width: auto; flex: 1 1 auto; min-width: 0; background: linear-gradient(var(--rule), var(--rule)) center / 100% 1px no-repeat; }
+.fg-tuner .rc-speed output { min-width: 0; flex: none; }
+.fg-tuner .rc-speed output + output { min-width: 5ch; text-align: right; color: var(--muted); }
+.fg-tuner-reset { justify-self: start; }
+.fg-tuner-chip { display: flex; gap: .4rem; align-items: center; width: auto; padding: .3rem .55rem; cursor: pointer; font-variant-numeric: tabular-nums; }
+.fg-tuner-chip:hover, .fg-tuner-chip:focus-visible { border-color: var(--fg); outline: none; }
+.fg-tuner-swatch { width: .7rem; height: .7rem; border: 1px solid var(--rule); }
+@media (prefers-color-scheme: light) { .fg-tuner { display: none; } }
+@media print { .fg-tuner { display: none; } }

@@ -19,6 +19,10 @@
 // "Copy page", which only the application can work, is never shown (site.css).
 import { hydrate } from "@solidjs/web";
 import { App, landingBodyLoaded } from "./app";
+import { apply, load } from "./tuner/tune";
+
+// The reader's own dark text colours (src/tuner), if they chose some, before the page is taken over.
+apply(load());
 
 /**
  * Resolves once the body is shown: when the inline script in <head> (Document.tsx) has taken away
