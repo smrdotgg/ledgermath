@@ -83,6 +83,57 @@ describe("machinesData", () => {
 	test("a chunk's name has no dot", () => {
 		expect(machineChunk("c8i.2xlarge")).toBe("machine-c8i-2xlarge");
 	});
+
+	test("a multi-Region price file keeps primary-Region On-Demand prices and does not duplicate /machines entries", () => {
+		const multi = structuredClone(tree);
+		const primaryEc2 = multi.prices.sources.find((s) => s.offer_code === "AmazonEC2")!;
+		const primaryC8i = Object.values(primaryEc2.products).find((p) => p.attributes.instanceType === "c8i.2xlarge")!;
+		const primaryC8iPrice = data.machines.find((m) => m.instanceType === "c8i.2xlarge")!.price.usdPerHour;
+
+		const remoteSku = "EUW1C8I2XLARGE01";
+		const remoteRateCode = `${remoteSku}.JRTCKXETXF.6YS6EN2CT7`;
+		const remoteSource = {
+			offer_code: "AmazonEC2",
+			selections: [{ rule: "ec2-instance-on-demand-linux", skus: [remoteSku] }],
+			products: {
+				[remoteSku]: {
+					sku: remoteSku,
+					attributes: {
+						...primaryC8i.attributes,
+						regionCode: "eu-west-1",
+						location: "EU (Ireland)",
+					},
+				},
+			},
+			terms: {
+				OnDemand: {
+					[remoteSku]: {
+						[`${remoteSku}.JRTCKXETXF`]: {
+							effectiveDate: "2026-11-01T00:00:00Z",
+							priceDimensions: {
+								[remoteRateCode]: {
+									rateCode: remoteRateCode,
+									description: "$0.391 per On Demand Linux c8i.2xlarge Instance Hour",
+									unit: "Hrs",
+									pricePerUnit: { USD: "0.3910000000" },
+								},
+							},
+						},
+					},
+				},
+			},
+		};
+		multi.prices.measured.remote_regions = [{ region: "eu-west-1", instance_types: ["c8i.2xlarge"] }];
+		// Put the remote source BEFORE the primary source to prove primary Region selection never depends on array order.
+		multi.prices.sources = [remoteSource, ...multi.prices.sources];
+
+		const multiData = siteData(multi);
+		const multiMachines = machinesData(multiData);
+		expect(multiMachines.entries.map((e) => e.facts.instanceType)).toEqual(entries.map((e) => e.facts.instanceType));
+		expect(multiMachines.profiles.map((p) => p.facts.instanceType)).toEqual(profiles.map((p) => p.facts.instanceType));
+		expect(multiData.machines.find((m) => m.instanceType === "c8i.2xlarge")!.price.usdPerHour).toBe(primaryC8iPrice);
+		expect(multiMachines.entries.find((e) => e.facts.instanceType === "c8i.2xlarge")!.facts.price.usdPerHour).toBe(primaryC8iPrice);
+	});
 });
 
 describe("the Spot price", () => {

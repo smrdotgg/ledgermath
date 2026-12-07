@@ -45,9 +45,9 @@ const V1_PATH = "prices/2026/11/10/aws.json";
 const V1: PriceFileLike = JSON.parse(readFileSync(join(import.meta.dir, "samples/prices/repository", V1_PATH), "utf8"));
 /** A price file as the Method is given it, with the SHA-256 of the bytes it was read from (here, its JSON as written). */
 const loaded = (path: string, file: PriceFileLike): LoadedPriceFile => ({ path, file, sha256: sha256Of(new TextEncoder().encode(JSON.stringify(file))) });
-/** The current sample, cut with rule set version 2 (RULES_V2) from the same excerpts of AWS's offer files. */
+/** The historical version 2 sample, cut with rule set version 2 (RULES_V2) from the same excerpts of AWS's offer files. */
 const SAMPLE_V2_PATH = "prices/2026/11/11/aws.json";
-const SAMPLE_V2: PriceFileLike = JSON.parse(readFileSync(join(import.meta.dir, "samples/prices/repository", SAMPLE_V2_PATH), "utf8"));
+const SAMPLE_V2: PriceFileLike = JSON.parse(readFileSync(join(import.meta.dir, "samples/prices/historical-v2", SAMPLE_V2_PATH), "utf8"));
 
 // ---- runs v1 Derivations, made by hand ----
 
@@ -493,6 +493,120 @@ describe("prices from the sample file of 2026-11-11 (rule set version 2, cut fro
 		expect([perMillion.citations[0]?.rule, perMillion.citations[0]?.price_file]).toEqual(["s3-express-requests", SAMPLE_V2_PATH]);
 		expect(covered(express.ratios.transfer_usd_per_gb).citations[0]?.price_file).toBe(SAMPLE_V2_PATH);
 		expect(file.regions.map((region) => covered(region.cross_az_transfer_usd_per_gb).value)).toEqual([0.02]);
+	});
+});
+
+describe("prices from a multi-Region version 3 price file", () => {
+	const V3_PATH = "prices/2026/12/07/aws.json";
+	function makeRemoteEc2Source(region: string, sku: string, instanceType: string, usd: string): PriceFileLike["sources"][number] {
+		const rateCode = `${sku}.JRTCKXETXF.6YS6EN2CT7`;
+		return {
+			offer_code: "AmazonEC2",
+			selections: [{ rule: "ec2-instance-on-demand-linux", selects: "Each measured instance type in the source's Region.", skus: [sku] }],
+			products: {
+				[sku]: {
+					sku,
+					productFamily: "Compute Instance",
+					attributes: {
+						servicecode: "AmazonEC2",
+						locationType: "AWS Region",
+						regionCode: region,
+						instanceType,
+						tenancy: "Shared",
+						operatingSystem: "Linux",
+						licenseModel: "No License required",
+						operation: "RunInstances",
+						capacitystatus: "Used",
+						preInstalledSw: "NA",
+					},
+				},
+			},
+			terms: {
+				OnDemand: {
+					[sku]: {
+						[`${sku}.JRTCKXETXF`]: {
+							offerTermCode: "JRTCKXETXF",
+							sku,
+							effectiveDate: "2026-12-01T00:00:00Z",
+							priceDimensions: {
+								[rateCode]: {
+									rateCode,
+									description: `$${usd} per On Demand Linux ${instanceType} Instance Hour`,
+									beginRange: "0",
+									endRange: "Inf",
+									unit: "Hrs",
+									pricePerUnit: { USD: usd },
+								},
+							},
+						},
+					},
+				},
+			},
+		};
+	}
+
+	const v3 = clone(SAMPLE_V2);
+	v3.fetched_at = "2026-12-07T03:17:42.123Z";
+	v3.rules = { name: "ledgermath.aws-price-rules", version: 3 };
+	v3.measured = {
+		region: "us-east-2",
+		instance_types: ["c6i.8xlarge", "c8i.2xlarge", "i4i.2xlarge", "m5.large"],
+		remote_regions: [
+			{ region: "ap-northeast-1", instance_types: ["c8i.2xlarge"] },
+			{ region: "eu-west-1", instance_types: ["c8i.2xlarge"] },
+		],
+	};
+	addProduct(v3, "AmazonEC2", "ec2-instance-on-demand-linux", "USE2C8I2XLARGE01", "Compute Instance", instance("c8i.2xlarge"), [
+		{ code: "6YS6EN2CT7", unit: "Hrs", usd: "0.3570000000" },
+	]);
+	v3.sources.push(
+		makeRemoteEc2Source("ap-northeast-1", "APNE1C8I2XLARGE1", "c8i.2xlarge", "0.4536000000"),
+		makeRemoteEc2Source("eu-west-1", "EUW1C8I2XLARGE01", "c8i.2xlarge", "0.3910000000"),
+	);
+
+	const derived = economics(
+		[
+			makeSeries({ benchmark: "s3_throughput", params: { concurrency: 16 }, instanceType: "c8i.2xlarge", zone: "use2-az3", service: "s3_fixtures", runs: steady(100e6, 3, 2e9) }),
+			makeSeries({ benchmark: "s3_throughput", params: { concurrency: 16 }, instanceType: "c8i.2xlarge", zone: "euw1-az1", service: "s3_fixtures", runs: steady(100e6, 3, 2e9) }),
+			makeSeries({ benchmark: "net_region_mesh", params: { target_region: "us-east-2" }, instanceType: "c8i.2xlarge", zone: "apne1-az1", runs: steady(150e6, 3, 1e9) }),
+			makeSeries({ benchmark: "net_region_mesh", params: { target_region: "us-east-2" }, instanceType: "c8i.2xlarge", zone: "sae1-az1", runs: steady(150e6, 3, 1e9) }),
+		],
+		[loaded(V1_PATH, V1), loaded(V3_PATH, v3)],
+	);
+
+	test("prices primary and remote-Region Series by their own Region's AmazonEC2 source without altering us-east-2", () => {
+		const byZone = (zone: string): SeriesEconomics => {
+			const found = derived.derivations.find((d) => d.series.target.availability_zone_id === zone);
+			if (found === undefined) throw new Error(`no derivation for ${zone}`);
+			return found;
+		};
+		const ohio = byZone("use2-az3");
+		expect(ohio.region).toBe("us-east-2");
+		expect(covered(ohio.ratios.usd_per_hour).value).toBe(0.357);
+		expect(covered(ohio.ratios.usd_per_hour).citations).toEqual([
+			{ price_file: V3_PATH, sku: "USE2C8I2XLARGE01", rate_code: "USE2C8I2XLARGE01.JRTCKXETXF.6YS6EN2CT7", price_usd: 0.357, unit: "Hrs", rule: "ec2-instance-on-demand-linux" },
+		]);
+		expect(covered(ohio.ratios.usd_per_gb_s).value).toBeCloseTo(0.357 / 2, 15);
+
+		const dublin = byZone("euw1-az1");
+		expect(dublin.region).toBe("eu-west-1");
+		expect(dublin.covered).toBe(true);
+		expect(covered(dublin.ratios.usd_per_hour).value).toBe(0.391);
+		expect(covered(dublin.ratios.usd_per_hour).citations).toEqual([
+			{ price_file: V3_PATH, sku: "EUW1C8I2XLARGE01", rate_code: "EUW1C8I2XLARGE01.JRTCKXETXF.6YS6EN2CT7", price_usd: 0.391, unit: "Hrs", rule: "ec2-instance-on-demand-linux" },
+		]);
+		expect(covered(dublin.ratios.usd_per_gb_s).value).toBeCloseTo(0.391 / 2, 15);
+
+		const tokyo = byZone("apne1-az1");
+		expect(tokyo.region).toBe("ap-northeast-1");
+		expect(tokyo.covered).toBe(true);
+		expect(covered(tokyo.ratios.usd_per_hour).value).toBe(0.4536);
+		expect(covered(tokyo.ratios.usd_per_hour).citations[0]?.sku).toBe("APNE1C8I2XLARGE1");
+
+		const saoPaulo = byZone("sae1-az1");
+		expect(saoPaulo.region).toBe("sa-east-1");
+		expect(saoPaulo.covered).toBe(false);
+		expect(notCovered(saoPaulo.ratios.usd_per_hour)).toContain("c8i.2xlarge in sa-east-1");
 	});
 });
 

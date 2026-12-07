@@ -54,18 +54,45 @@ export function checkPriceFile(file: unknown, path?: string): string[] {
 	const types = file.measured.instance_types;
 	if (types.some((type, i) => i > 0 && (types[i - 1] as string) >= type)) problems.push("measured.instance_types is not sorted and unique");
 
-	const offers = new Set<string>();
-	const rules = new Set<string>();
+	const measuredByRegion = new Map<string, string[]>([[file.measured.region, file.measured.instance_types]]);
+	const remotes = file.measured.remote_regions;
+	if (remotes !== undefined) {
+		if (remotes.some((remote, i) => i > 0 && (remotes[i - 1] as { region: string }).region >= remote.region)) {
+			problems.push("measured.remote_regions is not sorted and unique by region");
+		}
+		remotes.forEach((remote, i) => {
+			if (remote.region === file.measured.region) {
+				problems.push(`measured.remote_regions[${i}] repeats primary Region ${remote.region}`);
+			} else if (!measuredByRegion.has(remote.region)) {
+				measuredByRegion.set(remote.region, remote.instance_types);
+			}
+			if (remote.instance_types.some((type, j) => j > 0 && (remote.instance_types[j - 1] as string) >= type)) {
+				problems.push(`measured.remote_regions[${i}].instance_types (${remote.region}) is not sorted and unique`);
+			}
+		});
+	}
+
+	const seenSources = new Set<string>();
+	const seenRules = new Set<string>();
+	const ec2Regions = new Set<string>();
 	for (const source of file.sources) {
-		const where = `source ${source.offer_code}`;
-		if (offers.has(source.offer_code)) problems.push(`${where} appears twice`);
-		offers.add(source.offer_code);
 		const url = parseVersionedUrl(source.url);
+		const sourceRegion = url?.region ?? file.measured.region;
+		const where = url !== null && url.region !== file.measured.region ? `source ${source.offer_code} (${url.region})` : `source ${source.offer_code}`;
+		const sourceKey = `${source.offer_code}:${url?.region ?? ""}`;
+		if (seenSources.has(sourceKey)) problems.push(`${where} appears twice`);
+		seenSources.add(sourceKey);
 		if (url === null) problems.push(`${where}: ${source.url} is not a versioned offer file's URL`);
 		else {
 			if (url.offerCode !== source.offer_code) problems.push(`${where}: its URL is of the offer ${url.offerCode}`);
 			if (url.version !== source.version) problems.push(`${where}: its URL is of version ${url.version}, not ${source.version}`);
-			if (url.region !== file.measured.region) problems.push(`${where}: its URL is of the Region ${url.region}, not ${file.measured.region}`);
+			if (!measuredByRegion.has(url.region)) {
+				if (remotes === undefined) {
+					problems.push(`${where}: its URL is of the Region ${url.region}, not ${file.measured.region}`);
+				} else {
+					problems.push(`${where}: its URL is of the Region ${url.region}, which is not among the measured Regions (${[...measuredByRegion.keys()].join(", ")})`);
+				}
+			}
 		}
 		if (source.header.offerCode !== source.offer_code) problems.push(`${where}: its header's offerCode is ${JSON.stringify(source.header.offerCode)}`);
 		if (source.header.version !== source.version) problems.push(`${where}: its header's version is ${JSON.stringify(source.header.version)}`);
@@ -75,8 +102,9 @@ export function checkPriceFile(file: unknown, path?: string): string[] {
 
 		const selected = new Set<string>();
 		for (const selection of source.selections) {
-			if (rules.has(selection.rule)) problems.push(`${where}: rule ${selection.rule} appears twice`);
-			rules.add(selection.rule);
+			const ruleKey = `${sourceRegion}:${selection.rule}`;
+			if (seenRules.has(ruleKey)) problems.push(`${where}: rule ${selection.rule} appears twice`);
+			seenRules.add(ruleKey);
 			for (const sku of selection.skus) {
 				selected.add(sku);
 				if (!Object.hasOwn(source.products, sku)) problems.push(`${where}: rule ${selection.rule} selected ${sku}, which is not among the products`);
@@ -102,6 +130,42 @@ export function checkPriceFile(file: unknown, path?: string): string[] {
 					}
 				}
 			}
+		}
+		if (source.offer_code === "AmazonEC2" && url !== null && measuredByRegion.has(url.region)) {
+			ec2Regions.add(url.region);
+			const expectedTypes = measuredByRegion.get(url.region) as string[];
+			const expectedSet = new Set(expectedTypes);
+			const ec2Selection = source.selections.find((selection) => selection.rule === "ec2-instance-on-demand-linux");
+			if (ec2Selection === undefined) {
+				problems.push(`${where}: has no ec2-instance-on-demand-linux selection`);
+			} else {
+				const counts = new Map<string, number>();
+				for (const sku of ec2Selection.skus) {
+					const product = source.products[sku];
+					if (!isObject(product) || !isObject(product.attributes)) continue;
+					const regionCode = product.attributes.regionCode;
+					const instanceType = product.attributes.instanceType;
+					if (regionCode !== url.region) {
+						problems.push(`${where}: ec2-instance-on-demand-linux selected ${sku} in Region ${JSON.stringify(regionCode)}, not ${url.region}`);
+					}
+					if (typeof instanceType !== "string" || !expectedSet.has(instanceType)) {
+						problems.push(`${where}: ec2-instance-on-demand-linux selected unmeasured instance type ${JSON.stringify(instanceType)} (${sku})`);
+					} else if (regionCode === url.region) {
+						counts.set(instanceType, (counts.get(instanceType) ?? 0) + 1);
+					}
+				}
+				for (const type of expectedTypes) {
+					const count = counts.get(type) ?? 0;
+					if (count !== 1) {
+						problems.push(`${where}: ec2-instance-on-demand-linux selected ${count} products for ${type} in ${url.region}, not 1`);
+					}
+				}
+			}
+		}
+	}
+	for (const remote of remotes ?? []) {
+		if (!ec2Regions.has(remote.region)) {
+			problems.push(`measured remote Region ${remote.region} has no AmazonEC2 source`);
 		}
 	}
 	return problems;

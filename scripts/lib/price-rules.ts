@@ -26,12 +26,22 @@ import type { Schedule } from "../../infra/runs/schedule";
 export const OFFER_CODES = ["AmazonEC2", "AmazonS3", "AWSDataTransfer"] as const;
 export type OfferCode = (typeof OFFER_CODES)[number];
 
+/** One Region's measured instance types, as the price file records them. */
+export interface MeasuredRegion {
+	/** The AWS Region, such as us-east-2 or eu-west-1. */
+	region: string;
+	/** The schedule's instance types in that Region, sorted and unique. */
+	instance_types: string[];
+}
+
 /** What is measured, as the price file records it: the inputs to the cut that come from schedule.json. */
 export interface Measured {
-	/** The Region of the schedule's zone, such as us-east-2. */
+	/** The Region of the schedule's primary zone, such as us-east-2. */
 	region: string;
-	/** The schedule's instance types, sorted. */
+	/** The schedule's primary Region instance types, sorted. */
 	instance_types: string[];
+	/** Other Regions the schedule's remote_targets run in, sorted by Region. Omitted when there are none. */
+	remote_regions?: MeasuredRegion[];
 }
 
 /** A product of an offer file, as AWS writes it. Only what the rules read is typed. */
@@ -45,6 +55,8 @@ export interface PriceRule {
 	/** Unique within its rule set; written into the price file beside the SKUs it selected. */
 	name: string;
 	offerCode: OfferCode;
+	/** When true, this rule also runs on each remote Region in measured.remote_regions. */
+	remote?: boolean;
 	/** What it selects, in words; written into the price file. */
 	selects: string;
 	matches(product: Product, measured: Measured): boolean;
@@ -72,13 +84,35 @@ export function regionOfZone(zone: string): string {
 	return match[1] as string;
 }
 
-/** What schedule.json says is measured: its instance types, sorted, and the Region of its one zone. */
+/** What schedule.json says is measured: its primary Region's instance types and any remote_targets' Regions and instance types, sorted. */
 export function measuredFromSchedule(schedule: Schedule): Measured {
 	const regions = [...new Set(schedule.targets.map((target) => regionOfZone(target.zone)))];
 	if (regions.length !== 1) throw new Error(`the schedule's targets are in ${regions.length} Regions (${regions.join(", ")}); the price rules read one`);
-	const types = [...new Set(schedule.targets.map((target) => target.instance_type))].sort();
+	const primaryRegion = regions[0] as string;
+	for (const target of schedule.az_targets ?? []) {
+		const azRegion = regionOfZone(target.zone);
+		if (azRegion !== primaryRegion) {
+			throw new Error(`az_targets names ${target.zone} in ${azRegion}, not the primary Region ${primaryRegion}`);
+		}
+	}
+	const types = [...new Set([...schedule.targets, ...(schedule.az_targets ?? [])].map((target) => target.instance_type))].sort();
 	if (types.length === 0) throw new Error("the schedule has no targets, so nothing is measured");
-	return { region: regions[0] as string, instance_types: types };
+
+	const byRemoteRegion = new Map<string, Set<string>>();
+	for (const target of schedule.remote_targets ?? []) {
+		const remoteRegion = regionOfZone(target.zone);
+		if (remoteRegion === primaryRegion) {
+			throw new Error(`remote_targets names ${target.zone}, which is in the primary Region ${primaryRegion}`);
+		}
+		const set = byRemoteRegion.get(remoteRegion) ?? new Set<string>();
+		set.add(target.instance_type);
+		byRemoteRegion.set(remoteRegion, set);
+	}
+	if (byRemoteRegion.size === 0) return { region: primaryRegion, instance_types: types };
+	const remote_regions: MeasuredRegion[] = [...byRemoteRegion.entries()]
+		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+		.map(([region, regionTypes]) => ({ region, instance_types: [...regionTypes].sort() }));
+	return { region: primaryRegion, instance_types: types, remote_regions };
 }
 
 const inRegion = (product: Product, measured: Measured): boolean =>
@@ -389,16 +423,71 @@ const RULES_V2: RuleSet = {
 	],
 };
 
+/**
+ * Version 3, 2026-12-07:
+ * - Extends ec2-instance-on-demand-linux to also run on each remote Region in measured.remote_regions
+ *   (remote_targets from schedule.json), keeping all primary Region rules from version 2 unchanged.
+ */
+const ec2OnDemandV1 = ruleNamed(RULES_V1, "ec2-instance-on-demand-linux");
+const RULES_V3: RuleSet = {
+	name: RULE_SET_NAME,
+	version: 3,
+	rules: [
+		{
+			name: ec2OnDemandV1.name,
+			offerCode: ec2OnDemandV1.offerCode,
+			remote: true,
+			selects:
+				'Each measured instance type in the source\'s Region (measured.instance_types in measured.region, and each entry\'s instance_types in measured.remote_regions): productFamily "Compute Instance" or "Compute Instance (bare metal)", ' +
+				'operatingSystem "Linux", tenancy "Shared", preInstalledSw "NA", licenseModel "No License required", capacitystatus "Used", ' +
+				'operation "RunInstances". Exactly one product per instance type. Not other tenancies, operating systems, licences, pre-installed software or capacity reservations.',
+			matches: ec2OnDemandV1.matches,
+			implausible: ec2OnDemandV1.implausible,
+		},
+		...RULES_V2.rules.slice(1),
+	],
+};
+
 /** Every rule set a stored price file may name, by version. */
 export const RULE_SETS: ReadonlyMap<number, RuleSet> = new Map([
 	[RULES_V1.version, RULES_V1],
 	[RULES_V2.version, RULES_V2],
+	[RULES_V3.version, RULES_V3],
 ]);
 
 /** The rule set new price files are cut with. */
-export const CURRENT_RULES: RuleSet = RULES_V2;
+export const CURRENT_RULES: RuleSet = RULES_V3;
 
-/** The offers a rule set reads, in OFFER_CODES order. */
+/** The offers a rule set reads for the primary Region, in OFFER_CODES order. */
 export function offersOf(rules: RuleSet): OfferCode[] {
 	return OFFER_CODES.filter((code) => rules.rules.some((rule) => rule.offerCode === code));
+}
+
+/** The offers a rule set reads for each remote Region in measured.remote_regions, in OFFER_CODES order. */
+export function remoteOffersOf(rules: RuleSet): OfferCode[] {
+	return OFFER_CODES.filter((code) => rules.rules.some((rule) => rule.remote === true && rule.offerCode === code));
+}
+
+/** One offer file in one Region that a rule set reads for `measured`, and the rules that select from it. */
+export interface ExpectedSource {
+	offerCode: OfferCode;
+	region: string;
+	/** The region-scoped inputs passed to the rules for this source. */
+	target: MeasuredRegion;
+	rules: readonly PriceRule[];
+}
+
+/** Every (offerCode, region) source a rule set reads for `measured`: primary Region offers first, then remote Regions in measured.remote_regions order. */
+export function expectedSources(rules: RuleSet, measured: Measured): ExpectedSource[] {
+	const list: ExpectedSource[] = [];
+	const primary: MeasuredRegion = { region: measured.region, instance_types: measured.instance_types };
+	for (const offerCode of offersOf(rules)) {
+		list.push({ offerCode, region: measured.region, target: primary, rules: rules.rules.filter((rule) => rule.offerCode === offerCode) });
+	}
+	for (const remote of measured.remote_regions ?? []) {
+		for (const offerCode of remoteOffersOf(rules)) {
+			list.push({ offerCode, region: remote.region, target: remote, rules: rules.rules.filter((rule) => rule.remote === true && rule.offerCode === offerCode) });
+		}
+	}
+	return list;
 }

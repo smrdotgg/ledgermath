@@ -31,6 +31,8 @@ import {
 	SAMPLE_PATH,
 	SAMPLE_V1_FILE,
 	SAMPLE_V1_PATH,
+	SAMPLE_V2_FILE,
+	SAMPLE_V2_PATH,
 	SOURCES,
 	sampleSources,
 	sourceUrl,
@@ -259,8 +261,8 @@ describe("the rules", () => {
 		const names = CURRENT_RULES.rules.map((candidate) => candidate.name);
 		expect(new Set(names).size).toBe(names.length);
 		expect(RULE_SETS.get(CURRENT_RULES.version)).toBe(CURRENT_RULES);
-		expect(CURRENT_RULES.version).toBe(2);
-		expect([...RULE_SETS.keys()]).toEqual([1, 2]);
+		expect(CURRENT_RULES.version).toBe(3);
+		expect([...RULE_SETS.keys()]).toEqual([1, 2, 3]);
 		expect(RULE_SETS.get(1)?.rules.map((candidate) => candidate.name)).toEqual([
 			"ec2-instance-on-demand-linux",
 			"ebs-gp3-storage",
@@ -271,18 +273,52 @@ describe("the rules", () => {
 			"data-transfer-out-to-internet",
 			"data-transfer-out-to-internet-global-free-tier",
 		]);
+		expect(RULE_SETS.get(2)?.rules.map((candidate) => candidate.name)).toEqual(names);
+		expect(RULE_SETS.get(2)?.rules.some((candidate) => candidate.remote === true)).toBe(false);
+		expect(CURRENT_RULES.rules.filter((candidate) => candidate.remote === true).map((candidate) => candidate.name)).toEqual(["ec2-instance-on-demand-linux"]);
 	});
 
-	test("take what is measured from the schedule: its instance types, sorted, and the Region of its one zone", () => {
+	test("take what is measured from the schedule: primary instance types, primary Region, and sorted remote_regions", () => {
 		const schedule = parseSchedule(JSON.parse(readFileSync(join(import.meta.dir, "..", "schedule.json"), "utf8")));
 		const measured = measuredFromSchedule(schedule);
 		expect(measured.instance_types).toEqual([...new Set(schedule.targets.map((target) => target.instance_type))].sort());
 		expect(measured.region).toBe(regionOfZone(schedule.targets[0]?.zone as string));
+		expect(measured.remote_regions).toEqual([
+			{ region: "ap-northeast-1", instance_types: ["c8i.2xlarge"] },
+			{ region: "ap-southeast-1", instance_types: ["c8i.2xlarge"] },
+			{ region: "eu-central-1", instance_types: ["c8i.2xlarge"] },
+			{ region: "eu-west-1", instance_types: ["c8i.2xlarge"] },
+			{ region: "us-east-1", instance_types: ["c8i.2xlarge"] },
+			{ region: "us-west-2", instance_types: ["c8i.2xlarge"] },
+		]);
 		expect(regionOfZone("us-east-2c")).toBe("us-east-2");
 		expect(() => regionOfZone("us-east-2")).toThrow();
+
+		// Deduplicates and sorts multiple remote targets within one Region.
+		const multiInRegion = structuredClone(schedule);
+		multiInRegion.remote_targets = [
+			{ instance_type: "m5.large", zone: "us-west-2b", boots_utc: ["01:40"], benchmarks: ["net_region_mesh"] },
+			{ instance_type: "c8i.2xlarge", zone: "us-west-2a", boots_utc: ["01:40"], benchmarks: ["net_region_mesh"] },
+			{ instance_type: "c8i.2xlarge", zone: "us-west-2c", boots_utc: ["01:40"], benchmarks: ["net_region_mesh"] },
+			{ instance_type: "c8g.2xlarge", zone: "eu-west-1a", boots_utc: ["01:40"], benchmarks: ["net_region_mesh"] },
+		];
+		expect(measuredFromSchedule(multiInRegion).remote_regions).toEqual([
+			{ region: "eu-west-1", instance_types: ["c8g.2xlarge"] },
+			{ region: "us-west-2", instance_types: ["c8i.2xlarge", "m5.large"] },
+		]);
+
+		// Omits remote_regions when schedule has no remote_targets.
+		const withoutRemote = structuredClone(schedule);
+		delete withoutRemote.remote_targets;
+		expect("remote_regions" in measuredFromSchedule(withoutRemote)).toBe(false);
+
 		const twoRegions = structuredClone(schedule);
 		(twoRegions.targets[0] as { zone: string }).zone = "us-west-2a";
 		expect(() => measuredFromSchedule(twoRegions)).toThrow(/2 Regions/);
+
+		const remoteInPrimary = structuredClone(schedule);
+		remoteInPrimary.remote_targets = [{ instance_type: "c8i.2xlarge", zone: "us-east-2a", boots_utc: ["01:40"], benchmarks: ["net_region_mesh"] }];
+		expect(() => measuredFromSchedule(remoteInPrimary)).toThrow(/primary Region us-east-2/);
 	});
 
 	// Every condition of every rule, one at a time: the real record matches, and the record with that one thing changed does not.
@@ -504,7 +540,7 @@ describe("the cut of the hand-made sources", () => {
 			expect(Object.keys(source.terms.OnDemand)).toEqual(inFileOrder);
 		}
 		expect(file.sources.map((source) => source.offer_code)).toEqual(["AmazonEC2", "AmazonS3", "AWSDataTransfer"]);
-		expect(file.rules).toEqual({ name: "ledgermath.aws-price-rules", version: 2 });
+		expect(file.rules).toEqual({ name: "ledgermath.aws-price-rules", version: 3 });
 		expect(file.measured).toEqual(MEASURED);
 	});
 
@@ -952,11 +988,11 @@ describe("the recompute check", () => {
 		expect(fake.requests).toEqual(sampleSources().map((source) => source.url));
 	});
 
-	test("still validates historical version 1 price files via RULE_SETS[1] even after CURRENT_RULES moves to version 2", async () => {
-		const historical = JSON.parse(readFileSync(SAMPLE_V1_FILE, "utf8")) as PriceFile;
-		expect(historical.rules).toEqual({ name: "ledgermath.aws-price-rules", version: 1 });
-		expect(checkPriceFile(historical, SAMPLE_V1_PATH)).toEqual([]);
-		const v1Rules = historical.sources.flatMap((source) => source.selections.map((selection) => selection.rule));
+	test("still validates historical version 1 and version 2 price files via RULE_SETS even after CURRENT_RULES moves to version 3", async () => {
+		const historicalV1 = JSON.parse(readFileSync(SAMPLE_V1_FILE, "utf8")) as PriceFile;
+		expect(historicalV1.rules).toEqual({ name: "ledgermath.aws-price-rules", version: 1 });
+		expect(checkPriceFile(historicalV1, SAMPLE_V1_PATH)).toEqual([]);
+		const v1Rules = historicalV1.sources.flatMap((source) => source.selections.map((selection) => selection.rule));
 		expect(v1Rules).toEqual([
 			"ec2-instance-on-demand-linux",
 			"ebs-gp3-storage",
@@ -968,13 +1004,25 @@ describe("the recompute check", () => {
 			"data-transfer-out-to-internet-global-free-tier",
 		]);
 
-		const fake = fakeFetch();
-		const remote = await checkPrices({ path: SAMPLE_V1_FILE, work: fresh("work"), fetcher: fake.fetch, log: quiet });
-		expect(remote.problems).toEqual([]);
-		expect(fake.requests).toEqual(sampleSources().map((source) => source.url));
+		const fakeV1 = fakeFetch();
+		const remoteV1 = await checkPrices({ path: SAMPLE_V1_FILE, work: fresh("work"), fetcher: fakeV1.fetch, log: quiet });
+		expect(remoteV1.problems).toEqual([]);
+		expect(fakeV1.requests).toEqual(sampleSources().map((source) => source.url));
 
-		const local = await checkPrices({ path: SAMPLE_V1_FILE, work: fresh("work"), sources: SOURCES, fetcher: fakeFetch().fetch, log: quiet });
-		expect(local.problems).toEqual([]);
+		const localV1 = await checkPrices({ path: SAMPLE_V1_FILE, work: fresh("work"), sources: SOURCES, fetcher: fakeFetch().fetch, log: quiet });
+		expect(localV1.problems).toEqual([]);
+
+		const historicalV2 = JSON.parse(readFileSync(SAMPLE_V2_FILE, "utf8")) as PriceFile;
+		expect(historicalV2.rules).toEqual({ name: "ledgermath.aws-price-rules", version: 2 });
+		expect(checkPriceFile(historicalV2, SAMPLE_V2_PATH)).toEqual([]);
+
+		const fakeV2 = fakeFetch();
+		const remoteV2 = await checkPrices({ path: SAMPLE_V2_FILE, work: fresh("work"), fetcher: fakeV2.fetch, log: quiet });
+		expect(remoteV2.problems).toEqual([]);
+		expect(fakeV2.requests).toEqual(sampleSources().map((source) => source.url));
+
+		const localV2 = await checkPrices({ path: SAMPLE_V2_FILE, work: fresh("work"), sources: SOURCES, fetcher: fakeFetch().fetch, log: quiet });
+		expect(localV2.problems).toEqual([]);
 	});
 
 	test("with local copies of the sources, reads them instead of downloading, and checks them the same way", async () => {
@@ -1027,5 +1075,212 @@ describe("the recompute check", () => {
 		writeFileSync(join(repository, "prices/2026/11/12/aws.json"), readFileSync(SAMPLE_FILE));
 		const result = await checkPrices({ path: join(repository, "prices/2026/11/12/aws.json"), work: fresh("work"), fetcher: fakeFetch().fetch, log: quiet });
 		expect(result.problems).toEqual(["prices/2026/11/12/aws.json is not under the UTC date it was fetched, 2026-11-11T03:17:42.123Z"]);
+	});
+});
+
+describe("multi-Region EC2 prices (remote_targets)", () => {
+	const quiet = (): void => {};
+	const REMOTE_REGIONS = [
+		{ region: "eu-west-1", sku: "EUW1C8I2XLARGE01", usd: "0.3910000000", location: "EU (Ireland)" },
+		{ region: "us-east-1", sku: "USE1C8I2XLARGE01", usd: "0.3570000000", location: "US East (N. Virginia)" },
+	] as const;
+
+	/** Builds a minimal regional AmazonEC2 offer file with the wanted c8i.2xlarge product plus EBS/decoy products that remote rules must NOT select. */
+	function writeRemoteEc2File(directory: string, spec: (typeof REMOTE_REGIONS)[number]): string {
+		const base = JSON.parse(readFileSync(join(SOURCES, "AmazonEC2.json"), "utf8")) as {
+			formatVersion: string;
+			disclaimer: string;
+			offerCode: string;
+			version: string;
+			publicationDate: string;
+			products: Record<string, Json & { attributes: Record<string, string> }>;
+			terms: { OnDemand: Record<string, Record<string, Json>> };
+			attributesList: Record<string, unknown>;
+		};
+		const c8i = structuredClone(base.products.AWAUVC8BN4PM4V42)!;
+		c8i.sku = spec.sku;
+		c8i.attributes.regionCode = spec.region;
+		c8i.attributes.location = spec.location;
+
+		// Include a remote gp3 Storage product and a decoy m5.large product to prove remote Regions only select ec2-instance-on-demand-linux for remote.instance_types.
+		const gp3Sku = `${spec.sku.slice(0, 8)}GP3STORE`;
+		const gp3 = structuredClone(base.products.M6UGCCQ3CDJQAA37)!;
+		gp3.sku = gp3Sku;
+		gp3.attributes.regionCode = spec.region;
+		gp3.attributes.location = spec.location;
+
+		const decoyM5Sku = `${spec.sku.slice(0, 8)}DECOYM5L`;
+		const decoyM5 = structuredClone(base.products["8D49XP354UEYTHGM"])!;
+		decoyM5.sku = decoyM5Sku;
+		decoyM5.attributes.regionCode = spec.region;
+		decoyM5.attributes.location = spec.location;
+
+		const rateCode = `${spec.sku}.JRTCKXETXF.6YS6EN2CT7`;
+		const remoteOffer = {
+			formatVersion: base.formatVersion,
+			disclaimer: base.disclaimer,
+			offerCode: base.offerCode,
+			version: base.version,
+			publicationDate: base.publicationDate,
+			products: {
+				[gp3Sku]: gp3,
+				[spec.sku]: c8i,
+				[decoyM5Sku]: decoyM5,
+			},
+			terms: {
+				OnDemand: {
+					[spec.sku]: {
+						[`${spec.sku}.JRTCKXETXF`]: {
+							offerTermCode: "JRTCKXETXF",
+							sku: spec.sku,
+							effectiveDate: "2026-11-01T00:00:00Z",
+							priceDimensions: {
+								[rateCode]: {
+									rateCode,
+									description: `$${spec.usd} per On Demand Linux c8i.2xlarge Instance Hour`,
+									beginRange: "0",
+									endRange: "Inf",
+									unit: "Hrs",
+									pricePerUnit: { USD: spec.usd },
+									appliesTo: [],
+								},
+							},
+							termAttributes: {},
+						},
+					},
+				},
+			},
+			attributesList: base.attributesList,
+		};
+		const filePath = join(directory, `AmazonEC2.${spec.region}.json`);
+		writeFileSync(filePath, JSON.stringify(remoteOffer, null, 2));
+		return filePath;
+	}
+
+	function multiRegionFixture() {
+		const dir = fresh("remote-sources");
+		const remoteFiles = REMOTE_REGIONS.map((spec) => ({
+			spec,
+			url: sourceUrl("AmazonEC2", VERSIONS.AmazonEC2, spec.region),
+			path: writeRemoteEc2File(dir, spec),
+		}));
+		const measured = {
+			...MEASURED,
+			remote_regions: REMOTE_REGIONS.map((r) => ({ region: r.region, instance_types: ["c8i.2xlarge"] })),
+		};
+		const sources: SourceFile[] = [
+			...sampleSources(),
+			...remoteFiles.map((entry) => ({ offerCode: "AmazonEC2" as const, url: entry.url, path: entry.path })),
+		];
+		const ec2RegionMap: Record<string, string> = {
+			[MEASURED.region]: sourceUrl("AmazonEC2").slice(PRICE_LIST_HOST.length),
+		};
+		const overrides: Record<string, { file: string } | { json: unknown }> = {};
+		for (const entry of remoteFiles) {
+			ec2RegionMap[entry.spec.region] = entry.url.slice(PRICE_LIST_HOST.length);
+			overrides[entry.url] = { file: entry.path };
+		}
+		overrides[`${PRICE_LIST_HOST}/offers/v1.0/aws/AmazonEC2/current/region_index.json`] = {
+			json: regionIndex("AmazonEC2", ec2RegionMap),
+		};
+		return { measured, sources, remoteFiles, overrides };
+	}
+
+	test("resolveSources fetches each offer's region index once and resolves primary plus remote EC2 URLs in deterministic order", async () => {
+		const { measured, overrides, remoteFiles } = multiRegionFixture();
+		const fake = fakeFetch(overrides);
+		const resolved = await resolveSources(fake.fetch, CURRENT_RULES, measured);
+		expect(resolved).toEqual([
+			...sampleSources().map(({ offerCode, url }) => ({ offerCode, url })),
+			...remoteFiles.map(({ url }) => ({ offerCode: "AmazonEC2" as const, url })),
+		]);
+		// Offer index (1) + 3 region indexes (AmazonEC2, AmazonS3, AWSDataTransfer), NOT 1 per remote Region.
+		expect(fake.requests).toEqual([
+			OFFER_INDEX_URL,
+			`${PRICE_LIST_HOST}/offers/v1.0/aws/AmazonEC2/current/region_index.json`,
+			`${PRICE_LIST_HOST}/offers/v1.0/aws/AmazonS3/current/region_index.json`,
+			`${PRICE_LIST_HOST}/offers/v1.0/aws/AWSDataTransfer/current/region_index.json`,
+		]);
+	});
+
+	test("cutPrices and checkPriceFile produce and validate a multi-Region price file with only ec2-instance-on-demand-linux for remote Regions", () => {
+		const { measured, sources } = multiRegionFixture();
+		const file = cutPrices({ fetchedAt: FETCHED_AT, measured, rules: CURRENT_RULES, sources });
+		expect(file.rules).toEqual({ name: "ledgermath.aws-price-rules", version: 3 });
+		expect(file.measured).toEqual(measured);
+		expect(file.sources.map((s) => [s.offer_code, parseVersionedUrl(s.url)?.region])).toEqual([
+			["AmazonEC2", "us-east-2"],
+			["AmazonS3", "us-east-2"],
+			["AWSDataTransfer", "us-east-2"],
+			["AmazonEC2", "eu-west-1"],
+			["AmazonEC2", "us-east-1"],
+		]);
+		// Remote Region sources select ONLY ec2-instance-on-demand-linux for their remote instance_types (not gp3 or decoy m5.large).
+		for (const [idx, spec] of REMOTE_REGIONS.entries()) {
+			const remoteSource = file.sources[3 + idx]!;
+			expect(remoteSource.selections.map((s) => [s.rule, s.skus])).toEqual([["ec2-instance-on-demand-linux", [spec.sku]]]);
+			expect(Object.keys(remoteSource.products)).toEqual([spec.sku]);
+			expect(Object.keys(remoteSource.terms.OnDemand)).toEqual([spec.sku]);
+		}
+		expect(checkPriceFile(file, SAMPLE_PATH)).toEqual([]);
+	});
+
+	test("cutPrices refuses missing/duplicate remote sources and refuses remote_regions under RULE_SETS[2]", () => {
+		const { measured, sources } = multiRegionFixture();
+		expect(refusal(() => cutPrices({ fetchedAt: FETCHED_AT, measured, rules: CURRENT_RULES, sources: sources.slice(0, 4) }))).toEqual([
+			"AmazonEC2 (us-east-1): 0 source files given, and the rules read exactly one",
+		]);
+		expect(refusal(() => cutPrices({ fetchedAt: FETCHED_AT, measured, rules: CURRENT_RULES, sources: [...sources, sources[3]!] }))).toEqual([
+			"AmazonEC2 (eu-west-1): 2 source files given, and the rules read exactly one",
+		]);
+		expect(refusal(() => cutPrices({ fetchedAt: FETCHED_AT, measured, rules: RULE_SETS.get(2)!, sources: sampleSources() }))).toEqual([
+			"ledgermath.aws-price-rules version 2 has no rules for remote Regions (eu-west-1, us-east-1)",
+		]);
+	});
+
+	test("fetchPrices and checkPrices (remote and --sources) work end-to-end for a schedule with remote_targets", async () => {
+		const { overrides, remoteFiles } = multiRegionFixture();
+		const schedule = parseSchedule({
+			vcpu_quota: { limit: 64, reserved_outside_schedule: 4 },
+			targets: [...MEASURED.instance_types, "c8i.2xlarge"].map((type, i) => ({ instance_type: type, vcpus: 2, zone: "us-east-2c", boots_utc: [`0${i}:10`] })),
+			remote_targets: [
+				{ instance_type: "c8i.2xlarge", zone: "us-east-1a", boots_utc: ["01:40"], benchmarks: ["syscall"] },
+				{ instance_type: "c8i.2xlarge", zone: "eu-west-1a", boots_utc: ["01:40"], benchmarks: ["syscall"] },
+			],
+			benchmarks: [{ name: "syscall", builds: ["static"], samples: 10, timeout_seconds: 120, params: [{ call: "getpid" }] }],
+		});
+		const repository = fresh("multi-repo");
+		const work = fresh("multi-work");
+		const fetchResult = await fetchPrices({ repository, work, schedule, now: FETCHED_AT, fetcher: fakeFetch(overrides).fetch, keepSources: true, log: quiet });
+		expect(fetchResult.outcome).toBe("added");
+		if (fetchResult.outcome !== "added") return;
+		expect(fetchResult.file.sources.map((s) => [s.offer_code, parseVersionedUrl(s.url)?.region])).toEqual([
+			["AmazonEC2", "us-east-2"],
+			["AmazonS3", "us-east-2"],
+			["AWSDataTransfer", "us-east-2"],
+			["AmazonEC2", "eu-west-1"],
+			["AmazonEC2", "us-east-1"],
+		]);
+
+		const pricePath = join(repository, SAMPLE_PATH);
+		// Remote recompute check passes byte for byte.
+		const remoteCheck = await checkPrices({ path: pricePath, work: fresh("check-work"), fetcher: fakeFetch(overrides).fetch, log: quiet });
+		expect(remoteCheck.problems).toEqual([]);
+		expect(remoteCheck.sources.length).toBe(5);
+
+		// Local --sources recompute check using the kept downloads directory passes with zero HTTP requests.
+		const keptDir = join(work, readdirSync(work)[0]!);
+		const noNet = fakeFetch();
+		const localCheck = await checkPrices({ path: pricePath, work: fresh("check-local"), sources: keptDir, fetcher: noNet.fetch, log: quiet });
+		expect(localCheck.problems).toEqual([]);
+		expect(noNet.requests).toEqual([]);
+
+		// Tampering a remote Region product is detected and names the remote Region.
+		const tampered = structuredClone(fetchResult.file);
+		((tampered.sources[3]!.products[remoteFiles[0]!.spec.sku] as Json).attributes as Json).memory = "999 GiB";
+		const tamperedPath = join(fresh("tampered"), "aws.json");
+		writeFileSync(tamperedPath, serializePriceFile(tampered));
+		const diffCheck = await checkPrices({ path: tamperedPath, work: fresh("check-diff"), fetcher: fakeFetch(overrides).fetch, log: quiet });
+		expect(diffCheck.problems).toEqual([`source AmazonEC2 (eu-west-1): products.${remoteFiles[0]!.spec.sku} differs`]);
 	});
 });

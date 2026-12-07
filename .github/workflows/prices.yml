@@ -57,7 +57,7 @@ jobs:
           ssh-key: ${{ secrets.RUNS_REPO_DEPLOY_KEY }}
           path: ledgermath-runs
 
-      # Downloads the offer files (the EC2 one is over 400 MB) under the
+      # Downloads the offer files (each regional EC2 file is over 400 MB) under the
       # runner's temporary directory, cuts them, adds the day's file, and
       # removes the downloads. Does nothing if the day's file exists.
       - name: Make the day's price file

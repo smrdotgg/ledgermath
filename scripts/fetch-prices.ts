@@ -32,8 +32,21 @@ import { parseArgs } from "node:util";
 import { parseSchedule, type Schedule } from "../infra/runs/schedule";
 import { CURRENT_RULES, measuredFromSchedule, type RuleSet } from "./lib/price-rules";
 import { checkPriceFile } from "./lib/price-file-check";
-import { cutPrices, download, type Fetch, type PriceFile, priceFilePath, resolveSources, serializePriceFile, type SourceFile } from "./lib/prices";
+import {
+	cutPrices,
+	download,
+	type Fetch,
+	parseVersionedUrl,
+	type PriceFile,
+	priceFilePath,
+	resolveSources,
+	serializePriceFile,
+	type SourceFile,
+} from "./lib/prices";
 import { addFile, lstatOrNull, symlinkOnPath } from "./lib/runs-repository";
+
+/** Maximum concurrent offer-file downloads (keeps disk and network bounded while avoiding sequential wait across 7+ regional EC2 files). */
+const DOWNLOAD_CONCURRENCY = 3;
 
 export type FetchOutcome =
 	| { outcome: "added"; path: string; file: PriceFile; sources: SourceFile[] }
@@ -60,20 +73,40 @@ export async function fetchPrices(options: {
 	if (lstatOrNull(join(options.repository, path)) !== null) return { outcome: "exists", path };
 
 	const measured = measuredFromSchedule(options.schedule);
-	log(`measured: ${measured.instance_types.join(", ")} in ${measured.region}; rules ${rules.name} version ${rules.version}`);
-	const resolved = await resolveSources(options.fetcher, rules, measured.region);
+	const remoteSummary = measured.remote_regions?.length
+		? `; remote: ${measured.remote_regions.map((r) => `${r.region} (${r.instance_types.join(", ")})`).join(", ")}`
+		: "";
+	log(`measured: ${measured.instance_types.join(", ")} in ${measured.region}${remoteSummary}; rules ${rules.name} version ${rules.version}`);
+	const resolved = await resolveSources(options.fetcher, rules, measured);
 
 	mkdirSync(options.work, { recursive: true });
 	const directory = mkdtempSync(join(options.work, "prices-"));
 	try {
-		const sources: SourceFile[] = [];
-		for (const { offerCode, url } of resolved) {
-			const started = performance.now();
-			const file = join(directory, `${offerCode}.json`);
-			const size = await download(options.fetcher, url, file);
-			log(`downloaded ${url}: ${size} bytes in ${((performance.now() - started) / 1000).toFixed(1)} s`);
-			sources.push({ offerCode, url, path: file });
-		}
+		const sources = new Array<SourceFile>(resolved.length);
+		let nextIndex = 0;
+		let firstError: unknown = null;
+		const worker = async (): Promise<void> => {
+			while (firstError === null) {
+				const index = nextIndex++;
+				if (index >= resolved.length) return;
+				const { offerCode, url } = resolved[index]!;
+				const region = parseVersionedUrl(url)?.region ?? measured.region;
+				const started = performance.now();
+				const file = join(directory, `${offerCode}.${region}.json`);
+				try {
+					const size = await download(options.fetcher, url, file);
+					log(`downloaded ${url}: ${size} bytes in ${((performance.now() - started) / 1000).toFixed(1)} s`);
+					sources[index] = { offerCode, url, path: file };
+				} catch (error) {
+					if (firstError === null) firstError = error;
+					return;
+				}
+			}
+		};
+		const concurrency = Math.min(DOWNLOAD_CONCURRENCY, Math.max(1, resolved.length));
+		await Promise.all(Array.from({ length: concurrency }, () => worker()));
+		if (firstError !== null) throw firstError;
+
 		const started = performance.now();
 		const file = cutPrices({ fetchedAt: options.now, measured, rules, sources });
 		log(`cut in ${((performance.now() - started) / 1000).toFixed(1)} s`);
@@ -118,7 +151,9 @@ async function main(): Promise<void> {
 		return;
 	}
 	for (const source of result.file.sources) {
-		console.log(`${source.offer_code} ${source.version} (${source.publication_date}): ${source.bytes} bytes, ${source.sha256}`);
+		const region = parseVersionedUrl(source.url)?.region;
+		const label = region !== undefined && region !== result.file.measured.region ? `${source.offer_code} (${region})` : source.offer_code;
+		console.log(`${label} ${source.version} (${source.publication_date}): ${source.bytes} bytes, ${source.sha256}`);
 		for (const selection of source.selections) console.log(`  ${selection.rule}: ${selection.skus.length} (${selection.skus.join(", ")})`);
 	}
 	console.log(`added ${result.path}`);

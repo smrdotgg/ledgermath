@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { checkPriceFile, pricesValidator } from "../scripts/lib/price-file-check";
 import type { PriceFile, PriceSource } from "../scripts/lib/prices";
-import { SAMPLE_FILE, SAMPLE_PATH } from "./prices-fixtures";
+import { SAMPLE_FILE, SAMPLE_PATH, SAMPLE_V1_FILE, SAMPLE_V1_PATH, SAMPLE_V2_FILE, SAMPLE_V2_PATH } from "./prices-fixtures";
 
 // They compile the schema and read files; on a loaded machine that can take far longer than bun's five-second default.
 setDefaultTimeout(60_000);
@@ -148,5 +148,152 @@ describe("a price file that validates still does not hold together when", () => 
 
 	test("its instance types are not sorted", () => {
 		expect(problems((file) => file.measured.instance_types.reverse())).toEqual(["measured.instance_types is not sorted and unique"]);
+	});
+
+	test("historical version 1 and version 2 single-Region price files still validate and hold together", () => {
+		for (const [filePath, repoPath, version] of [
+			[SAMPLE_V1_FILE, SAMPLE_V1_PATH, 1],
+			[SAMPLE_V2_FILE, SAMPLE_V2_PATH, 2],
+		] as const) {
+			const historical = JSON.parse(readFileSync(filePath, "utf8")) as PriceFile;
+			expect(historical.rules.version).toBe(version);
+			expect(historical.measured.remote_regions).toBeUndefined();
+			expect(validate(historical)).toBe(true);
+			expect(checkPriceFile(historical, repoPath)).toEqual([]);
+		}
+	});
+});
+
+function remoteEc2Source(region: string, sku: string, instanceType: string, usd: string): PriceSource {
+	const rateCode = `${sku}.JRTCKXETXF.6YS6EN2CT7`;
+	return {
+		offer_code: "AmazonEC2",
+		url: `https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/20261110173852/${region}/index.json`,
+		version: "20261110173852",
+		publication_date: "2026-11-10T17:38:52Z",
+		bytes: 1234,
+		sha256: `sha256:${"a".repeat(64)}`,
+		header: {
+			formatVersion: "v1.0",
+			offerCode: "AmazonEC2",
+			version: "20261110173852",
+			publicationDate: "2026-11-10T17:38:52Z",
+		},
+		selections: [
+			{
+				rule: "ec2-instance-on-demand-linux",
+				selects: "Each measured instance type in the source's Region.",
+				skus: [sku],
+			},
+		],
+		products: {
+			[sku]: {
+				sku,
+				productFamily: "Compute Instance",
+				attributes: {
+					regionCode: region,
+					locationType: "AWS Region",
+					instanceType,
+					operatingSystem: "Linux",
+					tenancy: "Shared",
+					preInstalledSw: "NA",
+					licenseModel: "No License required",
+					capacitystatus: "Used",
+					operation: "RunInstances",
+				},
+			},
+		},
+		terms: {
+			OnDemand: {
+				[sku]: {
+					[`${sku}.JRTCKXETXF`]: {
+						offerTermCode: "JRTCKXETXF",
+						sku,
+						effectiveDate: "2026-11-01T00:00:00Z",
+						priceDimensions: {
+							[rateCode]: {
+								rateCode,
+								description: `$${usd} per On Demand Linux ${instanceType} Instance Hour`,
+								beginRange: "0",
+								endRange: "Inf",
+								unit: "Hrs",
+								pricePerUnit: { USD: usd },
+								appliesTo: [],
+							},
+						},
+					},
+				},
+			},
+		},
+	};
+}
+
+function goodMultiRegion(): PriceFile {
+	const file = good();
+	file.measured.remote_regions = [
+		{ region: "eu-west-1", instance_types: ["c8i.2xlarge"] },
+		{ region: "us-east-1", instance_types: ["c8i.2xlarge"] },
+	];
+	file.sources.push(
+		remoteEc2Source("eu-west-1", "EUW1C8I2XLARGE01", "c8i.2xlarge", "0.3910000000"),
+		remoteEc2Source("us-east-1", "USE1C8I2XLARGE01", "c8i.2xlarge", "0.3570000000"),
+	);
+	return file;
+}
+
+describe("multi-Region price files", () => {
+	test("validate against the schema and pass checkPriceFile", () => {
+		const file = goodMultiRegion();
+		expect(validate(file)).toBe(true);
+		expect(checkPriceFile(file, SAMPLE_PATH)).toEqual([]);
+	});
+
+	test("schema rejects malformed measured.remote_regions", () => {
+		const checkBad = (mutate: (file: PriceFile & Json) => void): void => {
+			const file = goodMultiRegion() as PriceFile & Json;
+			mutate(file);
+			expect(validate(file)).toBe(false);
+		};
+		checkBad((file) => (file.measured.remote_regions = []));
+		checkBad((file) => ((file.measured.remote_regions as Array<{ region: string }>)[0]!.region = "eu-west-1a"));
+		checkBad((file) => ((file.measured.remote_regions as Array<{ instance_types: string[] }>)[0]!.instance_types = []));
+		checkBad((file) => (((file.measured.remote_regions as unknown as Json[])[0] as Json).extra = true));
+	});
+
+	test("checkPriceFile catches duplicate (offer_code, region), missing remote source, wrong Region product, unmeasured type, and unsorted remote_regions", () => {
+		const duplicateRemote = goodMultiRegion();
+		duplicateRemote.sources.push(structuredClone(duplicateRemote.sources[3]!));
+		expect(validate(duplicateRemote)).toBe(true);
+		expect(checkPriceFile(duplicateRemote, SAMPLE_PATH)).toContain("source AmazonEC2 (eu-west-1) appears twice");
+
+		const missingRemote = goodMultiRegion();
+		missingRemote.sources.pop();
+		expect(validate(missingRemote)).toBe(true);
+		expect(checkPriceFile(missingRemote, SAMPLE_PATH)).toEqual(["measured remote Region us-east-1 has no AmazonEC2 source"]);
+
+		const wrongProductRegion = goodMultiRegion();
+		((wrongProductRegion.sources[3]!.products.EUW1C8I2XLARGE01 as Json).attributes as Json).regionCode = "us-east-2";
+		expect(validate(wrongProductRegion)).toBe(true);
+		expect(checkPriceFile(wrongProductRegion, SAMPLE_PATH)).toEqual([
+			'source AmazonEC2 (eu-west-1): ec2-instance-on-demand-linux selected EUW1C8I2XLARGE01 in Region "us-east-2", not eu-west-1',
+			"source AmazonEC2 (eu-west-1): ec2-instance-on-demand-linux selected 0 products for c8i.2xlarge in eu-west-1, not 1",
+		]);
+
+		const unmeasuredRegionSource = goodMultiRegion();
+		unmeasuredRegionSource.sources.push(remoteEc2Source("ap-south-1", "APS1C8I2XLARGE01", "c8i.2xlarge", "0.3800000000"));
+		expect(validate(unmeasuredRegionSource)).toBe(true);
+		expect(checkPriceFile(unmeasuredRegionSource, SAMPLE_PATH)).toEqual([
+			"source AmazonEC2 (ap-south-1): its URL is of the Region ap-south-1, which is not among the measured Regions (us-east-2, eu-west-1, us-east-1)",
+		]);
+
+		const unsortedRegions = goodMultiRegion();
+		unsortedRegions.measured.remote_regions!.reverse();
+		expect(validate(unsortedRegions)).toBe(true);
+		expect(checkPriceFile(unsortedRegions, SAMPLE_PATH)).toEqual(["measured.remote_regions is not sorted and unique by region"]);
+
+		const primaryInRemote = goodMultiRegion();
+		primaryInRemote.measured.remote_regions = [{ region: "us-east-2", instance_types: ["c8i.2xlarge"] }, ...primaryInRemote.measured.remote_regions!];
+		expect(validate(primaryInRemote)).toBe(true);
+		expect(checkPriceFile(primaryInRemote, SAMPLE_PATH)).toContain("measured.remote_regions[0] repeats primary Region us-east-2");
 	});
 });

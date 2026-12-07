@@ -33,7 +33,7 @@ import { parseArgs } from "node:util";
 import { repeatedKey } from "./lib/offer-file";
 import { checkPriceFile } from "./lib/price-file-check";
 import { type OfferCode, OFFER_CODES, RULE_SETS } from "./lib/price-rules";
-import { CutRefused, cutPrices, download, type Fetch, type PriceFile, PRICE_FILE_PATH, serializePriceFile, type SourceFile } from "./lib/prices";
+import { CutRefused, cutPrices, download, type Fetch, parseVersionedUrl, type PriceFile, PRICE_FILE_PATH, serializePriceFile, type SourceFile } from "./lib/prices";
 
 export interface PriceCheck {
 	problems: string[];
@@ -51,14 +51,21 @@ function repositoryPath(path: string): string | null {
 }
 
 const canonical = (value: unknown): string => JSON.stringify(value);
+const sourceRegion = (source: { url: string }): string | undefined => parseVersionedUrl(source.url)?.region;
+const sourceLabel = (source: { offer_code: string; url: string }, primaryRegion: string): string => {
+	const region = sourceRegion(source);
+	return region !== undefined && region !== primaryRegion ? `source ${source.offer_code} (${region})` : `source ${source.offer_code}`;
+};
 
 /** What differs between the stored source and the recut one. */
 function differences(stored: PriceFile, recut: PriceFile): string[] {
 	const found: string[] = [];
+	const primaryRegion = stored.measured.region;
 	if (canonical({ ...stored, sources: [] }) !== canonical({ ...recut, sources: [] })) found.push("the file's own fields differ from the recut's");
 	for (const source of stored.sources) {
-		const again = recut.sources.find((candidate) => candidate.offer_code === source.offer_code);
-		const where = `source ${source.offer_code}`;
+		const region = sourceRegion(source);
+		const again = recut.sources.find((candidate) => candidate.offer_code === source.offer_code && sourceRegion(candidate) === region);
+		const where = sourceLabel(source, primaryRegion);
 		if (again === undefined) {
 			found.push(`${where}: the recut has no such source`);
 			continue;
@@ -75,7 +82,10 @@ function differences(stored: PriceFile, recut: PriceFile): string[] {
 		}
 	}
 	for (const source of recut.sources) {
-		if (!stored.sources.some((candidate) => candidate.offer_code === source.offer_code)) found.push(`source ${source.offer_code}: only in the recut`);
+		const region = sourceRegion(source);
+		if (!stored.sources.some((candidate) => candidate.offer_code === source.offer_code && sourceRegion(candidate) === region)) {
+			found.push(`${sourceLabel(source, primaryRegion)}: only in the recut`);
+		}
 	}
 	return found;
 }
@@ -120,13 +130,16 @@ export async function checkPrices(options: {
 				return { problems: [`source ${source.offer_code}: no rule of any version reads that offer`], sources: [] };
 			}
 			const offerCode = source.offer_code as OfferCode;
-			const local = options.sources === undefined ? null : join(options.sources, `${offerCode}.json`);
-			if (local !== null && existsSync(local)) {
-				log(`${offerCode}: using ${local}, not downloading ${source.url}`);
+			const region = sourceRegion(source) ?? stored.measured.region;
+			const localRegion = options.sources === undefined ? null : join(options.sources, `${offerCode}.${region}.json`);
+			const localPrimary = options.sources === undefined || region !== stored.measured.region ? null : join(options.sources, `${offerCode}.json`);
+			const local = localRegion !== null && existsSync(localRegion) ? localRegion : localPrimary !== null && existsSync(localPrimary) ? localPrimary : null;
+			if (local !== null) {
+				log(`${offerCode} (${region}): using ${local}, not downloading ${source.url}`);
 				sources.push({ offerCode, url: source.url, path: local });
 				continue;
 			}
-			const path = join(directory, `${offerCode}.json`);
+			const path = join(directory, `${offerCode}.${region}.json`);
 			const started = performance.now();
 			const size = await download(options.fetcher, source.url, path);
 			log(`downloaded ${source.url}: ${size} bytes in ${((performance.now() - started) / 1000).toFixed(1)} s`);
