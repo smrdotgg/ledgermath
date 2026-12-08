@@ -1,0 +1,29 @@
+extends: existence
+message: "Avoid archaic or overly compressed phrasing ('%s'). Use plain modern English."
+level: error
+ignorecase: true
+nonword: true
+tokens:
+  - '\bbut for\b'
+  - '\bis in no\b'
+  - '\bare in no\b'
+  - '\bin no figure\b'
+  - '\bin no percentile\b'
+  - '\bnot to be\b'
+  - '\bMet in:'
+  - '\bas it was\b'
+  - '\bas they were\b'
+  - '\btaken over\b'
+  - '\bwhat it holds\b'
+  - '\bwhat they hold\b'
+  - '\bholds no\b'
+  - '\bheld no\b'
+  - '\bsays how many\b'
+  - '\bnames none\b'
+  - '\bhas none\b'
+  - '\bhave none\b'
+  - '\bneeds none\b'
+  - '\bby itself\b'
+  - '\bof its own\b'
+  - '\bof their own\b'
+  - '\bContinuous NapkinMath\b'

@@ -1,0 +1,7 @@
+extends: existence
+message: "Avoid semicolons in prose. Split into short sentences or a bullet list."
+level: error
+nonword: true
+scope: sentence
+tokens:
+  - '(?<!&[A-Za-z0-9#]{1,10});'

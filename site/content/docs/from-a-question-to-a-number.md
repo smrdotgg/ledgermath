@@ -1,30 +1,31 @@
 # From a question to a number you can cite
 
-How to answer a question about the cost or speed of work on AWS from LedgerMath's data: find the measured figure and the price that fit the question, read them rightly, build the estimate, and cite every number so that another reader can check it.
+Answer AWS speed and cost questions using LedgerMath data. Find the right measurement and price, build an explicit estimate, and cite every number so anyone can verify it.
 
-You need nothing but a way to fetch a URL. LedgerMath gives you no program to install or run: every file named here is a static file at `https://api.ledgermath.com`, fetched with `curl` or any other client. The API's files, the Run files and the boot summaries are JSON; a blob, such as a Run's binary or its stdout, is the bytes its hash names.
+You only need an HTTP client like `curl`. LedgerMath publishes static files at `https://api.ledgermath.com` with no binary to install. API responses, Run records, and boot summaries are JSON, while blobs (such as a binary or stdout) are raw content-addressed bytes.
 
-A question about a price alone, such as what an instance hour or a GB sent to the internet costs, needs no measured figure: go straight to [Find a price](#find-a-price).
+If your question needs only a price, such as an instance hour or outbound GB transfer, jump straight to [Find a price](#find-a-price).
 
 ## What LedgerMath holds, and what it does not
 
-LedgerMath runs small benchmarks on real AWS machines several times a day and keeps every execution as a Run. A Series is the Runs of one benchmark, parameter set, build, instance type and Availability Zone ID; a versioned Method turns a Series' Runs into figures. Beside them, LedgerMath keeps at most one price file a day: AWS's public On-Demand prices for what it measures, in AWS's own words.
+LedgerMath runs native benchmarks on real AWS instances several times a day and records every execution as a Run. A Series groups Runs sharing one benchmark, parameter set, build, instance type, and Availability Zone ID. Versioned Methods turn each Series into published statistics. LedgerMath also saves at most one daily price file containing verbatim AWS public On-Demand prices for measured resources.
 
-- **Measured figures** for small operations — reading and writing memory, hashing, sorting, system calls, a mutex, loopback TCP, same-AZ and cross-AZ VPC networking, disk latency and throughput (EBS `gp3`, `io2`, and NVMe instance store), S3 `GET`/`HEAD`/`PUT` and streaming throughput (including S3 Express One Zone and verifiable aged read-once objects), and a 7 × 7 inter-Region network and S3 mesh across seven AWS Regions — on the targets listed on [Machines](/docs/machines). Each benchmark has a page of its own, such as [memory_read](/docs/benchmarks/memory_read).
-- **AWS's prices** that LedgerMath's rules select. The price rules select each measured instance type's On-Demand Linux price by the hour, EBS `gp3` storage, IOPS and throughput, EBS `io2` storage and tiered IOPS, S3 Standard and S3 Express One Zone storage and requests, and data transfer out of the Region (`us-east-2`). See [Prices](/docs/prices).
-- **No measured figure for anything LedgerMath has not measured.** That includes, among others, a CDN, a GPU, any Region outside the seven on [Machines](/docs/machines), and any provider but AWS. Price files (`v1/prices/`) hold only AWS's public On-Demand prices in `us-east-2` — no Reserved Instance or Savings Plan price, no negotiated or private rate, no tax ([Prices](/docs/prices), "What is not held"). Live EC2 Spot prices for every measured instance configuration are recorded separately by `ec2_launch_probe` (`mode: "spot_price"`) and published under `derivations.probes_v1`.
+- **Measured figures:** Small operations on [Machines](/docs/machines) targets, covering memory, hashing, sorting, system calls, mutexes, loopback TCP, and VPC networking. Benchmarks also cover EBS (`gp3`, `io2`) and NVMe instance store I/O, S3 `GET`/`HEAD`/`PUT`, S3 Express One Zone, aged objects, and a 7 × 7 inter-Region mesh. Each benchmark has its own page, such as [memory_read](/docs/benchmarks/memory_read).
+- **AWS prices:** Selected by LedgerMath rules for Linux On-Demand instances, EBS `gp3`/`io2`, S3 Standard and Express One Zone, and `us-east-2` outbound transfer. See [Prices](/docs/prices).
+- **Unmeasured resources:** LedgerMath has no benchmark figures for CDNs, GPUs, Regions outside [Machines](/docs/machines), or cloud providers other than AWS.
+- **Unpriced rates:** Price files (`v1/prices/`) hold only public AWS On-Demand prices in `us-east-2` (excluding Reserved Instances, Savings Plans, negotiated rates, and tax, see [Prices](/docs/prices)). Live EC2 Spot prices for measured configurations appear separately under `derivations.probes_v1` from `ec2_launch_probe` (`mode: "spot_price"`).
 
-**What has been measured** is in the files themselves. The table of contents names benchmarks' lists, as many as fit its budget, each by the benchmark's name (`benchmarks.list[].name`); `benchmarks.unlisted` counts the lists it does not name, and `benchmarks.left_out` the Series that are in no benchmark's list. A benchmark's list gives a row for each Series it lists, under `series`, and counts the ones it leaves out in `left_out`. The list of every Series, `https://api.ledgermath.com/v1/series.json`, has a row for every Series, each with its `benchmark`, `params`, `build`, `target` (for AWS, its `instance_type` and `availability_zone_id`) and `service`, and its `newest_run_started_at`, which says how recently the Series was measured. For prices, a price file's `measured` gives the Region and the instance types its rules priced, and `sources[].selections[]` gives each rule with what it selects in words (`selects`): a price no rule selects is not in the file.
+**Discovering coverage:** Check the API files directly to see what LedgerMath measures and prices. The table of contents lists benchmarks in `benchmarks.list[].name` up to its budget. It reports omitted lists in `benchmarks.unlisted` and unindexed Series in `benchmarks.left_out`. Each benchmark list puts its rows under `series` and reports omitted rows in `left_out`. The complete list at `https://api.ledgermath.com/v1/series.json` contains every Series with its `benchmark`, `params`, `build`, `target` (`instance_type` and `availability_zone_id`), `service`, and `newest_run_started_at`. In a price file, check `measured` for covered Regions and instance types, and `sources[].selections[].selects` for each active rule.
 
-**How fresh the data are.** Each target is booted on the cadence [Machines](/docs/machines) gives (four times a day for most primary targets, once a day for `m6id.2xlarge`, and twice a day for the six remote-region targets), and the API's files are rebuilt and published after each round of boots: scheduled at 00:05, 06:05, 12:05 and 18:05 UTC. A rebuild can start late or fail, and a boot's files can arrive after the rebuild that follows its round, so a Run can take longer to appear. The table of contents says what the files you fetched hold: `newest_run_started_at`, when the newest Run in them started, and `recent_rounds`, the newest rounds of boots, each with when it started and how many Runs its boots left.
+**Data freshness:** Targets boot on the [Machines](/docs/machines) schedule: four times daily for most primary targets, daily for `m6id.2xlarge`, and twice daily for six remote targets. The API rebuilds after each round (scheduled at 00:05, 06:05, 12:05, and 18:05 UTC). Rebuilds can run late or fail, and boot uploads can arrive after a rebuild. Check `newest_run_started_at` and `recent_rounds` in `v1/index.json` to see how fresh your fetched files are.
 
-LedgerMath does not estimate. You build the estimate from its numbers, and each number keeps its citation.
+LedgerMath does not estimate on your behalf. Build the estimate from its numbers and keep every citation attached.
 
 ## Find a figure
 
-Start from the table of contents, and follow the links each file gives: every address you need is written in the files, or made from a template the table of contents gives. The words used below, such as Run, Series, group and point, are defined in the [glossary](/docs/glossary).
+Start from the table of contents and follow the URLs or templates inside each response. See the [glossary](/docs/glossary) for definitions of Run, Series, group, and point.
 
-Fetched with GET over HTTPS, an address the API holds no file at answers 403 when it has the shape of an address the API serves, such as a Series file, a Run file or a blob that does not exist, or a price file of a day with none; any other address answers 404. A request refused for coming too fast also answers 403.
+Over HTTPS GET, missing files under valid API paths (such as a nonexistent Series, Run, blob, or price date) return HTTP 403. Other unknown paths return 404. Rate-limited requests also return 403.
 
 1. Fetch the table of contents:
 
@@ -32,151 +33,151 @@ Fetched with GET over HTTPS, an address the API holds no file at answers 403 whe
    curl -s https://api.ledgermath.com/v1/index.json
    ```
 
-   `benchmarks.list[]` names benchmarks' lists, as many as fit its budget: each with the benchmark's name (`benchmarks.list[].name`), how many Series its list holds (`benchmarks.list[].series`) and the list's address (`benchmarks.list[].url`). `benchmarks.unlisted` counts the lists it does not name; each is still at `benchmarks.benchmark_file_url_template`, with the benchmark's name in place of `{benchmark}`. `series.url` is the address of the list of every Series; `prices.newest.url` is the newest price file's, and `prices.newest` is null when none is held. See [the table of contents](/docs/api/table-of-contents).
+   Each entry in `benchmarks.list[]` gives `name`, Series count (`series`), and `url`. If `benchmarks.unlisted` is nonzero, build unlisted benchmark URLs from `benchmarks.benchmark_file_url_template` by replacing `{benchmark}`. Follow `series.url` for the complete Series list, and `prices.newest.url` for the latest price file (`prices.newest` is null when none exists). See [the table of contents](/docs/api/table-of-contents).
 
-2. Read the benchmark's page, such as [memory_read](/docs/benchmarks/memory_read), before its numbers: what a figure means, what it does not show, and what each parameter changes.
+2. Read the benchmark page, such as [memory_read](/docs/benchmarks/memory_read), before reading its numbers. Check what each figure measures, what it omits, and what each parameter controls.
 
-3. Fetch the benchmark's list:
+3. Fetch the benchmark list:
 
    ```
    curl -s https://api.ledgermath.com/v1/benchmarks/memory_read.json
    ```
 
-   Its rows are under `series`, one per Series it lists: the Series' `series[].id`, `series[].params`, `series[].build`, `series[].target` (what its Runs ran on: for AWS, `provider`, `instance_type` and `availability_zone_id`) and `series[].service` (the Service its Runs measured, or null); how many Runs it holds (`series[].runs`); a summary of each Method's figures (`series[].derivations`); and the address of the Series' file (`series[].url`). A benchmark's list may leave rows out, and says how many (`left_out`). The list of every Series, `https://api.ledgermath.com/v1/series.json`, holds every row, under `series` too. See [a benchmark's list](/docs/api/benchmark-list) and [the list of Series](/docs/api/series-list).
+   Each row under `series` gives `id`, `params`, `build`, `target` (`provider`, `instance_type`, and `availability_zone_id` on AWS), and `service` (or null). It also includes `runs`, Method summaries (`derivations`), and the Series file `url`. Check `left_out` for omitted rows, or fetch `https://api.ledgermath.com/v1/series.json` for all rows. See [a benchmark's list](/docs/api/benchmark-list) and [the list of Series](/docs/api/series-list).
 
-   **When the row is enough.** A row holds each Method's figures for the whole Series: for Method `runs` v1, `series[].derivations.runs_v1`, with its `percentiles` and each one's `count`, its `counted_runs` and `failed_runs`, and how many `groups` there are; for Method `requests` v1, `series[].derivations.requests_v1`, with its `pool`: the pool's `runs`, `requests` and `failed`, and each phase's statistics under `pool.phases`. To quote a figure of the whole Series, the row is enough, with its `newest_run_started_at` as the moment. Fetch the Series' file for a group's figures, the newest points, the Method's definitions, or a pool's histograms, failures and breakdowns.
+   **When the summary row is enough:** A row holds whole-Series summaries for every Method. For `runs` v1, `series[].derivations.runs_v1` gives `percentiles` (each with `count`), `counted_runs`, `failed_runs`, and `groups`. For `requests` v1, `series[].derivations.requests_v1` gives `pool` (`runs`, `requests`, `failed`, and `pool.phases`). To cite a whole-Series figure, the row and its `newest_run_started_at` are enough. Fetch the Series file when you need group figures, newest points, Method definitions, histograms, failures, or breakdowns.
 
-4. Fetch the Series' file, at the row's `url`:
+4. Fetch the Series file at the row `url`:
 
    ```
    curl -s https://api.ledgermath.com/v1/series/059244469f06.json
    ```
 
-   It holds each Method's figures beside the Method's own definitions, under `derivations.runs_v1` (and `derivations.requests_v1` for a Series of requests): the Series' figures (`derivations.runs_v1.percentiles`), its groups with each group's facts and figures (`derivations.runs_v1.groups[]`), and the points of its newest Runs (`derivations.runs_v1.newest_points[]`). `months[]` gives each month file's address (`months[].url`), sha256 (`months[].sha256`) and size (`months[].bytes`). See [a Series file](/docs/api/series).
+   Under `derivations.runs_v1` (and `derivations.requests_v1` for request benchmarks), each Series file pairs Method definitions with full figures. That includes top-level `percentiles`, per-group `groups[]` (`id`, `facts`, `counted_runs`, and `percentiles`), and `newest_points[]`. The `months[]` array lists each month file with its `url`, `sha256`, and `bytes`. See [a Series file](/docs/api/series).
 
-   The table of contents, a benchmark's list, the list of every Series and a Series' file, fetched one after another, can be of different updates, and then disagree on a count or a row. Take each as true of its own update, and fetch them again later where they disagree.
+   Files fetched sequentially can come from different API updates and briefly disagree on counts or rows. Treat each file as consistent with its own update, and retry if you need them aligned.
 
-5. To check a figure against its Runs, follow its evidence. Each month file (`months[].url`) holds the point of every Run of the Series that started that month (`derivations.runs_v1.points[]`, and `derivations.requests_v1.points[]` for a Series of requests), and each point links its Run file (`evidence`). A Run file names its binary, its stdout and the dumps of the machine taken before and after it (`environment.before`, `environment.after`) by hash, each a blob at `https://api.ledgermath.com/blobs/sha256/<hex>`. A dump is an index naming its sections, each a blob too, such as `lscpu`, which records the processor, and `memory`, which holds the box's own `/proc/meminfo` ([the data API](/docs/api/) says what each section holds). See [a month file](/docs/api/series-month) and [a Run file](/docs/api/run).
+5. Follow evidence to verify any figure against its source Runs. Each month file (`months[].url`) holds every point for Runs starting that month (`derivations.runs_v1.points[]` and `derivations.requests_v1.points[]`). Every point links its Run file in `evidence`. Each Run file references its binary, stdout, and before/after environment dumps (`environment.before`, `environment.after`) as blobs at `https://api.ledgermath.com/blobs/sha256/<hex>`. Each dump index maps section names (such as `lscpu` and `memory` for `/proc/meminfo`) to section blobs (see [the data API](/docs/api/)). See [a month file](/docs/api/series-month) and [a Run file](/docs/api/run).
 
-   Before you use a month file, compare its sha256 with the one its Series file lists in `months[].sha256`. If they differ, fetch the Series file again, then the month file, and use neither while they still differ ([the data API](/docs/api/)).
+   Before trusting a month file, verify its SHA-256 against `months[].sha256` in the Series file. If they disagree, refetch the Series file and then the month file, and discard both if the mismatch persists ([the data API](/docs/api/)).
 
 ## Choose the Series that fits
 
-Several Series can look alike: on 2026-11-26, `memory_read` had eight Series on `c6i.8xlarge`, two builds by two read loops by one thread or all. Match the parts of a Series' key to the question, and say which Series you chose, by its id, and why:
+Several Series can look similar. On 2026-11-26, `memory_read` had eight Series on `c6i.8xlarge` (two builds, two read loops, and two thread counts). Match every part of the Series key to the question, and state the chosen Series ID and why:
 
-- **The benchmark**: the work it measures. Its page's "What a figure means" and "What a figure does not show" say what one figure is, and what it is not.
-- **The parameters** (`params`): its page's "Parameters" says what each one changes.
-- **The build** (`build`): a named way of building the benchmark, such as `static` or `dynamic`. Two builds are two Series.
-- **The target** (`target`): what its Runs ran on, in the provider's words. For AWS, the instance type (`target.instance_type`): the question's; when the question names none, say which you used and why, or give the range across types. And the Availability Zone ID (`target.availability_zone_id`): the zone its Runs ran in.
-- **The Service** (`service`): the Service its Runs measured — such as `s3_fixtures` (`us-east-2`), `s3_fixtures_<region>` (a remote Region's S3 fixture bucket), `s3_express`, `s3_scratch`, `net_peer_same_az`, `net_peer_cross_az`, or `ec2_api` — or null (for local box benchmarks and for `net_region_mesh`, which probes the endpoint named by `params.target_region`). For multi-Region benchmarks (`http_get`, `s3_throughput`, `net_region_mesh`), `target.availability_zone_id` identifies the source Region while `service` (or `params.target_region`) identifies the destination.
+- **Benchmark:** Read "What a figure means" and "What a figure does not show" on the benchmark page.
+- **Parameters (`params`):** Read "Parameters" on the benchmark page to see what each parameter changes.
+- **Build (`build`):** A named build configuration such as `static` or `dynamic`. Each build forms a separate Series.
+- **Target (`target`):** The execution environment. On AWS, match `target.instance_type` to the question (or state your chosen type or range when unspecified) and note `target.availability_zone_id`.
+- **Service (`service`):** The measured Service, such as `s3_fixtures`, `s3_fixtures_<region>`, `s3_express`, `s3_scratch`, `net_peer_same_az`, `net_peer_cross_az`, or `ec2_api`. It is null for local benchmarks and `net_region_mesh` (which sets the destination in `params.target_region`). On multi-Region benchmarks (`http_get`, `s3_throughput`, `net_region_mesh`), `target.availability_zone_id` names the source Region while `service` or `params.target_region` names the destination.
 
-Where two Series fit equally well, give both, or the range across them.
+If two Series fit equally well, report both or give the range across them.
 
-**Two benchmarks for one task.** Some work is measured in more than one way, and the figures differ. A file read from start to finish is measured by [disk_read_sequential](/docs/benchmarks/disk_read_sequential), one thread making buffered reads of 8 KiB with the kernel's readahead, and by [disk_read_io_uring](/docs/benchmarks/disk_read_io_uring) with `access` `sequential`, which keeps 64 reads of 32 KiB submitted with `O_DIRECT`. Read on each page what it measures; unless the question says how the program reads, give both, each with what it assumes of the program.
+**Two benchmarks for one task:** Different benchmarks can measure the same task differently. Sequential file reads appear in [disk_read_sequential](/docs/benchmarks/disk_read_sequential) (single-threaded 8 KiB buffered reads with kernel readahead) and in [disk_read_io_uring](/docs/benchmarks/disk_read_io_uring) with `access` set to `sequential` (64 concurrent 32 KiB `O_DIRECT` reads). Unless the question specifies the I/O pattern, report both with their assumptions.
 
-For example, for a question about scanning memory with a whole `c6i.8xlarge`, [memory_read](/docs/benchmarks/memory_read)'s page says:
+For example, to estimate memory scanning on a full `c6i.8xlarge`, [memory_read](/docs/benchmarks/memory_read) tells you:
 
-- `threads`: `all` reads on one pinned thread per allowed CPU; `1` is one unpinned thread, which is not what the whole box can read.
-- `path`: `avx2` reads with four 32-byte loads per step, `scalar` with a loop of five x86 instructions written in assembly. A figure is of these loops: a program that reads memory with other code is not measured. Choose the loop nearer your program's, and say so.
-- `build`: on the `avx2` path, the check of 2026-11-18 found no difference between the two builds. On the `scalar` path they have given different figures on some Intel instance types; an investigation found the cause in where the loop lands in each binary, not in how it is linked. Never use the pair to say that one kind of linking is faster.
-- `size_bytes`: whether the buffer is read from memory or from cache depends on its size and on the machine's caches, which a Run's dump sections `lscpu` and `sys_cpu` record. A size that fits in a cache gives a cache figure, not a memory figure.
+- `threads`: Use `all` (one pinned thread per allowed CPU). `1` uses a single unpinned thread and does not saturate the machine.
+- `path`: `avx2` issues four 32-byte loads per step, while `scalar` runs a five-instruction x86 assembly loop. Neither measures arbitrary application code. Pick the loop closest to your workload and state your choice.
+- `build`: On `avx2`, the 2026-11-18 check showed no difference between builds. On `scalar`, differences on some Intel types traced to code alignment rather than linking style. Never cite these builds to claim one linking mode is faster.
+- `size_bytes`: Compare buffer size against machine caches in dump sections `lscpu` and `sys_cpu`. A buffer that fits in cache measures cache speed, not DRAM.
 
 ## Read a figure rightly
 
-Each Method publishes its own definitions in the API, and [Methods](/docs/methods) says, for each Method, what you need to quote its numbers. What matters most:
+Each Method publishes authoritative definitions in the API, summarized in [Methods](/docs/methods). Keep six rules in mind when reading figures:
 
-- **What a percentile is taken across.** Method `runs` v1 derives every Series. A counted Run can give two numbers: its time per repetition (`time_per_repetition_ns`), the median over its counted samples, and bytes per second (`bytes_per_second`), where the benchmark observed bytes per repetition; [Methods](/docs/methods) gives when a counted Run's point shows either as null. Each counted Run gives at most one value of each, so the 5th, 50th and 95th percentiles (`p5`, `p50`, `p95`) are percentiles across Runs, not of samples or of requests, and their spread is the spread across Runs. Method `requests` v1 derives the Series of requests (on 2026-11-26, the 25 Series of `http_get`): each phase's 50th to 99.9th percentiles across the counted requests that succeeded and had that phase, within each Run and pooled across Runs. A failed request gives no time, nor does the warmup, so a Run whose failures were slow can still show a good 99th percentile among its successes ([Methods](/docs/methods)). A pooled percentile is read from summed histograms, within 0.78% of the exact one.
-- **The count behind it.** A `runs` v1 percentile comes with `count`, the Runs it was taken over. A pooled `requests` v1 phase comes with its `count` of requests (`pool.phases.<phase>.count`), beside the pool's `runs` (`pool.runs`), and each percentile reported comes with `at_or_above`, how many requests are ranked at or above it. Give the count with the figure, so that a reader sees how many Runs or requests it rests on.
-- **Groups.** A Series' Runs are split into groups by facts recorded of each Run, such as the binary that ran, the runner and the machine image; the Method's `split_on` lists them all. The Series' percentiles mix every group, and `derivations.runs_v1.groups` in its row says how many groups there are. The Series' file gives each group, under `derivations.runs_v1.groups[]`, with its letter (`id`), its `facts`, its `counted_runs` and its `percentiles`. Version 1 does not say which group is current: the group of the Series' newest Run is the `group` of the last point in `derivations.runs_v1.newest_points`, which are in time order. Which figures to quote:
-  - A group's, when the question is about one setup and a group's `facts` match it, such as the binary and runner of the newest Run. Quote them with the group's letter, its count and the facts that set it apart.
-  - The whole Series', when the question is about the benchmark on the instance type and names none of the facts the groups differ in. Say how many groups they mix. Where the groups' figures differ, the mix is no one setup's: compare them in the Series' file, and where the difference could change the answer, give each group's figures, or the range across them.
-- **Null.** A null figure is not held; it is never a zero. Among the causes: no counted Run, for `time_per_repetition_ns`; no counted Run that observed bytes per repetition, for `bytes_per_second` (on 2026-11-26, every Series of `http_get`, `mutex` and `syscall`); too few requests for a `requests` v1 percentile, which needs 2 for a 50th, 10 for a 90th, 20 for a 95th, 100 for a 99th and 1000 for a 99.9th. A phase no request had, such as `dns`, `connect` and `tls` over a reused connection, is absent. Never fill a null from another figure: say the figure is not held, and why. [Methods](/docs/methods) gives every case.
-- **Units.** A duration is in nanoseconds of the Run's clock unless its field's name says otherwise. Bytes per second are bytes per second. A price is per its own `unit`, in AWS's words.
-- **Runs a Method does not count.** Each Method decides which Runs it counts. A Run one Method does not count is still shown, as a point with `counted: false` and why, and is left out of that Method's figures; another Method may count it. An `http_get` Run that exited 4 is not counted by `runs` v1, and can be by `requests` v1. `counted` and `failed_runs` are each Method's own.
+- **What percentiles measure:** Method `runs` v1 derives every Series. Each counted Run yields at most one `time_per_repetition_ns` (median over counted samples) and one `bytes_per_second` (when the benchmark observed `bytes_per_repetition`). Therefore `p5`, `p50`, and `p95` reflect variation across Runs rather than samples or requests. Method `requests` v1 derives request Series (25 `http_get` Series on 2026-11-26), reporting `p50` through `p99.9` across succeeded counted requests per phase (per Run and pooled). Warmup and failed requests never enter timings, so slow failures do not inflate p99 of successes ([Methods](/docs/methods)). Pooled percentiles come from summed histograms within 0.78% of exact values.
+- **Backing counts:** Always report the backing count alongside any figure. In `runs` v1, cite `count` (counted Runs). In pooled `requests` v1, cite phase `count` (`pool.phases.<phase>.count`), `pool.runs`, and `at_or_above`.
+- **Groups:** Method `runs` v1 groups Runs that share all `split_on` facts (binary, runner, image, and key dump sections). Top-level percentiles mix every group (`derivations.runs_v1.groups` gives the count). Inspect `derivations.runs_v1.groups[]` in the Series file for per-group `id`, `facts`, `counted_runs`, and `percentiles`. Version 1 does not tag a "current" group: read `group` on the last entry in `newest_points` for the newest Run.
+  - Quote one group when your question targets a specific setup matching its `facts` (such as the newest Run). Cite the group letter, its count, and its distinguishing facts.
+  - Quote the whole Series when your question targets the instance type generally, and state how many groups it mixes. If groups diverge materially, report each group or the range across groups.
+- **Null values:** Null means unavailable, never zero. Common causes include zero counted Runs or benchmarks without `bytes_per_repetition` (`http_get`, `mutex`, and `syscall` on 2026-11-26). In `requests` v1, percentiles return null below minimum counts (2 for p50, 10 for p90, 20 for p95, 100 for p99, 1000 for p99.9). Phases that never ran (like `dns`, `connect`, and `tls` on reused connections) do not appear. Never substitute another figure for null: state why it is missing ([Methods](/docs/methods)).
+- **Units:** Durations use nanoseconds of the Run clock unless the field name specifies another unit. Throughput uses bytes per second. Prices use the AWS `unit` field.
+- **Uncounted Runs:** Each Method decides independently which Runs count. Uncounted Runs still appear as points with `counted: false` and failure reasons, excluded from that Method's statistics. For example, an `http_get` Run with exit code 4 fails under `runs` v1 yet can count under `requests` v1.
 
 ## Find a price
 
-1. The table of contents lists every price file (`prices.files[]`, oldest first) and the newest (`prices.newest`), each with its `date`, its `path` and its `url`. Fetch the file at its `url`:
+1. Check `prices.files[]` (oldest first) and `prices.newest` in `v1/index.json` for `date`, `path`, and `url`. Fetch the file at `url`:
 
    ```
    curl -s https://api.ledgermath.com/v1/prices/2026-11-26.json
    ```
 
-   A price file's `path`, `prices/<yyyy>/<mm>/<dd>/aws.json`, is the name a citation gives it, not an address: at the API it answers 404. The file is at `https://api.ledgermath.com/v1/prices/<yyyy>-<mm>-<dd>.json`, the `url` beside that `path`.
+   Remember that `path` (`prices/<yyyy>/<mm>/<dd>/aws.json`) is a citation name, not an API route (requesting it returns 404). Always fetch `https://api.ledgermath.com/v1/prices/<yyyy>-<mm>-<dd>.json` from `url`.
 
-2. Find a price by the name of the rule that selected it and the Region you want, not by searching AWS's words: in the file of 2026-11-26, a search for "storage" also finds every instance type's product. A file has one entry in `sources[]` for each `(offer, Region)` file it read (under rule set v3, `AmazonEC2` appears once for the primary Region `measured.region` and once for each Region in `measured.remote_regions`). Filter `sources[]` to the Region you want (from `sources[].url` or `products[<sku>].attributes.regionCode`), then find the rule under `sources[].selections[]`, each with its `rule`, what it selects in words (`selects`) and the SKUs it selected (`skus`). In the same source as the selection, the product is `sources[].products[<sku>]`, and its prices are under `sources[].terms.OnDemand[<sku>]`: each term at `<sku>.<offerTermCode>`, and in it one price dimension per rate code, under `priceDimensions`. [Prices](/docs/prices) lists the rules, such as `ec2-instance-on-demand-linux` for an instance's hour, `data-transfer-out-to-internet` for data sent out to the internet and `s3-standard-requests` for S3 requests.
+2. Look up prices by rule name and Region rather than text search. Searching for `"storage"` in the 2026-11-26 file also matches every EC2 instance product. Each entry in `sources[]` represents one `(offer, Region)` file. Under rule set v3, `AmazonEC2` appears once for `measured.region` and once per Region in `measured.remote_regions`. Filter `sources[]` to your Region using `sources[].url` or `products[<sku>].attributes.regionCode`. Then locate your rule in `sources[].selections[]` (`rule`, `selects`, and `skus`). Within that source, read product details at `sources[].products[<sku>]` and pricing under `sources[].terms.OnDemand[<sku>][<sku>.<offerTermCode>].priceDimensions`. See [Prices](/docs/prices) for rule names such as `ec2-instance-on-demand-linux`, `data-transfer-out-to-internet`, and `s3-standard-requests`.
 
-3. Read `pricePerUnit` against its `unit`, not against AWS's `description`, which can state the same price per another quantity. In the file of 2026-11-26, the S3 GET price is `0.0000004000` USD per `Requests`, which its description gives per 10,000 requests.
+3. Always match `pricePerUnit` against `unit`, not against AWS `description`. In the 2026-11-26 file, S3 GET pricing is `0.0000004000` USD per `Requests`, even though the description states the rate per 10,000 requests.
 
-4. **Tiers.** In the file of 2026-11-26, each price with tiers is one product whose On-Demand term holds one price dimension per tier, each with its own rate code, its `beginRange` and `endRange`, and its price; AWS's descriptions give the tiers per month. LedgerMath applies no tier and states no rule for how AWS applies them. Cite each tier you use, with its bounds, and say in words how you applied them, as an assumption. For data sent out to the internet, that includes how you combine the global free tier, a record of its own, with the Region's tiers; [Prices, "Tiers"](/docs/prices#tiers), says what the records show.
+4. **Tiers:** In the 2026-11-26 file, each tiered product carries one On-Demand term with one price dimension per tier (unique rate code, `beginRange`, `endRange`, and price). AWS descriptions express tiers per month. LedgerMath never applies tiers or states AWS billing rules. Cite every tier and its bounds. State your tier-ordering assumptions explicitly, including how you combine the global free tier with regional tiers (see [Prices, "Tiers"](/docs/prices#tiers)).
 
-5. **AWS's words.** The price files give `GB`, `GB-Mo` and every other unit as AWS writes them; [Prices](/docs/prices) says what is, and what is not, published about how many bytes AWS's GB is. An instance type's product also carries AWS's catalog words, such as `memory` ("64 GiB" for `c6i.8xlarge` in the file of 2026-11-26) and `vcpu`. They are AWS's text, not LedgerMath's measurements: quote them as AWS's, and mark your reading of one as a number as your assumption. What a box itself recorded, such as its processor (dump section `lscpu`) and the memory its kernel reports (dump section `memory`), is in each Run's environment dump, and can differ from AWS's words; the fleet example below uses the dump.
+5. **AWS catalog attributes:** Price files preserve `GB`, `GB-Mo`, and other units verbatim ([Prices](/docs/prices) explains what AWS publishes about GB byte definitions). Instance products also include catalog attributes like `memory` (`"64 GiB"` on `c6i.8xlarge`) and `vcpu`. Cite these as AWS catalog text, not LedgerMath measurements, and flag any numeric conversion as an assumption. For measured machine specs, read each Run's environment dump (`lscpu` for CPU, `memory` for `/proc/meminfo`), as shown in the fleet example below.
 
-A price being held does not mean LedgerMath measures what it prices, and a price file holds only the records its rules select.
+Having a price does not mean LedgerMath benchmarks that service, and price files contain only records matched by active rules.
 
 ## Build the estimate
 
-1. **Write the model** as a few factors with units, such as cost = downloads × size × price per GB.
-2. **Fill each factor** with a number from LedgerMath and its citation, a quantity from the question, or an assumption, marked as one, with where it comes from. A quantity the question leaves to you, such as the size of an update, is an assumption. When the answer needs a measurement LedgerMath does not hold, see below.
-3. **Check that each figure fits what you use it for.** Read the benchmark's "What a figure does not show". Many machines, each doing on its own the work one box was measured doing, is a model you may state for a rate or a capacity: the rate or capacity of one box times a count of machines, with the assumption, said, that each does what the measured box did and that nothing between them is counted. A time or a percentile is not multiplied so: two machines each taking 10 ms a request do not take 20 ms. Using a figure for work LedgerMath did not measure is not a model: one thread's figure for a whole machine, one input size's for another, a loopback figure for a network, one instance type's for another, a client sending one request at a time for one under load, AWS's catalog words for a measurement. When the answer needs such a figure, LedgerMath does not hold the answer: see [When LedgerMath does not hold the answer](#when-ledgermath-does-not-hold-the-answer). A number worked from one is a scenario, stated as one, and never a bound on the true answer.
-4. **Check capacity as well as rate.** Where data must be held somewhere, in memory or on a disk, count the machines its size needs as well as those the rate needs, and take the larger. Some questions can be read both ways: "scan 10 TB a second" is a rate, and can also be a 10 TB data set that must fit in memory. Say which reading you answer, or answer both.
-5. **Show the arithmetic**, one operation per line (one ×, ÷, + or −, a total of terms added, or the larger of counts), every operand in digits with its unit. Round a count of machines up.
-6. **Give a range.** For Method `runs` v1, carry the 5th and the 95th percentile through the same arithmetic as the 50th: for a time, the slow end is the 95th percentile; for a rate, such as bytes per second, it is the 5th. Method `requests` v1 gives no 5th percentile: each phase gives its 50th, 90th, 95th, 99th and 99.9th percentiles where enough requests support them, and its least and greatest times (`min`, `max`); a range needs two percentiles that are both held, and how many requests each needs is in the table on [Methods](/docs/methods#the-fewest-requests-for-each-percentile). Where an assumption decides the answer, such as the size of an update, work the answer at more than one value of it, and give the range. Name what dominates the uncertainty.
-7. **Never state a number LedgerMath does not hold as if it did.** An assumption is never written as a measurement, and AWS's catalog words are never written as LedgerMath's.
+1. **Write the model** as explicit factors with units, such as `cost = downloads × size × price per GB`.
+2. **Fill every factor** with a cited LedgerMath value, a number from the question, or a clearly labeled assumption with its source. Any unspecified quantity (like update size) is an assumption.
+3. **Verify each figure fits your workload.** Read "What a figure does not show" on the benchmark page. Multiplying one machine's throughput or capacity across a fleet is a valid model when you explicitly assume independent work and zero coordination overhead. Never multiply latency or percentiles that way: two machines taking 10 ms per request do not take 20 ms. Never extrapolate across unmeasured conditions, such as one thread to a whole box, one input size to another, or loopback to network. The same holds across instance types, from single-stream to loaded concurrency, or from catalog specs to measurements. If your answer requires an unmeasured figure, follow [When LedgerMath does not hold the answer](#when-ledgermath-does-not-hold-the-answer). Any extrapolated number is an unmeasured scenario, never a bound.
+4. **Check both capacity and rate.** Whenever data must reside in memory or on disk, compute the machine count for capacity and for rate, then take the larger. If a prompt like "scan 10 TB a second" is ambiguous between throughput and resident dataset size, state which reading you answer (or answer both).
+5. **Show every arithmetic step**, one operation per line (`×`, `÷`, `+`, `−`, a sum of terms, or `max`). Write digits and units on every operand. Round machine counts up.
+6. **Report a range.** For `runs` v1, propagate `p5` and `p95` alongside `p50`. For latency, `p95` is the slow end, while for throughput `p5` is the slow end. For `requests` v1, use two supported percentiles from `p50`, `p90`, `p95`, `p99`, and `p99.9` (see minimum counts on [Methods](/docs/methods#the-fewest-requests-for-each-percentile)). When an assumption dominates the result (such as update size), evaluate multiple values and name the dominant source of uncertainty.
+7. **Never blur sources.** Keep assumptions, AWS catalog text, and LedgerMath measurements strictly distinct.
 
 ## What a citation names
 
-A citation tells another reader where a number came from. As [Methods](/docs/methods) gives it, a figure's citation names:
+A complete citation lets another reader verify every number. As defined in [Methods](/docs/methods), a measurement citation names:
 
-- the Series' id, and the key of the Method: `runs_v1` or `requests_v1`;
-- the figure by its place: for example `percentiles.bytes_per_second.p50`, or `pool.phases.total.p99`;
-- the group's letter, when the figure is a group's;
-- the count behind it: for a `runs` v1 percentile, its `count`; for a pooled `requests` v1 phase percentile, the phase's `count` and the pool's `runs`; for one Run's own, the phase's `count` and the Run;
-- the unit: nanoseconds of the Run's clock for a time, bytes per second for bytes per second;
-- the moment: the Series' `newest_run_started_at`, in its file or its row, when you read the figure. It helps a later reader find the state of the Series you read, but does not pin it: a Run that arrives late, having started before the Series' newest, can change a figure while `newest_run_started_at` stays the same. If an exact check matters, keep the values you read.
+- The Series ID and Method key (`runs_v1` or `requests_v1`).
+- The field path, such as `percentiles.bytes_per_second.p50` or `pool.phases.total.p99`.
+- The group letter, if citing one group.
+- The backing count: `count` for `runs` v1, phase `count` and `pool.runs` for pooled `requests` v1, or phase `count` and Run ID for a single Run.
+- The unit: nanoseconds of the Run clock for durations, or bytes per second for throughput.
+- The moment: `newest_run_started_at` from the Series file or row when you read it. Because a late-arriving Run with an earlier start time can change figures without changing `newest_run_started_at`, save exact values when reproducibility matters.
 
-For example:
+Example figure citation:
 
 ```
 Series 059244469f06, runs_v1, percentiles.bytes_per_second.p50: 145497618462.33847 bytes per second, count 63, as of 2026-11-26T16:13:49.030665839Z
 ```
 
-A price is cited by the price file's path, the SKU and the rate code, and a tier's bounds by the same price dimension's `beginRange` and `endRange` ([Prices](/docs/prices)). The path holds the file's date, which says which day's price you used; it is a name, and the file's address is the `url` the table of contents gives beside it:
+Cite a price by its file `path`, SKU, and rate code, plus `beginRange` and `endRange` for tiers ([Prices](/docs/prices)). Remember that `path` embeds the date as a logical name, while the HTTP file lives at `url` in the table of contents:
 
 ```
 prices/2026/11/26/aws.json, SKU NKB8DU47ZKKBXW65, rate code NKB8DU47ZKKBXW65.JRTCKXETXF.6YS6EN2CT7: 1.3600000000 USD per Hrs
 ```
 
-A record from a Run's environment dump is cited by the Run's id, the dump (`environment.before` or `environment.after`), the section and what in it you read, such as `MemTotal` in `/proc/meminfo`. A Run file and its blobs are never edited.
+Cite an environment dump value by Run ID, dump (`environment.before` or `environment.after`), section name, and key (such as `MemTotal` in `/proc/meminfo`). Run files and blobs are immutable.
 
-An assumption says where it comes from: "20 GB (assumption: the size of the update)".
+Cite every assumption with its source, for example: `"20 GB (assumption: the size of the update)"`.
 
 ## When LedgerMath does not hold the answer
 
-When the answer turns on a measurement or a price LedgerMath does not hold:
+When a question depends on a measurement or price that LedgerMath does not publish:
 
-1. Say so first, plainly.
-2. Name the nearest thing it does hold, and say why it is not the same thing.
-3. Stop. Do not put an assumed or adjusted number in the missing one's place, and do not scale the nearest figure to stand for it. Say what would have to be measured.
+1. State that clearly up front.
+2. Name the closest measurement LedgerMath does publish, and explain why it differs.
+3. Stop there. Never plug in a guessed or scaled proxy for the missing measurement. State what you would need to measure instead.
 
-A number you work from an assumption about what is missing, such as "if the second hardware thread doubled the rate", is a scenario, not a measurement. If you give one, say that it is not measured, and never offer it as the answer, or as a bound on the true answer: nothing measured shows on which side of it the true answer lies.
+Any number derived from an unmeasured assumption (such as assuming a second hardware thread doubles throughput) is a scenario, not a measurement. If you show a scenario, label it unmeasured and never claim it as the answer or as a bound.
 
-When the question can also be answered for a design LedgerMath does price, you may answer it for that design: say so as an assumption, and say what is not priced. The first example below prices an update sent straight from S3, and says that a CDN is not priced.
+If the question fits an alternative architecture that LedgerMath does price, you may estimate that architecture as an explicit assumption and list what remains unpriced. The first example below prices direct S3 delivery while noting that LedgerMath has no CDN prices.
 
 ## Worked examples
 
-Each example takes its numbers from LedgerMath's fixed sample of the API: a copy of the API's files as they were on 2026-11-26, kept with LedgerMath's source ([on GitHub](https://github.com/smrdotgg/ledgermath/tree/main/docs/api-sample)), so that every number in the examples can be checked against the file it came from. Each example names the address of each file it read. A live address serves today's file, so your figures can be newer; a price file, a Run file and a blob are never edited, so their addresses serve the same bytes. Every input is in a table with where it comes from, every result is worked in the lines below it, one operation a line, and the answer names each result by its line.
+Each example uses LedgerMath's fixed API sample from 2026-11-26 ([on GitHub](https://github.com/smrdotgg/ledgermath/tree/main/docs/api-sample)) so every figure is verifiable against its exact source file. Live URLs return newer Series data as Runs arrive, while price files, Run files, and blobs are immutable. Every example lists inputs in a table, shows one arithmetic operation per line, and reports each result by line label.
 
 <details>
 <summary>Example: the cost of sending a game update to 30 million players, at a price with tiers</summary>
 
 **Question.** What would it cost to distribute a new update of a large game to 30 million players?
 
-This question needs prices only: in this model the cost is per GB sent and per request, so no Series is used. The prices are from the price file `https://api.ledgermath.com/v1/prices/2026-11-26.json`, path `prices/2026/11/26/aws.json`, as LedgerMath's fixed sample took it on 2026-11-26. A price file is never edited, so that address serves the same file.
+This question needs prices only. The cost depends on GB sent and GET requests, so you need no Series. All prices come from `https://api.ledgermath.com/v1/prices/2026-11-26.json` (path `prices/2026/11/26/aws.json`) in the fixed sample from 2026-11-26. Price files never change, so that URL always serves identical bytes.
 
-**Model.** cost = transfer cost + request cost. The transfer is players × downloads per player × size, priced tier by tier after the global free tier. The requests are players × downloads per player × requests per download × the price of a GET request.
+**Model.** `cost = transfer cost + request cost`. Transfer equals `players × downloads per player × size`, priced tier by tier after the global free tier. Requests equal `players × downloads per player × requests per download × GET request price`.
 
-**Assumptions.** The update is served from S3 Standard in `us-east-2` straight to the players, and is charged as data sent out of the Region to the internet: the price file holds no record of S3's own for data sent out, and does not say whether a download from S3 is billed under this one. Every download falls in one calendar month, the period AWS's descriptions give the tiers. Nothing else goes out to the internet that month. AWS counts the global free tier first and applies the Region's tiers, from their start, to the rest: the free tier's price dimension lists the Region's transfer product, SKU `36H7S3NU9B7S3UT5`, among the SKUs it applies to (`appliesTo`), and AWS describes the Region's first tier as beyond the global free tier, but LedgerMath states no rule for how AWS applies them, so this order is an assumption. The question gives no size for the update, and the size decides the cost, so the answer is worked at three sizes. Each download is one GET request; a launcher that fetches the update in pieces makes a request for each piece, and the answer works that too.
+**Assumptions.** Players download the update directly from S3 Standard in `us-east-2`, billed as outbound internet data transfer. The price file lacks an S3-specific outbound transfer record and does not confirm whether S3 downloads map to this SKU. Every download happens within one calendar month (the billing period AWS descriptions state) with no other outbound traffic that month. AWS applies the global free tier first and then the Region tiers from their start. The free-tier `appliesTo` list includes regional transfer SKU `36H7S3NU9B7S3UT5`, and AWS describes the first regional tier as beyond the global free tier. Because LedgerMath states no AWS billing rule, this ordering stays an assumption. Because the question omits update size and size dominates cost, the estimate checks three sizes. Each download normally takes one GET request, and the estimate also models a launcher fetching the update in pieces.
 
 | Input | Value | From |
 |---|---|---|
@@ -238,7 +239,7 @@ Cost of each GB of update size: 30000000 × 0.05 USD per GB = 1500000 USD per GB
 
 **Answer.**
 
-- Cost: 30003898.2 USD, about 30.0 million USD, to send a 20 GB update to 30 million players in one month, with one GET request per download.
+- Cost: 30003898.2 USD (about 30.0 million USD) for a 20 GB update to 30 million players in one month, one GET request each.
 - Cost, small: 7503898.2 USD, about 7.5 million USD, for a 5 GB update.
 - Cost, large: 75003898.2 USD, about 75.0 million USD, for a 50 GB update.
 - Cost, in pieces: 30243886.2 USD, for the 20 GB update fetched in pieces.
@@ -247,7 +248,7 @@ Cost of each GB of update size: 30000000 × 0.05 USD per GB = 1500000 USD per GB
 - GET requests cost, in pieces: 240000 USD.
 - Cost of each GB of update size: 1500000 USD per GB, while the month's transfer stays in the last tier.
 
-The update's size, an assumption, decides the result; the requests of a launcher that fetches in pieces change it far less, at the pieces assumed here. LedgerMath holds no CDN price, so an update sent through a CDN is not priced here, and it measures nothing of how fast S3 can send the update to so many players.
+The assumed update size dominates the total cost. Splitting downloads into pieces changes the total far less. LedgerMath has no CDN prices, so this estimate omits CDN delivery and does not measure S3 throughput at this scale.
 
 </details>
 
@@ -256,11 +257,11 @@ The update's size, an assumption, decides the result; the requests of a launcher
 
 **Question.** How many `c6i.8xlarge` does it take to scan a 10 TB data set, held in memory, once a second, and what does that cost an hour?
 
-The question binds two ways: the rate, 10 TB read each second, and the capacity, 10 TB held in memory at once. Count the machines each one sets, round each count up, and take the larger. The model is many machines, each reading its own share on its own at the rate one measured box read, with nothing between them counted. The figures are from the list of every Series, `https://api.ledgermath.com/v1/series.json`, and the prices from the price file `https://api.ledgermath.com/v1/prices/2026-11-26.json`, as LedgerMath's fixed sample took them on 2026-11-26. The memory of one box is from the environment dump of the Series' newest Run in that list: its Run file, `https://api.ledgermath.com/runs/2026/11/26/01a218a2-7266-7944-8543-12fe31110096.json`; the index of the dump taken before it, `https://api.ledgermath.com/blobs/sha256/0060de111e13e07b23bdcc90d41f07e9bc200c747bd45d8f6dc1c7098a3fa2a4`; and the dump's section `memory`, `https://api.ledgermath.com/blobs/sha256/5583c937aba5da5f163b6281cf5f7aed1e6ff90e399fe3c86fe4f16bf7811f6a`, which holds the box's own `/proc/meminfo`. The list changes as Runs arrive; a price file, a Run file and a blob are never edited.
+Two constraints bind the fleet size: rate (10 TB read every second) and capacity (10 TB resident in memory). Compute the rounded-up machine count for each constraint and take the larger. The model assumes independent machines scanning their own shards at the single-box rate with zero cross-box overhead. Figures come from `https://api.ledgermath.com/v1/series.json` and `https://api.ledgermath.com/v1/prices/2026-11-26.json` in the fixed sample from 2026-11-26. Box memory comes from the before-dump of the newest Run: Run file `https://api.ledgermath.com/runs/2026/11/26/01a218a2-7266-7944-8543-12fe31110096.json`, dump index `https://api.ledgermath.com/blobs/sha256/0060de111e13e07b23bdcc90d41f07e9bc200c747bd45d8f6dc1c7098a3fa2a4`, and `memory` section `https://api.ledgermath.com/blobs/sha256/5583c937aba5da5f163b6281cf5f7aed1e6ff90e399fe3c86fe4f16bf7811f6a` (`/proc/meminfo`). The live Series list updates as Runs arrive, while price files, Run files, and blobs never change.
 
-**The Series.** [memory_read](/docs/benchmarks/memory_read) on `c6i.8xlarge`, Series `059244469f06`: `threads` `all`, since the whole box reads; `path` `avx2`, the vector loop; build `static`, the check of 2026-11-18 having found no difference between the two builds on the `avx2` path. Its buffer, 1073741824 bytes, is larger than this type's caches as a Run's `lscpu` dump section records them, so it gives a memory figure, not a cache figure; that the same rate holds for the far larger share of the data each box holds is an assumption. The benchmark reads each word and adds it to a sum: a scan that does more with each byte, or reads with other code, is not what was measured, and the answer says so.
+**The Series.** [memory_read](/docs/benchmarks/memory_read) on `c6i.8xlarge`, Series `059244469f06`, with `threads` `all`, `path` `avx2`, and build `static`. The 2026-11-18 check showed no difference between builds on `avx2`. Its buffer (1073741824 bytes) exceeds the processor caches recorded in `lscpu`, so it measures DRAM rather than cache. Assuming the same throughput across a much larger shard is an explicit assumption. Because the benchmark only sums words, any scan doing extra work per byte lies outside this measurement.
 
-**Groups.** The Series has 3 groups, and its row's percentiles mix them. This example quotes the figures of the whole Series: the question is about the instance type, and names none of the facts the groups differ in. It does not compare the groups' figures, which the Series' file gives and the list does not, because the rate does not decide the answer: the counts it sets are far below the count the capacity sets.
+**Groups.** This Series contains 3 groups, mixed in its summary row percentiles. Because the question targets the instance type generally, this example uses whole-Series percentiles. Comparing per-group rates does not change the result because memory capacity dominates the machine count.
 
 | Input | Value | From |
 |---|---|---|
@@ -273,10 +274,10 @@ The question binds two ways: the rate, 10 TB read each second, and the capacity,
 | Groups | 3 | Series `059244469f06`, `runs_v1`, `groups`, as of `2026-11-26T16:13:49.030665839Z` |
 | Buffer | 1073741824 bytes | Series `059244469f06`, `params.size_bytes` |
 | Memory of one box, as its kernel reported it | 64776680 kB | Run `01a218a2-7266-7944-8543-12fe31110096` of Series `059244469f06`, `environment.before`, section `memory`, `/proc/meminfo`, `MemTotal` |
-| Bytes in a kB | 1024 bytes per kB | assumption: the kernel's `kB` in `/proc/meminfo` read as 1024 bytes; LedgerMath does not state it |
+| Bytes in a kB | 1024 bytes per kB | assumption: read `kB` in `/proc/meminfo` as 1024 bytes (LedgerMath does not define it) |
 | Memory of one box, AWS's catalog words | 64 GiB | AWS's catalog words: `prices/2026/11/26/aws.json`, SKU `NKB8DU47ZKKBXW65`, `attributes.memory` |
 | Bytes in a GiB | 2^30 bytes per GiB | assumption: AWS's "GiB" read as 2^30 bytes |
-| Share of memory that holds data | 1 | assumption: all of it; if the program needs room of its own, take less, and the count rises |
+| Share of memory that holds data | 1 | assumption: all memory holds data (program overhead reduces this share and raises the box count) |
 | Price of one box | 1.3600000000 USD per Hrs | `prices/2026/11/26/aws.json`, SKU `NKB8DU47ZKKBXW65`, rate code `NKB8DU47ZKKBXW65.JRTCKXETXF.6YS6EN2CT7`, `pricePerUnit.USD` |
 
 ```
@@ -303,13 +304,13 @@ Cost an hour: 151 × 1.36 USD per Hrs = 205.36 USD per Hrs
 
 Capacity decides the count:
 
-- Boxes for the capacity: 151, the fewest boxes that hold 10 TB if every byte of the memory each box's kernel reported holds data.
-- Boxes for the capacity, on AWS's catalog words: 146, fewer, because AWS's 64 GiB is more than the kernel reported; the box's own record is the better source.
+- Boxes for the capacity: 151, the fewest boxes that hold 10 TB if every byte reported by the kernel holds data.
+- Boxes for the capacity, on AWS's catalog words: 146, fewer because AWS catalog 64 GiB exceeds kernel-reported memory. The machine dump is the better source.
 - Boxes for the rate, 50th percentile: 69.
 - Boxes for the rate, 95th percentile: 67.
 - Boxes for the rate, 5th percentile, the slow end: 75.
 
-The count assumes that every byte of memory holds data, and a real program leaves less: the kernel, the program and its own structures need memory too, and the count rises as the share that holds data falls. In the same `/proc/meminfo`, `MemAvailable` is lower than `MemTotal`; neither says how much a running program can hold. The counts the rate sets answer the question read as a rate alone, and are not the answer: so few boxes cannot hold 10 TB. The rate is that of `memory_read`'s loop, over 63 Runs in 3 groups; a scan that does more with each byte than add it to a sum is not what was measured.
+This count assumes every byte of memory holds data. Real programs leave less room after kernel and runtime overhead, pushing the box count higher. In `/proc/meminfo`, `MemAvailable` is lower than `MemTotal`, and neither guarantees usable heap size. Rate-only box counts do not solve the full question because so few boxes cannot hold 10 TB. The scan rate comes from `memory_read` over 63 Runs in 3 groups, and LedgerMath does not measure heavier per-byte processing.
 
 </details>
 
@@ -318,14 +319,14 @@ The count assumes that every byte of memory holds data, and a real program leave
 
 **Question.** What is the 99th-percentile round trip of a 32 KiB message between two `c6i.8xlarge` in the same zone?
 
-**Answer.** Not held. On 2026-11-26 LedgerMath measured nothing between two machines, so it held no round trip between them, and no 99th percentile of one.
+**Answer.** Not held. On 2026-11-26, LedgerMath had no inter-instance latency benchmark, so it recorded no round-trip time or 99th percentile between two machines.
 
-The nearest measurement it holds is [tcp_echo](/docs/benchmarks/tcp_echo) on `c6i.8xlarge`, Series `0ebd4ec1bbbb`: the round trip of 32768 bytes over loopback TCP inside one process, 24605.69761657715 ns at the 50th percentile across 61 Runs, in 2 groups. It is from the list of every Series, `https://api.ledgermath.com/v1/series.json`, as LedgerMath's fixed sample took it on 2026-11-26. It is not the same thing:
+The nearest measurement in the 2026-11-26 fixed sample (`https://api.ledgermath.com/v1/series.json`) is [tcp_echo](/docs/benchmarks/tcp_echo) on `c6i.8xlarge` (Series `0ebd4ec1bbbb`). It measures 32768 bytes echoed over loopback TCP inside one process, with a p50 of 24605.69761657715 ns across 61 Runs in 2 groups. It does not answer the question for two reasons:
 
-- Loopback involves no network card and no other machine, so it is not a figure for traffic between two machines.
-- Each sample times many round trips together, and a Run's figure is the median of its samples' time per round trip; the Series gives the 5th, 50th and 95th percentiles of those across Runs. No 99th percentile of single round trips is held.
+- Loopback touches no network card and no second machine, so it cannot represent cross-machine traffic.
+- Each sample averages many round trips, and the Series reports `p5`, `p50`, and `p95` across Runs. LedgerMath does not publish a 99th percentile of individual round trips here.
 
-So the answer stops here. Do not scale the loopback figure, or add an assumed network time to it, to stand for the round trip asked about, and give no range for it either. What would have to be measured is a round trip between two instances, each one timed, so that a 99th percentile of single round trips could be taken.
+Stop here. Do not scale the loopback number, add guessed network latency, or invent a range. Answering this question requires measuring individual round trips between two instances and computing their 99th percentile.
 
 | Input | Value | From |
 |---|---|---|

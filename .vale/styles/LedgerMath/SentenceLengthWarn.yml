@@ -1,0 +1,6 @@
+extends: occurrence
+message: "Try to keep sentences under 25 words."
+level: warning
+scope: sentence
+max: 25
+token: '\b[A-Za-z0-9]+(?:[''’\-][A-Za-z0-9]+)*\b'
