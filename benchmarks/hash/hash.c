@@ -686,7 +686,7 @@ static uint64_t sha256_ce_64_run(void *arg) {
     return sha256_ce_64(ctx->input);
 }
 #endif
-
+#include "hash_modern.h"
 /* ---- the self-check, before measuring ---- */
 
 typedef uint64_t (*hash_fn)(const uint8_t *data, size_t len);
@@ -803,9 +803,9 @@ int main(int argc, char **argv) {
             reference = NULL;
         }
         answer64 = 0x8c447cd1d9151108ULL;
-    } else {
-        lm_usage("parameter algorithm must be \"crc32\", \"siphash\" or \"sha256\", got \"%s\"", algorithm);
-    }
+    } else if (run_modern_hash_if_matched(algorithm, &ctx)) {
+        free(input); lm_finish(); return 0;
+    } else { lm_usage("parameter algorithm must be \"crc32\", \"siphash\", \"sha256\", \"blake3\", \"xxh3_64\", \"xxh64\" or \"crc32c\", got \"%s\"", algorithm); }
 #elif defined(__aarch64__)
     unsigned long hwcap = getauxval(AT_HWCAP);
     if (strcmp(algorithm, "crc32") == 0) {
@@ -835,9 +835,9 @@ int main(int argc, char **argv) {
             reference = NULL;
         }
         answer64 = 0x8c447cd1d9151108ULL;
-    } else {
-        lm_usage("parameter algorithm must be \"crc32\", \"siphash\" or \"sha256\", got \"%s\"", algorithm);
-    }
+    } else if (run_modern_hash_if_matched(algorithm, &ctx)) {
+        free(input); lm_finish(); return 0;
+    } else { lm_usage("parameter algorithm must be \"crc32\", \"siphash\", \"sha256\", \"blake3\", \"xxh3_64\", \"xxh64\" or \"crc32c\", got \"%s\"", algorithm); }
 #endif
 
     /* The elision guard's known answers: both functions, for the 64-byte

@@ -89,7 +89,7 @@ export interface Profile {
 }
 
 /** Benchmarks whose bytes per second is a sustained rate. */
-const BANDWIDTH: ReadonlySet<string> = new Set(["memory_read", "memory_write", "memory_stream", "compressed_memory_read", "disk_read_sequential", "s3_throughput", "s3_put_throughput", "net_throughput"]);
+const BANDWIDTH: ReadonlySet<string> = new Set(["memory_read", "memory_write", "memory_stream", "compressed_memory_read", "compress", "disk_read_sequential", "s3_throughput", "s3_put_throughput", "net_throughput"]);
 /** Benchmarks whose repetition is one I/O to a disk. */
 const IOPS: ReadonlySet<string> = new Set(["disk_read_random", "disk_read_latency", "disk_write", "disk_write_latency", "disk_read_io_uring", "disk_write_io_uring"]);
 /** Benchmarks whose repetition is a fixed number of operations of the box's own (the disk benchmarks are added by name below). */

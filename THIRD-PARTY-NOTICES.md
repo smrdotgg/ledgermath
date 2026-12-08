@@ -12,7 +12,9 @@ copyright notice and licence text. It records where things came from. It is not 
 advice.
 
 1. [In this repository](#1-in-this-repository): napkin-math; AWS C Auth's SigV4 test
-   cases; mattpocock/skills; Linux's `statx` declarations; AWS's data in test fixtures
+   cases; mattpocock/skills; Linux's `statx` declarations; AWS's data in test fixtures;
+   Zstandard (`zstd`), LZ4 (`lz4`), xxHash (`xxhash`), and BLAKE3 (`blake3`) vendored C
+   libraries
 2. [In the published benchmark binaries](#2-in-the-published-benchmark-binaries): the GNU
    C Library; GCC's runtime library; AWS-LC
 3. [JavaScript packages](#3-javascript-packages): the tools; the website, `site/`, the
@@ -161,6 +163,93 @@ licence does not cover it, and LedgerMath claims no rights in it.
   made.
 - `scripts/box-in-container/ec2/*.json`: the records the EC2 API's `DescribeInstanceTypes`
   gave for three instance types.
+
+### Zstandard (`zstd`) 1.6.0
+
+`benchmarks/compress/vendor/zstd/` holds the C library sources (`lib/zstd.h`,
+`lib/zstd_errors.h`, `lib/common/`, `lib/compress/`, `lib/decompress/`) from Zstandard
+v1.6.0, <https://github.com/facebook/zstd/releases/tag/v1.6.0>, compiled statically into
+`benchmarks/compress`. Zstandard is dual-licensed under BSD-3-Clause and GPLv2; LedgerMath
+elects the BSD-3-Clause licence. Full licence text is kept alongside the sources in
+[`benchmarks/compress/vendor/zstd/LICENSE`](benchmarks/compress/vendor/zstd/LICENSE).
+
+```
+BSD License
+
+For Zstandard software
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name Facebook, nor Meta, nor the names of its contributors may
+   be used to endorse or promote products derived from this software without
+   specific prior written permission.
+```
+
+### LZ4 1.11.1
+
+`benchmarks/compress/vendor/lz4/` holds `lib/lz4.h` and `lib/lz4.c` from LZ4 v1.11.1,
+<https://github.com/lz4/lz4/releases/tag/v1.11.1>, compiled statically into
+`benchmarks/compress`. Licence: BSD-2-Clause
+([`benchmarks/compress/vendor/lz4/LICENSE`](benchmarks/compress/vendor/lz4/LICENSE)).
+
+```
+LZ4 Library
+Copyright (c) 2011-2020, Yann Collet
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice, this
+  list of conditions and the following disclaimer in the documentation and/or
+  other materials provided with the distribution.
+```
+
+### xxHash 0.8.4
+
+`benchmarks/hash/vendor/xxhash/` holds `xxhash.h` from xxHash v0.8.4,
+<https://github.com/Cyan4973/xxHash/releases/tag/v0.8.4>, included by `benchmarks/hash`
+for `xxh3_64` and `xxh64`. Licence: BSD-2-Clause
+([`benchmarks/hash/vendor/xxhash/LICENSE`](benchmarks/hash/vendor/xxhash/LICENSE)).
+
+```
+xxHash Library
+Copyright (c) 2012-2021 Yann Collet
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice, this
+  list of conditions and the following disclaimer in the documentation and/or
+  other materials provided with the distribution.
+```
+
+### BLAKE3 1.8.9
+
+`benchmarks/hash/vendor/blake3/` holds the C reference and SIMD intrinsics sources
+(`blake3.h`, `blake3_impl.h`, `blake3.c`, `blake3_dispatch.c`, `blake3_portable.c`,
+`blake3_sse2.c`, `blake3_sse41.c`, `blake3_avx2.c`, `blake3_avx512.c`, `blake3_neon.c`)
+from BLAKE3 1.8.9, <https://github.com/BLAKE3-team/BLAKE3/releases/tag/1.8.9>, compiled
+statically into `benchmarks/hash`. BLAKE3 is triple-licensed under CC0 1.0, Apache
+License 2.0, and Apache License 2.0 with LLVM Exception; copies of `LICENSE_A2` and
+`LICENSE_CC0` are kept in `benchmarks/hash/vendor/blake3/`.
 
 ## 2. In the published benchmark binaries
 

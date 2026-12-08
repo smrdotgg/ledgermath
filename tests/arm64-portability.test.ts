@@ -126,6 +126,7 @@ describe("ARM64 source guards", () => {
 
 	test("discovers all ported benchmarks, and every benchmark wave 1 added, which the arm64 targets run too", () => {
 		expect(benchmarks).toEqual([
+			"compress",
 			"compressed_memory_read",
 			"disk_read_latency",
 			"disk_read_random",
@@ -210,6 +211,14 @@ describe("x86_64 build, quick runs, and byte-identical preservation", () => {
 
 	for (const { name, extraSources } of ARCH_BENCHMARKS.filter((benchmark) => !benchmark.preserved)) {
 		test(`${name}: builds statically for x86_64 with -Wall -Wextra and no warning`, () => {
+			if (name === "hash") {
+				const built = runCmd("make", ["--no-print-directory", "-s", "-C", join(ROOT, "benchmarks", "hash"), "BUILD=static"]);
+				expect(built.status, built.stderr).toBe(0);
+				expect(built.stderr).toBe("");
+				const copy = runCmd("cp", [join(ROOT, "benchmarks", "hash", "build", "static", "hash"), join(newDir, "hash")]);
+				expect(copy.status, copy.stderr).toBe(0);
+				return;
+			}
 			const harnessSources = [join(HARNESS_DIR, "lm.c"), ...extraSources.map((s) => join(HARNESS_DIR, s))];
 			const compileFlags = ["-O3", "-march=native", "-std=c11", "-Wall", "-Wextra", "-D_GNU_SOURCE", "-static", "-I", HARNESS_DIR];
 			const built = runCmd("gcc", [...compileFlags, "-o", join(newDir, name), join(ROOT, "benchmarks", name, `${name}.c`), ...harnessSources, "-pthread"]);
@@ -286,6 +295,10 @@ describe("x86_64 build, quick runs, and byte-identical preservation", () => {
 			{ bin: "hash", env: { LM_PARAM_ALGORITHM: "crc32", LM_PARAM_SIZE_BYTES: "1048576" } },
 			{ bin: "hash", env: { LM_PARAM_ALGORITHM: "siphash", LM_PARAM_SIZE_BYTES: "1048576" } },
 			{ bin: "hash", env: { LM_PARAM_ALGORITHM: "sha256", LM_PARAM_SIZE_BYTES: "1048576" } },
+			{ bin: "hash", env: { LM_PARAM_ALGORITHM: "blake3", LM_PARAM_SIZE_BYTES: "65536" } },
+			{ bin: "hash", env: { LM_PARAM_ALGORITHM: "xxh3_64", LM_PARAM_SIZE_BYTES: "65536" } },
+			{ bin: "hash", env: { LM_PARAM_ALGORITHM: "xxh64", LM_PARAM_SIZE_BYTES: "65536" } },
+			{ bin: "hash", env: { LM_PARAM_ALGORITHM: "crc32c", LM_PARAM_SIZE_BYTES: "65536" } },
 			{ bin: "mutex", env: { LM_PARAM_THREADS: "1", LM_PARAM_PLACEMENT: "one_cpu" } },
 		];
 
@@ -316,6 +329,11 @@ describe("ARM64 compilation / syntax sanity", () => {
 			mkdirSync(outDir, { recursive: true });
 			// The TLS benchmarks link AWS-LC, which is not cross-built here; the syntax check below covers them.
 			for (const name of benchmarks.filter((candidate) => !linksAwsLc(candidate))) {
+				if (name === "compress" || name === "hash") {
+					const built = runCmd("make", ["--no-print-directory", "-C", join(ROOT, "benchmarks", name), "CC=aarch64-linux-gnu-gcc", "CFLAGS=-O3 -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE", "BUILD=dynamic"]);
+					expect(built.status, `aarch64 cross-compile failed for ${name}:\n${built.stderr}`).toBe(0);
+					continue;
+				}
 				const extra = harnessSourcesOf(name);
 				const sources = [join(ROOT, "benchmarks", name, `${name}.c`), join(HARNESS_DIR, "lm.c"), ...extra.map((s) => join(HARNESS_DIR, s))];
 				const built = runCmd("aarch64-linux-gnu-gcc", [
@@ -385,15 +403,23 @@ describe("ARM64 compilation / syntax sanity", () => {
 			if (include === null && process.env.LM_HTTP_GET_REQUIRED === "1") throw new Error("AWS-LC's headers are not here (no AWS_LC_DIR build, no AWS_LC_ARCHIVE)");
 			for (const name of benchmarks.filter((candidate) => include !== null || !linksAwsLc(candidate))) {
 				const tls = linksAwsLc(name) ? ["-I", include as string, '-DLM_AWS_LC_VERSION="5.14.0"', '-DLM_AWS_LC_SHA256="0"'] : [];
+				const vendorIncludes =
+					name === "hash"
+						? ["-I", join(ROOT, "benchmarks", "hash", "vendor", "blake3"), "-I", join(ROOT, "benchmarks", "hash", "vendor", "xxhash")]
+						: name === "compress"
+							? ["-I", join(ROOT, "benchmarks", "compress", "vendor", "zstd"), "-I", join(ROOT, "benchmarks", "compress", "vendor", "lz4")]
+							: [];
 				let srcPath = join(ROOT, "benchmarks", name, `${name}.c`);
 				if (name === "hash") {
 					// Host x86 gcc does not recognize ARM64 target("+crc") / target("+sha2") attributes.
-					const sanitized = readFileSync(srcPath, "utf8")
-						.replace(/,\s*target\("\+crc"\)/g, "")
-						.replace(/,\s*target\("\+sha2"\)/g, "")
-						.replace(/target\("\+sha2"\)/g, "unused");
+					const sanitizeArm = (code: string) =>
+						code
+							.replace(/,\s*target\("\+crc"\)/g, "")
+							.replace(/,\s*target\("\+sha2"\)/g, "")
+							.replace(/target\("\+sha2"\)/g, "unused");
+					writeFileSync(join(stubDir, "hash_modern.h"), sanitizeArm(readFileSync(join(ROOT, "benchmarks", "hash", "hash_modern.h"), "utf8")));
 					srcPath = join(stubDir, "hash_sanitized.c");
-					writeFileSync(srcPath, sanitized);
+					writeFileSync(srcPath, sanitizeArm(readFileSync(join(ROOT, "benchmarks", name, `${name}.c`), "utf8")));
 				}
 				const checked = runCmd("gcc", [
 					"-fsyntax-only",
@@ -409,6 +435,7 @@ describe("ARM64 compilation / syntax sanity", () => {
 					stubDir,
 					"-I",
 					HARNESS_DIR,
+					...vendorIncludes,
 					...tls,
 					srcPath,
 				]);

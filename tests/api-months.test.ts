@@ -764,11 +764,11 @@ describe("the check keeps up with the months", () => {
 	test("when a file is over its kind's ceiling, saying what to do", () => {
 		expect(CEILINGS.map((ceiling) => [ceiling.kind, ceiling.bytes])).toEqual([
 			["the table of contents", 153_000],
-			["the list of Series", 6_866_000],
+			["the list of Series", 6_998_000],
 			["a benchmark's list of Series", 1_024_000],
 			["the list of findings", 1_000_000],
 			["the list of findings v2", 1_000_000],
-			["a sliding-window catalog", 6_900_000],
+			["a sliding-window catalog", 7_200_000],
 			["a Series file", 1_470_000],
 			["a month file", 5_000_000],
 			["a price file", 1_000_000],
