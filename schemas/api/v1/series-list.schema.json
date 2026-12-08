@@ -516,7 +516,7 @@
             "economics_v1": {
               "description": "A summary of Method economics v1's Derivation of the Series; absent when that Method does not price it.",
               "type": "object",
-              "required": ["method", "covered", "figures"],
+              "required": ["method", "covered", "figures", "cpu", "per_physical_core", "per_vcpu"],
               "properties": {
                 "method": { "$ref": "#/$defs/method_economics" },
                 "covered": { "description": "Whether the instance's price is covered.", "type": "boolean" },
@@ -533,6 +533,18 @@
                     "compute_usd_per_1m_ops": { "description": "What the box's time costs per million operations, in USD.", "$ref": "#/$defs/number_or_null" },
                     "transfer_usd_per_gb": { "description": "What AWS charges per GB for the bytes the benchmark moves, in USD.", "$ref": "#/$defs/number_or_null" }
                   }
+                },
+                "cpu": {
+                  "description": "Compact CPU topology as every counted Run of the newest group recorded it; null when missing, disagreeing or non-AWS.",
+                  "anyOf": [{ "$ref": "#/$defs/compact_cpu" }, { "type": "null" }]
+                },
+                "per_physical_core": {
+                  "description": "Core-aware summary figures priced per physical core for single-threaded CPU benchmarks; null for multi-threaded, disk, network, S3 and probe benchmarks.",
+                  "anyOf": [{ "$ref": "#/$defs/unit_economics_figures" }, { "type": "null" }]
+                },
+                "per_vcpu": {
+                  "description": "Core-aware summary figures priced per vCPU for single-threaded CPU benchmarks; null for multi-threaded, disk, network, S3 and probe benchmarks.",
+                  "anyOf": [{ "$ref": "#/$defs/unit_economics_figures" }, { "type": "null" }]
                 }
               }
             },
@@ -759,6 +771,27 @@
           }
         },
         "operations_per_repetition": { "description": "The operations one repetition of each benchmark makes, by the benchmark's name, where it is more than one.", "type": "object", "additionalProperties": { "description": "One benchmark's operations per repetition, under its name.", "type": "number" } }
+      }
+    },
+    "compact_cpu": {
+      "description": "Compact CPU topology as every counted Run of the newest group recorded it.",
+      "type": "object",
+      "required": ["vcpus", "physical_cores", "threads_per_core"],
+      "properties": {
+        "vcpus": { "description": "Logical CPUs (vCPUs) on the instance.", "type": "integer", "minimum": 1 },
+        "physical_cores": { "description": "Physical CPU cores on the instance.", "type": "integer", "minimum": 1 },
+        "threads_per_core": { "description": "Hardware threads per physical core.", "type": "integer", "minimum": 1 }
+      }
+    },
+    "unit_economics_figures": {
+      "description": "Compact single-threaded CPU unit-economics figures on a per-physical-core or per-vCPU basis, each null when not covered or not applicable.",
+      "type": "object",
+      "required": ["usd_per_hour", "usd_per_gb_s", "usd_per_1m_ops", "compute_usd_per_1m_ops"],
+      "properties": {
+        "usd_per_hour": { "description": "On-Demand hourly price per physical core or per vCPU, in USD.", "$ref": "#/$defs/number_or_null" },
+        "usd_per_gb_s": { "description": "Hourly price per GB/s on this core or vCPU basis, in USD.", "$ref": "#/$defs/number_or_null" },
+        "usd_per_1m_ops": { "description": "Price per million operations on this core or vCPU basis, in USD.", "$ref": "#/$defs/number_or_null" },
+        "compute_usd_per_1m_ops": { "description": "Compute time cost per million operations on this core or vCPU basis, in USD.", "$ref": "#/$defs/number_or_null" }
       }
     }
   }

@@ -764,11 +764,11 @@ describe("the check keeps up with the months", () => {
 	test("when a file is over its kind's ceiling, saying what to do", () => {
 		expect(CEILINGS.map((ceiling) => [ceiling.kind, ceiling.bytes])).toEqual([
 			["the table of contents", 153_000],
-			["the list of Series", 7_095_000],
+			["the list of Series", 8_083_000],
 			["a benchmark's list of Series", 1_024_000],
 			["the list of findings", 1_000_000],
 			["the list of findings v2", 1_000_000],
-			["a sliding-window catalog", 7_200_000],
+			["a sliding-window catalog", 8_190_000],
 			["a Series file", 1_470_000],
 			["a month file", 5_000_000],
 			["a price file", 1_000_000],
@@ -915,6 +915,7 @@ describe("the schemas of the split", () => {
 		const list = read("series-list").$defs as Json;
 		expect(Object.keys(benchmark).sort()).toEqual([
 			"bytes_per_second_summary",
+			"compact_cpu",
 			"method_economics",
 			"method_findings",
 			"method_findings_v2",
@@ -937,6 +938,7 @@ describe("the schemas of the split", () => {
 			"stat_summary",
 			"target",
 			"time",
+			"unit_economics_figures",
 			"url",
 		]);
 		for (const name of Object.keys(benchmark)) expect([name, benchmark[name]]).toEqual([name, list[name]]);

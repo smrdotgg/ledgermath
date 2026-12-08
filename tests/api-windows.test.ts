@@ -18,7 +18,7 @@
 
 import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -43,6 +43,7 @@ import {
 	FINDINGS_PATH,
 	FINDINGS_V2_PATH,
 	LAYOUT,
+	LIST_PATH,
 	readApiSchemas,
 	readBootFiles,
 	readBootSummaries,
@@ -810,7 +811,9 @@ describe("layout 4: CloudFront edge routing and site tree reader / fetcher", () 
 		const fakeEbsEcon: economics.SeriesEconomics = {
 			...sampleEcon,
 			group_id: "B",
-			profile: { ...sampleEcon.profile, disk: "root_volume", iops: true },
+			profile: { ...sampleEcon.profile, disk: "root_volume", iops: true, single_threaded_cpu: false },
+			per_physical_core: null,
+			per_vcpu: null,
 			ratios: {
 				...sampleEcon.ratios,
 				volume_usd_per_month: { covered: true, value: 5.12, unit: "USD per month", formula: "64 * 0.08", citations: [] },
@@ -865,5 +868,110 @@ describe("layout 4: CloudFront edge routing and site tree reader / fetcher", () 
 		// Newest Group B keeps exact volume + total + IOPS pricing:
 		expect(ebsWindows["1d"].by_group.B.figures.total_usd_per_hour).toBeCloseTo(0.096 + 5.12 / 730, 6);
 		expect(ebsWindows["1d"].by_group.B.figures.usd_per_10k_iops).toBeGreaterThan(0);
+		expect(ebsWindows["1d"].per_physical_core).toBeNull();
+		expect(ebsWindows["1d"].per_vcpu).toBeNull();
+		expect(ebsWindows["1d"].by_group.B?.per_physical_core).toBeNull();
+	});
+
+	test("exposes compact cpu, per_physical_core, and per_vcpu in series.json, benchmark lists, windows/*.json, and full Figures in series/<id>.json (including windows and by_group)", async () => {
+		// Inject consistent 16-core / 32-vCPU (SMT 2:1) topology into every Run of the fixture and re-derive economics v1.
+		const smtTopo: economics.ObservedCpu = { vcpus: 32, physical_cores: 16, threads_per_core: 2, source: "lscpu" };
+		const cpuEvidence: Record<string, economics.RunCpu> = {};
+		for (const d of fx.runsV1.derivations) {
+			for (const run of d.runs) cpuEvidence[run.id] = { cpu: smtTopo, reason: null };
+		}
+		const prices = readPriceDirectory(join(fx.runsDir, "prices"));
+		const econWithCpu = JSON.parse(
+			economics.serialize(economics.derive({ runs: fx.runsV1, prices, evidence: { runs: {}, cpu: cpuEvidence } })),
+		) as economics.EconomicsFile;
+
+		const tree = buildApi({
+			base: DEFAULT_BASE,
+			docs: "https://example.test/docs",
+			runsV1: fx.runsV1,
+			requests: fx.requestsV1,
+			ops: fx.ops,
+			requestsV2: fx.requestsV2,
+			probes: fx.probes,
+			economics: econWithCpu,
+			findings: fx.findingsV1,
+			findingsV2: fx.findingsV2,
+			prices: readPriceFiles(fx.runsDir),
+			boots: readBootSummaries(fx.runsDir),
+			bootFiles: readBootFiles(fx.runsDir),
+			schemas: readApiSchemas(),
+		});
+		const dir = mkdtempSync(join(tmpdir(), "api-windows-cpu-"));
+		try {
+			for (const [path, bytes] of tree) {
+				mkdirSync(dirname(join(dir, path)), { recursive: true });
+				writeFileSync(join(dir, path), bytes);
+			}
+			const checked = checkApi({
+				tree: dir,
+				runs: fx.runsDir,
+				base: DEFAULT_BASE,
+				runsV1: fx.runsV1,
+				requests: fx.requestsV1,
+				ops: fx.ops,
+				requestsV2: fx.requestsV2,
+				probes: fx.probes,
+				economics: econWithCpu,
+				findings: fx.findingsV1,
+				findingsV2: fx.findingsV2,
+			});
+			expect(checked.problems).toEqual([]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+
+		// Single-threaded memory_read (rollbackMemory) has cpu + per_physical_core + per_vcpu everywhere
+		const list = readJson(tree, LIST_PATH);
+		const row = (list.series as Json[]).find((r) => r.id === fx.ids.rollbackMemory)!;
+		expect(row.derivations.economics_v1.cpu).toEqual({ vcpus: 32, physical_cores: 16, threads_per_core: 2 });
+		expect(row.derivations.economics_v1.per_physical_core.usd_per_hour).toBeCloseTo(row.derivations.economics_v1.figures.usd_per_hour / 16, 12);
+		expect(row.derivations.economics_v1.per_vcpu.usd_per_hour).toBeCloseTo(row.derivations.economics_v1.per_physical_core.usd_per_hour / 2, 12);
+		expect(row.derivations.economics_v1.per_physical_core.usd_per_gb_s).toBeCloseTo(row.derivations.economics_v1.figures.usd_per_gb_s / 16, 12);
+		expect(row.derivations.economics_v1.per_vcpu.usd_per_gb_s).toBeCloseTo(row.derivations.economics_v1.per_physical_core.usd_per_gb_s / 2, 12);
+
+		// Series file has full Figures at top-level, in windows, and in by_group (with Group A cheaper per core than slower Group B!)
+		const seriesFile = readJson(tree, seriesPath(fx.ids.rollbackMemory));
+		const econBlock = seriesFile.derivations.economics_v1;
+		expect(econBlock.cpu).toEqual(smtTopo);
+		expect(econBlock.per_physical_core.usd_per_gb_s.covered).toBe(true);
+		expect(econBlock.per_physical_core.usd_per_gb_s.formula).toContain("physical_cores");
+		expect(econBlock.per_vcpu.usd_per_gb_s.formula).toContain("vcpus");
+		expect(econBlock.windows["7d"].per_physical_core.usd_per_gb_s.covered).toBe(true);
+		expect(econBlock.windows["7d"].by_group.A.per_physical_core.usd_per_gb_s.value).toBeLessThan(
+			econBlock.windows["7d"].by_group.B.per_physical_core.usd_per_gb_s.value,
+		);
+		expect(econBlock.windows["7d"].by_group.A.per_vcpu.usd_per_gb_s.value).toBeCloseTo(
+			econBlock.windows["7d"].by_group.A.per_physical_core.usd_per_gb_s.value / 2,
+			12,
+		);
+
+		// Sliding window catalog v1/windows/7d.json mirrors compact cpu + per_physical_core + per_vcpu
+		const win7d = readJson(tree, windowPath("7d"));
+		const winRow = (win7d.series as Json[]).find((r) => r.id === fx.ids.rollbackMemory)!;
+		expect(winRow.derivations.economics_v1.cpu).toEqual({ vcpus: 32, physical_cores: 16, threads_per_core: 2 });
+		expect(winRow.derivations.economics_v1.per_physical_core.usd_per_gb_s).toBe(econBlock.windows["7d"].per_physical_core.usd_per_gb_s.value);
+		expect(winRow.derivations.economics_v1.per_vcpu.usd_per_gb_s).toBe(econBlock.windows["7d"].per_vcpu.usd_per_gb_s.value);
+
+		// Empty 1d window for staleMemory reports covered: false Figures in series file and null values in v1/windows/1d.json
+		const oldSeriesFile = readJson(tree, seriesPath(fx.ids.staleMemory));
+		expect(oldSeriesFile.derivations.economics_v1.windows["1d"].per_physical_core.usd_per_hour.covered).toBe(false);
+		const win1d = readJson(tree, windowPath("1d"));
+		const oldWinRow = (win1d.series as Json[]).find((r) => r.id === fx.ids.staleMemory)!;
+		expect(oldWinRow.derivations.economics_v1.per_physical_core.usd_per_hour).toBeNull();
+		expect(oldWinRow.derivations.economics_v1.per_vcpu.usd_per_hour).toBeNull();
+
+		// Non-single-threaded Series (net_rtt) has cpu populated, per_physical_core/per_vcpu strictly null everywhere
+		const netRow = (list.series as Json[]).find((r) => r.id === fx.ids.netRtt)!;
+		expect(netRow.derivations.economics_v1.cpu).toEqual({ vcpus: 32, physical_cores: 16, threads_per_core: 2 });
+		expect(netRow.derivations.economics_v1.per_physical_core).toBeNull();
+		expect(netRow.derivations.economics_v1.per_vcpu).toBeNull();
+		const netWinRow = (win7d.series as Json[]).find((r) => r.id === fx.ids.netRtt)!;
+		expect(netWinRow.derivations.economics_v1.per_physical_core).toBeNull();
+		expect(netWinRow.derivations.economics_v1.per_vcpu).toBeNull();
 	});
 });

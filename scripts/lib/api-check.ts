@@ -171,6 +171,9 @@ import {
 	buildProbesWindows,
 	buildRequestsWindows,
 	buildRunsWindows,
+	compactCpu,
+	compactUnitFigures,
+	ECONOMICS_UNIT_FIGURE_KEYS,
 	summarizeWindowFindingsV2,
 	WINDOW_NAMES,
 	windowBounds,
@@ -380,9 +383,9 @@ export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number
 	{
 		kind: "the list of Series",
 		path: /^v1\/series\.json$/,
-		bytes: 7_095_000,
+		bytes: 8_083_000,
 		whenHit:
-			"a row is about 1 KB, so this is about 1,000 Series (1,000,000 at layout 1, raised by the 4.9% at most a row's boots add, and by the 9.8% a row's target and service add, for aws and s3_fixtures, and what a Series is, once, at layout 3; a longer provider's or Service's name adds its extra length to each of its rows); on 2026-12-02 raised by the 1,103,518 bytes the four Methods' summaries can add at most to the 504 Series schedule.json made then, and their words, once, again by the 13,808 bytes economics v1's words can add once it read each EBS volume from the Runs (longer definitions, and its volumes, each distinct spec once: as many as one for each Series of the schedule on an EBS disk, 122 then, since two Series' newest groups can come from different boots, each spec at its widest), and again by 1,333,921 bytes for the full 7x7 global mesh (net_region_mesh) and 7x7 S3 mesh (s3_throughput and warm + aged read-once http_get across all 7 Regions: 967 scheduled Series total, 432 ops_v1), and on 2026-12-03 by 119,769 bytes for 74 more (hash at 1 MiB and 100 MiB, memory_write on every CPU, sort of 64 MiB, http_put of 16 MiB, and 256 KiB sequential disk_read_io_uring, whose 11 EBS Series add as many volume specs: 1,041 scheduled Series total, 446 ops_v1, 34 requests v2), and again by 4,706 bytes for economics v1's Regions, one for each of the 7 Regions the schedule's targets are in (us-east-2, and the remote targets' six), and on 2026-12-04 by 1,235,453 bytes for the six v2 targets running alongside v1 during the soak (c8gn.24xlarge with gp3/io2 EBS and c=128/256 S3 sweeps, c8i.24xlarge, c8a.24xlarge, c8gn.16xlarge with 16/32-stream peers, i8g.4xlarge, i7i.4xlarge, and i4g/i7i/i8g S3 throughput sweeps: 1,553 scheduled Series total, 641 ops_v1, 73 requests v2, 244 EBS volume specs), and on 2026-12-07 by 162,748 bytes for the us-east-2a and us-east-2b multi-AZ probes (c8i.2xlarge S3 Express, S3 Standard, and root EBS latency probes across all 3 AZs: 1,603 scheduled Series total, 657 ops_v1, 93 requests v2, 248 EBS volume specs), on 2026-12-07 by 119,424 bytes for Method probes v1 (862 bytes per row at most across 24 ec2_launch_probe Series covering every measured (instance_type, zone), its words once at 5,475 bytes, plus the 21 added Spot probe Series: 1,624 scheduled Series total, 678 ops_v1, 93 requests v2, 24 probes v1), at layout 4 by 635,792 bytes for Method findings v2 (387 bytes per row at most across 1,624 Series plus its words once at 7,304 bytes), on 2026-12-08 by 395,896 bytes for 82 s3_put_throughput Series (1,706 scheduled Series total, 760 ops_v1), on 2026-12-08 by 463,488 bytes for 96 new s3_throughput PR A Series (1 GiB/10 GiB Range GET, prefix pools, 4 KiB RPS, TLS vs HTTP, c=512, sustained 10 s, daily 6-minute soak: 1,802 scheduled Series total, 856 ops_v1, 93 requests v2, 24 probes v1), on 2026-12-08 by 13,260 bytes for the net_throughput overhaul (+12 net Series: 1,814 scheduled Series total), on 2026-12-08 by 106,080 bytes for 96 out-of-cache memory and parallel sort Series (1,910 scheduled Series total), on 2026-12-08 by 132,600 bytes for 120 modern compression and hashing Series (2,030 scheduled Series total), and on 2026-12-08 by 96,964 bytes for the multi-queue NVMe and EBS io_uring overhaul (20 new disk_read_io_uring / disk_write_io_uring Series on i8g.4xlarge, i7i.4xlarge, and c8gn.24xlarge, adding 4 EBS volume specs: 2,050 scheduled Series total, 876 ops_v1, 93 requests v2, 24 probes v1, 252 EBS volume specs); a schedule that makes more Series fails tests/api-ceilings.test.ts before it brings the list here; one Run's long params can bring it here sooner, which #81 is to bound; splitting the list (by benchmark, say) changes what v1/series.json holds, a v2 change, so decide it with the maintainer; each benchmark's list already holds its rows, so a reader seldom needs this one",
+			"a row is about 1 KB, so this is about 1,000 Series (1,000,000 at layout 1, raised by the 4.9% at most a row's boots add, and by the 9.8% a row's target and service add, for aws and s3_fixtures, and what a Series is, once, at layout 3; a longer provider's or Service's name adds its extra length to each of its rows); on 2026-12-02 raised by the 1,103,518 bytes the four Methods' summaries can add at most to the 504 Series schedule.json made then, and their words, once, again by the 13,808 bytes economics v1's words can add once it read each EBS volume from the Runs (longer definitions, and its volumes, each distinct spec once: as many as one for each Series of the schedule on an EBS disk, 122 then, since two Series' newest groups can come from different boots, each spec at its widest), and again by 1,333,921 bytes for the full 7x7 global mesh (net_region_mesh) and 7x7 S3 mesh (s3_throughput and warm + aged read-once http_get across all 7 Regions: 967 scheduled Series total, 432 ops_v1), and on 2026-12-03 by 119,769 bytes for 74 more (hash at 1 MiB and 100 MiB, memory_write on every CPU, sort of 64 MiB, http_put of 16 MiB, and 256 KiB sequential disk_read_io_uring, whose 11 EBS Series add as many volume specs: 1,041 scheduled Series total, 446 ops_v1, 34 requests v2), and again by 4,706 bytes for economics v1's Regions, one for each of the 7 Regions the schedule's targets are in (us-east-2, and the remote targets' six), and on 2026-12-04 by 1,235,453 bytes for the six v2 targets running alongside v1 during the soak (c8gn.24xlarge with gp3/io2 EBS and c=128/256 S3 sweeps, c8i.24xlarge, c8a.24xlarge, c8gn.16xlarge with 16/32-stream peers, i8g.4xlarge, i7i.4xlarge, and i4g/i7i/i8g S3 throughput sweeps: 1,553 scheduled Series total, 641 ops_v1, 73 requests v2, 244 EBS volume specs), and on 2026-12-07 by 162,748 bytes for the us-east-2a and us-east-2b multi-AZ probes (c8i.2xlarge S3 Express, S3 Standard, and root EBS latency probes across all 3 AZs: 1,603 scheduled Series total, 657 ops_v1, 93 requests v2, 248 EBS volume specs), on 2026-12-07 by 119,424 bytes for Method probes v1 (862 bytes per row at most across 24 ec2_launch_probe Series covering every measured (instance_type, zone), its words once at 5,475 bytes, plus the 21 added Spot probe Series: 1,624 scheduled Series total, 678 ops_v1, 93 requests v2, 24 probes v1), at layout 4 by 635,792 bytes for Method findings v2 (387 bytes per row at most across 1,624 Series plus its words once at 7,304 bytes), on 2026-12-08 by 395,896 bytes for 82 s3_put_throughput Series (1,706 scheduled Series total, 760 ops_v1), on 2026-12-08 by 463,488 bytes for 96 new s3_throughput PR A Series (1 GiB/10 GiB Range GET, prefix pools, 4 KiB RPS, TLS vs HTTP, c=512, sustained 10 s, daily 6-minute soak: 1,802 scheduled Series total, 856 ops_v1, 93 requests v2, 24 probes v1), on 2026-12-08 by 13,260 bytes for the net_throughput overhaul (+12 net Series: 1,814 scheduled Series total), on 2026-12-08 by 106,080 bytes for 96 out-of-cache memory and parallel sort Series (1,910 scheduled Series total), on 2026-12-08 by 132,600 bytes for 120 modern compression and hashing Series (2,030 scheduled Series total), on 2026-12-08 by 96,964 bytes for the multi-queue NVMe and EBS io_uring overhaul (20 new disk_read_io_uring / disk_write_io_uring Series on i8g.4xlarge, i7i.4xlarge, and c8gn.24xlarge, adding 4 EBS volume specs: 2,050 scheduled Series total, 876 ops_v1, 93 requests v2, 24 probes v1, 252 EBS volume specs), and on 2026-12-08 by 989,583 bytes for core-aware single-threaded CPU economics (compact cpu topology, per_physical_core and per_vcpu summary figures adding at most 482 bytes per row across 2,050 Series plus 1,483 bytes of definitions once); a schedule that makes more Series fails tests/api-ceilings.test.ts before it brings the list here; one Run's long params can bring it here sooner, which #81 is to bound; splitting the list (by benchmark, say) changes what v1/series.json holds, a v2 change, so decide it with the maintainer; each benchmark's list already holds its rows, so a reader seldom needs this one",
 	},
 	{
 		kind: "a benchmark's list of Series",
@@ -408,7 +411,7 @@ export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number
 	{
 		kind: "a sliding-window catalog",
 		path: WINDOW_PATH,
-		bytes: 7_200_000,
+		bytes: 8_190_000,
 		whenHit:
 			"each sliding-window catalog file holds one compact row per Series (without histograms or per-group breakdowns), roughly the same size as v1/series.json",
 	},
@@ -583,6 +586,8 @@ const ROW_METRICS = 8;
 const METRIC_NAME_CHARACTERS = 64;
 /** By the design: the figures of economics v1 a row gives, each a covered figure's value or null. */
 const ROW_ECONOMICS = ["usd_per_hour", "total_usd_per_hour", "usd_per_gb_s", "usd_per_10k_iops", "usd_per_1m_ops", "compute_usd_per_1m_ops", "transfer_usd_per_gb"] as const;
+/** By the design: the core-aware figures of economics v1 a row gives under per_physical_core and per_vcpu. */
+const ROW_UNIT_ECONOMICS = ECONOMICS_UNIT_FIGURE_KEYS;
 /** By the design: what a row counts a Series' findings by. */
 const FINDING_SEVERITIES = ["high", "medium", "info"] as const;
 const FINDING_KINDS = ["code_or_kernel_shift", "cloud_drift", "multimodal_levels", "best_value"] as const;
@@ -1571,6 +1576,9 @@ export function checkApi(sources: CheckSources): CheckResult {
 									covered: economicsWindows[w].covered,
 									basis_runs: economicsWindows[w].basis_runs,
 									figures: economicsWindows[w].figures,
+									cpu: compactCpu(ofEconomics?.cpu),
+									per_physical_core: compactUnitFigures(economicsWindows[w].per_physical_core),
+									per_vcpu: compactUnitFigures(economicsWindows[w].per_vcpu),
 								},
 							}),
 					...(ofFindingsV2 === undefined || !sources.findingsV2 ? {} : { findings_v2: summarizeWindowFindingsV2(ofFindingsV2, boundsMap[w]) }),
@@ -1710,10 +1718,13 @@ export function checkApi(sources: CheckSources): CheckResult {
 							derived_by: ofEconomics.derived_by,
 							profile: ofEconomics.profile,
 							volume: ofEconomics.volume,
+							cpu: ofEconomics.cpu,
 							basis: ofEconomics.basis,
 							covered: ofEconomics.covered,
 							reason: ofEconomics.reason,
 							ratios: ofEconomics.ratios,
+							per_physical_core: ofEconomics.per_physical_core,
+							per_vcpu: ofEconomics.per_vcpu,
 							...(economicsWindows === undefined ? {} : { windows: economicsWindows }),
 						},
 				"economics v1's Derivation of the Series holds it",
@@ -2472,12 +2483,24 @@ function rowOf(file: Json): Json {
 			pool: probes.pool,
 		};
 	}
-	// economics v1: whether the instance is priced, and each of ROW_ECONOMICS' figures' values, null where not covered or not applying.
+	// economics v1: whether the instance is priced, each of ROW_ECONOMICS' figures' values, compact CPU topology, and core-aware summary figures.
 	const economics = derivations.economics_v1 as Json | undefined;
 	if (economics !== undefined) {
 		const ratios = economics.ratios as Json;
 		const value = (figure: unknown): unknown => (isObject(figure) && figure.covered === true ? figure.value : null);
-		(row.derivations as Json).economics_v1 = { method: economics.method, covered: economics.covered, figures: Object.fromEntries(ROW_ECONOMICS.map((name) => [name, value(ratios[name])])) };
+		const cpu = isObject(economics.cpu)
+			? { vcpus: economics.cpu.vcpus, physical_cores: economics.cpu.physical_cores, threads_per_core: economics.cpu.threads_per_core }
+			: null;
+		const unitFigures = (block: unknown): unknown =>
+			isObject(block) ? Object.fromEntries(ROW_UNIT_ECONOMICS.map((name) => [name, value(block[name])])) : null;
+		(row.derivations as Json).economics_v1 = {
+			method: economics.method,
+			covered: economics.covered,
+			figures: Object.fromEntries(ROW_ECONOMICS.map((name) => [name, value(ratios[name])])),
+			cpu,
+			per_physical_core: unitFigures(economics.per_physical_core),
+			per_vcpu: unitFigures(economics.per_vcpu),
+		};
 	}
 	// findings v1: how many, by severity and by kind.
 	const findings = derivations.findings_v1 as Json | undefined;

@@ -67,6 +67,7 @@ import {
 	ROUNDS,
 	ROW_ECONOMICS,
 	ROW_METRICS,
+	ROW_UNIT_ECONOMICS,
 	SERIES_FILES,
 	seriesPath,
 	VERSIONING,
@@ -124,8 +125,8 @@ const FIGURES_BEFORE_METHODS = FIGURES.replace(
 );
 /** The layout-3 ceilings: what the check refused before the four Methods of 2026-12-02. */
 const LAYOUT_3 = { index: 123_000, list: 1_155_000, series: 1_470_000 };
-/** The layout-3 ceilings after the four Methods + probes v1, before layout 4 (sliding windows + findings v2). */
-const LAYOUT_3_METHODS = { index: 150_000, list: 6_293_000, series: 1_470_000 };
+/** The layout-3 ceilings after the four Methods + probes v1 + core-aware economics, before layout 4 (sliding windows + findings v2). */
+const LAYOUT_3_METHODS = { index: 150_000, list: 7_282_000, series: 1_470_000 };
 
 describe("each ceiling layout 2 raised rose by the most layout 2 can add, derived from the writer", () => {
 	test("the list of Series: a row gains at most its boots, against the least a layout-1 row takes", () => {
@@ -318,7 +319,14 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 				launch_latency: { runs: MAX, count: MAX, min_ns: FIGURE, p50_ns: FIGURE, p95_ns: FIGURE, max_ns: FIGURE },
 			},
 		},
-		economics_v1: { method: { name: "economics", version: 1 }, covered: false, figures: Object.fromEntries(ROW_ECONOMICS.map((name) => [name, FIGURE])) },
+		economics_v1: {
+			method: { name: "economics", version: 1 },
+			covered: false,
+			figures: Object.fromEntries(ROW_ECONOMICS.map((name) => [name, FIGURE])),
+			cpu: { vcpus: MAX, physical_cores: MAX, threads_per_core: MAX },
+			per_physical_core: Object.fromEntries(ROW_UNIT_ECONOMICS.map((name) => [name, FIGURE])),
+			per_vcpu: Object.fromEntries(ROW_UNIT_ECONOMICS.map((name) => [name, FIGURE])),
+		},
 		findings_v1: {
 			method: { name: "findings", version: 1 },
 			count: MAX,
@@ -328,7 +336,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 	};
 
 	test("a row gains at most what each Method's summary takes at its longest", () => {
-		expect(adds({ economics_v1: summaries.economics_v1 })).toBe(396);
+		expect(adds({ economics_v1: summaries.economics_v1 })).toBe(878);
 		expect(adds({ findings_v1: summaries.findings_v1 })).toBe(322);
 		expect(adds({ ops_v1: summaries.ops_v1 })).toBe(3_723);
 		expect(adds({ requests_v2: summaries.requests_v2 })).toBe(3_343);
@@ -452,7 +460,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		};
 		expect(fixture.economics.regions.map((region) => region.region)).toEqual(["us-east-2"]);
 		const headers = written({ methods: { runs_v1: {}, ...words } }, shapes["series-list"]) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
-		expect(headers).toBe(71_938);
+		expect(headers).toBe(73_421);
 		const perRow = adds({ economics_v1: summaries.economics_v1 }) + adds({ findings_v1: summaries.findings_v1 });
 		const bound =
 			LAYOUT_3.list +
@@ -461,7 +469,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) +
 			SCHEDULED.probes.series * adds({ probes_v1: summaries.probes_v1 }) +
 			headers;
-		expect(bound).toBe(6_291_773);
+		expect(bound).toBe(7_281_356);
 		expect([LAYOUT_3_METHODS.list >= bound, LAYOUT_3_METHODS.list - bound < 2_000]).toEqual([true, true]);
 	});
 

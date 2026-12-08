@@ -1044,10 +1044,36 @@
         "operations_per_repetition": { "description": "The operations one repetition of each benchmark makes, by the benchmark's name, where it is more than one.", "type": "object", "additionalProperties": { "description": "One benchmark's operations per repetition, under its name.", "type": "number" } }
       }
     },
+    "cpu_topology": {
+      "description": "The instance's CPU topology as every counted Run of the newest group recorded it (lscpu primary, ec2_instance CpuOptions fallback).",
+      "type": "object",
+      "required": ["vcpus", "physical_cores", "threads_per_core", "source"],
+      "properties": {
+        "vcpus": { "description": "Logical CPUs (vCPUs) on the instance, equal to physical_cores × threads_per_core.", "type": "integer", "minimum": 1 },
+        "physical_cores": { "description": "Physical CPU cores on the instance.", "type": "integer", "minimum": 1 },
+        "threads_per_core": { "description": "Hardware threads per physical core (1 on non-SMT instances, 2 on 2-way SMT instances).", "type": "integer", "minimum": 1 },
+        "source": {
+          "description": "Where the CPU topology was read: lscpu when every counted Run's came from the lscpu section, ec2_instance when any Run fell back to ec2_instance CpuOptions.",
+          "enum": ["lscpu", "ec2_instance"]
+        }
+      }
+    },
+    "unit_ratios": {
+      "description": "Single-threaded CPU unit-economics figures on a per-physical-core or per-vCPU basis, each citing the instance's EC2 On-Demand price row.",
+      "type": "object",
+      "required": ["usd_per_hour", "usd_per_gb_s", "usd_per_tb_transferred", "compute_usd_per_1m_ops", "usd_per_1m_ops"],
+      "properties": {
+        "usd_per_hour": { "description": "On-Demand hourly price per physical core or per vCPU.", "$ref": "#/$defs/figure" },
+        "usd_per_gb_s": { "description": "Hourly price per GB/s on this core or vCPU basis; null when the benchmark has no sustained bandwidth rate.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+        "usd_per_tb_transferred": { "description": "Cost to move 10^12 bytes on this core or vCPU basis; null when the benchmark has no sustained bandwidth rate.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+        "compute_usd_per_1m_ops": { "description": "Cost per million operations on this core or vCPU basis; null when a repetition is not a fixed number of operations.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+        "usd_per_1m_ops": { "description": "Cost per million operations on this core or vCPU basis (equal to compute_usd_per_1m_ops for single-threaded CPU benchmarks); null when it does not apply.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] }
+      }
+    },
     "economics_v1": {
       "description": "Method economics, version 1: the unit economics of the Series, each figure citing the AWS prices it was made from. Its basis is the newest group's medians, and the Runs behind them are runs v1's counted points of that group (group_id), as the month files hold them.",
       "type": "object",
-      "required": ["method", "definitions", "constants", "region", "group_id", "series_run_count", "group_run_count", "derived_by", "profile", "volume", "basis", "covered", "reason", "ratios"],
+      "required": ["method", "definitions", "constants", "region", "group_id", "series_run_count", "group_run_count", "derived_by", "profile", "volume", "cpu", "basis", "covered", "reason", "ratios", "per_physical_core", "per_vcpu"],
       "properties": {
         "method": { "$ref": "#/$defs/method_economics" },
         "definitions": { "$ref": "#/$defs/definitions" },
@@ -1060,7 +1086,7 @@
         "profile": {
           "description": "Which figures apply to the Series, read from its benchmark, params and Service.",
           "type": "object",
-          "required": ["bandwidth", "iops", "per_operation", "operations_per_repetition", "s3_request", "transfer", "network", "disk"],
+          "required": ["bandwidth", "iops", "per_operation", "operations_per_repetition", "s3_request", "transfer", "network", "disk", "single_threaded_cpu"],
           "properties": {
             "bandwidth": { "description": "Its bytes per second is a sustained rate worth a price per GB/s.", "type": "boolean" },
             "iops": { "description": "One repetition is one I/O to the device, so 10^9 / the time per repetition is IOPS: not for disk_write with sync none, which the page cache absorbs.", "type": "boolean" },
@@ -1079,7 +1105,8 @@
             },
             "transfer": { "description": "What kind of transfer charge the bytes it moves incur: cross_az, same_az, s3_express_retrieval or s3_express_upload; null for none.", "$ref": "#/$defs/string_or_null" },
             "network": { "description": "The benchmark moves data over a network.", "type": "boolean" },
-            "disk": { "description": "The name of the disk the benchmark used, when it names one.", "$ref": "#/$defs/string_or_null" }
+            "disk": { "description": "The name of the disk the benchmark used, when it names one.", "$ref": "#/$defs/string_or_null" },
+            "single_threaded_cpu": { "description": "True when the benchmark is a single-threaded CPU or memory compute benchmark that also receives per-physical-core and per-vCPU unit economics.", "type": "boolean" }
           }
         },
         "volume": {
@@ -1103,6 +1130,10 @@
             },
             { "type": "null" }
           ]
+        },
+        "cpu": {
+          "description": "The instance's CPU topology as every counted Run of the newest group recorded it; null when missing, disagreeing or non-AWS.",
+          "anyOf": [{ "$ref": "#/$defs/cpu_topology" }, { "type": "null" }]
         },
         "basis": {
           "description": "What every figure of the Series is made from: the newest group's 50th percentiles, as runs v1 gives them.",
@@ -1136,6 +1167,14 @@
             "transfer_usd_per_gb": { "description": "What AWS charges per GB for the bytes the benchmark moves; null where no such charge applies.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
             "internet_egress_usd_per_gb": { "description": "For reference, beside a benchmark that moves data over a network: the first paid tier of data out of the Region to the internet; null for any other.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] }
           }
+        },
+        "per_physical_core": {
+          "description": "Single-threaded CPU unit economics priced on one physical core (instance hourly price divided by physical_cores); null when profile.single_threaded_cpu is false.",
+          "anyOf": [{ "$ref": "#/$defs/unit_ratios" }, { "type": "null" }]
+        },
+        "per_vcpu": {
+          "description": "Single-threaded CPU unit economics priced on one vCPU (instance hourly price divided by vcpus); null when profile.single_threaded_cpu is false.",
+          "anyOf": [{ "$ref": "#/$defs/unit_ratios" }, { "type": "null" }]
         },
         "windows": { "description": "Sliding-window × group stratification (1d, 7d, 30d and 365d) of unit-economics ratios and figures. Written since layout 4.", "$ref": "#/$defs/economics_windows" }
       }
@@ -1547,20 +1586,28 @@
     "economics_window_group": {
       "description": "One group's economics v1 figures within a sliding window.",
       "type": "object",
-      "required": ["covered", "reason", "basis_runs", "first_run_started_at", "newest_run_started_at", "figures"],
+      "required": ["covered", "reason", "basis_runs", "first_run_started_at", "newest_run_started_at", "figures", "per_physical_core", "per_vcpu"],
       "properties": {
         "covered": { "description": "Whether this group is priced in this window.", "type": "boolean" },
         "reason": { "description": "Why not covered; null when covered.", "$ref": "#/$defs/string_or_null" },
         "basis_runs": { "description": "Counted Runs of this group in this window behind the medians.", "type": "integer", "minimum": 0 },
         "first_run_started_at": { "description": "When the first Run of this group in this window started.", "$ref": "#/$defs/time" },
         "newest_run_started_at": { "description": "When the newest Run of this group in this window started.", "$ref": "#/$defs/time" },
-        "figures": { "$ref": "#/$defs/economics_window_figures" }
+        "figures": { "$ref": "#/$defs/economics_window_figures" },
+        "per_physical_core": {
+          "description": "Single-threaded CPU unit economics for this group on a per-physical-core basis; null when profile.single_threaded_cpu is false.",
+          "anyOf": [{ "$ref": "#/$defs/unit_ratios" }, { "type": "null" }]
+        },
+        "per_vcpu": {
+          "description": "Single-threaded CPU unit economics for this group on a per-vCPU basis; null when profile.single_threaded_cpu is false.",
+          "anyOf": [{ "$ref": "#/$defs/unit_ratios" }, { "type": "null" }]
+        }
       }
     },
     "economics_window": {
       "description": "Method economics v1 figures restricted to one sliding window, overall and by group.",
       "type": "object",
-      "required": ["start", "end", "covered", "reason", "groups", "basis_runs", "figures", "ratios", "by_group"],
+      "required": ["start", "end", "covered", "reason", "groups", "basis_runs", "figures", "ratios", "per_physical_core", "per_vcpu", "by_group"],
       "properties": {
         "start": { "description": "Inclusive UTC start of the window.", "$ref": "#/$defs/window_time_or_null" },
         "end": { "description": "Inclusive UTC end of the window.", "$ref": "#/$defs/window_time_or_null" },
@@ -1570,6 +1617,14 @@
         "basis_runs": { "description": "Counted Runs in this window behind the medians.", "type": "integer", "minimum": 0 },
         "figures": { "$ref": "#/$defs/economics_window_figures" },
         "ratios": { "$ref": "#/$defs/economics_window_ratios" },
+        "per_physical_core": {
+          "description": "Single-threaded CPU unit economics in this window on a per-physical-core basis; null when profile.single_threaded_cpu is false.",
+          "anyOf": [{ "$ref": "#/$defs/unit_ratios" }, { "type": "null" }]
+        },
+        "per_vcpu": {
+          "description": "Single-threaded CPU unit economics in this window on a per-vCPU basis; null when profile.single_threaded_cpu is false.",
+          "anyOf": [{ "$ref": "#/$defs/unit_ratios" }, { "type": "null" }]
+        },
         "by_group": { "description": "Per-group economics for every group ID in groups.", "type": "object", "additionalProperties": { "description": "One group's window economics.", "$ref": "#/$defs/economics_window_group" } }
       }
     },

@@ -129,12 +129,15 @@ const DATA: Readonly<Record<Kind, readonly string[]>> = {
 		"/derivations/*/windows",
 		// Each Run's point: what the Method derived from that Run, its reasons for not counting it included.
 		"/derivations/*/newest_points",
-		// economics v1's figures of this Series: each formula and reason names its instance type, Region and volume, read from its Runs and params.
+		// economics v1's figures of this Series: each formula and reason names its instance type, Region, volume and CPU topology, read from its Runs and params.
 		"/derivations/*/region",
 		"/derivations/*/profile",
 		"/derivations/*/volume",
+		"/derivations/*/cpu",
 		"/derivations/*/reason",
 		"/derivations/*/ratios",
+		"/derivations/*/per_physical_core",
+		"/derivations/*/per_vcpu",
 		// findings v1's findings of this Series: each names the Series' benchmark and params, as its Runs give them.
 		"/derivations/*/findings",
 	],
