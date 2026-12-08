@@ -367,8 +367,8 @@ describe("API prose extraction", () => {
 	});
 
 	test("regression: conflicting lscpu values with backticks and trailing periods emit clean plain-text economics reasons", () => {
-		const conflict = cpuOfRun(
-			{
+		const conflict = cpuOfRun({
+			lscpu: {
 				"$ lscpu -J": {
 					exit: 0,
 					stdout: JSON.stringify({
@@ -379,15 +379,16 @@ describe("API prose extraction", () => {
 					}),
 				},
 			},
-			undefined,
-		);
+		});
 		expect(conflict.cpu).toBeNull();
+		expect(conflict.reason).toContain("conflicting values for CPU(s): 8 and unknown");
 		expect(conflict.reason).not.toContain("`");
 		expect(conflict.reason).not.toMatch(/\.$/);
 		expect(conflict.reason).not.toContain("..");
 
 		const grouped = cpuOfGroup(["run-1"], { runs: {}, cpu: { "run-1": conflict } });
 		expect(grouped.cpu).toBeNull();
+		expect(grouped.reason).toContain("conflicting values for CPU(s): 8 and unknown");
 		expect(grouped.reason).not.toContain("`");
 		expect(grouped.reason).not.toMatch(/\.$/);
 		expect(grouped.reason).not.toContain("..");

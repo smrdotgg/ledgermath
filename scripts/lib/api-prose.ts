@@ -530,10 +530,10 @@ export function buildProductionFindingsFixture(): {
 		facts?: Record<string, Record<string, string | number | null>>;
 		startDay?: number;
 	}): RunsSeries => {
-		const target =
+		const target: { provider: string; [key: string]: string | null } =
 			spec.provider && spec.provider !== "aws"
 				? { provider: spec.provider }
-				: { provider: "aws" as const, instance_type: spec.instanceType ?? "c8gn.24xlarge", availability_zone_id: spec.zone === undefined ? "apne1-az4" : spec.zone };
+				: { provider: "aws", instance_type: spec.instanceType ?? "c8gn.24xlarge", availability_zone_id: spec.zone === undefined ? "apne1-az4" : spec.zone };
 		const identity = seriesIdentity({
 			benchmark: spec.benchmark,
 			params: spec.params ?? {},
