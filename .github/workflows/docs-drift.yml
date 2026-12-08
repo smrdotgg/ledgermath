@@ -1,0 +1,262 @@
+# Main-only weekly LLM documentation drift audit.
+#
+# Runs exclusively on main (weekly cron + manual workflow_dispatch), never on
+# pull requests, so fork PRs never receive OIDC tokens or issue-write access.
+# Every job runs on GitHub's hosted runner ubuntu-24.04
+# (tests/workflow-runners.test.ts) with SHA-pinned actions and least-privilege
+# job-scoped permissions: `audit` holds only `contents: read` + `id-token: write`
+# (and downloads a pinned, SHA-256-verified `fx` release before any token is
+# minted), while `report` holds only `issues: write`.
+name: docs-drift
+
+on:
+  schedule:
+    - cron: "0 7 * * 1" # Monday 07:00 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: docs-drift
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: audit public docs for factual drift
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      status: ${{ steps.audit.outputs.status }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned fx
+        env:
+          FX_VERSION: v0.0.18
+          FX_SHA256: e4912040c1fb2a1cda4162fd8f40fc66aa80a1a0a306af6332b5426bdcac99b6
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/fx-linux-x86_64.tar.gz"
+          curl -fsSL "https://releases.fx.sh/${FX_VERSION}/fx-linux-x86_64.tar.gz" -o "$archive"
+          echo "${FX_SHA256}  ${archive}" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/fx-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/fx-bin" fx
+          chmod 755 "$RUNNER_TEMP/fx-bin/fx"
+          rm -f "$archive"
+          echo "$RUNNER_TEMP/fx-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/fx-bin/fx" --version
+
+      - name: Configure isolated read-only fx profile
+        run: |
+          set -euo pipefail
+          fx_home="$RUNNER_TEMP/fx-home"
+          mkdir -p "$fx_home"
+          chmod 700 "$fx_home"
+          cat > "$fx_home/settings.json" <<'EOF'
+          {
+            "auto_upgrade": false,
+            "provider": "opencode-go",
+            "providers": {
+              "opencode-go": {
+                "protocol": "openai-chat-completions",
+                "base_url": "https://opencode.ai/inference/go/openai/v1",
+                "auth": {
+                  "type": "bearer",
+                  "env": "OPENCODE_API_KEY"
+                },
+                "headers": {
+                  "x-opencode-session": {
+                    "env": "OPENCODE_SESSION_ID"
+                  }
+                },
+                "model_metadata": {
+                  "deepseek-v4.1-flash": {
+                    "context_window": 1000000,
+                    "max_output_tokens": 384000,
+                    "supports_tool_use": true,
+                    "supports_vision": true,
+                    "reasoning_efforts": {
+                      "low": { "reasoning_effort": "low" },
+                      "high": { "reasoning_effort": "high" },
+                      "max": { "reasoning_effort": "max" }
+                    }
+                  }
+                }
+              }
+            },
+            "models": {
+              "opencode-go": "deepseek-v4.1-flash"
+            },
+            "effort": "high",
+            "permission_mode": "auto",
+            "permission": {
+              "*": "deny",
+              "read": "allow",
+              "glob": "allow",
+              "grep": "allow",
+              "edit": "deny",
+              "bash": "deny",
+              "web_fetch": "deny"
+            }
+          }
+          EOF
+          chmod 600 "$fx_home/settings.json"
+          echo "FX_HOME=$fx_home" >> "$GITHUB_ENV"
+          echo "FX_AUTO_UPGRADE=0" >> "$GITHUB_ENV"
+
+      - name: Run read-only documentation drift audit
+        id: audit
+        env:
+          AUDIENCE: https://opencode.ai/console
+        run: |
+          set -euo pipefail
+          oidc=$(curl -sSf --oauth2-bearer "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" \
+            | jq -er '.value | strings | select(length > 0)')
+          token=$(curl -sSf https://opencode.ai/console/auth/oauth/token \
+            -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+            -d subject_token_type=urn:ietf:params:oauth:token-type:jwt \
+            -d client_id=sk_772f2931-a578-4400-93c7-d871ccd5c991 \
+            -d subject_token="$oidc" \
+            | jq -er '.access_token | strings | select(length > 0)')
+          echo "::add-mask::$token"
+          session_id=$(python3 -c 'import uuid; print(uuid.uuid4())')
+
+          result_json="$RUNNER_TEMP/fx-result.json"
+          body_md="$RUNNER_TEMP/drift-body.md"
+
+          OPENCODE_API_KEY="$token" \
+          OPENCODE_SESSION_ID="$session_id" \
+          fx ask \
+            --provider opencode-go \
+            --model deepseek-v4.1-flash \
+            --effort high \
+            --permission-mode auto \
+            --no-save \
+            --json \
+            --config max_agent_steps=40 \
+            > "$result_json" <<'EOF'
+          You are auditing LedgerMath's public documentation for factual drift against the repository's source of truth.
+
+          Read-only scope:
+          - Public docs to audit:
+            - `site/content/docs/from-a-question-to-a-number.md`
+            - `site/content/docs/glossary.md`
+            - `site/content/docs/methods.md`
+            - `site/content/docs/prices.md`
+            - `README.md`
+          - Out of scope (NEVER flag these):
+            - `site/content/docs/what-is-ledgermath.md` (human-authored)
+            - `docs/adr/` and `docs/dev-log.md` (historical records)
+            - Historical dated examples in `from-a-question-to-a-number.md` that explicitly cite the fixed `2026-11-26` sample
+          - Sources of truth to check against:
+            - `schedule.json`
+            - `scripts/lib/api.ts` and `scripts/lib/api-windows.ts`
+            - `scripts/lib/price-rules.ts`
+            - `methods/` (all Methods and versions)
+            - `schemas/api/v1/` and `schemas/prices.schema.json`
+            - `infra/runs/fixtures.ts`
+
+          Check strictly for factual contradictions or missing current structural features (wrong counts of Methods, missing Method keys, wrong API layout number or sliding windows, stale price rule version or Region coverage, wrong instance_store targets, missing AZ targets or Services or Spot probe counts, wrong file paths or schema names). Do not flag style preferences or wording polish.
+
+          Output format (STRICT, no code fences):
+          - If there is NO factual drift, output ONLY a single line and nothing else:
+            STATUS: CLEAN
+          - If there IS factual drift, the very first line MUST be:
+            STATUS: DRIFT
+            followed by a concise Markdown bullet list of findings. For each finding, state:
+            1. Doc file and section
+            2. Source-of-truth file
+            3. What the doc currently says
+            4. What the codebase actually does
+          EOF
+
+          verdict_json=$(python3 scripts/parse-docs-drift.py "$result_json" "$body_md")
+          status=$(printf '%s' "$verdict_json" | jq -er '.status')
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+
+          if [ "$status" = "clean" ]; then
+            echo "No factual documentation drift detected."
+            echo "### Docs drift audit: clean" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Factual documentation drift detected."
+            {
+              echo "### Docs drift audit: drift detected"
+              echo ""
+              cat "$body_md"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload drift report
+        if: steps.audit.outputs.status == 'drift'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-drift-report
+          path: ${{ runner.temp }}/drift-body.md
+          retention-days: 7
+          if-no-files-found: error
+
+  report:
+    name: report drift on GitHub issue
+    needs: audit
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.audit.outputs.status == 'drift'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Download drift report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-drift-report
+          path: ${{ runner.temp }}/drift-report
+
+      - name: Open or comment on tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          title="Docs drift audit"
+          marker="<!-- ledgermath:docs-drift-audit -->"
+          report_path="$RUNNER_TEMP/drift-report/drift-body.md"
+          body_file="$RUNNER_TEMP/issue-body.md"
+          run_url="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          if [ ! -s "$report_path" ]; then
+            echo "::error::Drift report artifact is missing or empty"
+            exit 1
+          fi
+
+          {
+            echo "$marker"
+            echo "Automated weekly documentation drift audit on \`main\` (\`${GITHUB_SHA:0:7}\`)."
+            echo ""
+            echo "Workflow run: ${run_url}"
+            echo ""
+            cat "$report_path"
+          } > "$body_file"
+
+          existing=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100" \
+            | jq -sr --arg title "$title" --arg marker "$marker" '
+              [ .[][]
+                | select(.pull_request == null)
+                | select(((.body // "") | contains($marker)) or (.title == $title))
+              ]
+              | sort_by(.number)
+              | .[0].number // ""
+            ')
+
+          if [ -n "$existing" ]; then
+            echo "Commenting on existing open issue #${existing}."
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$body_file"
+          else
+            echo "Opening new issue: ${title}"
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$body_file"
+          fi

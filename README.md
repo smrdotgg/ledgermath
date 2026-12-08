@@ -16,7 +16,7 @@ LedgerMath runs small native benchmarks on real AWS instances every day. It reco
 
 1. **Daily AWS runners.** Scheduled EC2 instances boot from a pinned Amazon Linux image and compile each benchmark from source. They execute [`schedule.json`](schedule.json) and capture a full environment dump around every Run.
 2. **Immutable Runs and blobs.** LedgerMath stores each execution as a self-describing Run record that links content-addressed blobs (binary, source archive, stdout event stream, stderr, and hardware/OS dumps). It mirrors those records into the public [Runs repository](https://github.com/smrdotgg/ledgermath-runs).
-3. **Deterministic Methods to Data API.** Versioned [Methods](methods/README.md) read the Runs and compute summary statistics, change points, and per-request breakdowns. The pipeline publishes them as a static JSON tree at `api.ledgermath.com`.
+3. **Deterministic Methods to Data API.** Eight versioned [Methods](methods/README.md) read the Runs and compute summary statistics, per-operation histograms, per-request breakdowns, Spot probes, unit economics, and dated findings. The pipeline publishes them with Layout 4 sliding-window catalogs as a static JSON tree at `api.ledgermath.com`.
 4. **Static website.** The site in [`site/`](site/) reads the API tree at build time to render the live benchmark tables, charts, and documentation pages.
 
 ## Repository layout
@@ -34,14 +34,14 @@ LedgerMath runs small native benchmarks on real AWS instances every day. It reco
 
 ## Local development
 
-Prerequisites: [Bun](https://bun.sh/), Python 3, and (to compile C benchmarks on Linux x86-64) `gcc` with static glibc.
+Prerequisites: [Bun](https://bun.sh/), Python 3, and (to compile C benchmarks on Linux x86-64 or arm64) `gcc` with static glibc.
 
 ```bash
 # Install dependencies and run the root test suite
 bun install
 bun test
 
-# Build and run a single benchmark in quick mode (Linux x86-64)
+# Build and run a single benchmark in quick mode (Linux x86-64 or arm64)
 make -C benchmarks/memory_read
 ./benchmarks/memory_read/build/static/memory_read --quick | python3 scripts/check-events.py --quick
 ```

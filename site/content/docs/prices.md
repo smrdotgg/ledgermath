@@ -28,41 +28,48 @@ Every price file lives at `https://api.ledgermath.com/v1/prices/<yyyy-mm-dd>.jso
 | Field | Description |
 |---|---|
 | `fetched_at` | UTC timestamp when the fetch started, to the millisecond. Its date names the file. |
-| `measured` | The `region` and sorted `instance_types` from the LedgerMath schedule at build time. |
-| `rules` | The rule set that selected the records, identified by `name` (`ledgermath.aws-price-rules`) and `version`. |
-| `sources` | One entry per AWS offer file read, with `offer_code`, `url`, `version`, `publication_date`, `bytes`, `sha256`, `header`, `selections`, `products`, and `terms.OnDemand`. |
+| `measured` | The primary `region`, sorted `instance_types`, and (since rule set version 3) `remote_regions` from the schedule at build time. |
+| `rules` | The rule set that selected the records, identified by `name` (`ledgermath.aws-price-rules`) and `version` (currently `3`). |
+| `sources` | One entry per `(offer, Region)` AWS offer file read, with `offer_code`, `url`, `version`, `publication_date`, `bytes`, `sha256`, `header`, `selections`, `products`, and `terms.OnDemand`. |
 | `sources[].selections` | Each rule, its plain-text `selects` summary, and the `skus` it matched. |
 
 The `header` object inside each source includes every top-level member from the AWS offer file except `products` and `terms`, including any AWS disclaimer.
 
-## Which prices are kept
+## Which prices LedgerMath keeps
 
-Rule set version 1 selects records from three AWS offers. Each file summarizes every rule in `selections[].selects`, though some rules check extra constraints (such as confirming the location is an AWS Region). Follow the `skus` array on a selection to find the prices that rule kept.
+Rule set version 3 (current since 2026-12-07) selects records across 14 rules and three AWS offers (`AmazonEC2`, `AmazonS3`, and `AWSDataTransfer`). Each file summarizes every rule in `selections[].selects`, though some rules check extra constraints (such as confirming the location is an AWS Region). Follow the `skus` array on a selection to find the prices that rule kept.
 
-| Rule | Offer | Selection criteria | Expected count |
-|---|---|---|---|
-| `ec2-instance-on-demand-linux` | `AmazonEC2` | Each instance type in `measured.instance_types`: Linux, shared tenancy, no pre-installed software, no license, not a capacity reservation | one per instance type |
-| `ebs-gp3-storage` | `AmazonEC2` | EBS gp3 volume storage | one |
-| `ebs-gp3-iops` | `AmazonEC2` | EBS gp3 provisioned IOPS | one |
-| `ebs-gp3-throughput` | `AmazonEC2` | EBS gp3 provisioned throughput | one |
-| `s3-standard-storage` | `AmazonS3` | S3 Standard storage | one |
-| `s3-standard-requests` | `AmazonS3` | S3 Standard requests: Tier1 (PUT, COPY, POST, LIST) and Tier2 (GET and all others) | one of each |
-| `data-transfer-out-to-internet` | `AWSDataTransfer` | Data transfer out of the Region to the internet | one |
-| `data-transfer-out-to-internet-global-free-tier` | `AWSDataTransfer` | Global free tier for data transfer out to the internet | one |
+| Rule | Offer | Scope | Selection criteria | Expected count |
+|---|---|---|---|---|
+| `ec2-instance-on-demand-linux` | `AmazonEC2` | Primary + `measured.remote_regions` (7 Regions) | Each measured instance type: Linux, shared tenancy, no pre-installed software, no license, not a capacity reservation | one per instance type per Region |
+| `ebs-gp3-storage` | `AmazonEC2` | `measured.region` | Single-AZ EBS gp3 volume storage | one |
+| `ebs-gp3-iops` | `AmazonEC2` | `measured.region` | Single-AZ EBS gp3 provisioned IOPS | one |
+| `ebs-gp3-throughput` | `AmazonEC2` | `measured.region` | Single-AZ EBS gp3 provisioned throughput | one |
+| `ebs-io2-storage` | `AmazonEC2` | `measured.region` | Single-AZ EBS io2 volume storage | one |
+| `ebs-io2-iops` | `AmazonEC2` | `measured.region` | Single-AZ EBS io2 provisioned IOPS across three tiers (up to 32,000, 32,001–64,000, and over 64,000 IOPS) | one per tier (3) |
+| `s3-standard-storage` | `AmazonS3` | `measured.region` | S3 Standard storage | one |
+| `s3-standard-requests` | `AmazonS3` | `measured.region` | S3 Standard requests: Tier1 (PUT, COPY, POST, LIST) and Tier2 (GET and all others) | one of each (2) |
+| `s3-express-storage` | `AmazonS3` | `measured.region` | S3 Express One Zone storage | one |
+| `s3-express-requests` | `AmazonS3` | `measured.region` | S3 Express One Zone requests: Tier1 and Tier2 | one of each (2) |
+| `s3-express-data-access` | `AmazonS3` | `measured.region` | S3 Express One Zone per-GB upload and retrieval | one of each (2) |
+| `data-transfer-out-to-internet` | `AWSDataTransfer` | `measured.region` | Data transfer out of the Region to the internet | one |
+| `data-transfer-out-to-internet-global-free-tier` | `AWSDataTransfer` | Global | Global free tier for data transfer out to the internet | one |
+| `data-transfer-intra-region` | `AWSDataTransfer` | `measured.region` | Cross-AZ (`IntraRegion`) data transfer within the Region | one |
 
-- The `measured.instance_types` list reflects the LedgerMath schedule at build time. On 2026-11-26, it listed `c6i.8xlarge`, `c8a.2xlarge`, `c8i.2xlarge`, `i4i.2xlarge`, and `m5.large`.
-- If any rule matches zero records or an unexpected count, the fetch aborts and writes no file. Every file built with rule set 1 has the exact counts above.
-- LedgerMath never modifies a published rule set. Any rule change increments the rule set version recorded in new files.
+- **Rule set history:** Version 1 (2026-11-11, used in the 2026-11-26 fixed sample) held 8 rules total (7 in `measured.region` plus the global free tier). Version 2 (2026-12-02) narrowed `gp3` rules to single-AZ and added `io2`, S3 Express One Zone, and `IntraRegion` transfer. That brought the set to 14 rules total (13 in `measured.region` plus the global free tier). Version 3 (2026-12-07) kept those 14 rules and extended `ec2-instance-on-demand-linux` to all six Regions in `measured.remote_regions`.
+- **Schedule inputs:** `measured.instance_types` lists all primary and AZ-probe instance types in `measured.region`. `measured.remote_regions` lists each remote Region (`us-east-1`, `us-west-2`, `eu-west-1`, `eu-central-1`, `ap-northeast-1`, and `ap-southeast-1`) and its measured instance types.
+- **Strict counts:** If any rule matches an unexpected product count, the fetch stops without writing a file.
+- **Immutable rule versions:** LedgerMath never modifies a published rule set. Any rule change increments `rules.version` in new price files.
 
-## Region, currency and units
+## Region, currency, and units
 
 Every file records Region, currency, and units exactly as AWS publishes them.
 
-- **Region:** Every rule except the global free tier selects records for `measured.region`. From 2026-11-11 to 2026-11-26, that Region was `us-east-2` ("US East (Ohio)"). The global free tier covers all Regions together.
-- **Currency:** Each `pricePerUnit` object maps currency codes to numeric strings, exactly as AWS writes them. From 2026-11-11 to 2026-11-26, every price uses `USD` only.
+- **Regions:** Under rule set version 3, `ec2-instance-on-demand-linux` selects records in both `measured.region` (`us-east-2`) and every Region in `measured.remote_regions` (7 Regions total). All EBS, S3, and regional transfer rules select records for `measured.region` (`us-east-2`), while the global free tier covers all Regions together. Files built with rule set versions 1 and 2 cover `measured.region` (`us-east-2`) only.
+- **Currency:** Each `pricePerUnit` object maps currency codes to numeric strings, exactly as AWS writes them. Every published price uses `USD` only.
 - **Units:** Each price dimension states its `unit` and optional `description` in AWS wording. LedgerMath does not interpret either field.
 
-In `https://api.ledgermath.com/v1/prices/2026-11-26.json`, the rules produce these units and descriptions:
+In the 2026-11-26 sample (`https://api.ledgermath.com/v1/prices/2026-11-26.json`, rule set version 1), the rules produce these units and descriptions:
 
 | Rule | `unit` | Example AWS `description` |
 |---|---|---|
@@ -107,7 +114,7 @@ AWS descriptions state these tiers per month and describe the first regional tra
 
 ## Finding a price
 
-Look up prices by rule name instead of searching AWS text. Each entry in `sources[]` represents one AWS offer file. Inside a source, `sources[].selections[]` lists each `rule`, its `selects` summary, and its matched `skus`. Within that same source, read the product at `sources[].products[<sku>]` and its prices under `sources[].terms.OnDemand[<sku>]`. Each On-Demand term lives at `<sku>.<offerTermCode>`, with one price dimension per rate code under `priceDimensions`.
+Look up prices by rule name and Region instead of searching AWS text. Each entry in `sources[]` represents one `(offer, Region)` AWS offer file. Under rule set version 3, `AmazonEC2` appears once for `measured.region` and once per Region in `measured.remote_regions`. Match your target Region using `sources[].url` or `products[<sku>].attributes.regionCode`. Inside that source, `sources[].selections[]` lists each `rule`, its `selects` summary, and its matched `skus`. Read the product at `sources[].products[<sku>]` and its prices under `sources[].terms.OnDemand[<sku>]`. Each On-Demand term lives at `<sku>.<offerTermCode>`, with one price dimension per rate code under `priceDimensions`.
 
 Text search matches unrelated products. For example, searching for "storage" in the 2026-11-26 file matches:
 
@@ -142,13 +149,13 @@ To check whether a price changed between two days, compare `pricePerUnit` for th
 
 If no rule in the rule set selects an AWS record, the price file omits it, even if AWS charges for it. Specifically, price files exclude:
 
-- Non-On-Demand pricing: no Reserved Instances, Savings Plans, Spot prices, private or negotiated rates, or taxes.
+- Non-On-Demand pricing: no Reserved Instances, Savings Plans, Spot prices, private or negotiated rates, or taxes. Live EC2 Spot prices for the 24 measured configurations appear separately under `derivations.probes_v1` from `ec2_launch_probe`.
 - CDN pricing: no CloudFront rates and no transfer to CloudFront.
-- Other data transfers: only transfer out of the Region to the internet appears. Inter-Region, inter-AZ, and S3-to-EC2 transfers do not appear.
-- Other storage classes and volumes: no other S3 storage classes, no other EBS volume types, and no EBS snapshots.
+- Other data transfers: price files capture outbound internet transfer and `IntraRegion` (cross-AZ) transfer in `measured.region` (since rule set version 2). Inter-Region and S3-to-EC2 transfers do not appear.
+- Other storage classes and volumes: price files capture S3 Standard, S3 Express One Zone, and single-AZ EBS `gp3` and `io2` (since rule set version 2). Other S3 storage classes, multi-AZ EBS, other EBS volume types, and EBS snapshots do not appear.
 - Other instance configurations: no other operating systems, tenancies, or licenses, and no instance types outside the LedgerMath schedule.
-- Other Regions (under rule set version 1).
+- Non-EC2 remote Region prices and unscheduled Regions: rule set version 3 captures Linux On-Demand EC2 hourly prices across all 7 measured Regions (`measured.region` and `measured.remote_regions`). EBS, S3, and transfer rules cover `measured.region` (`us-east-2`) only, and Regions outside the schedule do not appear. Earlier files (rule set versions 1 and 2) cover `measured.region` only.
 - AWS billing rules: price files do not specify per-second billing, minimum durations, or rounding. An instance price uses `Hrs`, and its description refers to an "Instance Hour".
 - S3-specific outbound transfer records: outbound internet transfer comes from offer `AWSDataTransfer` (`fromRegionCode` `us-east-2`, `toLocation` `"External"`) and names no service. The file does not confirm whether AWS bills S3 downloads under that record.
 
-Including a price does not mean LedgerMath benchmarks that operation. For example, the rules capture S3 PUT, COPY, POST, and LIST request prices even when `http_get` only measures GET requests.
+Including a price does not mean LedgerMath benchmarks that operation. For example, the rules capture S3 COPY and LIST request prices even though no benchmark sends COPY or LIST requests.
