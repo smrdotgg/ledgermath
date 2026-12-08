@@ -167,7 +167,8 @@ describe("the Fixture objects", () => {
 		expect(STACK.match(/bucket: fixturesBucket\.name/g)?.length).toBe(4);
 		const pool = STACK.slice(STACK.indexOf("new aws.s3.ObjectCopy(`FixturePool$"), STACK.indexOf("\t\t});", STACK.indexOf("new aws.s3.ObjectCopy(`FixturePool$")));
 		for (const line of ["bucket: fixturesBucket.name,", "key: fixture.key,", "source: $interpolate`${bucket.name}/${blob.key}`,", 'checksumAlgorithm: "SHA256",']) expect(pool).toContain(line);
-		expect(STACK).toContain('{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } },');
+		expect(STACK).toContain('id: "scratch-after-a-day",');
+		expect(STACK).toContain("abortIncompleteMultipartUpload: { daysAfterInitiation: 1 },");
 		expect(STACK).toContain('{ id: "aged-after-five-days", status: "Enabled", filter: { prefix: `${AGED_PREFIX}/` }, expiration: { days: AGED_EXPIRY_DAYS } },');
 	});
 
@@ -256,7 +257,10 @@ describe("the S3 Express directory bucket", () => {
 		const block = STACK.slice(start, STACK.indexOf("for (const fixture of S3_EXPRESS_FIXTURES)", start));
 		expect(block).toContain("bucket: expressBucket.bucket,\n\t\t\tpolicy: expressBucket.arn.apply((arn) => JSON.stringify(s3ExpressLifecyclePolicy(arn))),");
 		expect(block).toContain('"S3ExpressScratchExpiry",');
-		expect(block).toContain('rules: [{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } }],');
+		expect(block).toContain('id: "scratch-after-a-day",');
+		expect(block).toContain("filter: { prefix: SCRATCH_PREFIX },");
+		expect(block).toContain("expiration: { days: 1 },");
+		expect(block).toContain("abortIncompleteMultipartUpload: { daysAfterInitiation: 1 },");
 		expect(block).toContain("{ dependsOn: [expressLifecycleAccess] },");
 		// http_put's scratch keys are under the prefix the rule empties.
 		expect(SCRATCH_PREFIX).toBe("scratch/");
@@ -267,10 +271,10 @@ describe("the S3 Express directory bucket", () => {
 describe("the other Services' roles", () => {
 	const bucketArn = "arn:aws:s3:::ledgermath-smr-runs-fixturesbucketbucket-abcdefgh";
 
-	test("s3_scratch: put, get and delete under scratch/ alone, never a Fixture, never a listing", () => {
+	test("s3_scratch: put, get, delete and abort multipart upload under scratch/ alone, never a Fixture, never a listing", () => {
 		expect(fixturesScratchPolicy(bucketArn)).toEqual({
 			Version: "2012-10-17",
-			Statement: [{ Effect: "Allow", Action: ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"], Resource: [`${bucketArn}/scratch/*`] }],
+			Statement: [{ Effect: "Allow", Action: ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:AbortMultipartUpload"], Resource: [`${bucketArn}/scratch/*`] }],
 		});
 	});
 

@@ -239,7 +239,13 @@ export async function runsStack() {
 	new aws.s3.BucketLifecycleConfiguration("FixturesScratchExpiry", {
 		bucket: fixturesBucket.name,
 		rules: [
-			{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } },
+			{
+				id: "scratch-after-a-day",
+				status: "Enabled",
+				filter: { prefix: SCRATCH_PREFIX },
+				expiration: { days: 1 },
+				abortIncompleteMultipartUpload: { daysAfterInitiation: 1 },
+			},
 			{ id: "aged-after-five-days", status: "Enabled", filter: { prefix: `${AGED_PREFIX}/` }, expiration: { days: AGED_EXPIRY_DAYS } },
 		],
 	});
@@ -379,7 +385,15 @@ export async function runsStack() {
 			"S3ExpressScratchExpiry",
 			{
 				bucket: expressBucket.bucket,
-				rules: [{ id: "scratch-after-a-day", status: "Enabled", filter: { prefix: SCRATCH_PREFIX }, expiration: { days: 1 } }],
+				rules: [
+					{
+						id: "scratch-after-a-day",
+						status: "Enabled",
+						filter: { prefix: SCRATCH_PREFIX },
+						expiration: { days: 1 },
+						abortIncompleteMultipartUpload: { daysAfterInitiation: 1 },
+					},
+				],
 			},
 			{ dependsOn: [expressLifecycleAccess] },
 		);

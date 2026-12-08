@@ -271,8 +271,8 @@ describe("schedule.json", () => {
 		expect([...new Set(HTTP_GET_POOL_FIXTURES.map((fixture) => fixture.sha256))]).toEqual([HTTP_GET_FIXTURES[0]?.sha256 as string]);
 	});
 
-	test("writes with http_put only under scratch/, which the scratch role may write and a lifecycle rule empties", () => {
-		for (const entry of FILE.benchmarks.filter((candidate) => candidate.name === "http_put")) {
+	test("writes with http_put and s3_put_throughput only under scratch/, which the scratch role may write and a lifecycle rule empties", () => {
+		for (const entry of FILE.benchmarks.filter((candidate) => candidate.name === "http_put" || candidate.name === "s3_put_throughput")) {
 			expect(["s3_scratch", "s3_express"]).toContain(entry.service as string);
 			for (const params of entry.params) expect(String(params.key_prefix)).toStartWith(`${SCRATCH_PREFIX}`);
 		}

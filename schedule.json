@@ -650,6 +650,199 @@
       ]
     },
     {
+      "name": "s3_put_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_scratch",
+      "scope": "primary",
+      "instance_types": ["c8gn.24xlarge", "c8i.24xlarge", "c6i.8xlarge", "c8i.2xlarge"],
+      "params": [
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 1, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 4, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 16, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "single_prefix", "concurrency": 64, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 1, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 4, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 16, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "s3_put_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_scratch",
+      "scope": "primary",
+      "instance_types": ["c8gn.24xlarge", "c8i.24xlarge"],
+      "params": [
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 128, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 128, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "s3_put_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_scratch",
+      "scope": "primary",
+      "instance_types": ["c8gn.24xlarge"],
+      "params": [
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 256, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 256, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "http", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 256, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "http", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 256, "duration_ms": 3000, "timeout_ms": 15000, "scheme": "http", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "s3_put_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_express",
+      "scope": "primary",
+      "instance_types": ["c8gn.24xlarge", "c8i.24xlarge", "c6i.8xlarge", "c8i.2xlarge"],
+      "params": [
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 1, "duration_ms": 1500, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 4, "duration_ms": 1500, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 16, "duration_ms": 1500, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "duration_ms": 1500, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "single_prefix", "concurrency": 64, "duration_ms": 1500, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "put", "object_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 1, "duration_ms": 1500, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "put", "object_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 4, "duration_ms": 1500, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "put", "object_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 16, "duration_ms": 1500, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "put", "object_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "duration_ms": 1500, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
+      ]
+    },
+    {
+      "name": "s3_put_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_express",
+      "scope": "primary",
+      "instance_types": ["c8gn.24xlarge", "c8i.24xlarge"],
+      "params": [
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 128, "duration_ms": 1500, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "put", "object_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 128, "duration_ms": 1500, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
+      ]
+    },
+    {
+      "name": "s3_put_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_express",
+      "scope": "primary",
+      "instance_types": ["c8gn.24xlarge"],
+      "params": [
+        { "mode": "put", "object_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 256, "duration_ms": 1500, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "put", "object_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 256, "duration_ms": 1500, "timeout_ms": 15000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
+      ]
+    },
+    {
+      "name": "s3_put_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_scratch",
+      "scope": "primary",
+      "instance_types": ["c8gn.24xlarge", "c8i.24xlarge", "c6i.8xlarge", "c8i.2xlarge"],
+      "params": [
+        { "mode": "put", "object_bytes": 4096, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "single_prefix", "concurrency": 64, "duration_ms": 3000, "timeout_ms": 10000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 4096, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "single_prefix", "concurrency": 128, "duration_ms": 3000, "timeout_ms": 10000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 4096, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "duration_ms": 3000, "timeout_ms": 10000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "put", "object_bytes": 4096, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 128, "duration_ms": 3000, "timeout_ms": 10000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "s3_put_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 180,
+      "service": "s3_express",
+      "scope": "primary",
+      "instance_types": ["c8gn.24xlarge", "c8i.24xlarge", "c6i.8xlarge", "c8i.2xlarge"],
+      "params": [
+        { "mode": "put", "object_bytes": 4096, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "single_prefix", "concurrency": 64, "duration_ms": 1500, "timeout_ms": 10000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "put", "object_bytes": 4096, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "single_prefix", "concurrency": 128, "duration_ms": 1500, "timeout_ms": 10000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "put", "object_bytes": 4096, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "duration_ms": 1500, "timeout_ms": 10000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "put", "object_bytes": 4096, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 128, "duration_ms": 1500, "timeout_ms": 10000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
+      ]
+    },
+    {
+      "name": "s3_put_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 300,
+      "service": "s3_scratch",
+      "scope": "primary",
+      "instance_types": ["c8gn.24xlarge", "c8i.24xlarge"],
+      "params": [
+        { "mode": "mpu", "object_bytes": 1073741824, "part_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "mpu", "object_bytes": 1073741824, "part_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 128, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "mpu", "object_bytes": 1073741824, "part_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "mpu", "object_bytes": 1073741824, "part_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 128, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "mpu", "object_bytes": 10737418240, "part_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "mpu", "object_bytes": 10737418240, "part_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 128, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "mpu", "object_bytes": 10737418240, "part_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "mpu", "object_bytes": 10737418240, "part_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 128, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "s3_put_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 300,
+      "service": "s3_scratch",
+      "scope": "primary",
+      "instance_types": ["c8gn.24xlarge"],
+      "params": [
+        { "mode": "mpu", "object_bytes": 1073741824, "part_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 256, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "mpu", "object_bytes": 1073741824, "part_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 256, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "mpu", "object_bytes": 10737418240, "part_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 256, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" },
+        { "mode": "mpu", "object_bytes": 10737418240, "part_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 256, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "sigv4" }
+      ]
+    },
+    {
+      "name": "s3_put_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 300,
+      "service": "s3_express",
+      "scope": "primary",
+      "instance_types": ["c8gn.24xlarge", "c8i.24xlarge"],
+      "params": [
+        { "mode": "mpu", "object_bytes": 1073741824, "part_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "mpu", "object_bytes": 1073741824, "part_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 128, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "mpu", "object_bytes": 1073741824, "part_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "mpu", "object_bytes": 1073741824, "part_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 128, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "mpu", "object_bytes": 10737418240, "part_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "mpu", "object_bytes": 10737418240, "part_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 128, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "mpu", "object_bytes": 10737418240, "part_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 64, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "mpu", "object_bytes": 10737418240, "part_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 128, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
+      ]
+    },
+    {
+      "name": "s3_put_throughput",
+      "builds": ["static"],
+      "samples": 3,
+      "timeout_seconds": 300,
+      "service": "s3_express",
+      "scope": "primary",
+      "instance_types": ["c8gn.24xlarge"],
+      "params": [
+        { "mode": "mpu", "object_bytes": 1073741824, "part_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 256, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "mpu", "object_bytes": 1073741824, "part_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 256, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "mpu", "object_bytes": 10737418240, "part_bytes": 16777216, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 256, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" },
+        { "mode": "mpu", "object_bytes": 10737418240, "part_bytes": 67108864, "key_prefix": "scratch/s3_put_throughput/v1", "key_mode": "spread_prefix", "concurrency": 256, "timeout_ms": 30000, "scheme": "https", "payload_hash": "unsigned", "ca_file": "/etc/pki/tls/certs/ca-bundle.crt", "resolv_conf": "/etc/resolv.conf", "auth": "s3express" }
+      ]
+    },
+    {
       "name": "net_rtt",
       "builds": ["static"],
       "samples": 200,
