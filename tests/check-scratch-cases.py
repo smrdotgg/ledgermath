@@ -38,6 +38,7 @@ REFUSE_IO_URING = ("error: io_uring is not available here: io_uring_setup: Opera
 # name: (benchmark, params, stdout lines, stderr lines, exit code)
 CASES = {
     "mutex refuses its placement": ("mutex", DISTINCT, [STARTED], [REFUSE_DISTINCT], 2),
+    "context_switch refuses its placement": ("context_switch", {"mechanism": "futex", "placement": "distinct_cores"}, [STARTED], [REFUSE_DISTINCT], 2),
     "mutex exits 2 for another reason": ("mutex", DISTINCT, [STARTED], ["usage error: LM_PARAM_LOCK is not set"], 2),
     "a stub that says nothing and exits 2": ("mutex", DISTINCT, [], [], 2),
     "the refusal, but after more events": ("mutex", DISTINCT, [STARTED, OBSERVED], [REFUSE_DISTINCT], 2),
@@ -127,6 +128,7 @@ def check_all_memory_bounds(check):
         "memory_read": [{"size_bytes": 17179869184, "threads": "all", "path": "avx2"}],
         "memory_write": [{"size_bytes": 17179869184, "threads": "all", "order": "sequential"}],
         "memory_read_random": [{"size_bytes": 8589934592, "threads": 1}],
+        "memory_latency": [{"size_bytes": 1073741824, "hugepage": "always"}],
         "memory_stream": [
             {"array_bytes": 4294967296, "kernel": "triad", "threads": "all", "numa": "local"},
             {"array_bytes": 4294967296, "kernel": "copy", "threads": 1, "numa": "remote"},

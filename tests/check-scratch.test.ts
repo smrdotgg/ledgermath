@@ -33,8 +33,9 @@ const problem = (name: string): string | null => {
 };
 
 describe("a skip is accepted", () => {
-	test("when mutex exits 2 after `started` alone, refusing exactly that placement", () => {
+	test("when mutex or context_switch exits 2 after `started` alone, refusing exactly that placement", () => {
 		expect(problem("mutex refuses its placement")).toBeNull();
+		expect(problem("context_switch refuses its placement")).toBeNull();
 	});
 
 	test("when disk_read_io_uring exits 2 after `started` alone, saying io_uring is not available", () => {
@@ -140,6 +141,7 @@ describe("bounded scratch working sets for memory and sort benchmarks", () => {
 			memory_read: 64 * mib,
 			memory_write: 64 * mib,
 			memory_read_random: 64 * mib,
+			memory_latency: 64 * mib,
 			memory_stream: 16 * mib,
 			sort: 16 * mib,
 		});
@@ -148,6 +150,7 @@ describe("bounded scratch working sets for memory and sort benchmarks", () => {
 			{ image: "lm-scratch-memory-read", env: { LM_PARAM_SIZE_BYTES: String(64 * mib), LM_PARAM_THREADS: "all", LM_PARAM_PATH: "avx2" } },
 			{ image: "lm-scratch-memory-write", env: { LM_PARAM_SIZE_BYTES: String(64 * mib), LM_PARAM_THREADS: "all", LM_PARAM_ORDER: "sequential" } },
 			{ image: "lm-scratch-memory-read-random", env: { LM_PARAM_SIZE_BYTES: String(64 * mib), LM_PARAM_THREADS: "1" } },
+			{ image: "lm-scratch-memory-latency", env: { LM_PARAM_SIZE_BYTES: String(64 * mib), LM_PARAM_HUGEPAGE: "always" } },
 			{ image: "lm-scratch-memory-stream", env: { LM_PARAM_ARRAY_BYTES: String(16 * mib), LM_PARAM_KERNEL: "triad", LM_PARAM_THREADS: "all", LM_PARAM_NUMA: "local" } },
 			{ image: "lm-scratch-memory-stream", env: { LM_PARAM_ARRAY_BYTES: String(16 * mib), LM_PARAM_KERNEL: "copy", LM_PARAM_THREADS: "1", LM_PARAM_NUMA: "remote" } },
 			{ image: "lm-scratch-sort", env: { LM_PARAM_SIZE_BYTES: String(16 * mib), LM_PARAM_THREADS: "all" } },
