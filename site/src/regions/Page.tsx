@@ -10,11 +10,11 @@
 import { createMemo, createSignal, For, onSettled, Show, type Signal } from "solid-js";
 import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, type PageData, type RegionsData, type TimetableCell } from "../data";
-import { forgetKept, kept, WindowSwitch } from "../windows";
+import { forgetKept, kept, windowOf, WindowSwitch } from "../windows";
 import { createLoader, Inspector } from "../home/Inspector";
 import { savesData } from "../home/loader";
 import { GivenReceived, Reciprocity, RegionRace, SameCross } from "./charts";
-import { azNote, azRows, caption, cellShown, cellTitle, cellValue, matrixKey, type Measure, MEASURES, type Pct, PCTS, type View, VIEWS } from "./said";
+import { azNote, azRows, caption, cellShown, cellTitle, cellValue, collecting, matrixKey, type Measure, MEASURES, type Pct, PCTS, type View, VIEWS } from "./said";
 import { cellColours, speedScale } from "./scale";
 
 const isCell = (c: unknown): c is TimetableCell => !!c && typeof c === "object" && "id" in c;
@@ -72,6 +72,8 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 	/** Every cell's figure, values[from][to], null for a dash: what the colours and the other views are drawn from. */
 	const grid = createMemo(() => matrix().cells.map((row) => row.map((c) => value(isCell(c) ? c : null))));
 	const scale = createMemo(() => speedScale(grid().flat(), measure()));
+	/** Beside the caption while the matrix shown is still mostly dashes: when it should be filled. */
+	const notice = createMemo(() => collecting(measure(), matrix().cells, pct(), windowOf(data.windows), data.windows.available));
 	/** Drawing only: the cell's colour in each theme, by its place between the fastest and slowest on a log scale. */
 	const colours = (v: number | null) => cellColours(scale()?.t(v) ?? null);
 	/** The control that opened the drawer, which Close gives the focus back to. */
@@ -200,7 +202,10 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 					</div>
 				</div>
 
-				<p class="rg-what">{caption(measure(), matrix().row, pct())}</p>
+				<div class="rg-cap">
+					<p class="rg-what">{caption(measure(), matrix().row, pct())}</p>
+					<Show when={notice()}>{(n) => <p class="rg-collecting">{n()}</p>}</Show>
+				</div>
 
 				<div class="rg-view">
 					<Show when={view() === "heatmap"}>

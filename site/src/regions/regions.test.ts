@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { MATRICES, regionMatrices } from "../data/regions";
-import { AWS_REGIONS, cellOf, type TimetableCell } from "../data/timetable";
+import { AWS_REGIONS, type Cells, cellOf, type TimetableCell } from "../data/timetable";
 import type { SeriesRow } from "../data/tree";
-import { azNote, azRows, caption, cellShown, cellTitle, matrixKey, MEASURES } from "./said";
+import { azNote, azRows, caption, cellShown, cellTitle, collecting, etaSaid, matrixKey, MEASURES, type Pct } from "./said";
 import { cellColours, contrast, COOL, css, ramp, speedScale, TEXT, toSrgb, WARM } from "./scale";
 import { asymmetry, diagonal, givenReceived, logDomain, logScale, logTicks, nearest, pairAt, pairs, penalty, placeLabels, placeNames, ratioSaid, tier, times } from "./stats";
 
@@ -423,4 +423,63 @@ describe("the charts' axes and labels", () => {
 		}
 	});
 
+});
+
+describe("the still-collecting words beside the caption", () => {
+	const WINDOWS = ["1d", "7d", "30d", "365d", "all"] as const;
+	/** A 7×7 matrix whose first FILLED cells have a figure at every percentile, the rest a Series of COUNTED Runs with none (or no Series at all). */
+	function matrixOf(filled: number, counted: number | null = 0): Cells[] {
+		const figure = { p50: 1e6, p99: 2e6, p99_9: 3e6, rate: 1e9 };
+		return AWS_REGIONS.map((_, i) =>
+			AWS_REGIONS.map((_, j) => {
+				if (i * 7 + j < filled) return { id: `c${i}${j}`, counted: 40, ...figure } as unknown as TimetableCell;
+				if (counted === null) return { absent: "not measured" };
+				return { id: `c${i}${j}`, counted, p50: counted > 0 ? 1e6 : null, p99: null, p99_9: null, rate: null } as unknown as TimetableCell;
+			}),
+		);
+	}
+	const say = (measure: Parameters<typeof collecting>[0], cells: Cells[], pct: Pct, w: (typeof WINDOWS)[number] = "30d") => collecting(measure, cells, pct, w, WINDOWS);
+
+	test("more than eight dashes: it speaks; eight or fewer: silence", () => {
+		expect(say("tcp", matrixOf(49 - 9), "p50")).toBe("Collecting data · ~12 hours");
+		expect(say("tcp", matrixOf(49 - 8), "p50")).toBeNull();
+		expect(say("throughput", matrixOf(49), "p50")).toBeNull();
+		expect(say("throughput", matrixOf(0, null), "p50")).toBe("Collecting data · ~12 hours");
+	});
+
+	test("P50 and throughput need one boot; an aged GET waits two days for its objects first", () => {
+		expect(say("warm", matrixOf(0), "p50")).toBe("Collecting data · ~12 hours");
+		expect(say("aged", matrixOf(0), "p50")).toBe("Collecting data · ~48 hours");
+		expect(say("aged", matrixOf(0, 1), "p99")).toBe("Collecting data · ~12 hours");
+	});
+
+	test("P99 needs 100 operations, two boots: one boot in, 12 hours; none, 24", () => {
+		expect(say("tcp", matrixOf(0, 1), "p99")).toBe("Collecting data · ~12 hours");
+		expect(say("tcp", matrixOf(0, 0), "p99")).toBe("Collecting data · ~24 hours");
+		expect(say("tls", matrixOf(0, null), "p99")).toBe("Collecting data · ~24 hours");
+	});
+
+	test("P99.9 needs 1,000 operations, twenty boots; the slowest cell says when", () => {
+		expect(say("tcp", matrixOf(0, 0), "p99_9")).toBe("Collecting data · ~10 days");
+		expect(say("tcp", matrixOf(0, 17), "p99_9")).toBe("Collecting data · ~36 hours");
+		const mixed = matrixOf(0, 17);
+		mixed[6]![6] = { absent: "not measured" };
+		expect(say("tcp", mixed, "p99_9")).toBe("Collecting data · ~10 days");
+	});
+
+	test("a window too short to hold P99.9's operations names the one that can", () => {
+		expect(say("tcp", matrixOf(0, 0), "p99_9", "1d")).toBe("P99.9 needs the 30d window");
+		expect(say("tcp", matrixOf(0, 0), "p99_9", "7d")).toBe("P99.9 needs the 30d window");
+		expect(say("tcp", matrixOf(0, 0), "p99", "1d")).toBe("Collecting data · ~24 hours");
+		expect(collecting("tcp", matrixOf(0, 0), "p99_9", "1d", ["1d", "all"])).toBe("P99.9 needs the all window");
+	});
+
+	test("hours up to three days, days beyond", () => {
+		expect([12, 48, 72, 84, 240].map(etaSaid)).toEqual(["~12 hours", "~48 hours", "~72 hours", "~4 days", "~10 days"]);
+	});
+
+	test("never more than five words", () => {
+		const said = WINDOWS.flatMap((w) => (["throughput", "warm", "aged", "tcp", "tls"] as const).flatMap((m) => (["p50", "p99", "p99_9"] as const).map((p) => say(m, matrixOf(0), p, w))));
+		for (const s of said) expect(s!.split(/\s+/).filter((word) => word !== "·").length).toBeLessThanOrEqual(5);
+	});
 });

@@ -4,8 +4,9 @@
 // Same-AZ vs Cross-AZ card's rows. Nothing here computes a figure but the card's P99/P50 (as the
 // home timetable says it, of the two percentiles one Method published for the same Series): every
 // other is a cell's, said in another unit at most.
-import type { AzCard, AzFigure, AzKey, MatrixKey, Shown, TimetableCell, TimetableRow } from "../data";
+import type { AzCard, AzFigure, AzKey, Cells, MatrixKey, Shown, TimetableCell, TimetableRow } from "../data";
 import { opPath } from "../data/ops";
+import { type SiteWindow, WINDOW_LABELS } from "../data/windows";
 import { costSaid, duration, exactly, rate, tail } from "../home/format";
 
 export type Measure = "throughput" | "warm" | "aged" | "tcp" | "tls";
@@ -89,6 +90,48 @@ export function cellTitle(measure: Measure, row: Pick<TimetableRow, "perCount">,
 
 /** The line above the matrix: what it measures, and which figure it shows. */
 export const caption = (measure: Measure, row: Pick<TimetableRow, "label">, pct: Pct) => `${row.label} · ${measure === "throughput" ? "16 MiB objects · median rate" : pctPill(pct)}`;
+
+// ---------------------------------------------------------------- still collecting
+
+/** The matrices' schedule: every Region boots once every 12 hours, and each boot gives a latency Series 50 operations. */
+export const BOOT_HOURS = 12;
+export const OPS_PER_BOOT = 50;
+/** More dashes than this of the 49, and the line above the matrix says it is still collecting. */
+export const COLLECTING_ABOVE = 8;
+/** The operations a figure needs: a median two, P99 a hundred, P99.9 a thousand. */
+const NEEDS: Record<Pct, number> = { p50: 2, p99: 100, p99_9: 1000 };
+/** An aged Run counts only once objects seeded two days earlier exist. */
+const AGED_WAIT_HOURS = 48;
+const WINDOW_DAYS: Record<SiteWindow, number> = { "1d": 1, "7d": 7, "30d": 30, "365d": 365, all: Number.POSITIVE_INFINITY };
+/** The most operations window W can hold of one Series. */
+const capacity = (w: SiteWindow) => WINDOW_DAYS[w] * (24 / BOOT_HOURS) * OPS_PER_BOOT;
+
+/** A wait said in hours up to three days, else in days. */
+export const etaSaid = (hours: number) => (hours <= 72 ? `~${hours} hours` : `~${Math.round(hours / 24)} days`);
+
+/** The hours until cell C has a figure at NEED operations, at the schedule's pace. */
+function hoursFor(measure: Measure, c: TimetableCell | null, need: number): number {
+	const counted = c?.counted ?? 0;
+	const boots = Math.max(1, Math.ceil((need - counted * OPS_PER_BOOT) / OPS_PER_BOOT));
+	const wait = measure === "aged" && counted === 0 ? AGED_WAIT_HOURS - BOOT_HOURS : 0;
+	return wait + boots * BOOT_HOURS;
+}
+
+/**
+ * The few words beside the caption while more than COLLECTING_ABOVE cells of the matrix shown are
+ * dashes: when the slowest of them should have its figure, or the window it needs when WINDOW
+ * cannot hold enough operations for it (P99.9 in a day or a week). Null when the matrix is filled.
+ */
+export function collecting(measure: Measure, cells: readonly Cells[], pct: Pct, window: SiteWindow, available: readonly SiteWindow[]): string | null {
+	const missing = cells.flat().map((c) => ("id" in c ? c : null)).filter((c) => cellValue(measure, c, pct) === null);
+	if (missing.length <= COLLECTING_ABOVE) return null;
+	const need = measure === "throughput" ? NEEDS.p50 : NEEDS[pct];
+	if (need > capacity(window)) {
+		const longer = available.find((w) => need <= capacity(w));
+		if (longer) return `${pctPill(pct)} needs the ${WINDOW_LABELS[longer].short} window`;
+	}
+	return `Collecting data · ${etaSaid(Math.max(...missing.map((c) => hoursFor(measure, c, need))))}`;
+}
 
 // ---------------------------------------------------------------- the Same-AZ vs Cross-AZ card
 

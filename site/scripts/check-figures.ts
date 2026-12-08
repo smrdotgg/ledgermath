@@ -21,6 +21,8 @@
  *    - Timetable note: the price file's region, newest Run timestamp, and price date.
  *  - Between Regions (`regions/index.html`):
  *    - Header note: the matrix machine type and AWS.
+ *    - Beside the caption, the "still collecting" words (src/regions/said.ts's collecting) when the
+ *      default matrix has more than eight dashes, and none otherwise.
  *    - Matrix (`table.mx`): all 7×7 AWS Region pairs for the default view (S3 throughput,
  *      16 connections), every figure and dash title matching the tree's Series.
  *    - Same AZ vs cross AZ (`table.az-table`): its two column headers, Same AZ then Cross AZ; every row (RTT P50, P99 and P99/P50, throughput by
@@ -110,7 +112,7 @@ import { compareCards, compareData, entryRow } from "../src/data/compare";
 import { COLUMN_HEAD, entryCells, knownIndexWords, knownWords, ladderTitle, ladderValues, primaryOf, sectionRace, sectionRows, statusWords, sweepChecked, sweepFilter } from "../src/compare/said";
 import { colorOf, opRace, type Race, raceTexts, raceTiming } from "../src/race/lanes";
 import { BALL_R, staticPosition } from "../src/race/math";
-import { azNote, azRows, caption, cellTitle, CONTROL_WORDS } from "../src/regions/said";
+import { azNote, azRows, caption, cellTitle, collecting, CONTROL_WORDS } from "../src/regions/said";
 import { docsTableUnsorted } from "../src/docs/tables";
 import { NO_TREE, REPOSITORY, treeArgument } from "./build";
 import { decodeEntities } from "./check-output";
@@ -524,6 +526,12 @@ export function checkFigures(
 		const expectedWhat = caption("throughput", matrix.row, "p50");
 		if (!what || normalizeSpace(textOf(what)) !== expectedWhat) say(`/regions caption is ${JSON.stringify(what ? normalizeSpace(textOf(what)) : "")}; expected ${JSON.stringify(expectedWhat)}`);
 		else claim(what);
+		// Still collecting: present only while the default matrix is mostly dashes, and its words the page's own.
+		const notice = elements(body, (e) => hasClass(e, "rg-collecting"))[0];
+		const expectedNotice = collecting("throughput", matrix.cells, "p50", data.windows.default, data.windows.available);
+		const noticeText = notice ? normalizeSpace(textOf(notice)) : null;
+		if (noticeText !== expectedNotice) say(`/regions says ${JSON.stringify(noticeText)} beside the caption; expected ${JSON.stringify(expectedNotice)}`);
+		else if (notice) claim(notice);
 
 		const table = elements(body, (e) => e.tag === "table" && hasClass(e, "mx"))[0];
 		if (!table) say("/regions has no matrix table");
