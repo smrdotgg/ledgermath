@@ -139,6 +139,7 @@ describe("ARM64 source guards", () => {
 			"http_put",
 			"memory_read",
 			"memory_read_random",
+			"memory_stream",
 			"memory_write",
 			"mutex",
 			"net_region_mesh",

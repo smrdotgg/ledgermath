@@ -72,6 +72,60 @@
       ]
     },
     {
+      "name": "memory_read",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 600,
+      "instance_types": ["c8i.2xlarge", "c8a.2xlarge", "i4i.2xlarge", "m6id.2xlarge", "i7i.4xlarge", "c6i.8xlarge"],
+      "params": [
+        { "size_bytes": 8589934592, "threads": 1, "path": "avx2" },
+        { "size_bytes": 8589934592, "threads": "all", "path": "avx2" }
+      ]
+    },
+    {
+      "name": "memory_read",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 600,
+      "instance_types": ["c8g.2xlarge", "i4g.2xlarge", "i8g.4xlarge"],
+      "params": [
+        { "size_bytes": 8589934592, "threads": 1, "path": "neon" },
+        { "size_bytes": 8589934592, "threads": "all", "path": "neon" }
+      ]
+    },
+    {
+      "name": "memory_read",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 600,
+      "instance_types": ["c8i.24xlarge", "c8a.24xlarge"],
+      "params": [
+        { "size_bytes": 17179869184, "threads": 1, "path": "avx2" },
+        { "size_bytes": 17179869184, "threads": "all", "path": "avx2" }
+      ]
+    },
+    {
+      "name": "memory_read",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 600,
+      "instance_types": ["c8gn.16xlarge"],
+      "params": [
+        { "size_bytes": 17179869184, "threads": 1, "path": "neon" },
+        { "size_bytes": 17179869184, "threads": "all", "path": "neon" }
+      ]
+    },
+    {
+      "name": "memory_read",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 600,
+      "instance_types": ["c8gn.24xlarge"],
+      "params": [
+        { "size_bytes": 17179869184, "threads": "all", "path": "neon" }
+      ]
+    },
+    {
       "name": "compressed_memory_read",
       "builds": ["static"],
       "samples": 10,
@@ -90,6 +144,26 @@
       ]
     },
     {
+      "name": "memory_read_random",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 300,
+      "instance_types": ["i7i.4xlarge", "i8g.4xlarge", "c6i.8xlarge"],
+      "params": [
+        { "size_bytes": 4294967296, "threads": 1 }
+      ]
+    },
+    {
+      "name": "memory_read_random",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 300,
+      "instance_types": ["c8gn.16xlarge", "c8gn.24xlarge", "c8i.24xlarge", "c8a.24xlarge"],
+      "params": [
+        { "size_bytes": 8589934592, "threads": 1 }
+      ]
+    },
+    {
       "name": "memory_write",
       "builds": ["static"],
       "samples": 10,
@@ -98,6 +172,82 @@
         { "size_bytes": 1073741824, "threads": 1, "order": "sequential" },
         { "size_bytes": 1073741824, "threads": 1, "order": "random" },
         { "size_bytes": 1073741824, "threads": "all", "order": "sequential" }
+      ]
+    },
+    {
+      "name": "memory_write",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 300,
+      "instance_types": ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "i4i.2xlarge", "i4g.2xlarge", "m6id.2xlarge", "i7i.4xlarge", "i8g.4xlarge", "c6i.8xlarge"],
+      "params": [
+        { "size_bytes": 8589934592, "threads": 1, "order": "sequential" },
+        { "size_bytes": 8589934592, "threads": "all", "order": "sequential" }
+      ]
+    },
+    {
+      "name": "memory_write",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 300,
+      "instance_types": ["c8gn.16xlarge", "c8i.24xlarge", "c8a.24xlarge"],
+      "params": [
+        { "size_bytes": 17179869184, "threads": 1, "order": "sequential" },
+        { "size_bytes": 17179869184, "threads": "all", "order": "sequential" }
+      ]
+    },
+    {
+      "name": "memory_stream",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 300,
+      "instance_types": ["m5.large"],
+      "params": [
+        { "array_bytes": 536870912, "kernel": "triad", "threads": 1, "numa": "local" },
+        { "array_bytes": 536870912, "kernel": "triad", "threads": "all", "numa": "local" }
+      ]
+    },
+    {
+      "name": "memory_stream",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 300,
+      "instance_types": ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "i4i.2xlarge", "i4g.2xlarge", "m6id.2xlarge"],
+      "params": [
+        { "array_bytes": 1073741824, "kernel": "triad", "threads": 1, "numa": "local" },
+        { "array_bytes": 1073741824, "kernel": "triad", "threads": "all", "numa": "local" }
+      ]
+    },
+    {
+      "name": "memory_stream",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 300,
+      "instance_types": ["i7i.4xlarge", "i8g.4xlarge", "c6i.8xlarge"],
+      "params": [
+        { "array_bytes": 2147483648, "kernel": "triad", "threads": 1, "numa": "local" },
+        { "array_bytes": 2147483648, "kernel": "triad", "threads": "all", "numa": "local" }
+      ]
+    },
+    {
+      "name": "memory_stream",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 300,
+      "instance_types": ["c8gn.16xlarge", "c8i.24xlarge", "c8a.24xlarge"],
+      "params": [
+        { "array_bytes": 4294967296, "kernel": "triad", "threads": 1, "numa": "local" },
+        { "array_bytes": 4294967296, "kernel": "triad", "threads": "all", "numa": "local" }
+      ]
+    },
+    {
+      "name": "memory_stream",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 300,
+      "instance_types": ["c8gn.24xlarge"],
+      "params": [
+        { "array_bytes": 4294967296, "kernel": "triad", "threads": "all", "numa": "local" }
       ]
     },
     {
@@ -136,6 +286,27 @@
       "params": [
         { "size_bytes": 1048576 },
         { "size_bytes": 67108864 }
+      ]
+    },
+    {
+      "name": "sort",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 300,
+      "instance_types": ["c8i.24xlarge", "c8a.24xlarge", "c6i.8xlarge", "c8i.2xlarge", "c8g.2xlarge", "c8a.2xlarge"],
+      "params": [
+        { "size_bytes": 536870912, "threads": 1 },
+        { "size_bytes": 536870912, "threads": "all" }
+      ]
+    },
+    {
+      "name": "sort",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 300,
+      "instance_types": ["c8gn.24xlarge"],
+      "params": [
+        { "size_bytes": 536870912, "threads": "all" }
       ]
     },
     {

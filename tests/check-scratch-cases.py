@@ -120,6 +120,44 @@ def shell_quote(text):
     return "'" + text.replace("'", "'\"'\"'") + "'"
 
 
+def check_all_memory_bounds(check):
+    """Run check_all() with oversized scheduled memory/sort sets and capture the
+    LM_PARAM_* variables passed to `docker run`."""
+    benchmarks = {
+        "memory_read": [{"size_bytes": 17179869184, "threads": "all", "path": "avx2"}],
+        "memory_write": [{"size_bytes": 17179869184, "threads": "all", "order": "sequential"}],
+        "memory_read_random": [{"size_bytes": 8589934592, "threads": 1}],
+        "memory_stream": [
+            {"array_bytes": 4294967296, "kernel": "triad", "threads": "all", "numa": "local"},
+            {"array_bytes": 4294967296, "kernel": "copy", "threads": 1, "numa": "remote"},
+        ],
+        "sort": [
+            {"size_bytes": 536870912, "threads": "all"},
+            {"size_bytes": 1048576},
+        ],
+    }
+    captured = []
+
+    def run(arguments, **_):
+        if arguments[:2] == ["docker", "run"]:
+            env = {}
+            for i, token in enumerate(arguments):
+                if token == "-e" and i + 1 < len(arguments):
+                    k, _, v = arguments[i + 1].partition("=")
+                    env[k] = v
+            image = arguments[-2]
+            captured.append({"image": image, "env": env})
+            return subprocess.CompletedProcess(arguments, 0, STREAM.encode(), b"")
+        if arguments[0] == sys.executable:
+            return subprocess.CompletedProcess(arguments, 0, b"ok: 3 events", b"")
+        return subprocess.CompletedProcess(arguments, 0, b"", b"")
+
+    topology = types.SimpleNamespace(cpus=[0], per_core={0: 1})
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        status = check.check_all(benchmarks, topology, [], None, run=run, arch="x86_64", arches={})
+    return {"status": status, "runs": captured}
+
+
 def main():
     out = sys.argv[1]
     os.makedirs(out)
@@ -183,6 +221,25 @@ def main():
             if links and entry["name"] not in check.SERVICE_SETS:
                 tls.append(entry["name"] + " (no SERVICE_SETS)")
     results["tls without a stand-in"] = sorted(set(tls))
+    # Every scheduled memory/sort set is bounded in scratch mode while preserving non-size parameters.
+    max_effective = {}
+    preserved_non_size = True
+    for entry in schedule["benchmarks"]:
+        name = entry["name"]
+        if name not in check.SCRATCH_MEMORY_CAPS:
+            continue
+        key, _ = check.SCRATCH_MEMORY_CAPS[name]
+        for params in entry["params"]:
+            bounded = check.scratch_params(name, params)
+            max_effective[name] = max(max_effective.get(name, 0), bounded[key])
+            for k, v in params.items():
+                if k != key and bounded.get(k) != v:
+                    preserved_non_size = False
+    results["memory_bounds"] = {
+        "max_effective": max_effective,
+        "preserved_non_size": preserved_non_size,
+        "check_all": check_all_memory_bounds(load()),
+    }
     # Whole benchmarks through check_all(), and benchmark_problem() itself.
     results["check_all"] = {case: check_all_case(load(), *spec) for case, spec in CHECK_ALL_CASES.items()}
     results["benchmark_problem"] = {

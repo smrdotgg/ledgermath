@@ -60,7 +60,23 @@ describe("code excerpts", () => {
 		for (const path of ["avx2", "neon"]) for (const threads of [1, "all"]) used.add(excerptId("memory_read", { threads, path }, false));
 		// SHA-256 on an x86_64 CPU without SHA-NI (m5.large) takes the scalar path.
 		for (const r of rows) used.add(excerptId(r.benchmark, r.params, false, pathTaken("m5.large", undefined)));
+		// Scheduled benchmarks not yet in TIMETABLE_ROWS still resolve excerpts on Series provenance / op pages.
+		used.add(excerptId("memory_stream", { array_bytes: 1073741824, kernel: "triad", threads: "all", numa: "local" }, false));
+		used.add(excerptId("memory_stream", { array_bytes: 1073741824, kernel: "triad", threads: 1, numa: "local" }, false));
+		used.add(excerptId("sort", { size_bytes: 536870912, threads: "all" }, false));
 		expect(Object.keys(EXCERPTS).filter((id) => !used.has(id))).toEqual([]);
+	});
+
+	test("memory_stream and all-thread sort resolve to their own excerpts", () => {
+		expect(excerptId("memory_stream", { array_bytes: 1073741824, kernel: "triad", threads: "all", numa: "local" }, false)).toBe("memory-stream");
+		expect(excerptId("memory_stream", { array_bytes: 1073741824, kernel: "triad", threads: 1, numa: "local" }, true)).toBe("memory-stream-1t");
+		expect(EXCERPTS["memory-stream"]).toBeDefined();
+		expect(EXCERPTS["memory-stream-1t"]!.lines.some((l) => "text" in l && l.text.includes("single_run"))).toBe(true);
+		expect(excerptId("sort", { size_bytes: 1048576 }, false)).toBe("sort");
+		expect(excerptId("sort", { size_bytes: 536870912, threads: 1 }, false)).toBe("sort");
+		expect(excerptId("sort", { size_bytes: 536870912, threads: "all" }, false)).toBe("sort-all");
+		expect(excerptId("sort", { size_bytes: 536870912, threads: "all" }, true)).toBe("sort-all");
+		expect(EXCERPTS["sort-all"]!.lines.some((l) => "text" in l && l.text.includes("sort_pool_run"))).toBe(true);
 	});
 
 	test("hash's SHA-256 on m5.large (Skylake, no SHA-NI) shows the scalar loop it runs, of 64 B and of more", () => {
