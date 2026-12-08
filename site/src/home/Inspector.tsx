@@ -15,7 +15,8 @@ import { opPath } from "../data/ops";
 import { RUN_ID, runPath } from "../runs/address";
 import { histogramsDeferred, type Load, type Loader, type Takes, takeAll, wholeFile } from "./loader";
 import { Provenance } from "./Provenance";
-import { type Flag, WINDOW_LABELS, type WindowInfo } from "../data/windows";
+import { barGroups } from "./across";
+import { type Flag, type SiteWindow, WINDOW_LABELS, type WindowInfo } from "../data/windows";
 import { kept, windowOf } from "../windows";
 import { FindingsPanel, GroupStrip } from "./Groups";
 import { type CostBases, type Figures, windowView } from "./groupview";
@@ -304,7 +305,7 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 									</Show>
 								</div>
 							</div>
-							<MethodProvenanceBar row={row} cell={props.cell} host={props.host} file={f} docs={props.docs} open={details} onToggle={() => setDetails((on) => !on)} />
+							<MethodProvenanceBar row={row} cell={props.cell} host={props.host} file={f} docs={props.docs} window={win} open={details} onToggle={() => setDetails((on) => !on)} />
 						</>
 					);
 				}}
@@ -576,7 +577,8 @@ function AcrossMachines(props: { row: TimetableRow; across: Across; colored?: ()
 		const rank = (b: Bar) => (b.basis === "box" ? 1 : 0);
 		return list.sort((a, b) => (a.value === null ? 1 : b.value === null ? -1 : rank(a) - rank(b) || (descending ? b.value - a.value : a.value - b.value)));
 	};
-	const most = () => Math.max(0, ...bars().map((b) => b.value ?? 0));
+	// Each basis on its own scale, named, where per-core and whole-box costs are both drawn (./across.ts).
+	const groups = () => barGroups(bars());
 	const title = (b: Bar) => {
 		const parts = [b.machine.instanceType];
 		if (b.cell.rate != null) parts.push(`median ${exactly(rate(b.cell.rate))}`);
@@ -600,31 +602,38 @@ function AcrossMachines(props: { row: TimetableRow; across: Across; colored?: ()
 				</Show>
 			</div>
 			<div class="bars" role="group" aria-label="Machine to inspect">
-				<For each={bars()}>
-					{(b) => {
-						const active = () => props.across.active() === b.index;
-						const colored = () => !!props.colored?.();
-						return (
-							<button type="button" class="dest" aria-pressed={active() ? "true" : "false"} title={title(b)} onClick={() => props.across.onPick(b.index)}>
-								<span class="dest-name">
-									<Show when={colored()}>
-										<span class="sw" style={{ background: machineColor(b.index) }} aria-hidden="true" />
-									</Show>
-									<span>{b.machine.instanceType}</span>
-								</span>
-								<span class="dest-track" aria-hidden="true">
-									<span
-										class="dest-bar"
-										style={{
-											width: `${b.value !== null && most() > 0 ? ((b.value / most()) * 100).toFixed(2) : 0}%`,
-											...(colored() ? { background: machineColor(b.index), opacity: active() ? "1" : "0.7" } : {}),
-										}}
-									/>
-								</span>
-								<span class="dest-val">{b.text}</span>
-							</button>
-						);
-					}}
+				<For each={groups()}>
+					{(g) => (
+						<>
+							<Show when={g.label}>{(label) => <p class="dest-group muted">{label()}</p>}</Show>
+							<For each={g.bars}>
+								{(b) => {
+									const active = () => props.across.active() === b.index;
+									const colored = () => !!props.colored?.();
+									return (
+										<button type="button" class="dest" aria-pressed={active() ? "true" : "false"} title={title(b)} onClick={() => props.across.onPick(b.index)}>
+											<span class="dest-name">
+												<Show when={colored()}>
+													<span class="sw" style={{ background: machineColor(b.index) }} aria-hidden="true" />
+												</Show>
+												<span>{b.machine.instanceType}</span>
+											</span>
+											<span class="dest-track" aria-hidden="true">
+												<span
+													class="dest-bar"
+													style={{
+														width: `${b.width.toFixed(2)}%`,
+														...(colored() ? { background: machineColor(b.index), opacity: active() ? "1" : "0.7" } : {}),
+													}}
+												/>
+											</span>
+											<span class="dest-val">{b.text}</span>
+										</button>
+									);
+								}}
+							</For>
+						</>
+					)}
 				</For>
 			</div>
 		</section>
@@ -1040,9 +1049,7 @@ function CostSummary(props: { costKey: CostKey; figures: () => Figures | null; b
 				</h3>
 				<p title={onCore() ? `${basesSaid({ ...b()!, core: b()!.core! })}: ${basisLong(props.costKey)}` : line().title}>
 					{line().short} <span class="muted">{line().unit}</span>
-					<Show when={props.single() && !onCore()}>
-						<span class="muted"> whole box</span>
-					</Show>
+					<Show when={line().note}>{(note) => <span class="muted"> {note()}</span>}</Show>
 				</p>
 				<Show when={onCore()}>
 					<p class="econ-bases muted" title={basesSaid({ ...b()!, core: b()!.core! })}>
@@ -1067,7 +1074,7 @@ function CostSummary(props: { costKey: CostKey; figures: () => Figures | null; b
 
 // ---------------------------------------------------------------- compact footer + collapsible provenance
 
-export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => TimetableCell; host?: () => PageMachine; file: () => Loose; docs: string; open: () => boolean; onToggle: () => void }) {
+export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => TimetableCell; host?: () => PageMachine; file: () => Loose; docs: string; window?: () => SiteWindow; open: () => boolean; onToggle: () => void }) {
 	return (
 		<div class="prov-wrap">
 			<div class="prov">
@@ -1095,7 +1102,7 @@ export function MethodProvenanceBar(props: { row: TimetableRow; cell: () => Time
 				</span>
 			</div>
 			<Show when={props.open()}>
-				<Provenance row={props.row} cell={props.cell} file={props.file} docs={props.docs} />
+				<Provenance row={props.row} cell={props.cell} file={props.file} docs={props.docs} window={props.window} />
 			</Show>
 		</div>
 	);

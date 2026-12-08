@@ -25,7 +25,7 @@
  * has a figure: the host each tier is usually measured on, so that every subsystem is on one
  * screen.
  */
-import { type CoreCost, coreCostOf, shownCost } from "./corecost";
+import { type CoreCost, coreCostOf, coreHourOf, onCore, shownCost } from "./corecost";
 import type { SeriesRow } from "./tree";
 import { instanceTypeOf, regionOf } from "./tree";
 import { type Flag, rowFlags } from "./windows";
@@ -762,6 +762,12 @@ export type TimetableCell = {
 	/** A single-threaded CPU Series' figure on each basis (per physical core, per vCPU, whole box) and the box's topology; absent for any other Series, and on a tree written before the API gave them. */
 	core?: CoreCost;
 	totalUsdPerHour: number | null;
+	/**
+	 * The hourly price of one physical core (economics v1's per_physical_core usd_per_hour), where
+	 * the cell's figure is per physical core: what box time of a single-threaded CPU Series costs
+	 * (src/math/math.ts, a data volume row). Absent where the figure is the whole box's.
+	 */
+	coreUsdPerHour?: number;
 	newestRunStartedAt: string | null;
 	/** Why the cell shows no P50; null when it has one. */
 	absent: string | null;
@@ -846,6 +852,7 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 	const figures = e?.covered ? (e.figures as Loose) : null;
 	const box: number | null = def.cost && figures ? (figures[def.cost] ?? null) : null;
 	const core = coreCostOf(e, def.cost);
+	const coreHour = onCore(core) ? coreHourOf(e) : null;
 	return {
 		id: row.id,
 		url: row.url,
@@ -863,6 +870,7 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 		cost: shownCost(box, core),
 		...(core ? { core } : {}),
 		totalUsdPerHour: figures?.total_usd_per_hour ?? null,
+		...(coreHour !== null ? { coreUsdPerHour: coreHour } : {}),
 		newestRunStartedAt: (row.newest_run_started_at as string | undefined) ?? null,
 		absent,
 		...(rowFlags(row) ? { flags: rowFlags(row) } : {}),

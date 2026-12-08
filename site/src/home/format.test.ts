@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ago, roundCounts } from "./format";
+import { ago, basisCostSaid, basisCostText, roundCounts } from "./format";
 
 describe("ago", () => {
 	const now = Date.parse("2026-12-03T12:00:00Z");
@@ -44,5 +44,24 @@ describe("roundCounts", () => {
 		expect(roundCounts({ boots: 1, runs: 1, failedRuns: 0 })).toEqual({ text: "1 machine · 1 Run", title: "1 of 1 Run passed; 0 failed" });
 		expect(roundCounts({ boots: 1, runs: 1, failedRuns: 1 })).toEqual({ text: "1 machine · 1 Run", title: "0 of 1 Run passed; 1 failed" });
 		expect(roundCounts({ boots: 1, runs: 2, failedRuns: 1 })).toEqual({ text: "1 machine · 2 Runs", title: "1 of 2 Runs passed; 1 failed" });
+	});
+});
+
+describe("basisCostSaid: what a drawer's Groups strip and Cost panel show in sight", () => {
+	test("a single-threaded CPU Series' whole-box cost (a Group's, a window of mixed topologies) says whole box in sight, not only in its title", () => {
+		const c = basisCostSaid("compute_usd_per_1m_ops", 0.00000751, "box", true);
+		expect(c.note).toBe("whole box");
+		expect(basisCostText(c)).toBe("$0.00000751 /1M ops whole box");
+		expect(c.title).toStartWith("$0.00000751 whole box: ");
+	});
+	test("a per-core cost says ·core in its unit, and no note", () => {
+		const c = basisCostSaid("compute_usd_per_1m_ops", 0.00000188, "core", true);
+		expect(c.note).toBeNull();
+		expect(basisCostText(c)).toBe("$0.00000188 /1M ops·core");
+	});
+	test("any other Series' cost (I/O, S3, multi-threaded) as it always was, with no note", () => {
+		const c = basisCostSaid("usd_per_10k_iops", 1.435, "box", false);
+		expect(c.note).toBeNull();
+		expect(basisCostText(c)).not.toContain("whole box");
 	});
 });

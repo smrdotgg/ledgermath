@@ -7,7 +7,7 @@
 // A → B → A shows two Groups. Plain TypeScript, so the tests read it.
 import type { CostKey, TimetableCell, TimetableRow } from "../data";
 import { basisFigure, type CpuTopology, topologyOf } from "../data/corecost";
-import type { SiteWindow } from "../data/windows";
+import { type SiteWindow, WINDOW_LABELS } from "../data/windows";
 
 type Loose = Record<string, any>;
 
@@ -109,6 +109,42 @@ export function costBases(f: Loose | null | undefined, key: CostKey | null | und
 		coreHourFormula: w === "all" ? formulaOf(core.usd_per_hour) : null,
 		coreFormula: w === "all" ? formulaOf(basisFigure(core, key)) : null,
 	};
+}
+
+/** One formula of Code & config's price: what it prices, and economics v1's formula. */
+export type PriceLine = { label: string; formula: string };
+
+/**
+ * What Code & config (./Provenance.tsx) says of the cost of KEY, from F (a Series file, the drawers
+ * pack's or the API's whole), with the drawer in window W: the figure its summary gives, over every
+ * Run, on the basis the window's cost is on (COST); the formulas of the cost over every Run (the API
+ * gives none per window) on that basis, then the whole box's (LINES), each label saying "every Run"
+ * in a window that is not; and, for a single-threaded CPU Series (SINGLE: the file gives it per
+ * physical core over every Run) whose window gives no per-core figure (mixed CPU topologies, a
+ * window written before the bases), why (WHY), so that no per-core formula stands for a cost that
+ * is the whole box's.
+ */
+export type PriceMath = { cost: { value: number; basis: "core" | "box" } | null; lines: PriceLine[]; why: string | null; single: boolean };
+
+export function priceMath(f: Loose | null | undefined, key: CostKey | null | undefined, w: SiteWindow): PriceMath {
+	const econ = f?.derivations?.economics_v1 as Loose | undefined;
+	if (!econ || !key) return { cost: null, lines: [], why: null, single: false };
+	const single = !!econ.per_physical_core && typeof econ.per_physical_core === "object";
+	const bases = costBases(f, key, w);
+	const onCore = bases?.core != null;
+	const core = single ? basisFigure(econ.per_physical_core, key) : null;
+	const box = econ.ratios?.[key];
+	const every = w === "all" ? "" : ` (${WINDOW_LABELS.all.long})`;
+	const lines: PriceLine[] = [];
+	const coreFormula = onCore ? formulaOf(core) : null;
+	if (coreFormula) lines.push({ label: `Price per physical core${every}`, formula: coreFormula });
+	const boxFormula = formulaOf(box);
+	if (boxFormula) lines.push({ label: `${single ? "Price, whole box" : "Price"}${every}`, formula: boxFormula });
+	const coreValue = onCore ? valueOf(core) : null;
+	const boxValue = valueOf(box);
+	const cost = coreValue !== null ? { value: coreValue, basis: "core" as const } : boxValue !== null ? { value: boxValue, basis: "box" as const } : null;
+	const why = single && !onCore ? (bases?.why ?? (w === "all" ? "economics v1 gives no per-core figure for these Runs" : "this window's figures give none")) : null;
+	return { cost, lines, why, single };
 }
 
 /**

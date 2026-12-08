@@ -10,7 +10,8 @@ import { instanceTypeOf, readTree, regionOf, type Tree } from "../src/data/tree"
 import { cellOf, matchesRow, TIMETABLE_ROWS } from "../src/data/timetable";
 import { profileCells } from "../src/machines/said";
 import { NO_TREE, REPOSITORY } from "./build";
-import { checkCompareFigures, checkFigures, checkFindingsFigures, checkMachineFigures, checkMathFigures, checkOpFigures, docsPageFiles, type Element, parseHtml, rawCellProblems, tableProblems, treeCost } from "./check-figures";
+import { checkCompareFigures, checkFigures, checkFindingsFigures, checkMachineFigures, checkMathFigures, checkOpFigures, docsPageFiles, type Element, mathHourProblems, parseHtml, rawCellProblems, tableProblems, treeCost } from "./check-figures";
+import type { MathOp } from "../src/math/math";
 import { docsTableUnsorted, UNSORTED_DOCS_TABLES } from "../src/docs/tables";
 import { fixtureFindings } from "../fixtures/findings";
 import { fixtureSeriesFiles } from "../fixtures/series-files";
@@ -578,6 +579,28 @@ describe("the machine pages", () => {
 		// An I/O or multi-threaded Series: the whole box's.
 		d.economics_v1 = { covered: true, figures, cpu: { vcpus: 96, physical_cores: 48, threads_per_core: 2 }, per_physical_core: null, per_vcpu: null };
 		expect(treeCost(row, "compute_usd_per_1m_ops")).toEqual({ cost: 0.00006, core: undefined });
+	});
+
+	test("hold /math's hourly price to the tree's per_physical_core usd_per_hour where the cost is per core, and a 1 GiB volume's cost to it, independently of the estimator", () => {
+		const tree = structuredClone(fixture.tree);
+		const def = TIMETABLE_ROWS.find((d) => d.key === "hash-sha256")!;
+		const row = tree.seriesList.series.find((r) => matchesRow(def, r) && instanceTypeOf(r) === "c8i.2xlarge")!;
+		const figures = { usd_per_hour: 4.08, total_usd_per_hour: 4.08, compute_usd_per_1m_ops: 0.00006 };
+		const d = row.derivations as Record<string, any>;
+		const rate = 834_456_707.65;
+		const op = (over: Partial<MathOp>): MathOp => ({ key: "hash-sha256", label: "SHA-256 of 64 B", group: "CPU & memory", benchmark: "hash", per: "hash", machine: "c8i.2xlarge", seriesId: row.id, url: row.url, method: "runs_v1", p50: 76.7, p99: null, rate, costKey: "compute_usd_per_1m_ops", cost: 0.00000125, costUnit: null, usdPerHour: 0.085, usdPerHourBasis: "core", costExcludes: null, tally: null, absent: null, ...over });
+		// Per physical core: one core's hourly price.
+		d.economics_v1 = { covered: true, figures, cpu: { vcpus: 96, physical_cores: 48, threads_per_core: 2 }, per_physical_core: { usd_per_hour: 0.085, compute_usd_per_1m_ops: 0.00000125 }, per_vcpu: { usd_per_hour: 0.0425, compute_usd_per_1m_ops: 0.000000625 } };
+		expect(mathHourProblems(op({}), tree, row.id)).toEqual([]);
+		// The whole box's hourly price for a per-core cost: refused, and so is the 1 GiB it overprices.
+		const boxed = mathHourProblems(op({ usdPerHour: 4.08, usdPerHourBasis: undefined }), tree, row.id);
+		expect(boxed).toEqual([expect.stringMatching(/^its price per hour is 4\.08 \(box\); the tree's economics v1 per_physical_core usd_per_hour .* is 0\.085$/), expect.stringMatching(/^1 GiB costs .* in the scratchpad; the tree's per_physical_core usd_per_hour .* of 0\.085\/h/)]);
+		// Mixed topologies, or a legacy tree: the whole box's.
+		d.economics_v1 = { covered: true, figures, cpu: null, per_physical_core: { usd_per_hour: null, compute_usd_per_1m_ops: null }, per_vcpu: { usd_per_hour: null, compute_usd_per_1m_ops: null } };
+		expect(mathHourProblems(op({ cost: 0.00006, usdPerHour: 4.08, usdPerHourBasis: undefined }), tree, row.id)).toEqual([]);
+		expect(mathHourProblems(op({ cost: 0.00006 }), tree, row.id)).toEqual([expect.stringMatching(/^its price per hour is 0\.085 \(core\); the tree's economics v1 total_usd_per_hour is 4\.08$/), expect.stringMatching(/^1 GiB costs/)]);
+		d.economics_v1 = { covered: true, figures };
+		expect(mathHourProblems(op({ cost: 0.00006, usdPerHour: 4.08, usdPerHourBasis: undefined }), tree, row.id)).toEqual([]);
 	});
 
 	test("refuse a directory figure changed, a type missing, and a Spot price mismatch; accept real probes_v1 Spot prices on directory and profile", () => {

@@ -262,6 +262,8 @@ tbody:first-of-type .section th { padding-top: 0; }
 .bars .dest { grid-template-columns: 9.25rem minmax(0, 1fr) 10rem; max-width: 52rem; }
 .bars .dest-name { display: inline-flex; align-items: center; gap: .45rem; min-width: 0; }
 .bars .dest-name .sw { flex: none; }
+.bars .dest-group { margin: .4rem 0 0; padding: 0 .35rem; font-size: .7rem; }
+.bars .dest-group:first-child { margin-top: 0; }
 .trend { margin: 0; }
 .trend-plot { position: relative; height: 7.5rem; margin: .4rem 0 0 4.5rem; border-left: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
 .trend-plot.multi { height: 9.5rem; }

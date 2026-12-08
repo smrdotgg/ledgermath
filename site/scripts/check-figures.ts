@@ -98,9 +98,10 @@ import { matchesRow } from "../src/data/timetable";
 import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
 import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
 import { costShown, duration, exactly, rate, roundCounts, said, tail } from "../src/home/format";
+import { basisFigure } from "../src/data/corecost";
 import { COMPARE, FINDINGS, HOME, MACHINES, MATH, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
 import { MATH_OPS, mathCatalog } from "../src/math/catalog";
-import { ASSUMPTIONS, DEFAULT_WORKLOAD, estimates, EXCLUDED, FRAME_LEAD, FRAME_TEXT, MATH_GROUPS, PRESETS, workloadResult } from "../src/math/math";
+import { ASSUMPTIONS, DEFAULT_WORKLOAD, estimates, EXCLUDED, FRAME_LEAD, FRAME_TEXT, MATH_GROUPS, type MathOp, PRESETS, rowResult, workloadResult } from "../src/math/math";
 import { cardBenchmarks, contextLine, emptyNote, findingsDocs, filterCards, KIND_TABS, runLabel, SEVERITY_ORDER } from "../src/data/findings";
 import { treeFindings } from "./findings-page";
 import { DIRECTORY_FIGURES, isMachineCell, machinePath, machinesData, PROFILE_GROUPS, type ProfileRow, type SpotProbe, tierOf } from "../src/data/machines";
@@ -1705,6 +1706,35 @@ export function checkFindingsFigures(html: string, tree: Tree, dir?: string): Fi
 const text0 = (el: Element | undefined) => (el ? normalizeSpace(textOf(el)) : "");
 
 /**
+ * What is wrong with the hourly price a /math operation (OP, of Series ID) costs box time at, held
+ * to TREE's own economics v1 rather than to the scratchpad's choice: one physical core's hourly
+ * price (per_physical_core's usd_per_hour) where the tree prices the operation's cost key per
+ * physical core and gives that price, else the whole box's (total_usd_per_hour). And a data volume
+ * of 1 GiB at the operation's rate, costed by box time, must cost that hourly price × its seconds:
+ * the arithmetic done here, not by the scratchpad's estimator.
+ */
+export function mathHourProblems(op: MathOp, tree: Tree, id: string): string[] {
+	const out: string[] = [];
+	const series = tree.seriesList.series.find((s) => s.id === id);
+	const e = (series?.derivations as Record<string, any> | undefined)?.economics_v1;
+	const total = e?.covered && typeof e.figures?.total_usd_per_hour === "number" ? (e.figures.total_usd_per_hour as number) : null;
+	const core = e?.per_physical_core;
+	const coreFigure = op.costKey && core && typeof core === "object" ? basisFigure(core, op.costKey) : null;
+	const coreHour = typeof coreFigure === "number" && core && typeof core.usd_per_hour === "number" ? (core.usd_per_hour as number) : null;
+	const wantHour = coreHour ?? total;
+	const wantBasis = coreHour !== null ? "core" : "box";
+	const source = coreHour !== null ? "per_physical_core usd_per_hour (its cost is per physical core)" : "total_usd_per_hour";
+	if (op.usdPerHour !== wantHour || (op.usdPerHourBasis ?? "box") !== wantBasis) out.push(`its price per hour is ${op.usdPerHour} (${op.usdPerHourBasis ?? "box"}); the tree's economics v1 ${source} is ${wantHour}`);
+	// A data volume costed by box time (not priced per GB/s or per GB moved).
+	if (op.rate !== null && op.rate > 0 && op.p50 !== null && wantHour !== null && op.costKey !== "usd_per_gb_s" && op.costKey !== "transfer_usd_per_gb") {
+		const r = rowResult({ op: op.key, mode: "volume", n: 1, unit: "GiB" }, [op]);
+		const want = (wantHour * (2 ** 30 / op.rate)) / 3600;
+		if (r.cost === null || Math.abs(r.cost - want) > want * 1e-9) out.push(`1 GiB costs ${r.cost} in the scratchpad; the tree's ${source} of ${wantHour}/h × 2³⁰ B ÷ ${op.rate} B/s is ${want}`);
+	}
+	return out;
+}
+
+/**
  * Checks the scratchpad (`math/index.html`) against TREE. Its catalog: one row per MATH_OPS
  * operation, in order, each the Reference-stack cell of its timetable row, held to the tree's own
  * row of its Series (rawCellProblems), with its link, machine, and each figure and title as the home
@@ -1743,14 +1773,11 @@ export function checkMathFigures(html: string, tree: Tree): FiguresResult & { es
 		const type = row.refIndex === null ? null : (data.machines[row.refIndex]?.instanceType ?? null);
 		if (op.machine !== type) say(`${where} names the machine ${op.machine}; the timetable's Reference stack names ${type}`);
 		if (isCell(cell)) {
-			const copied = { id: op.seriesId, url: op.url, p50: op.p50, p99: op.p99, rate: op.rate, cost: op.cost, usdPerHour: op.usdPerHour };
-			const want = { id: cell.id, url: cell.url, p50: cell.p50, p99: cell.p99, rate: cell.rate, cost: cell.cost, usdPerHour: cell.totalUsdPerHour };
+			const copied = { id: op.seriesId, url: op.url, p50: op.p50, p99: op.p99, rate: op.rate, cost: op.cost };
+			const want = { id: cell.id, url: cell.url, p50: cell.p50, p99: cell.p99, rate: cell.rate, cost: cell.cost };
 			if (JSON.stringify(copied) !== JSON.stringify(want)) say(`${where}'s figures ${JSON.stringify(copied)} are not its timetable cell's ${JSON.stringify(want)}`);
 			for (const p of rawCellProblems(cell, def, tree, type!, data.region)) say(`${where}: ${p}`);
-			const series = tree.seriesList.series.find((s) => s.id === cell.id);
-			const e = (series?.derivations as Record<string, any> | undefined)?.economics_v1;
-			const total = e?.covered ? (e.figures?.total_usd_per_hour ?? null) : null;
-			if (total !== op.usdPerHour) say(`${where}'s price per hour is ${op.usdPerHour}; the tree's economics v1 total_usd_per_hour is ${total}`);
+			for (const p of mathHourProblems(op, tree, cell.id)) say(`${where}: ${p}`);
 		} else if (op.p50 !== null || op.seriesId !== null) say(`${where} has figures, though its timetable row has no Reference-stack cell`);
 		const tr = trs[i];
 		if (!tr || tr.attributes.get("data-op") !== op.key) return;

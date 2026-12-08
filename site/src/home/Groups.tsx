@@ -47,6 +47,7 @@ function FigureLine(props: { figures: Figures; row: TimetableRow; cell: Timetabl
 				<span title={cost().title}>
 					<b>Cost</b> {cost().short}
 					<span class="muted">{cost().unit}</span>
+					<Show when={cost().note}>{(note) => <span class="muted"> {note()}</span>}</Show>
 				</span>
 			</Show>
 			<span class="muted">{formatCount(f().runs).full} counted runs</span>

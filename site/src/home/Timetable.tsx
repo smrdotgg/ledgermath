@@ -115,7 +115,7 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 							<th scope="col">P50</th>
 							<th scope="col">P99 (tail)</th>
 							<th scope="col">Rate</th>
-							<th scope="col" class="cost-head" title="Unit cost: economics v1, from the newest price file. Per physical core (·core) for a single-threaded CPU operation, else the whole box">
+							<th scope="col" class="cost-head" title="Unit cost: economics v1, from the newest price file. A cost marked ·core is per physical core; any other is the whole box's">
 								Unit cost
 							</th>
 							<th scope="col">Host</th>

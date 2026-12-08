@@ -61,6 +61,12 @@ export function coreCostOf(econ: unknown, key: CostKey | null | undefined): Core
 	return { core: num(core[key]), vcpu: num(vcpu[key]), box: e.covered ? num(e.figures?.[key]) : null, cpu: topologyOf(e.cpu) };
 }
 
+/** The hourly price of one physical core, from economics v1 as a row gives it (ECON): null when it gives none, or not covered. */
+export function coreHourOf(econ: unknown): number | null {
+	const core = econ && typeof econ === "object" ? (econ as Loose).per_physical_core : null;
+	return core && typeof core === "object" ? num((core as Loose).usd_per_hour) : null;
+}
+
 /**
  * A basis' figure of KEY (per_physical_core or per_vcpu, as the API or the drawers pack gives it):
  * the pack leaves out usd_per_1m_ops where it is compute_usd_per_1m_ops, the one figure the API

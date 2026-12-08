@@ -53,8 +53,14 @@ export type MathOp = {
 	costTitle?: string;
 	/** Whether the cost is per physical core (a single-threaded CPU operation the API prices on that basis) or the whole box's; absent: the whole box's. */
 	costBasis?: "core" | "box";
-	/** economics v1's total_usd_per_hour: the box (and the volume measured) per hour. */
+	/**
+	 * What an hour of the operation's machine time costs: economics v1's total_usd_per_hour (the box,
+	 * and the volume measured, per hour), or, where the cost is per physical core (costBasis "core"),
+	 * per_physical_core's usd_per_hour, one core's share of it (usdPerHourBasis says which).
+	 */
 	usdPerHour: number | null;
+	/** Whether usdPerHour is one physical core's hourly price or the whole box's; absent: the whole box's. */
+	usdPerHourBasis?: "core" | "box";
 	/** What its price leaves out, said beside every cost made from it (S3 Express's per-GB retrieval fee); null when nothing. */
 	costExcludes: string | null;
 	tally: TallyAt;
@@ -110,7 +116,7 @@ export const ASSUMPTIONS: readonly string[] = [
 	"Serial times add: N in a row, and the rows of a request, are summed as N × P50 and N × P99. Adding the percentiles of independent operations is a rough heuristic, not a mathematical bound: the sum of P50s is not the median of the sum, nor a floor under it, and the sum of P99s is not an upper bound (two independent operations can together take more than 2 × P99 more than 1% of the time).",
 	"A parallel fan-out waits for the slowest of k: its CDF is F(t)^k, read from the operation's pooled histogram once the page has it, a quantile interpolated linearly in rank between the times of its bins. Where the pooled sample is too small to say the fan-out's P99, the tail is a lower bound: the larger of one operation's P99 and the fan-out's P50.",
 	"A data volume moves at the operation's median rate, from start to end.",
-	"Costs are the operations' economics v1 figures times your counts: request prices as AWS lists them, box time at the measured speed as if the box did nothing else; for a single-threaded CPU operation, the time of one physical core, its share of the box's price.",
+	"Costs are the operations' economics v1 figures times your counts: request prices as AWS lists them, box time at the measured speed as if the box did nothing else; for a single-threaded CPU operation, the time of one physical core, priced at its share of the box's hourly price.",
 ];
 
 /** What no estimate here includes. */
@@ -341,7 +347,10 @@ function volumeCost(op: MathOp, bytes: number, seconds: number): Pick<RowResult,
 		const gib = bytes / AWS_TRANSFER_GB;
 		return { cost: gib * op.cost, costFormula: `${sayCount(gib)} GiB × ${sayPrice(op.cost)}/GB (AWS bills a GB of transfer as 2³⁰ bytes)`, costNote: null };
 	}
-	if (op.usdPerHour !== null) return { cost: (op.usdPerHour * seconds) / 3600, costFormula: `${sayNs(seconds * 1e9)} of box time × ${sayPrice(op.usdPerHour)}/h`, costNote: null };
+	if (op.usdPerHour !== null) {
+		const of = op.usdPerHourBasis === "core" ? "one physical core's time" : "box time";
+		return { cost: (op.usdPerHour * seconds) / 3600, costFormula: `${sayNs(seconds * 1e9)} of ${of} × ${sayPrice(op.usdPerHour)}/h`, costNote: null };
+	}
 	return { cost: null, costFormula: null, costNote: "economics v1 gives this operation no price" };
 }
 

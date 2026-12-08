@@ -51,17 +51,23 @@ export function basesSaid(core: CoreCost & { core: number }): string {
 	return parts.join(" · ");
 }
 
+/** A drawer's unit cost, said: its figure, its unit, its title, and what follows the unit in sight ("whole box"; null when nothing). */
+export type BasisCost = { short: string; unit: string; title: string; note: string | null };
+
 /**
  * A drawer's unit cost of a set of Runs (a window's, a Group's), said: per physical core (BASIS
- * "core"), else the whole box's, named so when the Series is a single-threaded CPU one (SINGLE),
- * whose table cell may be per core.
+ * "core"), else the whole box's, named so in sight (NOTE) when the Series is a single-threaded CPU
+ * one (SINGLE), whose table cell may be per core.
  */
-export function basisCostSaid(key: CostKey, value: number, basis: "core" | "box", single: boolean): { short: string; unit: string; title: string } {
+export function basisCostSaid(key: CostKey, value: number, basis: "core" | "box", single: boolean): BasisCost {
 	const u = usd(value);
-	if (basis === "core") return { short: `$${u.short}`, unit: coreUnit(key), title: `$${u.full} per physical core: ${basisLong(key)}` };
-	if (single) return { short: `$${u.short}`, unit: COST_UNITS[key].short, title: `$${u.full} whole box: ${COST_UNITS[key].long}` };
-	return costSaid(key, value);
+	if (basis === "core") return { short: `$${u.short}`, unit: coreUnit(key), title: `$${u.full} per physical core: ${basisLong(key)}`, note: null };
+	if (single) return { short: `$${u.short}`, unit: COST_UNITS[key].short, title: `$${u.full} whole box: ${COST_UNITS[key].long}`, note: "whole box" };
+	return { ...costSaid(key, value), note: null };
 }
+
+/** What a drawer's unit cost says in sight: "$0.00000751 /1M ops whole box". */
+export const basisCostText = (c: BasisCost) => `${c.short} ${c.unit}${c.note ? ` ${c.note}` : ""}`;
 
 /** A cell's unit cost, said: its figure and unit, its title, and whether it is per physical core or the whole box's. */
 export type CostShown = { short: string; unit: string; title: string; basis: "core" | "box" };
