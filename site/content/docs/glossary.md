@@ -287,7 +287,7 @@ One of four fixed lookback intervals (`1d`, `7d`, `30d`, and `365d`) added in La
 
 ## Spot probe
 
-A scheduled `ec2_launch_probe` execution in `spot_price` mode that queries live EC2 Spot prices and instance type offering availability via `ec2_api` or `ec2_api_<region>`. LedgerMath probes all 24 measured `(instance_type, zone)` configurations (18 in `us-east-2` and 6 in remote Regions). Method `probes` v1 (`derivations.probes_v1`) aggregates probe counts, Spot prices, and launch latencies. Found in: [ec2_launch_probe](/docs/benchmarks/ec2_launch_probe) and [Methods](/docs/methods).
+A scheduled `ec2_launch_probe` execution in `spot_price` mode that queries live EC2 Spot prices and instance type offering availability via `ec2_api` or `ec2_api_<region>`. LedgerMath probes all 25 measured `(instance_type, zone)` configurations (19 in `us-east-2` and 6 in remote Regions). Method `probes` v1 (`derivations.probes_v1`) aggregates probe counts, Spot prices, and launch latencies. Found in: [ec2_launch_probe](/docs/benchmarks/ec2_launch_probe) and [Methods](/docs/methods).
 
 ## split fact
 

@@ -166,7 +166,7 @@ describe("the watched Series", () => {
 				[131072, "reused", "s3express", null, "static"],
 			];
 			const expected =
-				target.instance_type === "c8i.2xlarge"
+				target.instance_type === "c8gn.8xlarge"
 					? [
 							...base,
 							// Same-region aged (reused + new)

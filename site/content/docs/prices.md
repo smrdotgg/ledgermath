@@ -149,7 +149,7 @@ To check whether a price changed between two days, compare `pricePerUnit` for th
 
 If no rule in the rule set selects an AWS record, the price file omits it, even if AWS charges for it. Specifically, price files exclude:
 
-- Non-On-Demand pricing: no Reserved Instances, Savings Plans, Spot prices, private or negotiated rates, or taxes. Live EC2 Spot prices for the 24 measured configurations appear separately under `derivations.probes_v1` from `ec2_launch_probe`.
+- Non-On-Demand pricing: no Reserved Instances, Savings Plans, Spot prices, private or negotiated rates, or taxes. Live EC2 Spot prices for the 25 measured configurations appear separately under `derivations.probes_v1` from `ec2_launch_probe`.
 - CDN pricing: no CloudFront rates and no transfer to CloudFront.
 - Other data transfers: price files capture outbound internet transfer and `IntraRegion` (cross-AZ) transfer in `measured.region` (since rule set version 2). Inter-Region and S3-to-EC2 transfers do not appear.
 - Other storage classes and volumes: price files capture S3 Standard, S3 Express One Zone, and single-AZ EBS `gp3` and `io2` (since rule set version 2). Other S3 storage classes, multi-AZ EBS, other EBS volume types, and EBS snapshots do not appear.

@@ -229,7 +229,7 @@ Version 2 shares the phases, histograms, support rules, and percentiles of versi
 
 ## Method `probes`, version 1
 
-**Which Series:** Any Series whose Runs emit an `ec2_probe` event carrying a string `status` (`definitions.applies_to`). On the current schedule, this covers `ec2_launch_probe` across all 24 measured Spot `(instance_type, zone)` configurations (18 in `us-east-2` and 6 in remote Regions).
+**Which Series:** Any Series whose Runs emit an `ec2_probe` event carrying a string `status` (`definitions.applies_to`). On the current schedule, this covers `ec2_launch_probe` across all 25 measured Spot `(instance_type, zone)` configurations (19 in `us-east-2` and 6 in remote Regions).
 
 - **Counted Runs (`definitions.counted`):** A Run counts when it exits 0 or 4, passes stream validation, and emits one valid `ec2_probe` event per requested sample. Exit code 4 counts when a call or launch fails (such as a capacity error) while every counted sample records its `ec2_probe` event. Warmup samples do not count.
 - **Outcome counts (`counts`):** Reports `total`, `ok`, `capacity_error`, `timeout`, and `error` (which includes `ended_before_running` and `interrupted`), plus `offering_available_true` and `offering_available_false`.

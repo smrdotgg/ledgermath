@@ -26,12 +26,20 @@
  * table of contents the Methods and the first findings (at most
  * FINDINGS_LISTED_BYTES), and longer words. Each summary's most is derived
  * from the writer, every count at 16 digits and every figure at 24
- * characters, the longest a double is written; the list's ceiling rose by
- * what that adds to the Series schedule.json made that day (SCHEDULED, which
- * a test holds schedule.json to, so that a schedule that makes more Series
- * fails here first), the table of contents' by the most its additions can
- * add, whatever the Runs hold. A Series file and a month file stay under
- * their ceilings.
+ * characters, the longest a double is written; the table of contents' ceiling
+ * rose by the most its additions can add, whatever the Runs hold. A Series
+ * file and a month file stay under their ceilings.
+ *
+ * For the current published catalog (PUBLISHED: 2,109 active scheduled + 438
+ * retained historical = 2,547 Series, 522 of requests v1), the ceilings for
+ * v1/series.json (the list of Series) and v1/windows/*.json (a sliding-window
+ * catalog) are derived directly from the writer (`apiJson` with
+ * `shapes["series-list"]` and `shapes.window`): full base rows (`runs_v1` +
+ * identity/url/params/target/service/boots using `schedule.json`'s worst-case
+ * field and param lengths), full `requests_v1` summaries for all 522
+ * `requests_v1` Series, all other Method summaries, full headers, and up to
+ * 32 distinct group IDs per window row, rather than reusing layout 3's fixed
+ * 1,155,000-byte allowance.
  */
 
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -41,6 +49,7 @@ import { dirname, join } from "node:path";
 
 import * as economics from "../methods/economics/v1";
 import { DEFINITIONS as FINDINGS_V2_DEFINITIONS, KINDS as FINDINGS_V2_KINDS, METHOD as FINDINGS_V2_METHOD, THRESHOLDS as FINDINGS_V2_THRESHOLDS } from "../methods/findings/v2";
+import { groupLetter } from "../methods/runs/v1";
 import { SERIES_DEFINITION } from "../methods/series";
 import { readPriceDirectory } from "../scripts/derive";
 import {
@@ -56,6 +65,7 @@ import {
 	FINDINGS_LISTED,
 	FINDINGS_LISTED_BYTES,
 	FINDINGS_V2,
+	LAYOUT,
 	LIST_PATH,
 	METRIC_NAME_CHARACTERS,
 	MONTHS,
@@ -68,6 +78,7 @@ import {
 	ROW_ECONOMICS,
 	ROW_METRICS,
 	ROW_UNIT_ECONOMICS,
+	SCHEMA_IDS,
 	SERIES_FILES,
 	seriesPath,
 	VERSIONING,
@@ -125,8 +136,33 @@ const FIGURES_BEFORE_METHODS = FIGURES.replace(
 );
 /** The layout-3 ceilings: what the check refused before the four Methods of 2026-12-02. */
 const LAYOUT_3 = { index: 123_000, list: 1_155_000, series: 1_470_000 };
-/** The layout-3 ceilings after the four Methods + probes v1 + core-aware economics, before layout 4 (sliding windows + findings v2). */
-const LAYOUT_3_METHODS = { index: 150_000, list: 7_282_000, series: 1_470_000 };
+/** The layout-3 table-of-contents ceiling after the four Methods + probes v1 + core-aware economics, before layout 4 (sliding windows + findings v2). */
+const LAYOUT_3_METHODS = { index: 150_000, series: 1_470_000 };
+/** All 20 environment dump sections recorded across boots and listed in v1/series.json's runs_v1.sections header. */
+const ALL_DUMP_SECTIONS = [
+	"block_stat",
+	"cpuid",
+	"cpuinfo",
+	"devices",
+	"ec2_instance",
+	"ec2_instance_type",
+	"ec2_route_tables",
+	"ec2_volumes",
+	"ec2_vpc_endpoints",
+	"kernel",
+	"lscpu",
+	"memory",
+	"net_counters",
+	"network",
+	"nvme_stats",
+	"packages",
+	"process",
+	"provider",
+	"provision",
+	"sys_cpu",
+] as const;
+/** Generous budget of distinct split-fact group IDs per sliding-window row (e.g. a 365d window across a year of AMI/kernel/package/binary changes). */
+const WINDOW_GROUPS_MAX = 32;
 
 describe("each ceiling layout 2 raised rose by the most layout 2 can add, derived from the writer", () => {
 	test("the list of Series: a row gains at most its boots, against the least a layout-1 row takes", () => {
@@ -262,16 +298,34 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
 });
 
 /**
- * The Series schedule.json made on 2026-12-02, when the four Methods were first published: in all, those of a benchmark whose stream tallies
- * op_histograms (the disk latency and io_uring benchmarks, s3_throughput, net_rtt, net_region_mesh, ec2_launch_probe), and those whose
- * requests end in http_op_ended (http_head, http_put). The list's ceiling is derived for these. Raised since with schedule.json: by #130's
- * 7x7 meshes to 967, and on 2026-12-03 by 74 more (hash, memory_write, sort, http_put and 256 KiB disk_read_io_uring variants) to 1,041.
+ * The Series schedule.json makes today (held to schedule.json by the test below), plus RETAINED_HISTORICAL:
+ * retired Series identities still retained in published v1/series.json and v1/windows/*.json alongside active
+ * schedule.json entries. Upgrading the 7x7 AWS Regions matrix from c8i.2xlarge to c8gn.8xlarge retired 438
+ * c8i.2xlarge matrix Series identities (196 s3_throughput, 42 net_region_mesh, 6 remote ec2_launch_probe,
+ * 194 http_get; 0 requests_v2, 0 EBS volume specs) while adding 497 c8gn.8xlarge identities (2,109 active
+ * scheduled + 438 retained historical = 2,547 published Series identities total).
  */
 const SCHEDULED = {
-	series: 2050,
-	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_put_throughput", "s3_throughput"], series: 876 },
-	requestsV2: { benchmarks: ["http_head", "http_put"], series: 93 },
-	probes: { benchmarks: ["ec2_launch_probe"], series: 24 },
+	series: 2109,
+	requestsV1: { benchmarks: ["http_get"], series: 328 },
+	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_put_throughput", "s3_throughput"], series: 891 },
+	requestsV2: { benchmarks: ["http_head", "http_put"], series: 95 },
+	probes: { benchmarks: ["ec2_launch_probe"], series: 25 },
+};
+const RETAINED_HISTORICAL = {
+	series: 438,
+	requestsV1: 194,
+	ops: 244,
+	requestsV2: 0,
+	probes: 6,
+	volumes: 0,
+};
+const PUBLISHED = {
+	series: SCHEDULED.series + RETAINED_HISTORICAL.series,
+	requestsV1: SCHEDULED.requestsV1.series + RETAINED_HISTORICAL.requestsV1,
+	ops: SCHEDULED.ops.series + RETAINED_HISTORICAL.ops,
+	requestsV2: SCHEDULED.requestsV2.series + RETAINED_HISTORICAL.requestsV2,
+	probes: SCHEDULED.probes.series + RETAINED_HISTORICAL.probes,
 };
 
 describe("each ceiling the four Methods raised rose by the most they can add, derived from the writer", () => {
@@ -285,7 +339,17 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 	const adds = (extra: Json): number => bytes({ ...base, derivations: { ...base.derivations, ...extra } }) - bytes(base);
 	const metric = { runs: MAX, count: MAX, overflow: MAX, min_ns: FIGURE, max_ns: FIGURE, mean_ns: FIGURE, p50_ns: FIGURE, p90_ns: FIGURE, p95_ns: FIGURE, p99_ns: FIGURE, p99_9_ns: FIGURE };
 	const stats = { count: MAX, min: FIGURE, max: FIGURE, p50: FIGURE, p90: FIGURE, p95: FIGURE, p99: FIGURE, "p99.9": FIGURE, at_or_above: { p50: MAX, p90: MAX, p95: MAX, p99: MAX, "p99.9": MAX } };
+	const statSummary = { count: MAX, p5: FIGURE, p50: FIGURE, p95: FIGURE };
+	const requestPhases = Object.fromEntries(["dns", "connect", "tls", "send", "first_byte", "headers", "body", "total"].map((phase) => [phase, stats]));
 	const summaries = {
+		// Every phase a request has (Method requests v1).
+		requests_v1: {
+			method: { name: "requests", version: 1 },
+			counted_runs: MAX,
+			failed_runs: MAX,
+			groups: MAX,
+			pool: { runs: MAX, requests: MAX, failed: MAX, phases: requestPhases },
+		},
 		// At most ROW_METRICS metrics, each of a name of METRIC_NAME_CHARACTERS: the rest are counted.
 		ops_v1: {
 			method: { name: "ops", version: 1 },
@@ -299,13 +363,13 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 				bytes_per_second: { runs: MAX, min: FIGURE, p50: FIGURE, max: FIGURE },
 			},
 		},
-		// Every phase a request has.
+		// Every phase a request has (Method requests v2).
 		requests_v2: {
 			method: { name: "requests", version: 2 },
 			counted_runs: MAX,
 			failed_runs: MAX,
 			groups: MAX,
-			pool: { runs: MAX, requests: MAX, failed: MAX, phases: Object.fromEntries(["dns", "connect", "tls", "send", "first_byte", "headers", "body", "total"].map((phase) => [phase, stats])) },
+			pool: { runs: MAX, requests: MAX, failed: MAX, phases: requestPhases },
 		},
 		probes_v1: {
 			method: { name: "probes", version: 1 },
@@ -333,11 +397,71 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			by_severity: { high: MAX, medium: MAX, info: MAX },
 			by_kind: { code_or_kernel_shift: MAX, cloud_drift: MAX, multimodal_levels: MAX, best_value: MAX },
 		},
+		findings_v2: {
+			method: FINDINGS_V2_METHOD,
+			count: MAX,
+			by_severity: { high: MAX, medium: MAX, info: MAX },
+			by_kind: Object.fromEntries(FINDINGS_V2_KINDS.map((k) => [k, MAX])),
+		},
+	};
+	/** Worst-case Series identity fields read directly from schedule.json (and held >= every published Series, including retained historical). */
+	const worstScheduleIdentity = () => {
+		const schedule = JSON.parse(readFileSync(join(import.meta.dir, "..", "schedule.json"), "utf8")) as {
+			targets: Array<{ instance_type: string; zone: string }>;
+			az_targets?: Array<{ instance_type: string; zone: string; benchmarks: string[] }>;
+			remote_targets?: Array<{ instance_type: string; zone: string; benchmarks: string[] }>;
+			benchmarks: Array<{ name: string; builds?: string[]; params?: Array<Record<string, unknown>>; instance_types?: string[]; scope?: string; az_probe?: boolean; service?: string }>;
+		};
+		let maxBenchmark = "";
+		let maxBuild = "";
+		let maxInstance = "";
+		let maxZone = "";
+		let maxService = "";
+		let maxParams: Record<string, unknown> = {};
+		for (const target of [...schedule.targets, ...(schedule.az_targets ?? []), ...(schedule.remote_targets ?? [])]) {
+			if (target.instance_type.length > maxInstance.length) maxInstance = target.instance_type;
+			if (target.zone.length > maxZone.length) maxZone = target.zone;
+		}
+		for (const entry of schedule.benchmarks) {
+			if (entry.name.length > maxBenchmark.length) maxBenchmark = entry.name;
+			if (entry.service !== undefined && entry.service.length > maxService.length) maxService = entry.service;
+			for (const build of entry.builds ?? ["static"]) if (build.length > maxBuild.length) maxBuild = build;
+			for (const params of entry.params ?? [{}]) if (bytes(params) > bytes(maxParams)) maxParams = params;
+		}
+		expect({
+			benchmark: maxBenchmark.length,
+			build: maxBuild.length,
+			instance: maxInstance.length,
+			zone: maxZone.length,
+			service: maxService.length,
+			params: bytes(maxParams),
+		}).toEqual({
+			benchmark: 22,
+			build: 7,
+			instance: 13,
+			zone: 15,
+			service: 26,
+			params: 311,
+		});
+		return {
+			schedule,
+			identity: {
+				id: "000000000000",
+				url: `${DEFAULT_BASE}/v1/series/000000000000.json`,
+				benchmark: maxBenchmark,
+				params: maxParams,
+				build: maxBuild,
+				target: { provider: "aws", instance_type: maxInstance, availability_zone_id: maxZone },
+				service: maxService,
+			},
+		};
 	};
 
 	test("a row gains at most what each Method's summary takes at its longest", () => {
+		expect(adds({ requests_v1: summaries.requests_v1 })).toBe(3_343);
 		expect(adds({ economics_v1: summaries.economics_v1 })).toBe(878);
 		expect(adds({ findings_v1: summaries.findings_v1 })).toBe(322);
+		expect(adds({ findings_v2: summaries.findings_v2 })).toBe(387);
 		expect(adds({ ops_v1: summaries.ops_v1 })).toBe(3_723);
 		expect(adds({ requests_v2: summaries.requests_v2 })).toBe(3_343);
 		expect(adds({ probes_v1: summaries.probes_v1 })).toBe(862);
@@ -387,31 +511,29 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		};
 		expect({
 			series: count(() => true) <= SCHEDULED.series,
+			requestsV1: count((name) => SCHEDULED.requestsV1.benchmarks.includes(name)) <= SCHEDULED.requestsV1.series,
 			ops: count((name) => SCHEDULED.ops.benchmarks.includes(name)) <= SCHEDULED.ops.series,
 			requestsV2: count((name) => SCHEDULED.requestsV2.benchmarks.includes(name)) <= SCHEDULED.requestsV2.series,
 			probes: count((name) => SCHEDULED.probes.benchmarks.includes(name)) <= SCHEDULED.probes.series,
 		}).toEqual({
 			series: true,
+			requestsV1: true,
 			ops: true,
 			requestsV2: true,
 			probes: true,
 		});
 	});
 
-	test("the list of Series: every row an economics v1 and a findings v1 summary, a row of operations an ops v1 one, a row of requests v2 its one, for the Series of schedule.json, and each Method's words once", async () => {
+	test("the list of Series: derived directly from the writer for every published Series (base rows, full requests v1 and every other Method summary, and full headers)", async () => {
 		const fixture = await makeMethodsFixture();
-		// Each Method's words, as the list writes them: fixed by its version, but for economics v1's volumes and Regions (one for each Region the schedule's
+		const { schedule, identity } = worstScheduleIdentity();
+		// Each Method's words, as the list writes them: fixed by its version, but for runs v1's dump sections (all 20
+		// recorded sections at MAX counts) and economics v1's volumes and Regions (one for each Region the schedule's
 		// targets and remote targets are in, written as the fixture's us-east-2 is, with the Region's own name).
 		// The volumes are those the Runs recorded, each distinct spec once across every Series: each Series' spec is its newest group's, and the newest groups
 		// of two Series on one target can come from different boots, each with a volume of its own. So at most one distinct spec for each Series of the
 		// schedule on an EBS disk (its disk param any but instance_store), each written at its widest (the longest EBS type's name, and EBS's largest size,
 		// IOPS and throughput).
-		const schedule = JSON.parse(readFileSync(join(import.meta.dir, "..", "schedule.json"), "utf8")) as {
-			targets: Array<{ zone: string }>;
-			az_targets?: Array<{ instance_type: string; zone: string; benchmarks: string[] }>;
-			remote_targets?: Array<{ zone: string }>;
-			benchmarks: Array<{ name: string; builds?: string[]; params?: Array<Record<string, unknown>>; instance_types?: string[]; scope?: string; az_probe?: boolean }>;
-		};
 		const scheduledRegions = [...new Set([...schedule.targets, ...(schedule.az_targets ?? []), ...(schedule.remote_targets ?? [])].map((target) => target.zone.replace(/[a-z]$/, "")))].sort();
 		expect(scheduledRegions).toEqual(["ap-northeast-1", "ap-southeast-1", "eu-central-1", "eu-west-1", "us-east-1", "us-east-2", "us-west-2"]);
 		const widest = (name: string) => ({ name, type: "standard", size_gib: 65536, iops: 256000, throughput_mib_s: 4000 });
@@ -440,37 +562,141 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 				),
 		);
 		const volumes = [...primaryVolumes, ...azVolumes];
-		expect(volumes.length).toBe(252);
-		const regions = scheduledRegions.map((region) => JSON.parse(JSON.stringify(fixture.economics.regions[0]).replaceAll("us-east-2", region)));
-		const words = {
-			ops_v1: { method: fixture.ops.method, definitions: fixture.ops.definitions, percentiles: fixture.ops.percentiles, histogram: fixture.ops.histogram, split_on: fixture.ops.split_on, left_out: fixture.ops.left_out },
-			requests_v2: {
-				method: fixture.requestsV2.method,
-				definitions: fixture.requestsV2.definitions,
-				phases: fixture.requestsV2.phases,
-				percentiles: fixture.requestsV2.percentiles,
-				histogram: fixture.requestsV2.histogram,
-				request_facts: fixture.requestsV2.request_facts,
-				split_on: fixture.requestsV2.split_on,
-				left_out: fixture.requestsV2.left_out,
-			},
-			probes_v1: { method: fixture.probes.method, definitions: fixture.probes.definitions, split_on: fixture.probes.split_on, left_out: fixture.probes.left_out },
-			economics_v1: { method: fixture.economics.method, definitions: fixture.economics.definitions, constants: fixture.economics.constants, volumes, regions },
-			findings_v1: { method: fixture.findings.method, definitions: fixture.findings.definitions, thresholds: fixture.findings.thresholds, inputs: fixture.findings.inputs },
-		};
+		expect(volumes.length + RETAINED_HISTORICAL.volumes).toBe(263);
 		expect(fixture.economics.regions.map((region) => region.region)).toEqual(["us-east-2"]);
-		const headers = written({ methods: { runs_v1: {}, ...words } }, shapes["series-list"]) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
-		expect(headers).toBe(73_678);
-		const perRow = adds({ economics_v1: summaries.economics_v1 }) + adds({ findings_v1: summaries.findings_v1 });
-		const bound =
-			LAYOUT_3.list +
-			SCHEDULED.series * perRow +
-			SCHEDULED.ops.series * adds({ ops_v1: summaries.ops_v1 }) +
-			SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) +
-			SCHEDULED.probes.series * adds({ probes_v1: summaries.probes_v1 }) +
-			headers;
-		expect(bound).toBe(7_281_613);
-		expect([LAYOUT_3_METHODS.list >= bound, LAYOUT_3_METHODS.list - bound < 2_000]).toEqual([true, true]);
+		const regions = scheduledRegions.map((region) => JSON.parse(JSON.stringify(fixture.economics.regions[0]).replaceAll("us-east-2", region)));
+		const fullSections = ALL_DUMP_SECTIONS.map((section) => ({
+			section,
+			runs: MAX,
+			changed_within_run: MAX,
+			boot_pairs: MAX,
+			changed_within_boot: MAX,
+			series_pairs: MAX,
+			changed_between_runs: MAX,
+			split_on: "packages",
+		}));
+		const methodInputs = [
+			{ name: "economics", version: 1 },
+			{ name: "ops", version: 1 },
+			{ name: "probes", version: 1 },
+			{ name: "requests", version: 1 },
+			{ name: "requests", version: 2 },
+			{ name: "runs", version: 1 },
+		];
+		const listHeaderDoc = {
+			schema: SCHEMA_IDS["series-list"],
+			schema_url: `${DEFAULT_BASE}/v1/schemas/series-list.schema.json`,
+			index: `${DEFAULT_BASE}/v1/index.json`,
+			url: `${DEFAULT_BASE}/v1/series.json`,
+			count: MAX,
+			newest_run_started_at: TIME,
+			definition: SERIES_DEFINITION,
+			runs_read: MAX,
+			unreadable: [],
+			methods: {
+				runs_v1: {
+					method: fixture.runsV1.method,
+					definitions: fixture.runsV1.definitions,
+					split_on: fixture.runsV1.split_on,
+					left_out: fixture.runsV1.left_out,
+					not_split_on: fixture.runsV1.not_split_on,
+					sections: fullSections,
+				},
+				requests_v1: {
+					method: fixture.requests.method,
+					definitions: fixture.requests.definitions,
+					phases: fixture.requests.phases,
+					percentiles: fixture.requests.percentiles,
+					histogram: fixture.requests.histogram,
+					request_facts: fixture.requests.request_facts,
+					split_on: fixture.requests.split_on,
+					left_out: fixture.requests.left_out,
+				},
+				ops_v1: {
+					method: fixture.ops.method,
+					definitions: fixture.ops.definitions,
+					percentiles: fixture.ops.percentiles,
+					histogram: fixture.ops.histogram,
+					split_on: fixture.ops.split_on,
+					left_out: fixture.ops.left_out,
+				},
+				requests_v2: {
+					method: fixture.requestsV2.method,
+					definitions: fixture.requestsV2.definitions,
+					phases: fixture.requestsV2.phases,
+					percentiles: fixture.requestsV2.percentiles,
+					histogram: fixture.requestsV2.histogram,
+					request_facts: fixture.requestsV2.request_facts,
+					split_on: fixture.requestsV2.split_on,
+					left_out: fixture.requestsV2.left_out,
+				},
+				probes_v1: {
+					method: fixture.probes.method,
+					definitions: fixture.probes.definitions,
+					split_on: fixture.probes.split_on,
+					left_out: fixture.probes.left_out,
+				},
+				economics_v1: {
+					method: fixture.economics.method,
+					definitions: fixture.economics.definitions,
+					constants: fixture.economics.constants,
+					volumes,
+					regions,
+				},
+				findings_v1: {
+					method: fixture.findings.method,
+					definitions: fixture.findings.definitions,
+					thresholds: fixture.findings.thresholds,
+					inputs: methodInputs,
+				},
+				findings_v2: {
+					method: FINDINGS_V2_METHOD,
+					definitions: FINDINGS_V2_DEFINITIONS,
+					thresholds: FINDINGS_V2_THRESHOLDS,
+					inputs: methodInputs,
+				},
+			},
+			series: [] as Json[],
+		};
+		const seriesBaseRow = {
+			...identity,
+			runs: MAX,
+			boots: MAX,
+			oldest_run_started_at: TIME,
+			newest_run_started_at: TIME,
+			derivations: {
+				runs_v1: {
+					method: { name: "runs", version: 1 },
+					counted_runs: MAX,
+					failed_runs: MAX,
+					groups: MAX,
+					percentiles: { time_per_repetition_ns: statSummary, bytes_per_second: statSummary },
+				},
+			},
+		};
+		const headerBytes = written(listHeaderDoc, shapes["series-list"]);
+		const oneRowDocBytes = written({ ...listHeaderDoc, series: [seriesBaseRow] }, shapes["series-list"]);
+		const firstRowDelta = oneRowDocBytes - headerBytes;
+		const eachRowDelta = written({ ...listHeaderDoc, series: [seriesBaseRow, seriesBaseRow] }, shapes["series-list"]) - oneRowDocBytes;
+		const rowAdd = (extra: Json): number =>
+			written({ ...listHeaderDoc, series: [{ ...seriesBaseRow, derivations: { ...seriesBaseRow.derivations, ...extra } }] }, shapes["series-list"]) - oneRowDocBytes;
+		const baseRowsBound = firstRowDelta + (PUBLISHED.series - 1) * eachRowDelta;
+		expect({ headerBytes, firstRowDelta, eachRowDelta, baseRowsBound }).toEqual({
+			headerBytes: 109_082,
+			firstRowDelta: 1_223,
+			eachRowDelta: 1_221,
+			baseRowsBound: 3_109_889,
+		});
+		const listBound =
+			headerBytes +
+			baseRowsBound +
+			PUBLISHED.requestsV1 * rowAdd({ requests_v1: summaries.requests_v1 }) +
+			PUBLISHED.ops * rowAdd({ ops_v1: summaries.ops_v1 }) +
+			PUBLISHED.requestsV2 * rowAdd({ requests_v2: summaries.requests_v2 }) +
+			PUBLISHED.probes * rowAdd({ probes_v1: summaries.probes_v1 }) +
+			PUBLISHED.series * (rowAdd({ economics_v1: summaries.economics_v1 }) + rowAdd({ findings_v1: summaries.findings_v1 }) + rowAdd({ findings_v2: summaries.findings_v2 }));
+		expect(listBound).toBe(13_576_018);
+		expect([ceiling("the list of Series") >= listBound, ceiling("the list of Series") - listBound < 2_000]).toEqual([true, true]);
 	});
 
 	test("the table of contents: the Methods, the first findings at their budget, v1/findings.json links and schema, and the longer words", () => {
@@ -512,7 +738,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		expect([LAYOUT_3_METHODS.index >= bound, LAYOUT_3_METHODS.index - bound < 2_000]).toEqual([true, true]);
 	});
 
-	test("layout 4: sliding windows and findings v2 raise the table of contents and Series list ceilings by the most they can add", () => {
+	test("layout 4: sliding windows and findings v2 raise the table of contents ceiling, and sliding-window catalogs are derived directly from the window writer", () => {
 		const HASH_HEX = "0".repeat(64);
 		const indexBefore = {
 			versioning: VERSIONING_BEFORE_LAYOUT_4,
@@ -545,34 +771,72 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		const indexBound = LAYOUT_3_METHODS.index + written(indexAfter, shapes.index) - written(indexBefore, shapes.index) + extraSchemas;
 		expect([ceiling("the table of contents") >= indexBound, ceiling("the table of contents") - indexBound < 2_000]).toEqual([true, true]);
 
-		const findingsV2Header =
-			written(
-				{
-					methods: {
-						runs_v1: {},
-						findings_v2: {
-							method: FINDINGS_V2_METHOD,
-							definitions: FINDINGS_V2_DEFINITIONS,
-							thresholds: FINDINGS_V2_THRESHOLDS,
-							inputs: {
-								runs_v1: { method: { name: "runs", version: 1 }, runs_read: MAX, newest_run_started_at: TIME },
-								economics_v1: { method: { name: "economics", version: 1 }, runs_read: MAX, newest_run_started_at: TIME },
-							},
-						},
-					},
+		// Sliding-window catalog (v1/windows/*.json): derived directly from the window writer (`apiJson` with
+		// `shapes.window`) for all PUBLISHED Series (2,109 active scheduled + 438 retained historical = 2,547 total:
+		// 522 requests_v1, 1,135 ops_v1, 95 requests_v2, 31 probes_v1), with worst-case schedule.json identity/params,
+		// full base rows and full requests_v1 / ops_v1 / requests_v2 / probes_v1 / economics_v1 / findings_v2 summaries,
+		// and up to WINDOW_GROUPS_MAX (32) distinct two-letter group IDs per window row ("AA".."BF", accounting for
+		// historical group IDs preserved across window filtering).
+		const { identity } = worstScheduleIdentity();
+		const windowGroups = Array.from({ length: WINDOW_GROUPS_MAX }, (_, i) => groupLetter(26 + i));
+		const windowHeaderDoc = {
+			schema: SCHEMA_IDS.window,
+			schema_url: `${DEFAULT_BASE}/v1/schemas/window.schema.json`,
+			index: `${DEFAULT_BASE}/v1/index.json`,
+			url: `${DEFAULT_BASE}/v1/windows/365d.json`,
+			layout: LAYOUT,
+			generated_at: TIME,
+			window: "365d",
+			start: TIME,
+			end: TIME,
+			series_count: MAX,
+			series: [] as Json[],
+		};
+		const windowBaseRow = {
+			...identity,
+			runs: MAX,
+			counted_runs: MAX,
+			failed_runs: MAX,
+			groups: windowGroups,
+			derivations: {
+				runs_v1: {
+					method: { name: "runs", version: 1 },
+					runs: MAX,
+					counted_runs: MAX,
+					failed_runs: MAX,
+					groups: windowGroups,
+					percentiles: { time_per_repetition_ns: statSummary, bytes_per_second: statSummary },
 				},
-				shapes["series-list"],
-			) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
-		const findingsV2Row = adds({
-			findings_v2: {
-				method: FINDINGS_V2_METHOD,
-				count: MAX,
-				by_severity: { high: MAX, medium: MAX, info: MAX },
-				by_kind: Object.fromEntries(FINDINGS_V2_KINDS.map((k) => [k, MAX])),
 			},
+		};
+		const windowHeaderBytes = written(windowHeaderDoc, shapes.window);
+		const windowOneRowDocBytes = written({ ...windowHeaderDoc, series: [windowBaseRow] }, shapes.window);
+		const windowFirstRowDelta = windowOneRowDocBytes - windowHeaderBytes;
+		const windowEachRowDelta = written({ ...windowHeaderDoc, series: [windowBaseRow, windowBaseRow] }, shapes.window) - windowOneRowDocBytes;
+		const windowRowAdd = (extra: Json): number =>
+			written({ ...windowHeaderDoc, series: [{ ...windowBaseRow, derivations: { ...windowBaseRow.derivations, ...extra } }] }, shapes.window) - windowOneRowDocBytes;
+		const windowBaseRowsBound = windowFirstRowDelta + (PUBLISHED.series - 1) * windowEachRowDelta;
+		expect({ windowHeaderBytes, windowFirstRowDelta, windowEachRowDelta, windowBaseRowsBound }).toEqual({
+			windowHeaderBytes: 460,
+			windowFirstRowDelta: 1_487,
+			windowEachRowDelta: 1_485,
+			windowBaseRowsBound: 3_782_297,
 		});
-		const listBound = LAYOUT_3_METHODS.list + findingsV2Header + SCHEDULED.series * findingsV2Row;
-		expect([ceiling("the list of Series") >= listBound, ceiling("the list of Series") - listBound < 2_000]).toEqual([true, true]);
+		const windowReqV1 = { ...summaries.requests_v1, runs: MAX, groups: windowGroups };
+		const windowOps = { ...summaries.ops_v1, runs: MAX, groups: windowGroups };
+		const windowReqV2 = { ...summaries.requests_v2, runs: MAX, groups: windowGroups };
+		const windowProbes = { ...summaries.probes_v1, runs: MAX, groups: windowGroups };
+		const windowEcon = { ...summaries.economics_v1, basis_runs: MAX };
+		const windowBound =
+			windowHeaderBytes +
+			windowBaseRowsBound +
+			PUBLISHED.requestsV1 * windowRowAdd({ requests_v1: windowReqV1 }) +
+			PUBLISHED.ops * windowRowAdd({ ops_v1: windowOps }) +
+			PUBLISHED.requestsV2 * windowRowAdd({ requests_v2: windowReqV2 }) +
+			PUBLISHED.probes * windowRowAdd({ probes_v1: windowProbes }) +
+			PUBLISHED.series * (windowRowAdd({ economics_v1: windowEcon }) + windowRowAdd({ findings_v2: summaries.findings_v2 }));
+		expect(windowBound).toBe(13_697_407);
+		expect([ceiling("a sliding-window catalog") >= windowBound, ceiling("a sliding-window catalog") - windowBound < 2_000]).toEqual([true, true]);
 	});
 
 	test("a Series file and a month file of the four Methods stay far under their ceilings: a month of four Runs a day of the largest points is under a fifth of its ceiling", async () => {

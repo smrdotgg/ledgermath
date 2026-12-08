@@ -26,6 +26,7 @@ const TYPES = [
 	"c8i.24xlarge",
 	"c8a.24xlarge",
 	"c8gn.16xlarge",
+	"c8gn.8xlarge",
 ];
 const TRUE: AwsFacts = {
 	vcpus: {
@@ -43,6 +44,7 @@ const TRUE: AwsFacts = {
 		"c8i.24xlarge": 96,
 		"c8a.24xlarge": 96,
 		"c8gn.16xlarge": 64,
+		"c8gn.8xlarge": 32,
 	},
 	arches: {
 		"c6i.8xlarge": ["x86_64"],
@@ -59,6 +61,7 @@ const TRUE: AwsFacts = {
 		"c8i.24xlarge": ["x86_64"],
 		"c8a.24xlarge": ["x86_64"],
 		"c8gn.16xlarge": ["arm64"],
+		"c8gn.8xlarge": ["arm64"],
 	},
 	offered: TYPES,
 	peerOffered: ["c8g.2xlarge", "c8gn.16xlarge"],

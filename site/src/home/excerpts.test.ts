@@ -99,7 +99,7 @@ describe("code excerpts", () => {
 		for (const t of ["m5.large", "m5d.xlarge", "c5.2xlarge", "r5n.large", "m5zn.large"]) expect(lacksShaNi(t)).toBe(true);
 		for (const t of ["m5a.large", "c5a.xlarge", "c8i.2xlarge", "c8a.2xlarge", "c6i.8xlarge", "i4i.2xlarge", "m6id.2xlarge", "c8g.2xlarge"]) expect(lacksShaNi(t)).toBe(false);
 		// The 2026-12 fleet: Granite Rapids, EPYC 9R45, Emerald Rapids and Graviton4 all have SHA extensions.
-		for (const t of ["c8i.24xlarge", "c8a.24xlarge", "i7i.4xlarge", "c8gn.24xlarge", "c8gn.16xlarge", "i8g.4xlarge"]) expect(lacksShaNi(t)).toBe(false);
+		for (const t of ["c8i.24xlarge", "c8a.24xlarge", "i7i.4xlarge", "c8gn.24xlarge", "c8gn.16xlarge", "c8gn.8xlarge", "i8g.4xlarge"]) expect(lacksShaNi(t)).toBe(false);
 		for (const [size, id] of [[64, "hash-sha256-64-x86-scalar"], [4096, "hash-sha256-x86-scalar"]] as const) {
 			expect(excerptId("hash", { algorithm: "sha256", size_bytes: size }, isArm("m5.large"), pathTaken("m5.large", undefined))).toBe(id);
 			expect(EXCERPTS[id]!.lines.some((l) => "text" in l && l.text.includes("sha256_compress_scalar"))).toBe(true);
@@ -112,7 +112,7 @@ describe("code excerpts", () => {
 	});
 
 	test("Graviton instance types are arm64, the rest x86_64", () => {
-		for (const t of ["c8g.2xlarge", "i4g.2xlarge", "m6gd.large", "c7gn.xlarge", "c8gn.24xlarge", "c8gn.16xlarge", "i8g.4xlarge"]) expect(isArm(t)).toBe(true);
+		for (const t of ["c8g.2xlarge", "i4g.2xlarge", "m6gd.large", "c7gn.xlarge", "c8gn.24xlarge", "c8gn.16xlarge", "c8gn.8xlarge", "i8g.4xlarge"]) expect(isArm(t)).toBe(true);
 		for (const t of ["c8i.2xlarge", "c8a.2xlarge", "c6i.8xlarge", "i4i.2xlarge", "m5.large", "m6id.2xlarge", "g5.xlarge", "c8i.24xlarge", "c8a.24xlarge", "i7i.4xlarge"]) expect(isArm(t)).toBe(false);
 	});
 
