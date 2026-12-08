@@ -4004,7 +4004,7 @@ every documentation page, of `/docs/`'s contents and of `llms.txt`:
 
 | Section | Pages | From |
 |---|---|---|
-| Start here | `/docs/`, then `/docs/what-is-ledgermath` and `/docs/from-a-question-to-a-number` (for agents alone) | `/docs/`: the contents, every page the site shows with its description, below `site/content/docs/index.md` when that file exists (it does not); the others: `site/content/docs/<name>.md`, the pages `START_ORDER` in `site/scripts/docs.ts` names |
+| Start here | `/docs/`, then `/docs/from-a-question-to-a-number` (for agents alone) | `/docs/`: the contents, every page the site shows with its description, below `site/content/docs/index.md` when that file exists (it does not); the others: `site/content/docs/<name>.md`, the pages `START_ORDER` in `site/scripts/docs.ts` names |
 | API reference | `/docs/api/` and its eight pages | `scripts/api-reference.ts`, run by the build into a directory of its own and never kept ("The API reference" under "The data API") |
 | Benchmarks | `/docs/benchmarks/<name>`, each benchmark `schedule.json` runs, in the home table's order | `benchmarks/<name>/README.md` |
 | Machines, Methods, prices and the glossary | `/docs/machines`, `/docs/methods`, `/docs/prices`, `/docs/glossary`, then any other | `docs/machines.md` from the generator; every other `site/content/docs/**.md`, at the address its path gives |
@@ -4033,18 +4033,11 @@ repeated one numbered `-1`, `-2`), a file the checkout does not have, or an addr
 the site that the site does not link to. A table scrolls in a box of its own, named for its
 headings; one whose header row starts empty takes its first column as its rows' headings.
 
-Every page says who wrote it, at one of four levels (`AUTHORSHIP`, `site/src/docs/sections.ts`):
-"Written by a person, without AI"; "Written by a person; AI helped with formatting and small
-edits"; "Written with significant help from AI"; "Written entirely by AI". `site/src/docs/pages.ts`
-declares each page's, by where its words come from (its Markdown file, or for a generated page
-the script that writes it), and the build fails on a page it does not name and on a name that is
-no page's. The page shows it as a quiet tag above its title, in the layout, so it is in the HTML
-the build writes, with no JavaScript and nothing that moves; the served Markdown ends with it,
-after a rule (`Authorship: …`), every byte of the page's own end kept before it, which the
-build and `bun run check` hold every page's Markdown to. Every page
-written so far is "Written entirely by AI" but "What is LedgerMath", written by a person.
+The documentation says nothing of who wrote it, and every page is set in Geist Mono (since
+2026-12-08; until then each page carried an authorship tag, ADR-0039). The blog does: see
+"The blog" below.
 
-A page `site/src/docs/pages.ts` marks `aiOnly` is written for agents alone: "From a question
+A page `site/src/docs/pages.ts` names in `FOR_AGENTS_ALONE` is written for agents alone: "From a question
 to a number you can cite", the how-to an agent reads first. The build serves its Markdown
 (`/docs/from-a-question-to-a-number.md`), and `llms.txt` and `/docs/index.md` list it in its
 section, by its Markdown, "(Markdown only)" first in its description (after the colon, so each
@@ -4059,9 +4052,24 @@ held one for one. A link to it from a page
 the site shows leads to its Markdown (`target="_self"`, a file the browser loads itself); `bun
 run check` fails on an HTML page at its address, on any link to its address, as a link to a
 file the site lacks, on a `/docs/index.md` that does not list it, and on any Markdown file under
-`docs/` that `llms.txt` does not list or that does not end with who wrote it, read as Markdown
-reads it (a paragraph of its own after a rule, so a fenced block left open that swallows the line
-fails); the live check asks for its Markdown at both addresses.
+`docs/` that `llms.txt` does not list or that ends with an authorship line; the live check asks
+for its Markdown at both addresses.
+
+The blog. A post is `site/content/blog/<name>.md`, served at `/blog/<name>` (its Markdown at
+`/blog/<name>.md`), and `/blog` lists every post, newest first. `buildBlog`
+(`site/scripts/docs.ts`) builds the posts: `POST_FACTS` (`site/src/blog/posts.ts`) gives each its
+date and who wrote it, at one of four levels (`AUTHORSHIP`): "Written by hand, zero AI";
+"Written by a person; AI helped with formatting and small edits"; "Written with significant help
+from AI"; "Written entirely by AI". The build fails on a post it does not name, on a name that is
+no post, on a bad date and on a link with no target. A post shows who wrote it as a quiet tag above
+its title, in the HTML the build writes; one written by a person (the first two levels) is set in
+Geist Serif, the others in Geist Mono (`AUTHORSHIP_FACE`). Its served Markdown ends with it, after a rule (`Authorship: …`),
+every byte of the post's own end kept before it, read as Markdown reads it (a paragraph of its own
+after a rule, so a fenced block left open that swallows the line fails), which the build and `bun
+run check` hold every post to. A serif post's page and `/blog` preload Geist Serif and hold the
+first frame for it as for the other faces. `llms.txt` lists the posts last, under the convention's
+`## Optional` heading. "What is LedgerMath" (`/blog/what-is-ledgermath`) is the first post,
+written by hand.
 
 Each page's Markdown is at its address with `.md` added (`/docs/glossary.md`), or `index.md`
 in it for an address that ends in a slash (`/docs/index.md`, `/docs/api/index.md`), as the

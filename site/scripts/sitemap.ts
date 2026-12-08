@@ -45,7 +45,7 @@ export function lastmodOf(newestRunStartedAt: string | null | undefined): string
 	return Number.isNaN(time) ? null : new Date(time).toISOString().slice(0, 10);
 }
 
-/** Whether a page's content updates with new Runs (and therefore carries <lastmod> from newest_run_started_at). Static docs/math/runs pages omit <lastmod>. */
+/** Whether a page's content updates with new Runs (and therefore carries <lastmod> from newest_run_started_at). Static docs/blog/math/runs pages omit <lastmod>. */
 export function isDataDrivenUrl(url: string): boolean {
 	const path = url.startsWith(SITE_ORIGIN) ? url.slice(SITE_ORIGIN.length) : url;
 	if (path === "/" || path === "/regions" || path === "/compare" || path === "/machines" || path === "/findings") return true;

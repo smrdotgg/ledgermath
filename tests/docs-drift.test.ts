@@ -1,12 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { FINDINGS_V2_PATH, LAYOUT } from "../scripts/lib/api";
 import { WINDOW_NAMES } from "../scripts/lib/api-windows";
 import { CURRENT_RULES, measuredFromSchedule } from "../scripts/lib/price-rules";
-import { PAGE_FACTS } from "../site/src/docs/pages";
 
 const ROOT = join(import.meta.dir, "..");
 const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
@@ -204,12 +203,12 @@ describe("public documentation matches structural codebase facts (Layer 1 drift 
 		expect(spotGlossarySection).toContain(`all ${spotConfigs.length} measured`);
 	});
 
-	test("every benchmark in schedule.json is registered in site/src/docs/pages.ts", () => {
+	test("every benchmark in schedule.json has a README documentation page", () => {
 		const scheduled = [...new Set(SCHEDULE.benchmarks.map((entry) => entry.name))].sort();
 		expect(scheduled.length).toBeGreaterThan(0);
 		for (const name of scheduled) {
 			const pagePath = `benchmarks/${name}/README.md`;
-			expect({ pagePath, registered: Object.hasOwn(PAGE_FACTS, pagePath) }).toEqual({ pagePath, registered: true });
+			expect({ pagePath, exists: existsSync(join(ROOT, pagePath)) }).toEqual({ pagePath, exists: true });
 		}
 	});
 

@@ -42,7 +42,9 @@
  *   machines/<type>/index.html    each machine type's profile (src/machines/Page.tsx)
  *   runs/index.html               the Run inspector (src/runs/Page.tsx, scripts/run-pages.ts), which the host also serves at /runs/<id> (infra/site/site-functions.ts)
  *   docs/…/index.html, docs/….md  each documentation page, and its Markdown (scripts/docs.ts)
- *   llms.txt                      the index of the documentation for agents
+ *   blog/index.html               the blog's index (src/blog/Index.tsx)
+ *   blog/<name>/index.html, blog/<name>.md  each blog post, and its Markdown (scripts/docs.ts, buildBlog)
+ *   llms.txt                      the index of the documentation for agents, the blog's posts last
  *   sitemap.xml                   every page above by its canonical address, with the newest Run's day (scripts/sitemap.ts)
  *   assets/…                      the application's script, the documentation's chunks, the stylesheet and the two fonts, their names hashed
  *   assets/drawers-<hash>.json    the drawers pack: the Series files the drawers of / and /regions open, trimmed (scripts/drawers-pack.ts); none when the tree holds none
@@ -72,7 +74,7 @@ import { pageData, siteData } from "../src/data";
 import { readTree, type Tree } from "../src/data/tree";
 import type { RenderedSite } from "../src/entry-server";
 import { OG_IMAGE_PATH } from "../src/pages.text";
-import { buildDocs, chunkName, generateApiReference, llmsTxt, shownPages, SITE_ORIGIN, writeDocsModules } from "./docs";
+import { buildBlog, buildDocs, chunkName, generateApiReference, llmsTxt, shownPages, SITE_ORIGIN, writeDocsModules } from "./docs";
 import { type DrawersPack, drawersPack } from "./drawers-pack";
 import { writeExcerptsModule } from "./excerpts";
 import { writeCompareModules } from "./compare-pages";
@@ -279,7 +281,9 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		// The documentation: every page from its Markdown, its links checked, and the application's
 		// module of it (virtual:ledgermath-docs), which the plugin below resolves for both bundles.
 		const docs = buildDocs(REPOSITORY, generateApiReference(REPOSITORY, docsWork));
-		const docsModule = writeDocsModules(docs, join(docsWork, "modules"), SITE);
+		// The blog: every post from its Markdown, its links checked, in the same module.
+		const posts = buildBlog(REPOSITORY, docs);
+		const docsModule = writeDocsModules(docs, join(docsWork, "modules"), SITE, posts);
 		const { entry: pagesModule, benchmarks, compare, machines } = writePageModules(tree, data, join(docsWork, "modules"), SITE, drawers.pack?.url ?? null);
 		const excerptsModule = await writeExcerptsModule(join(docsWork, "modules"));
 		const docsPlugin: Plugin = {
@@ -326,7 +330,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 			.map((file) => relative(client, file).split(sep).join("/"));
 		// A documentation page for agents alone has no route, so no chunk (scripts/docs.ts, shownPages).
 		const shown = shownPages(docs);
-		const chunks = new Set([...shown.map((page) => chunkName(page.address)), "home", "regions", "runs", ...benchmarks.map((b) => `op-${b}`), ...compare, ...machines]);
+		const chunks = new Set([...shown.map((page) => chunkName(page.address)), ...posts.map((post) => chunkName(post.address)), "home", "regions", "runs", ...benchmarks.map((b) => `op-${b}`), ...compare, ...machines]);
 		const pageChunks = scripts.filter((file) => chunks.has(/^assets\/(.+)-[\w-]{8}\.js$/.exec(file)?.[1] ?? ""));
 		const chunkImported = new Set<string>();
 		const byFile = new Map(Object.values(clientManifest).map((record) => [record.file, record]));
@@ -341,9 +345,9 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		};
 		for (const file of pageChunks) follow(file);
 		const stray = scripts.filter((file) => file !== app && !imported.has(file) && !pageChunks.includes(file) && !chunkImported.has(file));
-		const expected = shown.length + 3 + benchmarks.length + compare.length + machines.length;
+		const expected = shown.length + posts.length + 3 + benchmarks.length + compare.length + machines.length;
 		if (stray.length > 0 || pageChunks.length !== expected) {
-			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${shown.length} documentation pages the site shows, home, regions, runs, the ${benchmarks.length} operation pages, the ${compare.length} showdown, findings and scratchpad pages and the ${machines.length} machine pages (${pageChunks.length} found, ${expected} expected)${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
+			throw new Error(`the browser's build wrote ${scripts.length} scripts (${scripts.join(", ")}), not the application, what it imports, and one chunk for each of the ${shown.length} documentation pages the site shows, the ${posts.length} blog posts, home, regions, runs, the ${benchmarks.length} operation pages, the ${compare.length} showdown, findings and scratchpad pages and the ${machines.length} machine pages (${pageChunks.length} found, ${expected} expected)${stray.length ? `; not one of those: ${stray.join(", ")}` : ""}`);
 		}
 
 		await build({
@@ -397,14 +401,14 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 			mkdirSync(dirname(file), { recursive: true });
 			writeFileSync(file, text);
 		}
-		// Each documentation page's Markdown, beside its HTML (a page for agents alone has only its
-		// Markdown), and the index of them for agents.
-		for (const page of docs) {
+		// Each documentation page's and post's Markdown, beside its HTML (a page for agents alone has
+		// only its Markdown), and the index of them for agents.
+		for (const page of [...docs, ...posts]) {
 			const file = join(built, page.markdownFile);
 			mkdirSync(dirname(file), { recursive: true });
 			writeFileSync(file, page.markdown);
 		}
-		writeFileSync(join(built, "llms.txt"), llmsTxt(docs));
+		writeFileSync(join(built, "llms.txt"), llmsTxt(docs, posts));
 		// Every page rendered, by its canonical address, and the day the figures last changed (scripts/sitemap.ts).
 		writeFileSync(join(built, SITEMAP_FILE), sitemapXml(sitemapUrls(pages.map(({ page }) => page.path)), lastmodOf(tree.index.newest_run_started_at)));
 		if (drawers.pack) {

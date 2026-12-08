@@ -7,7 +7,6 @@
 
 export const DOCS_ADDRESSES = [
 	"/docs/",
-	"/docs/what-is-ledgermath",
 	"/docs/from-a-question-to-a-number",
 	"/docs/api/",
 	"/docs/api/table-of-contents",

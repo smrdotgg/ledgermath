@@ -77,10 +77,13 @@ describe("sitemapXml", () => {
 
 describe("readSitemap", () => {
 	test("reads back what sitemapXml writes, emitting <lastmod> only on data-driven pages", () => {
-		const urls = sitemapUrls(["/", "/regions", "/docs/"]);
+		const urls = sitemapUrls(["/", "/regions", "/docs/", "/blog", "/blog/what-is-ledgermath"]);
 		expect(readSitemap(sitemapXml(urls, "2026-11-19"))).toEqual({
 			urls: [
 				{ loc: "https://ledgermath.com/", lastmod: "2026-11-19" },
+				// The blog changes with its posts, not with the Runs: no day from the newest Run.
+				{ loc: "https://ledgermath.com/blog", lastmod: null },
+				{ loc: "https://ledgermath.com/blog/what-is-ledgermath", lastmod: null },
 				{ loc: "https://ledgermath.com/docs/", lastmod: null },
 				{ loc: "https://ledgermath.com/regions", lastmod: "2026-11-19" },
 			],

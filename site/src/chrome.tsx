@@ -1,6 +1,6 @@
 // The header and footer every page has, as design v9 draws them (src/home/Page.tsx). Their
 // links come from the data module's `links`: the site's own pages and the API's addresses. The
-// header names the site's pages (Numbers, Compare, Regions, Machines, Docs); the API and
+// header names the site's pages (Numbers, Compare, Regions, Machines, Docs, Blog); the API and
 // the scratchpad (Math) are the footer's, which every page has too.
 //
 // The router marks every link to the page on screen with aria-current="page" (and data-active),
@@ -9,14 +9,15 @@
 // router to leave it to the browser (src/app.tsx; `bun run check` holds every such link to it).
 import { useLocation } from "@solidjs/router";
 import type { PageData } from "./data";
-import { REPOSITORY_URL } from "./pages.text";
+import { BLOG, REPOSITORY_URL } from "./pages.text";
 
-export function navSection(pathname: string): "numbers" | "compare" | "regions" | "machines" | "docs" | null {
+export function navSection(pathname: string): "numbers" | "compare" | "regions" | "machines" | "docs" | "blog" | null {
 	if (pathname === "/" || pathname.startsWith("/op/")) return "numbers";
 	if (pathname === "/compare" || pathname.startsWith("/compare/")) return "compare";
 	if (pathname === "/regions" || pathname.startsWith("/regions/")) return "regions";
 	if (pathname === "/machines" || pathname.startsWith("/machines/")) return "machines";
 	if (pathname === "/docs" || pathname.startsWith("/docs/")) return "docs";
+	if (pathname === "/blog" || pathname.startsWith("/blog/")) return "blog";
 	return null;
 }
 
@@ -44,6 +45,9 @@ export function Header(props: { links: PageData["links"] }) {
 				<a class={on("docs")} href={props.links.docs}>
 					Docs
 				</a>
+				<a class={on("blog")} href={BLOG.path}>
+					Blog
+				</a>
 				<a href={REPOSITORY_URL} target="_blank" rel="noopener">
 					GitHub
 				</a>
@@ -57,6 +61,7 @@ export function Footer(props: { links: PageData["links"] }) {
 	return (
 		<footer class="wrap">
 			<a href={props.links.docs}>Docs</a>
+			<a href={BLOG.path}>Blog</a>
 			<a href="/math">Math</a>
 			<a href={props.links.index} target="_blank" rel="noopener">
 				API

@@ -3,6 +3,7 @@ import { HydrationScript, type JSX } from "@solidjs/web";
 import geistMono from "./fonts/GeistMono-Variable.woff2";
 import circle from "./fonts/GeistPixel-Circle.woff2";
 import square from "./fonts/GeistPixel-Square.woff2";
+import geistSerif from "./fonts/GeistSerif-Regular.woff2";
 import { OG_IMAGE_ALT, OG_IMAGE_HEIGHT, OG_IMAGE_WIDTH } from "./pages.text";
 import { ICONS } from "./seo";
 import { OG_IMAGE_URL } from "./share";
@@ -10,7 +11,11 @@ import "./site.css";
 
 // The light scheme sets its pixel face in Geist Pixel Square and the dark one in Geist Pixel Circle
 // (--pixel in site.css), while the body uses Geist Mono (--mono). Each pixel preload carries its
-// scheme as its media, so a browser fetches only the one its scheme uses.
+// scheme as its media, so a browser fetches only the one its scheme uses. A page set in Geist Serif
+// (--serif: a blog post a person wrote, and the blog's index) preloads it too, so that a first load
+// of it draws its text in its face from the first frame; every other page fetches it, and the other
+// scheme's pixel face, once it has loaded and the browser is idle (src/entry-client.tsx, warmFonts),
+// so that a later page in Geist Serif, or a change of scheme, finds its face already there.
 const LIGHT = "(prefers-color-scheme: light)";
 
 // As on smr.gg: the browser hides text until its font is ready (font-display: block), but the dot
@@ -32,7 +37,8 @@ const LIGHT = "(prefers-color-scheme: light)";
 //   early. If the site's own stylesheet fails, the rule that hides the body never comes, the body
 //   is visible, and the bound takes the class away for the application's sake.
 // - At the first event after which --pixel (on <html>) names a face, the script waits for that
-//   face. When the wait settles it reads --pixel again: if it names another face (the reader
+//   face, and for --mono's, and, on a page set in Geist Serif (data-serif on <html>: a blog post a
+//   person wrote, and the blog's index, which shows it), for --serif's too. When the wait settles it reads --pixel again: if it names another face (the reader
 //   changed colour scheme meanwhile), it waits for that one; if the face it waited for was not
 //   known at all (a stylesheet named the family and a later one brings its @font-face), the next
 //   stylesheet event starts the wait again; else, loaded or failed, the page is shown.
@@ -56,7 +62,7 @@ const LIGHT = "(prefers-color-scheme: light)";
 // period starts when the browser first tries to use the face ("the font display timeline"); the
 // script does not rely on when that is.
 const HOLD_MS = 3000;
-const HOLD_UNTIL_FONT = `(()=>{const d=document,r=d.documentElement,c=r.classList;if(!d.fonts)return;let bound=0,waiting=0;const faces=()=>{const s=getComputedStyle(r);return[s.getPropertyValue("--pixel"),s.getPropertyValue("--mono")].filter(Boolean)},ready=(fs)=>fs.every((f)=>d.fonts.check("1em "+f)),load=(fs)=>Promise.all(fs.map((f)=>d.fonts.load("1em "+f))),show=()=>{if(!c.contains("font-loading"))return;c.remove("font-loading");clearTimeout(bound);const fs=faces();if(fs.length&&!ready(fs)){c.add("font-fallback");load(fs).then((ls)=>{if(ls.every((l)=>l.length>0&&l.every((x)=>x.status==="loaded")))c.remove("font-fallback")},()=>{})}},wait=()=>{const fs=faces(),key=fs.join(","),settled=(ls)=>(faces().join(",")!==key?wait():ls&&ls.some((l)=>l.length===0)?(waiting=0):show());load(fs).then(settled,()=>settled())},go=(v)=>{if(!/stylesheet/i.test(v.target.rel))return;bound=bound||setTimeout(show,${HOLD_MS});if(!waiting&&faces().length){waiting=1;wait()}};c.add("font-loading");d.addEventListener("load",go,true);d.addEventListener("error",go,true)})()`;
+const HOLD_UNTIL_FONT = `(()=>{const d=document,r=d.documentElement,c=r.classList;if(!d.fonts)return;let bound=0,waiting=0;const faces=()=>{const s=getComputedStyle(r);return[s.getPropertyValue("--pixel"),s.getPropertyValue("--mono"),r.hasAttribute("data-serif")?s.getPropertyValue("--serif"):""].filter(Boolean)},ready=(fs)=>fs.every((f)=>d.fonts.check("1em "+f)),load=(fs)=>Promise.all(fs.map((f)=>d.fonts.load("1em "+f))),show=()=>{if(!c.contains("font-loading"))return;c.remove("font-loading");clearTimeout(bound);const fs=faces();if(fs.length&&!ready(fs)){c.add("font-fallback");load(fs).then((ls)=>{if(ls.every((l)=>l.length>0&&l.every((x)=>x.status==="loaded")))c.remove("font-fallback")},()=>{})}},wait=()=>{const fs=faces(),key=fs.join(","),settled=(ls)=>(faces().join(",")!==key?wait():ls&&ls.some((l)=>l.length===0)?(waiting=0):show());load(fs).then(settled,()=>settled())},go=(v)=>{if(!/stylesheet/i.test(v.target.rel))return;bound=bound||setTimeout(show,${HOLD_MS});if(!waiting&&faces().length){waiting=1;wait()}};c.add("font-loading");d.addEventListener("load",go,true);d.addEventListener("error",go,true)})()`;
 
 // A page's feature flags (pages.text.ts): for each that the address names as a parameter, as in
 // /?napkin, set data-<flag> on <html>, before the body is read, so that site.css shows the part
@@ -78,10 +84,10 @@ const RUN_ADDRESS = `if(/^\\/runs\\/(?!index\\.html\\/?$)[^/]+\\/?$/.test(locati
 // <head> (useHead). The build adds the stylesheet and the application's script to <head>. The
 // icons are the site's (src/seo.ts, ICONS); STRUCTURED_DATA, when given (the home page's, from
 // src/entry-server.tsx), is JSON-LD, already escaped for a script (src/seo.ts, jsonLd).
-export default function Document(props: { flags?: readonly string[]; runAddress?: boolean; children?: JSX.Element }) {
+export default function Document(props: { flags?: readonly string[]; runAddress?: boolean; serif?: boolean; children?: JSX.Element }) {
 	return (
 		<NoHydration>
-			<html lang="en">
+			<html lang="en" data-serif={props.serif ? "" : undefined}>
 				<head>
 					<meta charset="utf-8" />
 					<meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -106,6 +112,7 @@ export default function Document(props: { flags?: readonly string[]; runAddress?
 					<link rel="preload" href={geistMono} as="font" type="font/woff2" crossorigin="anonymous" />
 					<link rel="preload" href={circle} as="font" type="font/woff2" crossorigin="anonymous" media={`not all and ${LIGHT}`} />
 					<link rel="preload" href={square} as="font" type="font/woff2" crossorigin="anonymous" media={LIGHT} />
+					{props.serif ? <link rel="preload" href={geistSerif} as="font" type="font/woff2" crossorigin="anonymous" /> : null}
 					<script innerHTML={setFlags(props.flags ?? []) + (props.runAddress ? RUN_ADDRESS : "") + HOLD_UNTIL_FONT} />
 					<HydrationScript />
 				</head>

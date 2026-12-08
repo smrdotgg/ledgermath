@@ -6,7 +6,7 @@
  * It serves DIR as a static host would, on 127.0.0.1 at a free port, and loads /, /regions,
  * /docs/, up to three operation pages (/op/<benchmark>, those OP_PATHS names that DIR has, else
  * the first it has), the showdowns (COMPARE_PATHS) and the machine pages (MACHINE_PATHS), those DIR has, and
- * /findings and /math (when DIR has them) in
+ * /findings, /math, /blog and its first post (BLOG_PATHS) (when DIR has them) in
  * Playwright's Chromium (PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, when set, names the
  * browser) at desktop size (1440×900) and phone size (390×844):
  *
@@ -168,12 +168,25 @@
  *     eagerPreload, once the page has loaded and the browser is idle, and again for the links of
  *     each page reached in place): from /, after what loads ahead has come before each click, the
  *     header's "Compare" → a showdown → its first operation page → "Regions" → "Machines" → a
- *     machine's profile → "Docs" → a documentation page → "Compare" → the footer's "Math" → the
+ *     machine's profile → "Docs" → a documentation page → "Blog" → a post → "Compare" → the footer's "Math" → the
  *     wordmark (/) → a row's drawer's "Explore all variants →" (a link made after the page
  *     loaded) → its operation page (each step where DIR has its pages), with no script on its way
  *     at the click, and none on its way at any moment between a click and the address changing
  *     (none asked for then, none asked for before and still coming), and no new document. And with Save-Data, / loads
  *     no script ahead, and its header's "Compare" still changes the page in place.
+ *     A click's moment is when its button went down (a link is taken then, src/press.ts), or the
+ *     click itself for the keyboard's Enter.
+ * 21. At desktop size, the fonts: each blog page set in Geist Serif (its built <html> has
+ *     data-serif), loaded cold, preloads Geist Serif and shows its first frame in it, not in the
+ *     fallback faces; / does not hold its first frame for Geist Serif, loads it (and the other
+ *     scheme's pixel face) only after its load event, so the tab's spinner is not kept going, and
+ *     has it within 15 s; with Save-Data, / has not loaded it 6 s after loading.
+ * 22. At desktop size, a press on a link: the button down on the header's "Docs" changes the
+ *     address before it comes up, adding one entry to the history; Enter on a focused link
+ *     changes the page in place; a middle click and a click with Control leave the page where it
+ *     is; a press on "View as Markdown" (target="_self") changes nothing while the button is down.
+ *     Then the documentation page → "Blog" → its first post → its breadcrumb's "Blog", in place, "Blog" marked in the
+ *     header.
  *
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
@@ -222,7 +235,9 @@ const PRESET_FIRST = PRESETS[0]!.workload.rows.map((r) => r.op).join();
 /** The Run inspector's page, loaded when DIR has it: with no Run, it asks the data API for nothing. */
 const RUNS_PATHS = ["/runs"];
 
-const DOCS_PAGE = "/docs/what-is-ledgermath/";
+const DOCS_PAGE = "/docs/glossary/";
+/** The blog's pages, loaded when DIR has them: the list of posts, and the first post (set in Geist Serif). */
+const BLOG_PATHS = ["/blog", "/blog/what-is-ledgermath"];
 const API = "https://api.ledgermath.com";
 /** The drawers pack's address, and the pages that fetch it once they have loaded (the scratchpad for its fan-outs' histograms). */
 const PACK = /^\/assets\/drawers-[0-9a-f]{12}\.json$/;
@@ -946,22 +961,22 @@ const hydrated = (page: Page) => page.waitForFunction(() => performance.getEntri
 
 /**
  * A page's init script: when each click came, and when the router next changed the address
- * (history.pushState), on the page's clock. The router holds a click whose page's chunk the tab
- * has not loaded until it has (src/app.tsx, useBeforeLeave), so a chunk asked for between the
- * two is one the click waited for; the chunks the next page's links load ahead are asked for
+ * (history.pushState), on the page's clock. A click on a link is taken when the button goes down
+ * (src/press.ts), so a click's moment is its mousedown, or, for a click with no press before it
+ * (the keyboard's Enter: detail 0), the click itself. The router holds a click whose page's chunk
+ * the tab has not loaded until it has (src/app.tsx, useBeforeLeave), so a chunk asked for between
+ * the two is one the click waited for; the chunks the next page's links load ahead are asked for
  * after the address has changed.
  */
 function recordClicks() {
 	performance.setResourceTimingBufferSize(100_000);
 	const w = window as unknown as { __clicked?: number; __moved?: number };
-	document.addEventListener(
-		"click",
-		() => {
-			w.__clicked = performance.now();
-			w.__moved = undefined;
-		},
-		{ capture: true },
-	);
+	const clicked = () => {
+		w.__clicked = performance.now();
+		w.__moved = undefined;
+	};
+	document.addEventListener("mousedown", (event) => event.button === 0 && clicked(), { capture: true });
+	document.addEventListener("click", (event) => event.detail === 0 && clicked(), { capture: true });
 	const push = history.pushState.bind(history);
 	history.pushState = (...args: Parameters<History["pushState"]>) => {
 		if (w.__clicked !== undefined && w.__moved === undefined) w.__moved = performance.now();
@@ -1054,7 +1069,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 	try {
 		const hasFindings = existsSync(join(root, FINDINGS_PATH.slice(1), "index.html"));
 		const hasMath = existsSync(join(root, MATH_PATH.slice(1), "index.html"));
-		const paths = [...PATHS, ...opPaths(root), ...[...COMPARE_PATHS, ...MACHINE_PATHS].filter((path) => existsSync(join(root, path.slice(1), "index.html"))), ...(hasFindings ? [FINDINGS_PATH] : []), ...(hasMath ? [MATH_PATH] : []), ...RUNS_PATHS.filter((path) => existsSync(join(root, path.slice(1), "index.html")))];
+		const paths = [...PATHS, ...opPaths(root), ...[...COMPARE_PATHS, ...MACHINE_PATHS].filter((path) => existsSync(join(root, path.slice(1), "index.html"))), ...(hasFindings ? [FINDINGS_PATH] : []), ...(hasMath ? [MATH_PATH] : []), ...[...RUNS_PATHS, ...BLOG_PATHS].filter((path) => existsSync(join(root, path.slice(1), "index.html")))];
 		for (const size of SIZES) {
 			for (const path of paths) {
 				const name = `${path} at ${size.name} size`;
@@ -1225,6 +1240,8 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				{ link: () => main("/machines/"), to: /^\/machines\/[^/]+$/, needs: ["machines/index.html"] },
 				{ link: () => header("Docs"), to: /^\/docs\/$/, needs: [] },
 				{ link: () => page.locator('a[href^="/docs/"]:not([href="/docs/"]):not([target])').first(), to: /^\/docs\/.+/, needs: [] },
+				{ link: () => header("Blog"), to: /^\/blog$/, needs: ["blog/index.html"] },
+				{ link: () => page.locator("a.post-open").first(), to: /^\/blog\/.+/, needs: ["blog/index.html"] },
 				{ link: () => header("Compare"), to: /^\/compare$/, needs: ["compare/index.html"] },
 				{ link: () => page.locator('footer a[href="/math"]'), to: /^\/math$/, needs: [MATH_PATH.slice(1)] },
 				{ link: () => page.locator("header a.mark"), to: /^\/$/, needs: [] },
@@ -1288,6 +1305,168 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			results.push({ name: "with Save-Data: nothing loaded ahead, and / → /compare in place", problems: seen.problems });
+			await context.close();
+		}
+
+		// The fonts (21): a page set in Geist Serif, loaded cold, shows its first frame in it; every
+		// other face comes in the background once the page has loaded and the browser is idle, and not
+		// at all for a reader who asks to save data.
+		{
+			const serifLoaded = () => [...document.fonts].some((f) => f.family.replace(/"/g, "") === "Geist Serif" && f.status === "loaded");
+			const serifPages = ["/blog", ...(existsSync(join(root, "blog")) ? readdirSync(join(root, "blog")).map((name) => `/blog/${name}`) : [])].filter((path) => {
+				const file = join(root, path.slice(1), "index.html");
+				return existsSync(file) && /<html[^>]* data-serif/.test(readFileSync(file, "utf8"));
+			});
+			for (const path of serifPages) {
+				const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+				// When the inline script in <head> shows the body (takes "font-loading" away): whether Geist Serif had come, and whether it showed the fallback faces instead.
+				await context.addInitScript(() => {
+					const w = window as unknown as { __shown?: { serif: boolean; fallback: boolean; at: number } };
+					let held = false;
+					new MutationObserver(() => {
+						const root = document.documentElement;
+						if (root.classList.contains("font-loading")) held = true;
+						else if (held && !w.__shown) w.__shown = { serif: document.fonts.check('1em "Geist Serif"'), fallback: root.classList.contains("font-fallback"), at: performance.now() };
+					}).observe(document, { subtree: true, attributes: true, attributeFilter: ["class"] });
+				});
+				const page = await context.newPage();
+				const seen = await watch(page, origin);
+				try {
+					await page.goto(origin + path, { waitUntil: "load" });
+					await hydrated(page);
+					const shown = await page.evaluate(() => (window as unknown as { __shown?: { serif: boolean; fallback: boolean; at: number } }).__shown);
+					if (!shown) seen.problems.push(`${path} was never held for its fonts (no "font-loading" on <html>)`);
+					else {
+						if (!shown.serif) seen.problems.push(`${path} showed its first frame ${Math.round(shown.at)} ms in, before Geist Serif had come`);
+						if (shown.fallback) seen.problems.push(`${path} showed its first frame in the fallback faces, not Geist Serif`);
+					}
+					const preloaded = await page.evaluate(() => [...document.querySelectorAll<HTMLLinkElement>('link[rel="preload"][as="font"]')].some((l) => /GeistSerif/.test(l.href)));
+					if (!preloaded) seen.problems.push(`${path} does not preload Geist Serif`);
+				} catch (error) {
+					seen.problems.push(`${path} failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				results.push({ name: `${path}, loaded cold: its first frame in Geist Serif`, problems: seen.problems });
+				await context.close();
+			}
+			for (const saveData of [false, true]) {
+				const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+				if (saveData) await context.addInitScript(() => Object.defineProperty(navigator, "connection", { value: { saveData: true, effectiveType: "4g" } }));
+				const page = await context.newPage();
+				const seen = await watch(page, origin);
+				try {
+					await page.goto(`${origin}/`, { waitUntil: "load" });
+					await hydrated(page);
+					if (await page.evaluate(() => document.documentElement.hasAttribute("data-serif"))) seen.problems.push(`/ holds its first frame for Geist Serif, which it does not use`);
+					if (saveData) {
+						// Past the idle callback's own timeout (src/entry-client.tsx, warmFonts).
+						await page.waitForTimeout(6000);
+						if (await page.evaluate(serifLoaded)) seen.problems.push(`with Save-Data, / loaded Geist Serif, which it does not use`);
+					} else {
+						// The faces / does not use: Geist Serif, and the pixel face of the scheme it is not in (--pixel, site.css).
+						const unused = () => {
+							const pixel = getComputedStyle(document.documentElement).getPropertyValue("--pixel").replace(/"/g, "").trim();
+							return { families: ["Geist Serif", pixel === "Geist Pixel Square" ? "Geist Pixel Circle" : "Geist Pixel Square"], files: ["GeistSerif", pixel === "Geist Pixel Square" ? "GeistPixel-Circle" : "GeistPixel-Square"] };
+						};
+						await page
+							.waitForFunction((families) => families.every((family) => [...document.fonts].some((f) => f.family.replace(/"/g, "") === family && f.status === "loaded")), (await page.evaluate(unused)).families, { timeout: 15000 })
+							.catch(() => seen.problems.push(`/ had not loaded Geist Serif and the other scheme's pixel face 15 s after loading`));
+						const early = await page.evaluate((files) => {
+							const loaded = (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming).loadEventEnd;
+							return (performance.getEntriesByType("resource") as PerformanceResourceTiming[]).filter((e) => e.name.endsWith(".woff2") && files.some((file) => e.name.includes(file)) && e.startTime < loaded).map((e) => new URL(e.name).pathname);
+						}, (await page.evaluate(unused)).files);
+						if (early.length > 0) seen.problems.push(`/ asked for ${early.join(", ")} before its load event, keeping the tab's spinner going`);
+					}
+				} catch (error) {
+					seen.problems.push(`/ failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				results.push({ name: saveData ? "with Save-Data: / loads no face it does not use" : "/ loads Geist Serif and the other scheme's pixel face in the background, after its load event", problems: seen.problems });
+				await context.close();
+			}
+		}
+
+		// A press on a link (22): taken when the button goes down (src/press.ts), one entry in the
+		// history, and not taken from the keyboard's Enter, a middle click, a click with a modifier,
+		// or a link the browser is to load itself (target="_self").
+		{
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin);
+			const path = () => new URL(page.url()).pathname;
+			const mark = () => page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
+			const kept = () => page.evaluate(() => (window as unknown as { __smoke?: number }).__smoke === 1);
+			const centre = async (link: Locator) => {
+				const box = await link.boundingBox({ timeout: 10000 });
+				if (!box) throw new Error("a link with no box");
+				return [box.x + box.width / 2, box.y + box.height / 2] as const;
+			};
+			try {
+				await page.goto(`${origin}/`);
+				await hydrated(page);
+				await mark();
+				const nav = page.getByRole("navigation", { name: "Site" });
+				const entries = await page.evaluate(() => history.length);
+				// The button goes down on "Docs": the address changes before it comes up.
+				const [x, y] = await centre(nav.getByRole("link", { name: "Docs", exact: true }));
+				await page.mouse.move(x, y);
+				await page.mouse.down();
+				await page.waitForURL(/\/docs\/$/, { timeout: 10000 }).catch(() => seen.problems.push(`a press on "Docs" left the address at ${path()} while the button was down`));
+				await page.mouse.up();
+				await page.waitForTimeout(300);
+				if (path() !== "/docs/") seen.problems.push(`after a press on "Docs", the address is ${path()}, not /docs/`);
+				const added = (await page.evaluate(() => history.length)) - entries;
+				if (added !== 1) seen.problems.push(`a press on "Docs" added ${added} entries to the history, not 1`);
+				// The keyboard's Enter on a focused link still changes the page in place.
+				await nav.getByRole("link", { name: "Regions", exact: true }).focus();
+				await page.keyboard.press("Enter");
+				await page.waitForURL(/\/regions$/, { timeout: 10000 }).catch(() => seen.problems.push(`Enter on "Regions" left the address at ${path()}`));
+				// A middle click and a click with Control are the browser's (a new tab): the page stays.
+				for (const [how, options] of [
+					["a middle click", { button: "middle" }],
+					["a click with Control", { modifiers: ["Control"] }],
+				] satisfies [string, Parameters<Locator["click"]>[0]][]) {
+					const at = path();
+					await nav.getByRole("link", { name: "Docs", exact: true }).click(options);
+					await page.waitForTimeout(300);
+					if (path() !== at) seen.problems.push(`${how} on "Docs" changed the page to ${path()}`);
+					for (const other of context.pages()) if (other !== page) await other.close();
+				}
+				// A link the browser loads itself (target="_self": "View as Markdown") is not taken on the press.
+				await page.goto(origin + (existsSync(join(root, DOCS_PAGE.slice(1), "index.html")) ? DOCS_PAGE : "/docs/"));
+				await hydrated(page);
+				const markdown = page.locator('main.doc .doc-actions a[target="_self"]').first();
+				if ((await markdown.count()) > 0) {
+					const at = path();
+					const [mx, my] = await centre(markdown);
+					await page.mouse.move(mx, my);
+					await page.mouse.down();
+					await page.waitForTimeout(300);
+					if (path() !== at) seen.problems.push(`a press on "View as Markdown" (target="_self") changed the address to ${path()} while the button was down`);
+					await page.mouse.move(2, 2);
+					await page.mouse.up();
+				} else seen.problems.push(`${path()} has no "View as Markdown" link with target="_self"`);
+				// The blog, in place: the header's "Blog", a post, and its breadcrumb back.
+				if (existsSync(join(root, "blog", "index.html"))) {
+					await mark();
+					await nav.getByRole("link", { name: "Blog", exact: true }).click();
+					await page.waitForURL(/\/blog$/, { timeout: 10000 });
+					if ((await nav.getByRole("link", { name: "Blog", exact: true }).getAttribute("class"))?.includes("on") !== true) seen.problems.push(`on /blog, the header's "Blog" is not marked as the section`);
+					const post = page.locator("a.post-open").first();
+					if ((await post.count()) > 0) {
+						const href = await post.getAttribute("href");
+						await post.click();
+						await page.waitForURL((url) => url.pathname === href, { timeout: 10000 });
+						await page.locator("main.post .prose h1").waitFor({ timeout: 10000 });
+						await page.locator('main.post nav.crumbs a[href="/blog"]').click();
+						await page.waitForURL(/\/blog$/, { timeout: 10000 });
+					}
+					if (!(await kept())) seen.problems.push(`${page.url()} was loaded as a new document, not changed in place`);
+				}
+				// / and the documentation page, each by page.goto; every other page in place.
+				if (seen.documents !== 2) seen.problems.push(`${seen.documents} documents were loaded; only / and the documentation page should be`);
+			} catch (error) {
+				seen.problems.push(`pressing links failed at ${path()}: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: "a press on a link is taken when the button goes down, once; Enter works; middle, Control and target=_self clicks are the browser's; the blog in place", problems: seen.problems });
 			await context.close();
 		}
 
@@ -2498,7 +2677,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 						await route.fallback().catch(() => {});
 					},
 				);
-				const first = existsSync(join(root, "docs", "what-is-ledgermath", "index.html")) ? "/docs/what-is-ledgermath" : "/docs/";
+				const first = existsSync(join(root, "docs", "glossary", "index.html")) ? "/docs/glossary" : "/docs/";
 				await page.goto(origin + first);
 				await hydrated(page);
 				const button = page.locator("main.doc button.copy");
@@ -2510,7 +2689,8 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 							return [r.left, r.top, r.width, r.height].map((n) => Math.round(n * 100) / 100).join(",");
 						}),
 					);
-				const start = await boxes();
+				/** Each page's boxes when first seen, offered: nothing on a page moves from where it first stood (pages differ, by their breadcrumbs). */
+				const starts = new Map<string, string[]>([[new URL(page.url()).pathname, await boxes()]]);
 				/** The button as it stands: the words seen in it (innerText leaves out the hidden ones), its accessible name, whether it is offered, and every other piece of text shown beside it. */
 				const look = () =>
 					button.evaluate((el) => ({
@@ -2524,7 +2704,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 					if ((now.disabled === null) !== offered) said(`${where}: aria-disabled is ${JSON.stringify(now.disabled)}; it should ${offered ? "be offered" : "be disabled"}`);
 					if (now.beside.length) said(`${where}: text shown beside the button: ${JSON.stringify(now.beside)}`);
 					if ((await page.getByRole("button", { name: label, exact: true }).count()) !== 1) said(`${where}: no button is named ${JSON.stringify(label)}`);
-					const moved = (await boxes()).map((b, i) => (b === start[i] ? null : `${start[i]} → ${b}`)).filter(Boolean);
+					const here = new URL(page.url()).pathname;
+					const stood = await boxes();
+					const start = starts.get(here) ?? (starts.set(here, stood), stood);
+					const moved = stood.map((b, i) => (b === start[i] ? null : `${start[i]} → ${b}`)).filter(Boolean);
 					if (moved.length) said(`${where}: the button, "View as Markdown" or the breadcrumb moved: ${moved.join("; ")}`);
 				};
 				const showing = (label: string) => page.waitForFunction((label) => (document.querySelector("main.doc button.copy") as HTMLElement | null)?.innerText.trim() === label, label, { timeout: 5000 });

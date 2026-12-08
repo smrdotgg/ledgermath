@@ -152,7 +152,7 @@ jobs:
             - `site/content/docs/prices.md`
             - `README.md`
           - Out of scope (NEVER flag these):
-            - `site/content/docs/what-is-ledgermath.md` (human-authored)
+            - `site/content/blog/` (human-authored blog posts, including `what-is-ledgermath.md`)
             - `docs/adr/` and `docs/dev-log.md` (historical records)
             - Historical dated examples in `from-a-question-to-a-number.md` that explicitly cite the fixed `2026-11-26` sample
           - Sources of truth to check against:

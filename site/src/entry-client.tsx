@@ -17,6 +17,9 @@
 // all: the page stays the complete static page it is, every link an ordinary link (the mark
 // "static" says so), rather than a page that looks whole and whose links the router holds; and
 // "Copy page", which only the application can work, is never shown (site.css).
+//
+// Once the page has loaded and the browser is idle, it fetches the faces the page has not used
+// (warmFonts).
 import { hydrate } from "@solidjs/web";
 import { App, landingBodyLoaded } from "./app";
 
@@ -66,6 +69,29 @@ function painted(): Promise<void> {
 	});
 }
 
+/**
+ * Fetches every face site.css declares that the page has not fetched (Geist Serif on a page set in
+ * Geist Mono, the other colour scheme's pixel face), so that a page reached in place that uses one
+ * (a blog post a person wrote), or a change of colour scheme, finds it there instead of drawing its
+ * text a moment later. Only after the load event, so that the tab's loading indicator, which stops
+ * at it, never starts again for them, and the page's own first load waits for none of them; and only
+ * once the browser is idle (as the router's eagerPreload loads chunks ahead: requestIdleCallback,
+ * within 5 s whatever happens, since headless Chromium may give no idle period), after hydration.
+ * A reader who asks to save data, or is on a 2g connection, is spared, as eagerPreload spares them.
+ * A face that fails to load is left as it is: the page that uses it will ask again.
+ */
+function warmFonts(): void {
+	const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+	if (!document.fonts || (connection && (connection.saveData || /2g/.test(connection.effectiveType ?? "")))) return;
+	const warm = () =>
+		document.fonts.forEach((face) => {
+			if (face.status === "unloaded") face.load().catch(() => {});
+		});
+	const idle = () => (typeof requestIdleCallback === "function" ? requestIdleCallback(warm, { timeout: 5000 }) : setTimeout(warm, 1000));
+	if (document.readyState === "complete") idle();
+	else window.addEventListener("load", idle, { once: true });
+}
+
 painted()
 	.then(landingBodyLoaded)
 	.then((loaded) => {
@@ -76,4 +102,5 @@ painted()
 		}
 		performance.mark("hydrate");
 		hydrate(() => <App />, document.body);
-	});
+	})
+	.finally(warmFonts);
