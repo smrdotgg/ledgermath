@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { binLower, binOf, binWidth, SUB_BINS } from "../methods/requests/v1/numbers";
 import { checkDiskRuns, DIRECT_IO, EBS_MODEL, INSTANCE_STORE_MODEL } from "../scripts/check-disk-runs";
 
 // scripts/check-disk-runs.ts on hand-made Runs: two whose evidence adds up (an
@@ -598,6 +599,108 @@ describe("the disk benchmarks of wave 2", () => {
 				"1 device writes for 20 RWF_DSYNC writes completed, more than queue_depth 4 apart",
 			]),
 		);
+	}, IO_TIMEOUT_MS);
+
+	test("multi-worker disk_write_io_uring mixed_70_30 validates read/write splits, histograms, and threads*queue_depth slack", () => {
+		const opHist = (metric: string, count: number, ns = 1024): Json => {
+			const bin = binOf(ns);
+			const lower = binLower(bin);
+			return {
+				event: "op_histogram",
+				t: 5300,
+				metric,
+				unit: "ns",
+				interval: "counted_samples",
+				sub_bins: SUB_BINS,
+				count,
+				min_ns: count === 0 ? 0 : ns,
+				max_ns: count === 0 ? 0 : ns,
+				sum_ns: count * ns,
+				overflow: 0,
+				bins: count === 0 ? [] : [[lower, lower + binWidth(bin), count]],
+			};
+		};
+		const makeMixedWorld = (histograms: Json[]) => {
+			const w = volumeWorld();
+			// 100 measured ops (20 warmup + 80 counted; 70 reads, 30 writes) with 4 threads * qd=4 = 16 in flight: 4096-byte ops => 8 sectors each.
+			const storeBefore = stat(1000, 8000, 100, 800);
+			const storeAfter = stat(1070, 8000 + 70 * 8, 130, 800 + 30 * 8);
+			const mixed = madeRun(
+				13,
+				"disk_write_io_uring",
+				{ disk: "instance_store", dir: STORE_DIR, workload: "mixed_70_30", access: "random", request_bytes: 4096, queue_depth: 4, threads: 4, sync: "dsync", file_bytes: 8589934592, precondition_mib: 2048 },
+				{
+					...w.store.observed,
+					file_path: `${STORE_DIR}/ledgermath-disk_write_io_uring.scratch`,
+					o_direct: true,
+					workload: "mixed_70_30",
+					access: "random",
+					sync_flag: "RWF_DSYNC",
+					request_bytes: 4096,
+					queue_depth: 4,
+					threads: 4,
+					precondition_mib: 2048,
+					bytes_per_repetition: 4096,
+					span_bytes: undefined,
+				},
+				{ ...w.store.counters, change: change(storeBefore, storeAfter), before: storeBefore, after: storeAfter },
+				{
+					event: "work",
+					t: 5200,
+					submitted: 116,
+					completed: 116,
+					submitted_before_measuring: 16,
+					completed_during_measuring: 100,
+					in_flight_after_measuring: 16,
+					reads_completed: 81,
+					writes_completed: 35,
+					reads_completed_during_measuring: 70,
+					writes_completed_during_measuring: 30,
+					bytes_read: 81 * 4096,
+					bytes_written: 35 * 4096,
+				},
+				20,
+				[40, 40],
+			);
+			const ev = mixed.run.events as Json[];
+			ev.splice(ev.length - 1, 0, ...histograms);
+			for (const which of ["before", "after"] as const) {
+				(w.sections[which].block_stat as Json)["/sys/block/nvme1n1/stat"] = statText(which === "before" ? storeBefore : storeAfter);
+				(w.sections[which].nvme_stats as Json)["$ nvme amzn stats /dev/nvme1n1 -o json"] = ran(nvme(which === "before" ? 1000 : 1070, which === "before" ? 100 : 130));
+			}
+			w.extra = [mixed];
+			return { w, mixed };
+		};
+		const own = (problems: string[]) => problems.filter((problem) => problem.includes("disk_write_io_uring")).map((problem) => problem.replace(/^.*?\(01a1c900-[^)]*\): /, ""));
+
+		// Valid mixed_70_30 Run with read_latency (56) + write_latency (24) == 80 counted repetitions.
+		const valid = makeMixedWorld([opHist("read_latency", 56), opHist("write_latency", 24)]);
+		expect(own(check(valid.w).problems)).toEqual([]);
+
+		// Broken total work reads_completed + writes_completed != completed.
+		valid.mixed.work.reads_completed = 50;
+		expect(own(check(valid.w).problems)).toEqual(
+			expect.arrayContaining(["work reads_completed (50) + writes_completed (35) is not completed (116)"]),
+		);
+
+		// Broken measured work split reads_completed_during_measuring + writes_completed_during_measuring != repetitions.
+		const badMeasured = makeMixedWorld([opHist("read_latency", 56), opHist("write_latency", 24)]);
+		badMeasured.mixed.work.reads_completed_during_measuring = 60;
+		expect(own(check(badMeasured.w).problems)).toEqual(
+			expect.arrayContaining(["work reads_completed_during_measuring (60) + writes_completed_during_measuring (30) is not completed_during_measuring (100)"]),
+		);
+
+		// Missing read_latency histogram.
+		const noRead = makeMixedWorld([opHist("write_latency", 80)]);
+		expect(own(check(noRead.w).problems)).toEqual(['mixed_70_30 requires a "read_latency" op_histogram event']);
+
+		// Missing write_latency histogram.
+		const noWrite = makeMixedWorld([opHist("read_latency", 80)]);
+		expect(own(check(noWrite.w).problems)).toEqual(['mixed_70_30 requires a "write_latency" op_histogram event']);
+
+		// Histogram totals do not reconcile against counted samples' repetitions (50 + 24 = 74 != 80).
+		const badSum = makeMixedWorld([opHist("read_latency", 50), opHist("write_latency", 24)]);
+		expect(own(check(badSum.w).problems)).toEqual(["op_histogram read_latency (50) + write_latency (24) is not the counted samples' repetitions (80)"]);
 	}, IO_TIMEOUT_MS);
 
 	test("O_DIRECT is what each disk benchmark's descriptor must have", () => {

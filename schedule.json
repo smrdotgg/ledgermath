@@ -555,6 +555,18 @@
       "builds": ["static"],
       "samples": 10,
       "timeout_seconds": 180,
+      "instance_types": ["i8g.4xlarge", "i7i.4xlarge"],
+      "params": [
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 32, "threads": 4, "span_bytes": 17179869184 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 32, "threads": 8, "span_bytes": 17179869184 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "sequential", "request_bytes": 262144, "queue_depth": 16, "threads": 4, "span_bytes": 17179869184 }
+      ]
+    },
+    {
+      "name": "disk_read_io_uring",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 180,
       "instance_types": ["m6id.2xlarge", "c8gn.24xlarge"],
       "params": [
         { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "random", "request_bytes": 4096, "queue_depth": 1, "span_bytes": 1073741824 },
@@ -630,6 +642,33 @@
         { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 64, "sync": "dsync", "file_bytes": 1073741824 },
         { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 128, "sync": "dsync", "file_bytes": 1073741824 },
         { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "random", "request_bytes": 4096, "queue_depth": 256, "sync": "dsync", "file_bytes": 1073741824 }
+      ]
+    },
+    {
+      "name": "disk_write_io_uring",
+      "builds": ["static"],
+      "samples": 10,
+      "timeout_seconds": 180,
+      "instance_types": ["i8g.4xlarge", "i7i.4xlarge"],
+      "params": [
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 32, "threads": 4, "sync": "dsync", "file_bytes": 8589934592, "precondition_mib": 1024 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "random", "request_bytes": 4096, "queue_depth": 32, "threads": 8, "sync": "dsync", "file_bytes": 8589934592, "precondition_mib": 1024 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "access": "sequential", "request_bytes": 262144, "queue_depth": 16, "threads": 4, "sync": "dsync", "file_bytes": 8589934592, "precondition_mib": 1024 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "workload": "mixed_70_30", "access": "random", "request_bytes": 4096, "queue_depth": 16, "threads": 4, "sync": "dsync", "file_bytes": 8589934592, "precondition_mib": 2048 },
+        { "disk": "instance_store", "dir": "/mnt/lm/instance-store", "workload": "mixed_70_30", "access": "random", "request_bytes": 4096, "queue_depth": 16, "threads": 8, "sync": "dsync", "file_bytes": 8589934592, "precondition_mib": 2048 }
+      ]
+    },
+    {
+      "name": "disk_write_io_uring",
+      "builds": ["static"],
+      "samples": 5,
+      "timeout_seconds": 180,
+      "instance_types": ["c8gn.24xlarge"],
+      "params": [
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "access": "sequential", "request_bytes": 262144, "queue_depth": 16, "threads": 4, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "access": "sequential", "request_bytes": 262144, "queue_depth": 16, "threads": 4, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "gp3_16k", "dir": "/mnt/lm/gp3_16k", "workload": "mixed_70_30", "access": "random", "request_bytes": 4096, "queue_depth": 16, "threads": 4, "sync": "dsync", "file_bytes": 1073741824 },
+        { "disk": "io2_32k", "dir": "/mnt/lm/io2_32k", "workload": "mixed_70_30", "access": "random", "request_bytes": 4096, "queue_depth": 16, "threads": 4, "sync": "dsync", "file_bytes": 1073741824 }
       ]
     },
     {

@@ -216,7 +216,7 @@ const READ: { path: (string | number)[]; by: string }[] = [
 		["run", "started_at", "evidence", "counted", "failure", "succeeded", "failed", "failures"].map((k) => ({ path: ["derivations", "requests_v1", "newest_points", i, k], by: "Inspector NewestRuns (requests)" })),
 	).flat(),
 	...Array.from({ length: 12 }, (_, i) => ({ path: ["derivations", "requests_v1", "newest_points", i, "phases", "total", "p50"], by: "Inspector NewestRuns (requests) p.phases.total.p50" })),
-	// The operation page's daily history (src/op/charts.tsx historyOf): an ops Run's own P50 of each metric.
+	// The operation page's daily history (src/op/files.ts historyOf): an ops Run's own P50 of each metric.
 	...runsPoints.flatMap((_, i) => ["op_ns", "wait_ns"].map((m) => ({ path: ["derivations", "ops_v1", "newest_points", i, "metrics", m, "p50_ns"], by: "op historyOf (ops)" }))),
 	// Inspector's CostSummary, Provenance's ratio(), priceMath() and priceFile().
 	...["usd_per_gb_s", "usd_per_1m_ops"].flatMap((r) => ["covered", "value", "unit", "formula"].map((k) => ({ path: ["derivations", "economics_v1", "ratios", r, k], by: "CostSummary, Provenance" }))),

@@ -14,7 +14,7 @@ import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, type PageData } from "../data";
 import { Flags, WindowSwitch } from "../windows";
 import { benchmarksOf, type CompareSection, COMPARE_PATH, entryRow, type ShowdownData, statusOf } from "../data/compare";
-import { type OpData, type OpRow, opPath } from "../data/ops";
+import { metricOf, type OpData, type OpRow, opPath } from "../data/ops";
 import { logShare } from "../home/format";
 import { createLoader, type Load } from "../home/Inspector";
 import { takeHistograms, withHistograms } from "../home/loader";
@@ -134,7 +134,7 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 				bins: (key: string) => {
 					const row = rowAt(key);
 					const h = row ? heldWhole().find((x) => x.row === row) : undefined;
-					const t = h?.file ? tallyOf(row!.method, opOf(row!).metric, h.file) : null;
+					const t = h?.file ? tallyOf(row!.method, metricOf(opOf(row!), row!), h.file) : null;
 					return t ? barsOf(t.histogram) : null;
 				},
 				ask: () => setAsked(true),

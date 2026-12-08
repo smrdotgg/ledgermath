@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { histogramOf, histogramSummary, readOpHistograms } from "../methods/ops/v1/ops";
 import { binLower, binOf, binWidth, SUB_BINS, tallyOf } from "../methods/requests/v1/numbers";
 import { checkOpHistogram } from "./op-histogram";
 
@@ -206,6 +207,100 @@ describe("disk_read_io_uring", () => {
 			claimsNoRequests(stream);
 		}, RUN_TIMEOUT_MS);
 	}
+
+	test("multi-worker (threads=4) random 4 KiB reads produce valid stream and merged histogram", () => {
+		const done = run("disk_read_io_uring", {
+			LM_PARAM_DIR: fixtureDir,
+			LM_PARAM_ACCESS: "random",
+			LM_PARAM_REQUEST_BYTES: "4096",
+			LM_PARAM_QUEUE_DEPTH: "8",
+			LM_PARAM_THREADS: "4",
+		});
+		if (done.status === 2 && done.stderr.includes(REFUSED)) {
+			console.warn(`disk_read_io_uring: ${done.stderr.trim()}; not checked here`);
+			return;
+		}
+		expect(done.status).toBe(0);
+		checkEvents(done.stdout);
+		const stream = events(done.stdout);
+		const values = observed(stream);
+		expect(values.threads).toBe(4);
+		expect(values.queue_depth).toBe(8);
+		expect(values.total_queue_depth).toBe(32);
+		expect(values.bytes_per_repetition).toBe(4096);
+		const counted = countedSamples(stream);
+		expect(counted.length).toBe(3);
+		const allSamples = stream.filter((e) => e.event === "sample_started");
+		const totalReps = allSamples.reduce((sum, e) => sum + (e.repetitions as number), 0);
+		const h = histogram(stream, "io_uring_read_latency");
+		expect(h.count).toBe(counted.reduce((sum, s) => sum + s.repetitions, 0));
+		const work = custom(stream, "work");
+		expect(work.completed).toBe(work.submitted);
+		expect(work.completed_during_measuring).toBe(totalReps);
+		expect(work.in_flight_after_measuring).toBe(32);
+		expect(work.bytes_read).toBe((work.completed as number) * 4096);
+		claimsNoRequests(stream);
+	}, RUN_TIMEOUT_MS);
+
+	test("multi-worker sequential 256 KiB reads with warmup_ms and workload=seq_read", () => {
+		const done = run("disk_read_io_uring", {
+			LM_PARAM_DIR: fixtureDir,
+			LM_PARAM_ACCESS: "sequential",
+			LM_PARAM_WORKLOAD: "seq_read",
+			LM_PARAM_REQUEST_BYTES: "262144",
+			LM_PARAM_QUEUE_DEPTH: "8",
+			LM_PARAM_THREADS: "4",
+			LM_PARAM_WARMUP_MS: "50",
+		});
+		if (done.status === 2 && done.stderr.includes(REFUSED)) return;
+		expect(done.status).toBe(0);
+		checkEvents(done.stdout);
+		const stream = events(done.stdout);
+		const values = observed(stream);
+		expect(values.access).toBe("sequential");
+		expect(values.workload).toBe("seq_read");
+		expect(values.threads).toBe(4);
+		expect(values.request_bytes).toBe(262144);
+		expect(values.bytes_per_repetition).toBe(262144);
+		expect(values.warmup_ms).toBe(50);
+		const work = custom(stream, "work");
+		expect(work.completed).toBe(work.submitted);
+		expect(work.warmup_completed as number).toBeGreaterThan(0);
+		const h = histogram(stream, "io_uring_read_latency");
+		expect(h.count).toBe(countedSamples(stream).reduce((sum, s) => sum + s.repetitions, 0));
+	}, RUN_TIMEOUT_MS);
+
+	test("fails cleanly when requested span_bytes exceeds the Fixture file size", () => {
+		const smallDir = directory();
+		const tool = join(scratch, "fixture-tool");
+		const made = spawnSync(tool, [join(smallDir, "ledgermath-fixture-v1"), String(4 * 1024 * 1024)], { encoding: "utf8" });
+		expect(made.status).toBe(0);
+		const done = run("disk_read_io_uring", {
+			LM_PARAM_DIR: smallDir,
+			LM_PARAM_ACCESS: "random",
+			LM_PARAM_REQUEST_BYTES: "4096",
+			LM_PARAM_QUEUE_DEPTH: "8",
+			LM_PARAM_SPAN_BYTES: String(8 * 1024 * 1024),
+		});
+		expect(done.status).toBe(1);
+		expect(done.stderr).toContain("exceeds Fixture size");
+		expect(done.stdout).not.toContain("sample_started");
+	}, RUN_TIMEOUT_MS);
+
+	test("refuses invalid threads, mismatched workload, or span smaller than threads * queue_depth requests", () => {
+		expect(run("disk_read_io_uring", { LM_PARAM_DIR: fixtureDir, LM_PARAM_THREADS: "0" }).status).toBe(2);
+		expect(run("disk_read_io_uring", { LM_PARAM_DIR: fixtureDir, LM_PARAM_THREADS: "65" }).status).toBe(2);
+		expect(run("disk_read_io_uring", { LM_PARAM_DIR: fixtureDir, LM_PARAM_ACCESS: "random", LM_PARAM_WORKLOAD: "seq_read" }).status).toBe(2);
+		expect(
+			run("disk_read_io_uring", {
+				LM_PARAM_DIR: fixtureDir,
+				LM_PARAM_REQUEST_BYTES: "65536",
+				LM_PARAM_QUEUE_DEPTH: "16",
+				LM_PARAM_THREADS: "4",
+				LM_PARAM_SPAN_BYTES: String(65536 * 32),
+			}).status,
+		).toBe(2);
+	}, RUN_TIMEOUT_MS);
 });
 
 const WRITERS = [
@@ -277,6 +372,226 @@ describe("disk_write_io_uring", () => {
 		expect(done.status).toBe(2);
 		expect(done.stderr).toContain("file_bytes");
 	}, RUN_TIMEOUT_MS);
+
+	test("multi-worker sequential 256 KiB writes with preconditioning", () => {
+		const dir = directory();
+		const done = run("disk_write_io_uring", {
+			LM_PARAM_DIR: dir,
+			LM_PARAM_ACCESS: "sequential",
+			LM_PARAM_REQUEST_BYTES: "262144",
+			LM_PARAM_QUEUE_DEPTH: "8",
+			LM_PARAM_THREADS: "4",
+			LM_PARAM_SYNC: "dsync",
+			LM_PARAM_PRECONDITION_MIB: "4",
+		});
+		if (done.status === 2 && done.stderr.includes(REFUSED)) {
+			expect(readdirSync(dir)).toEqual([]);
+			return;
+		}
+		expect(done.status).toBe(0);
+		checkEvents(done.stdout);
+		const stream = events(done.stdout);
+		const values = observed(stream);
+		expect(values.access).toBe("sequential");
+		expect(values.threads).toBe(4);
+		expect(values.queue_depth).toBe(8);
+		expect(values.total_queue_depth).toBe(32);
+		expect(values.request_bytes).toBe(262144);
+		expect(values.bytes_per_repetition).toBe(262144);
+		expect(values.sync_flag).toBe("RWF_DSYNC");
+		expect(values.precondition_mib).toBe(4);
+		const counted = countedSamples(stream);
+		expect(counted.length).toBe(3);
+		const h = histogram(stream, "io_uring_write_latency");
+		expect(h.count).toBe(counted.reduce((sum, s) => sum + s.repetitions, 0));
+		const work = custom(stream, "work");
+		expect(work.completed).toBe(work.submitted);
+		expect(work.in_flight_after_measuring).toBe(32);
+		expect(work.precondition_completed as number).toBeGreaterThan(0);
+		expect(work.bytes_written).toBe((work.completed as number) * 262144);
+		expect(readdirSync(dir)).toEqual([]);
+	}, RUN_TIMEOUT_MS);
+
+	test("multi-worker mixed_70_30 random 4 KiB read/write emits separate read_latency and write_latency histograms", () => {
+		const dir = directory();
+		const done = run("disk_write_io_uring", {
+			LM_PARAM_DIR: dir,
+			LM_PARAM_WORKLOAD: "mixed_70_30",
+			LM_PARAM_ACCESS: "random",
+			LM_PARAM_REQUEST_BYTES: "4096",
+			LM_PARAM_QUEUE_DEPTH: "8",
+			LM_PARAM_THREADS: "4",
+			LM_PARAM_SYNC: "dsync",
+			LM_PARAM_PRECONDITION_MIB: "2",
+		});
+		if (done.status === 2 && done.stderr.includes(REFUSED)) {
+			expect(readdirSync(dir)).toEqual([]);
+			return;
+		}
+		expect(done.status).toBe(0);
+		checkEvents(done.stdout);
+		const stream = events(done.stdout);
+		const values = observed(stream);
+		expect(values.workload).toBe("mixed_70_30");
+		expect(values.access).toBe("random");
+		expect(values.threads).toBe(4);
+		expect(values.total_queue_depth).toBe(32);
+		expect(values.sync_flag).toBe("RWF_DSYNC");
+		expect(values.bytes_per_repetition).toBe(4096);
+
+		const counted = countedSamples(stream);
+		expect(counted.length).toBe(3);
+		const countedTotal = counted.reduce((sum, s) => sum + s.repetitions, 0);
+
+		const parsed = readOpHistograms(stream as never);
+		expect(parsed.problems).toEqual([]);
+		expect(parsed.histograms.map((h) => h.metric)).toEqual(["read_latency", "write_latency"]);
+		const [readHist, writeHist] = parsed.histograms;
+		expect(readHist!.count).toBeGreaterThan(0);
+		expect(writeHist!.count).toBeGreaterThan(0);
+		expect(readHist!.count + writeHist!.count).toBe(countedTotal);
+		const readRatio = readHist!.count / countedTotal;
+		expect(readRatio).toBeGreaterThan(0.65);
+		expect(readRatio).toBeLessThan(0.75);
+
+		const readSummary = histogramSummary(histogramOf(readHist!));
+		const writeSummary = histogramSummary(histogramOf(writeHist!));
+		expect(readSummary.p50_ns).toBeGreaterThan(0);
+		expect(writeSummary.p50_ns).toBeGreaterThan(0);
+		if (readHist!.count >= 100) {
+			expect(readSummary.p99_ns).not.toBeNull();
+			expect(readSummary.p99_ns as number).toBeGreaterThanOrEqual(readSummary.p50_ns as number);
+		}
+
+		const work = custom(stream, "work");
+		expect(work.completed).toBe(work.submitted);
+		expect((work.reads_completed as number) + (work.writes_completed as number)).toBe(work.completed as number);
+		expect((work.reads_completed_during_measuring as number) + (work.writes_completed_during_measuring as number)).toBe(work.completed_during_measuring as number);
+		expect(work.bytes_read).toBe((work.reads_completed as number) * 4096);
+		expect(work.bytes_written).toBe((work.writes_completed as number) * 4096);
+		expect(readdirSync(dir)).toEqual([]);
+	}, RUN_TIMEOUT_MS);
+
+	test("single-worker mixed_70_30 with sync none emits separate read_latency and write_latency histograms", () => {
+		const dir = directory();
+		const done = run("disk_write_io_uring", {
+			LM_PARAM_DIR: dir,
+			LM_PARAM_WORKLOAD: "mixed_70_30",
+			LM_PARAM_ACCESS: "random",
+			LM_PARAM_REQUEST_BYTES: "4096",
+			LM_PARAM_QUEUE_DEPTH: "8",
+			LM_PARAM_SYNC: "none",
+		});
+		if (done.status === 2 && done.stderr.includes(REFUSED)) {
+			expect(readdirSync(dir)).toEqual([]);
+			return;
+		}
+		expect(done.status).toBe(0);
+		checkEvents(done.stdout);
+		const stream = events(done.stdout);
+		const parsed = readOpHistograms(stream as never);
+		expect(parsed.problems).toEqual([]);
+		expect(parsed.histograms.map((h) => h.metric)).toEqual(["read_latency", "write_latency"]);
+		const countedTotal = countedSamples(stream).reduce((sum, s) => sum + s.repetitions, 0);
+		expect(parsed.histograms[0]!.count + parsed.histograms[1]!.count).toBe(countedTotal);
+		expect(readdirSync(dir)).toEqual([]);
+	}, RUN_TIMEOUT_MS);
+
+	for (const threads of [1, 2, 4] as const) {
+		test(`mixed_70_30 with exact 16 blocks per worker at queue_depth=16 (threads=${threads}) has 0 checksum mismatches`, () => {
+			const dir = directory();
+			const done = run("disk_write_io_uring", {
+				LM_PARAM_DIR: dir,
+				LM_PARAM_WORKLOAD: "mixed_70_30",
+				LM_PARAM_ACCESS: "random",
+				LM_PARAM_REQUEST_BYTES: "4096",
+				LM_PARAM_QUEUE_DEPTH: "16",
+				LM_PARAM_THREADS: String(threads),
+				LM_PARAM_FILE_BYTES: String(threads * 16 * 4096),
+				LM_PARAM_SYNC: "none",
+			});
+			if (done.status === 2 && done.stderr.includes(REFUSED)) {
+				expect(readdirSync(dir)).toEqual([]);
+				return;
+			}
+			expect(done.stderr).not.toContain("expected");
+			expect(done.status).toBe(0);
+			checkEvents(done.stdout);
+			const stream = events(done.stdout);
+			const countedTotal = countedSamples(stream).reduce((sum, s) => sum + s.repetitions, 0);
+			const parsed = readOpHistograms(stream as never);
+			expect(parsed.problems).toEqual([]);
+			expect(parsed.histograms.map((h) => h.metric)).toEqual(["read_latency", "write_latency"]);
+			expect(parsed.histograms[0]!.count + parsed.histograms[1]!.count).toBe(countedTotal);
+			const work = custom(stream, "work");
+			expect(work.completed).toBe(work.submitted);
+			expect((work.reads_completed as number) + (work.writes_completed as number)).toBe(work.completed as number);
+			expect(readdirSync(dir)).toEqual([]);
+		}, RUN_TIMEOUT_MS);
+	}
+
+	test("mixed_70_30 with 5 blocks at queue_depth=1 keeps exact 30% write / 70% read split across wraps", () => {
+		const dir = directory();
+		const done = run("disk_write_io_uring", {
+			LM_PARAM_DIR: dir,
+			LM_PARAM_WORKLOAD: "mixed_70_30",
+			LM_PARAM_ACCESS: "random",
+			LM_PARAM_REQUEST_BYTES: "4096",
+			LM_PARAM_QUEUE_DEPTH: "1",
+			LM_PARAM_THREADS: "1",
+			LM_PARAM_FILE_BYTES: String(5 * 4096),
+			LM_PARAM_SYNC: "none",
+		});
+		if (done.status === 2 && done.stderr.includes(REFUSED)) {
+			expect(readdirSync(dir)).toEqual([]);
+			return;
+		}
+		expect(done.status).toBe(0);
+		checkEvents(done.stdout);
+		const stream = events(done.stdout);
+		const countedTotal = countedSamples(stream).reduce((sum, s) => sum + s.repetitions, 0);
+		const parsed = readOpHistograms(stream as never);
+		expect(parsed.problems).toEqual([]);
+		expect(parsed.histograms.map((h) => h.metric)).toEqual(["read_latency", "write_latency"]);
+		const [readHist, writeHist] = parsed.histograms;
+		expect(readHist!.count + writeHist!.count).toBe(countedTotal);
+		const work = custom(stream, "work");
+		const completed = work.completed as number;
+		const writes = work.writes_completed as number;
+		// Every 10 ops has exact 3 writes (within +-1 at any prefix length).
+		expect(Math.abs(writes - 0.3 * completed)).toBeLessThanOrEqual(1);
+		expect(Math.abs(writeHist!.count - 0.3 * countedTotal)).toBeLessThanOrEqual(1);
+		expect(readdirSync(dir)).toEqual([]);
+	}, RUN_TIMEOUT_MS);
+
+	test("fails cleanly when requested file_bytes exceeds available filesystem space, leaving no scratch file", () => {
+		const dir = directory();
+		// 100 TiB at 1 MiB requests (< 2^32 blocks), without --quick so file_bytes is not capped at 64 MiB.
+		const done = spawnSync(binary("disk_write_io_uring"), [], {
+			encoding: "utf8",
+			env: {
+				LM_SAMPLES: "1",
+				LM_PARAM_DIR: dir,
+				LM_PARAM_ACCESS: "sequential",
+				LM_PARAM_REQUEST_BYTES: String(1024 * 1024),
+				LM_PARAM_QUEUE_DEPTH: "4",
+				LM_PARAM_FILE_BYTES: String(100 * 1024 * 1024 * 1024 * 1024),
+				LM_PARAM_SYNC: "none",
+			},
+		});
+		expect(done.status).toBe(1);
+		expect(done.stderr).toContain("exceeds available space");
+		expect(done.stdout).not.toContain("sample_started");
+		expect(readdirSync(dir)).toEqual([]);
+	}, RUN_TIMEOUT_MS);
+
+	test("refuses invalid workload, mismatched access, or bad thread counts", () => {
+		expect(run("disk_write_io_uring", { LM_PARAM_DIR: directory(), LM_PARAM_WORKLOAD: "invalid" }).status).toBe(2);
+		expect(run("disk_write_io_uring", { LM_PARAM_DIR: directory(), LM_PARAM_WORKLOAD: "mixed_70_30", LM_PARAM_ACCESS: "sequential" }).status).toBe(2);
+		expect(run("disk_write_io_uring", { LM_PARAM_DIR: directory(), LM_PARAM_WORKLOAD: "seq_write", LM_PARAM_ACCESS: "random" }).status).toBe(2);
+		expect(run("disk_write_io_uring", { LM_PARAM_DIR: directory(), LM_PARAM_THREADS: "0" }).status).toBe(2);
+		expect(run("disk_write_io_uring", { LM_PARAM_DIR: directory(), LM_PARAM_THREADS: "65" }).status).toBe(2);
+	}, RUN_TIMEOUT_MS);
 });
 
 describe("the io_uring pair writes nothing to stdout while requests are in flight", () => {
@@ -315,6 +630,28 @@ describe("the io_uring pair writes nothing to stdout while requests are in fligh
 			const r = counted[0]?.repetitions as number;
 			expect(reps).toEqual([1, ...Array.from({ length: Math.log2(r) + 1 }, (_, k) => 2 ** k), r, r, r]);
 			expect(done.stderr).toContain(`repetitions per sample: ${r}\n`);
+		}, RUN_TIMEOUT_MS);
+	}
+
+	for (const name of ["disk_read_io_uring", "disk_write_io_uring"] as const) {
+		test(`${name} (threads=4): writes nothing to stdout while any worker's io_uring requests are in flight`, () => {
+			const trace = join(scratch, `${name}-mt.trace`);
+			const env: Record<string, string> = { LD_PRELOAD: ringTrace, RING_TRACE: trace, LM_PARAM_QUEUE_DEPTH: "8", LM_PARAM_THREADS: "4" };
+			if (name === "disk_read_io_uring") {
+				Object.assign(env, { LM_PARAM_DIR: fixtureDir, LM_PARAM_ACCESS: "random", LM_PARAM_REQUEST_BYTES: "4096" });
+			} else {
+				Object.assign(env, { LM_PARAM_DIR: directory(), LM_PARAM_WORKLOAD: "mixed_70_30", LM_PARAM_ACCESS: "random", LM_PARAM_PRECONDITION_MIB: "2" });
+			}
+			const done = spawnSync(join(ROOT, "benchmarks", name, "build", "dynamic", name), ["--quick"], { encoding: "utf8", env, maxBuffer: 64 * 1024 * 1024 });
+			if (done.status === 2 && done.stderr.includes(REFUSED)) return;
+			expect(done.status).toBe(0);
+			checkEvents(done.stdout);
+			const letters = readFileSync(trace, "utf8");
+			const first = letters.indexOf("E");
+			const last = letters.lastIndexOf("E");
+			expect(first).toBeGreaterThan(0);
+			expect(letters.slice(first, last + 1).replaceAll("E", "")).toBe("");
+			expect(letters.slice(last + 1).length).toBeGreaterThan(0);
 		}, RUN_TIMEOUT_MS);
 	}
 });

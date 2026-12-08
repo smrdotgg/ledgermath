@@ -125,7 +125,7 @@ const FIGURES_BEFORE_METHODS = FIGURES.replace(
 /** The layout-3 ceilings: what the check refused before the four Methods of 2026-12-02. */
 const LAYOUT_3 = { index: 123_000, list: 1_155_000, series: 1_470_000 };
 /** The layout-3 ceilings after the four Methods + probes v1, before layout 4 (sliding windows + findings v2). */
-const LAYOUT_3_METHODS = { index: 150_000, list: 6_204_000, series: 1_470_000 };
+const LAYOUT_3_METHODS = { index: 150_000, list: 6_293_000, series: 1_470_000 };
 
 describe("each ceiling layout 2 raised rose by the most layout 2 can add, derived from the writer", () => {
 	test("the list of Series: a row gains at most its boots, against the least a layout-1 row takes", () => {
@@ -267,8 +267,8 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
  * 7x7 meshes to 967, and on 2026-12-03 by 74 more (hash, memory_write, sort, http_put and 256 KiB disk_read_io_uring variants) to 1,041.
  */
 const SCHEDULED = {
-	series: 2030,
-	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_put_throughput", "s3_throughput"], series: 856 },
+	series: 2050,
+	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_put_throughput", "s3_throughput"], series: 876 },
 	requestsV2: { benchmarks: ["http_head", "http_put"], series: 93 },
 	probes: { benchmarks: ["ec2_launch_probe"], series: 24 },
 };
@@ -432,7 +432,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 				),
 		);
 		const volumes = [...primaryVolumes, ...azVolumes];
-		expect(volumes.length).toBe(248);
+		expect(volumes.length).toBe(252);
 		const regions = scheduledRegions.map((region) => JSON.parse(JSON.stringify(fixture.economics.regions[0]).replaceAll("us-east-2", region)));
 		const words = {
 			ops_v1: { method: fixture.ops.method, definitions: fixture.ops.definitions, percentiles: fixture.ops.percentiles, histogram: fixture.ops.histogram, split_on: fixture.ops.split_on, left_out: fixture.ops.left_out },
@@ -452,7 +452,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		};
 		expect(fixture.economics.regions.map((region) => region.region)).toEqual(["us-east-2"]);
 		const headers = written({ methods: { runs_v1: {}, ...words } }, shapes["series-list"]) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
-		expect(headers).toBe(71_534);
+		expect(headers).toBe(71_938);
 		const perRow = adds({ economics_v1: summaries.economics_v1 }) + adds({ findings_v1: summaries.findings_v1 });
 		const bound =
 			LAYOUT_3.list +
@@ -461,7 +461,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) +
 			SCHEDULED.probes.series * adds({ probes_v1: summaries.probes_v1 }) +
 			headers;
-		expect(bound).toBe(6_202_549);
+		expect(bound).toBe(6_291_773);
 		expect([LAYOUT_3_METHODS.list >= bound, LAYOUT_3_METHODS.list - bound < 2_000]).toEqual([true, true]);
 	});
 

@@ -71,6 +71,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { readOpHistograms } from "../methods/ops/v1/ops";
 import { readStream } from "../methods/run";
 import type { RunEvent, RunRecord } from "./check-runs";
 
@@ -168,9 +169,13 @@ function holds(row: LsblkRow | undefined, child: unknown): boolean {
 const DECLARED_OBSERVED: ReadonlyArray<[string, string]> = [
 	["request_bytes", "request_bytes"],
 	["queue_depth", "queue_depth"],
+	["threads", "threads"],
 	["access", "access"],
+	["workload", "workload"],
 	["span_bytes", "span_bytes"],
 	["bytes_per_sample", "bytes_per_sample"],
+	["precondition_mib", "precondition_mib"],
+	["warmup_ms", "warmup_ms"],
 	["sync", "sync_call"],
 ];
 /** disk_write_io_uring observes its sync as the flag each write carries. */
@@ -327,6 +332,7 @@ export function checkDiskRuns(dir: string, options: DiskCheckOptions = {}): Disk
 			samples.push({ repetitions: e.repetitions, ns: next.t - e.t, warmup: e.warmup === true });
 		}
 		const repetitions = samples.reduce((sum, s) => sum + s.repetitions, 0);
+		const countedRepetitions = samples.filter((s) => !s.warmup).reduce((sum, s) => sum + s.repetitions, 0);
 		const counted = samples.filter((s) => !s.warmup).map((s) => s.ns / s.repetitions);
 		if (counted.length === 0) bad("no counted sample");
 		const nsPerRep = counted.length ? median(counted) : Number.NaN;
@@ -371,7 +377,24 @@ export function checkDiskRuns(dir: string, options: DiskCheckOptions = {}): Disk
 			} else if (run.benchmark === "disk_write_io_uring") {
 				agree("completed_during_measuring", repetitions, "the samples' repetitions");
 				const completed = counted("completed");
-				if (completed !== undefined) agree("bytes_written", completed * request, "its completed times request_bytes");
+				if (run.params.workload === "mixed_70_30") {
+					const readsCompleted = counted("reads_completed");
+					const writesCompleted = counted("writes_completed");
+					if (completed !== undefined && readsCompleted !== undefined && writesCompleted !== undefined) {
+						if (readsCompleted + writesCompleted !== completed) {
+							bad(`work reads_completed (${readsCompleted}) + writes_completed (${writesCompleted}) is not completed (${completed})`);
+						}
+						agree("bytes_read", readsCompleted * request, "its reads_completed times request_bytes");
+						agree("bytes_written", writesCompleted * request, "its writes_completed times request_bytes");
+					}
+					const readsMeasured = counted("reads_completed_during_measuring");
+					const writesMeasured = counted("writes_completed_during_measuring");
+					if (readsMeasured !== undefined && writesMeasured !== undefined && readsMeasured + writesMeasured !== repetitions) {
+						bad(`work reads_completed_during_measuring (${readsMeasured}) + writes_completed_during_measuring (${writesMeasured}) is not completed_during_measuring (${repetitions})`);
+					}
+				} else if (completed !== undefined) {
+					agree("bytes_written", completed * request, "its completed times request_bytes");
+				}
 			} else if (run.benchmark === "disk_write" || run.benchmark === "disk_write_latency") {
 				const checked = counted("writes_checked_before_measuring");
 				if (checked !== undefined) agree("writes", repetitions + checked, "the repetitions and the writes checked before measuring");
@@ -381,6 +404,22 @@ export function checkDiskRuns(dir: string, options: DiskCheckOptions = {}): Disk
 					agree("fdatasyncs", run.params.sync === "fdatasync" ? writes : 0, `what sync ${JSON.stringify(run.params.sync)} calls for`);
 				}
 				if (run.benchmark === "disk_write_latency") agree("writes_timed", countedSamples, "its counted samples, one write each");
+			}
+		}
+
+		if (run.benchmark === "disk_write_io_uring" && run.params.workload === "mixed_70_30") {
+			const { histograms, problems: histProblems } = readOpHistograms(events);
+			for (const problem of histProblems) bad(problem);
+			const readHist = histograms.find((h) => h.metric === "read_latency");
+			const writeHist = histograms.find((h) => h.metric === "write_latency");
+			if (!readHist) bad('mixed_70_30 requires a "read_latency" op_histogram event');
+			if (!writeHist) bad('mixed_70_30 requires a "write_latency" op_histogram event');
+			if (readHist && writeHist) {
+				if (readHist.count === 0) bad('mixed_70_30 "read_latency" op_histogram has count 0');
+				if (writeHist.count === 0) bad('mixed_70_30 "write_latency" op_histogram has count 0');
+				if (readHist.count + writeHist.count !== countedRepetitions) {
+					bad(`op_histogram read_latency (${readHist.count}) + write_latency (${writeHist.count}) is not the counted samples' repetitions (${countedRepetitions})`);
+				}
 			}
 		}
 
@@ -484,6 +523,7 @@ export function checkDiskRuns(dir: string, options: DiskCheckOptions = {}): Disk
 			}
 
 			const change = (dc?.change ?? {}) as Record<string, unknown>;
+			const ioUringThreads = typeof observed.threads === "number" && Number.isSafeInteger(observed.threads) && observed.threads >= 1 ? observed.threads : 1;
 			if (run.benchmark.startsWith("disk_read")) {
 				const sectors = need(change.read_sectors, "device_counters change.read_sectors");
 				const reads = need(change.reads, "device_counters change.reads");
@@ -492,18 +532,36 @@ export function checkDiskRuns(dir: string, options: DiskCheckOptions = {}): Disk
 					const asked = repetitions * request;
 					// io_uring's window is from a full queue to a full queue.
 					let slack = 0;
-					if (run.benchmark === "disk_read_io_uring") slack = (need(observed.queue_depth, "observed queue_depth") ?? 0) * request;
+					if (run.benchmark === "disk_read_io_uring") slack = (need(observed.queue_depth, "observed queue_depth") ?? 0) * ioUringThreads * request;
 					if (bytes + slack < asked) bad(`the device read ${bytes} bytes over the measured interval, fewer than its ${repetitions} repetitions of ${request} bytes`);
 					summary += `; device read ${(bytes / asked).toFixed(4)}x the bytes asked, ${reads ? (bytes / reads / 1024).toFixed(1) : "-"} KiB a request`;
 				}
+			} else if (run.benchmark === "disk_write_io_uring" && run.params.workload === "mixed_70_30") {
+				const sectors = need(change.read_sectors, "device_counters change.read_sectors");
+				const writes = need(change.writes, "device_counters change.writes");
+				const depth = (need(observed.queue_depth, "observed queue_depth") ?? 0) * ioUringThreads;
+				const readsMeasured = work ? need(work.reads_completed_during_measuring, "work reads_completed_during_measuring") : undefined;
+				const writesMeasured = work ? need(work.writes_completed_during_measuring, "work writes_completed_during_measuring") : undefined;
+				if (sectors !== undefined && request !== undefined && readsMeasured !== undefined) {
+					const bytes = sectors * 512;
+					const asked = readsMeasured * request;
+					const slack = depth * request;
+					if (bytes + slack < asked) bad(`the device read ${bytes} bytes over the measured interval, fewer than its ${readsMeasured} reads of ${request} bytes`);
+				}
+				if (writes !== undefined && writesMeasured !== undefined && run.params.sync === "dsync") {
+					if (writes + depth < writesMeasured) {
+						bad(`${writes} device writes for ${writesMeasured} RWF_DSYNC writes completed, more than queue_depth * threads ${depth} apart`);
+					}
+				}
+				if (writes !== undefined) summary += `; mixed 70/30 (${writes} device writes)`;
 			} else {
 				const writes = need(change.writes, "device_counters change.writes");
 				const flushes = need(change.flushes ?? 0, "device_counters change.flushes");
 				if (writes !== undefined) {
 					if (run.params.sync === "fdatasync" && writes < repetitions) bad(`${writes} device writes for ${repetitions} fdatasync'd writes`);
-					// io_uring's window is from a full queue to a full queue: up to queue_depth of its completions were written before it.
+					// io_uring's window is from a full queue to a full queue: up to queue_depth * threads of its completions were written before it.
 					if (run.params.sync === "dsync") {
-						const depth = need(observed.queue_depth, "observed queue_depth") ?? 0;
+						const depth = (need(observed.queue_depth, "observed queue_depth") ?? 0) * ioUringThreads;
 						if (writes + depth < repetitions) bad(`${writes} device writes for ${repetitions} RWF_DSYNC writes completed, more than queue_depth ${depth} apart`);
 					}
 					summary += `; ${(writes / repetitions).toFixed(4)} device writes and ${((flushes ?? 0) / repetitions).toFixed(4)} flushes a write`;
