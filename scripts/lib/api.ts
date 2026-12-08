@@ -74,7 +74,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 
-import type { EconomicsFile, Figure, SeriesEconomics } from "../../methods/economics/v1";
+import { type EconomicsFile, type Figure, normalizeSeriesEconomics, type SeriesEconomics } from "../../methods/economics/v1";
 import type { Finding, FindingsFile } from "../../methods/findings/v1";
 import type { Finding as FindingV2, FindingsFile as FindingsV2File } from "../../methods/findings/v2";
 import type { MetricSummary, DerivationsFile as OpsFile, SeriesDerivation as OpsDerivation, Point as OpsPoint, Pool as OpsPool } from "../../methods/ops/v1";
@@ -93,7 +93,12 @@ import {
 	buildProbesWindows,
 	buildRequestsWindows,
 	buildRunsWindows,
+	compactCpu,
+	compactUnitFigures,
+	type CompactCpu,
 	type CompactOpMetric,
+	ECONOMICS_UNIT_FIGURE_KEYS,
+	type EconomicsUnitFigures,
 	type OpsWindowPool,
 	summarizeWindowFindingsV2,
 	WINDOW_NAMES,
@@ -808,11 +813,16 @@ interface RowProbesV1 {
 
 /** The figures a row gives of Method economics v1's Derivation of a Series: each covered figure's value, null when it is not covered or does not apply. */
 export const ROW_ECONOMICS = ["usd_per_hour", "total_usd_per_hour", "usd_per_gb_s", "usd_per_10k_iops", "usd_per_1m_ops", "compute_usd_per_1m_ops", "transfer_usd_per_gb"] as const;
+/** The core-aware figures a row gives for single-threaded CPU Series under per_physical_core and per_vcpu. */
+export const ROW_UNIT_ECONOMICS = ECONOMICS_UNIT_FIGURE_KEYS;
 
 interface RowEconomicsV1 {
 	method: EconomicsFile["method"];
 	covered: boolean;
 	figures: Record<(typeof ROW_ECONOMICS)[number], number | null>;
+	cpu: CompactCpu | null;
+	per_physical_core: EconomicsUnitFigures | null;
+	per_vcpu: EconomicsUnitFigures | null;
 }
 
 /** The severities and kinds of Method findings v1 and v2, in their order: what a row counts a Series' findings by. */
@@ -1557,6 +1567,9 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 									covered: economicsWindows[w].covered,
 									basis_runs: economicsWindows[w].basis_runs,
 									figures: economicsWindows[w].figures,
+									cpu: economicsWindows[w].cpu,
+									per_physical_core: compactUnitFigures(economicsWindows[w].per_physical_core),
+									per_vcpu: compactUnitFigures(economicsWindows[w].per_vcpu),
 								},
 							}),
 					...(ofFindingsV2 === undefined || !sources.findingsV2 ? {} : { findings_v2: summarizeWindowFindingsV2(ofFindingsV2, boundsMap[w]) }),
@@ -2061,7 +2074,7 @@ function economicsBySeries(sources: Pick<ApiSources, "economics" | "prices">, se
 		if (known?.runs_v1 === undefined) throw new Error(`economics v1 prices Series ${JSON.stringify(id)}, which runs v1 does not derive: it prices every Series of runs v1, and no other`);
 		if (out.has(id)) throw new Error(`economics v1 has Series ${id} twice`);
 		if (canonicalJson(known.identity) !== canonicalJson(derivation.series)) throw new Error(`runs v1 and economics v1 describe Series ${id} differently`);
-		out.set(id, derivation);
+		out.set(id, normalizeSeriesEconomics(derivation));
 	}
 	for (const [id, known] of series) if (known.runs_v1 !== undefined && !out.has(id)) throw new Error(`economics v1 does not price Series ${id} of runs v1: it prices every Series of runs v1, covered or not`);
 	const read = file.price_files.map((one) => one.path).sort(compareText);
@@ -2182,9 +2195,16 @@ function opsRowPool(pool: OpsPool): RowOpsV1["pool"] {
 /** A figure's value when it is covered; null when it is not, or does not apply. */
 const figureValue = (figure: Figure | null): number | null => (figure !== null && figure.covered ? figure.value : null);
 
-/** Method economics v1's Derivation of a Series as a row gives it: whether the instance is priced, and each of ROW_ECONOMICS' figures' values. */
+/** Method economics v1's Derivation of a Series as a row gives it: whether the instance is priced, each of ROW_ECONOMICS' figures' values, compact CPU topology, and core-aware summary figures. */
 function economicsRow(method: EconomicsFile["method"], of: SeriesEconomics): RowEconomicsV1 {
-	return { method, covered: of.covered, figures: Object.fromEntries(ROW_ECONOMICS.map((name) => [name, figureValue(of.ratios[name])])) as RowEconomicsV1["figures"] };
+	return {
+		method,
+		covered: of.covered,
+		figures: Object.fromEntries(ROW_ECONOMICS.map((name) => [name, figureValue(of.ratios[name])])) as RowEconomicsV1["figures"],
+		cpu: compactCpu(of.cpu),
+		per_physical_core: compactUnitFigures(of.per_physical_core),
+		per_vcpu: compactUnitFigures(of.per_vcpu),
+	};
 }
 
 /** A Series' findings as a row gives them: how many, by severity and by kind. */

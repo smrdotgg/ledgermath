@@ -14,6 +14,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
+	cpuOfGroup,
+	cpuOfRun,
 	DEFINITIONS,
 	derive,
 	type EconomicsFile,
@@ -22,12 +24,15 @@ import {
 	type Figure,
 	type LoadedPriceFile,
 	loadPriceFile,
+	type ObservedCpu,
 	type ObservedVolume,
 	type PriceFileLike,
+	type RunCpu,
 	type RunVolume,
 	type SeriesEconomics,
 	serialize,
 	sha256Of,
+	type UnitRatios,
 	type VolumeEvidence,
 	volumeOfRun,
 } from "../methods/economics/v1";
@@ -1231,7 +1236,7 @@ describe("gather: the dumps of the newest group's Runs of each Series on an EBS 
 		return { made, files };
 	}
 
-	test("reads each blob it needs once, and no other: not the older group's dumps, nor any Run not on an EBS disk", async () => {
+	test("reads each blob it needs once, and no other: not the older group's dumps, and deduplicates shared boot sections across EBS and CPU Series", async () => {
 		const { made, files } = fixture();
 		const runs = JSON.parse(runsMethod.serialize(runsMethod.derive(files, await runsMethod.gather(files, made.fetch)))) as DerivationsFile;
 		const fetched: string[] = [];
@@ -1249,11 +1254,17 @@ describe("gather: the dumps of the newest group's Runs of each Series on an EBS 
 			["root_volume", BOOT_A],
 			["root_volume", BOOT_A],
 		]);
+		const wantedCpu = Object.keys(evidence.cpu).map((id) => byId.get(id) as Run);
+		// Every AWS Series' newest group on BOOT_A (7 Runs), never the older group's Run on BOOT_B.
+		expect(wantedCpu.every((run) => run.boot === BOOT_A)).toBe(true);
+		expect(wantedCpu.length).toBe(7);
 		expect(new Set(fetched).size).toBe(fetched.length);
 		expect(evidence.blobs_read).toBe(fetched.length);
 		const sections = (decode(made.blobs.get(wanted[0]?.environment.before as string)) as DumpIndex).sections;
-		// Five dump indexes, and the boot's three sections, each once though five Runs name them.
-		expect(new Set(fetched)).toEqual(new Set([...wanted.map((run) => run.environment.before), sections.ec2_volumes, sections.ec2_instance, sections.provision] as string[]));
+		// Seven dump indexes on BOOT_A, plus BOOT_A's shared sections (ec2_volumes, ec2_instance, provision, lscpu), each fetched once.
+		expect(new Set(fetched)).toEqual(
+			new Set([...wantedCpu.map((run) => run.environment.before), sections.ec2_volumes, sections.ec2_instance, sections.provision, sections.lscpu] as string[]),
+		);
 		for (const run of wanted) {
 			const expected: ObservedVolume =
 				run.params.disk === "root_volume" ? { type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" } : { type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" };
@@ -1320,5 +1331,458 @@ describe("gather: the dumps of the newest group's Runs of each Series on an EBS 
 		for (const id of [first.id, second.id]) expect(reason).toContain(id);
 		const sections = (decode(made.blobs.get((files.find((file) => file.path === first.path)?.record as Run).environment.before)) as DumpIndex).sections;
 		await expect(gather(files, runs, async (hash) => (hash === sections.provision ? null : made.fetch(hash)))).rejects.toThrow(`blob ${sections.provision} cannot be fetched`);
+	});
+});
+
+// ---- Core-aware single-threaded CPU economics (CPU topology, per_physical_core, per_vcpu) ----
+
+describe("CPU topology parsing from lscpu and ec2_instance fallback", () => {
+	const lscpuSection = (entries: Array<Record<string, unknown>>) => ({
+		"$ lscpu -J": { exit: 0, stderr: "", stdout: JSON.stringify({ lscpu: entries }) },
+	});
+	const ec2CpuSection = (coreCount: unknown, threadsPerCore: unknown) => ({
+		"$ aws ec2 describe-instances --instance-ids i-1": {
+			exit: 0,
+			stderr: "",
+			stdout: JSON.stringify({ Reservations: [{ Instances: [{ CpuOptions: { CoreCount: coreCount, ThreadsPerCore: threadsPerCore } }] }] }),
+		},
+	});
+
+	test("parses flat lscpu -J for 2:1 SMT Intel/x86 (e.g. c8i.24xlarge: 48 cores / 96 vCPUs)", () => {
+		const res = cpuOfRun({
+			lscpu: lscpuSection([
+				{ field: "Architecture:", data: "x86_64" },
+				{ field: "CPU(s):", data: "96" },
+				{ field: "Thread(s) per core:", data: "2" },
+				{ field: "Core(s) per socket:", data: "48" },
+				{ field: "Socket(s):", data: "1" },
+			]),
+		});
+		expect(res).toEqual({ cpu: { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "lscpu" }, reason: null });
+	});
+
+	test("parses flat and nested lscpu -J for 1:1 non-SMT Graviton4/AMD (e.g. c8gn.24xlarge: 96 cores / 96 vCPUs)", () => {
+		const flat = cpuOfRun({
+			lscpu: lscpuSection([
+				{ field: "Architecture:", data: "aarch64" },
+				{ field: "CPU(s):", data: "96" },
+				{ field: "Thread(s) per core:", data: "1" },
+				{ field: "Core(s) per socket:", data: "96" },
+				{ field: "Socket(s):", data: "1" },
+			]),
+		});
+		expect(flat).toEqual({ cpu: { vcpus: 96, physical_cores: 96, threads_per_core: 1, source: "lscpu" }, reason: null });
+
+		// Modern util-linux nested children format, with ARM64 cluster fields and Socket(s): "-"
+		const nested = cpuOfRun({
+			lscpu: lscpuSection([
+				{ field: "Architecture:", data: "aarch64" },
+				{ field: "CPU(s):", data: "96" },
+				{
+					field: "Vendor ID:",
+					data: "ARM",
+					children: [
+						{
+							field: "Model name:",
+							data: "Neoverse-V2",
+							children: [
+								{ field: "Thread(s) per core:", data: "1" },
+								{ field: "Core(s) per cluster:", data: "96" },
+								{ field: "Socket(s):", data: "-" },
+								{ field: "Cluster(s):", data: "1" },
+							],
+						},
+					],
+				},
+			]),
+		});
+		expect(nested).toEqual({ cpu: { vcpus: 96, physical_cores: 96, threads_per_core: 1, source: "lscpu" }, reason: null });
+	});
+
+	test("parses multi-socket lscpu -J (physical_cores = cores_per_socket * sockets)", () => {
+		const res = cpuOfRun({
+			lscpu: lscpuSection([
+				{ field: "CPU(s):", data: "96" },
+				{ field: "Thread(s) per core:", data: "2" },
+				{ field: "Core(s) per socket:", data: "24" },
+				{ field: "Socket(s):", data: "2" },
+			]),
+		});
+		expect(res).toEqual({ cpu: { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "lscpu" }, reason: null });
+	});
+
+	test("falls back to ec2_instance CpuOptions when lscpu is missing or incomplete", () => {
+		const missingLscpu = cpuOfRun({ ec2_instance: ec2CpuSection(48, 2) });
+		expect(missingLscpu).toEqual({ cpu: { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "ec2_instance" }, reason: null });
+
+		const incompleteLscpu = cpuOfRun({
+			lscpu: lscpuSection([{ field: "Architecture:", data: "x86_64" }]),
+			ec2_instance: ec2CpuSection(96, 1),
+		});
+		expect(incompleteLscpu).toEqual({ cpu: { vcpus: 96, physical_cores: 96, threads_per_core: 1, source: "ec2_instance" }, reason: null });
+	});
+
+	test("refuses self-contradictory lscpu, invalid values, and missing sections", () => {
+		const contradiction = cpuOfRun({
+			lscpu: lscpuSection([
+				{ field: "CPU(s):", data: "96" },
+				{ field: "Thread(s) per core:", data: "2" },
+				{ field: "Core(s) per socket:", data: "24" },
+				{ field: "Socket(s):", data: "1" },
+			]),
+			ec2_instance: ec2CpuSection(48, 2),
+		});
+		expect(contradiction.cpu).toBeNull();
+		expect(contradiction.reason).toContain("disagrees with itself");
+
+		const zeroThreads = cpuOfRun({
+			lscpu: lscpuSection([
+				{ field: "CPU(s):", data: "4" },
+				{ field: "Thread(s) per core:", data: "0" },
+			]),
+		});
+		expect(zeroThreads.cpu).toBeNull();
+		expect(zeroThreads.reason).toContain("invalid Thread(s) per core");
+
+		const neither = cpuOfRun({});
+		expect(neither.cpu).toBeNull();
+		expect(neither.reason).toContain("lscpu");
+		expect(neither.reason).toContain("ec2_instance");
+	});
+
+	test("group agreement: agrees on identical topology, prefers ec2_instance if mixed source, refuses missing or mismatch", () => {
+		const smt: ObservedCpu = { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "lscpu" };
+		const smtFallback: ObservedCpu = { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "ec2_instance" };
+		const nonSmt: ObservedCpu = { vcpus: 96, physical_cores: 96, threads_per_core: 1, source: "lscpu" };
+
+		expect(cpuOfGroup(["r1", "r2"], { runs: {}, cpu: { r1: { cpu: smt, reason: null }, r2: { cpu: smt, reason: null } } })).toEqual({ cpu: smt, reason: null });
+		expect(cpuOfGroup(["r1", "r2"], { runs: {}, cpu: { r1: { cpu: smt, reason: null }, r2: { cpu: smtFallback, reason: null } } })).toEqual({ cpu: smtFallback, reason: null });
+
+		const missingOne = cpuOfGroup(["r1", "r2"], { runs: {}, cpu: { r1: { cpu: smt, reason: null }, r2: { cpu: null, reason: "the dump names no section lscpu" } } });
+		expect(missingOne.cpu).toBeNull();
+		expect(missingOne.reason).toContain("1 of the 2 counted Runs");
+		expect(missingOne.reason).toContain("r2");
+
+		const mismatch = cpuOfGroup(["r1", "r2"], { runs: {}, cpu: { r1: { cpu: smt, reason: null }, r2: { cpu: nonSmt, reason: null } } });
+		expect(mismatch.cpu).toBeNull();
+		expect(mismatch.reason).toContain("48 physical cores, 96 vCPUs, 2 threads/core");
+		expect(mismatch.reason).toContain("96 physical cores, 96 vCPUs, 1 thread/core");
+	});
+
+	test("gather() extracts lscpu cleanly without fetching ec2_instance when lscpu succeeds, and falls back to ec2_instance when lscpu lacks topology", async () => {
+		const made = new HandMade();
+		const r1 = made.run({ startedAt: "2026-11-21T04:01:00Z", boot: "boot-lscpu", benchmark: "hash", binary: "hash", params: { algo: "sha256" }, samplesNs: [100, 100, 100], bytesPerRepetition: null });
+		const r2 = made.run({ startedAt: "2026-11-21T04:02:00Z", boot: "boot-fallback", benchmark: "syscall", binary: "syscall", params: { call: "getpid" }, samplesNs: [50, 50, 50], bytesPerRepetition: null });
+
+		const files: RunFile[] = made.files.map((file) => {
+			const rec = structuredClone(file.record as Run);
+			const before = JSON.parse(new TextDecoder().decode(made.blobs.get(rec.environment.before))) as DumpIndex;
+			if (rec.id === r1.id) {
+				before.sections.lscpu = made.put(
+					JSON.stringify({
+						"$ lscpu -J": {
+							exit: 0,
+							stderr: "",
+							stdout: JSON.stringify({
+								lscpu: [
+									{ field: "CPU(s):", data: "32" },
+									{ field: "Thread(s) per core:", data: "2" },
+									{ field: "Core(s) per socket:", data: "16" },
+									{ field: "Socket(s):", data: "1" },
+								],
+							}),
+						},
+					}),
+				);
+				before.sections.ec2_instance = made.put(JSON.stringify({ shouldNotBeFetched: true }));
+			} else if (rec.id === r2.id) {
+				before.sections.ec2_instance = made.put(
+					JSON.stringify({
+						"$ aws ec2 describe-instances --instance-ids i-fb": {
+							exit: 0,
+							stderr: "",
+							stdout: JSON.stringify({ Reservations: [{ Instances: [{ CpuOptions: { CoreCount: 8, ThreadsPerCore: 1 } }] }] }),
+						},
+					}),
+				);
+			}
+			rec.environment.before = made.put(JSON.stringify(before));
+			const text = `${JSON.stringify(rec, null, 2)}\n`;
+			return { path: file.path, sha256: createHash("sha256").update(text).digest("hex"), record: rec };
+		});
+
+		const runs = JSON.parse(runsMethod.serialize(runsMethod.derive(files, await runsMethod.gather(files, made.fetch)))) as DerivationsFile;
+		const fetched: string[] = [];
+		const evidence = await gather(files, runs, async (hash) => {
+			fetched.push(hash);
+			return made.fetch(hash);
+		});
+
+		expect(evidence.cpu[r1.id]).toEqual({ cpu: { vcpus: 32, physical_cores: 16, threads_per_core: 2, source: "lscpu" }, reason: null });
+		expect(evidence.cpu[r2.id]).toEqual({ cpu: { vcpus: 8, physical_cores: 8, threads_per_core: 1, source: "ec2_instance" }, reason: null });
+		// r1's ec2_instance was never fetched because lscpu succeeded.
+		const r1Before = JSON.parse(new TextDecoder().decode(made.blobs.get((files.find((f) => (f.record as Run).id === r1.id)!.record as Run).environment.before))) as DumpIndex;
+		expect(fetched).not.toContain(r1Before.sections.ec2_instance as string);
+	});
+});
+
+describe("core-aware single-threaded CPU economics (per_physical_core & per_vcpu)", () => {
+	function fleetPrices(): LoadedPriceFile {
+		const file = v2File();
+		addProduct(file, "AmazonEC2", "ec2-instance-on-demand-linux", "C8I24XLARGEAAAAA", "Compute Instance", instance("c8i.24xlarge"), [{ code: "6YS6EN2CT7", unit: "Hrs", usd: "4.0800000000" }]);
+		addProduct(file, "AmazonEC2", "ec2-instance-on-demand-linux", "C8GN24XLARGEAAAA", "Compute Instance", instance("c8gn.24xlarge"), [{ code: "6YS6EN2CT7", unit: "Hrs", usd: "5.7600000000" }]);
+		return loaded(V2_PATH, file);
+	}
+
+	function cpuEvidenceFor(series: SeriesDerivation, topology: ObservedCpu): Record<string, RunCpu> {
+		return Object.fromEntries(series.runs.map((run) => [run.id, { cpu: topology, reason: null }]));
+	}
+
+	test("exact math for 2:1 SMT (c8i.24xlarge: 48 cores / 96 vCPUs) vs 1:1 non-SMT (c8gn.24xlarge: 96 cores / 96 vCPUs) across single-threaded compute benchmarks", () => {
+		const smtTopo: ObservedCpu = { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "lscpu" };
+		const nonSmtTopo: ObservedCpu = { vcpus: 96, physical_cores: 96, threads_per_core: 1, source: "lscpu" };
+
+		const hashSmt = makeSeries({ benchmark: "hash", params: { algo: "blake3", size_bytes: 64 }, instanceType: "c8i.24xlarge", runs: steady(100) });
+		const hashNonSmt = makeSeries({ benchmark: "hash", params: { algo: "blake3", size_bytes: 64 }, instanceType: "c8gn.24xlarge", runs: steady(100) });
+		const memRead1t = makeSeries({ benchmark: "memory_read", params: { size_bytes: 1073741824, threads: 1 }, instanceType: "c8i.24xlarge", runs: steady(50_000_000, 3, 20e9) });
+		const memStream1t = makeSeries({ benchmark: "memory_stream", params: { size_bytes: 1073741824, threads: 1 }, instanceType: "c8gn.24xlarge", runs: steady(40_000_000, 3, 25e9) });
+		const compressSmt = makeSeries({ benchmark: "compress", params: { codec: "zstd", level: 3 }, instanceType: "c8i.24xlarge", runs: steady(1_000_000, 3, 5e8) });
+		const sortDefault = makeSeries({ benchmark: "sort", params: { count: 131072 }, instanceType: "c8i.24xlarge", runs: steady(2_000_000) });
+		const sort1t = makeSeries({ benchmark: "sort", params: { count: 131072, threads: 1 }, instanceType: "c8i.24xlarge", runs: steady(2_000_000) });
+		const mutex1t = makeSeries({ benchmark: "mutex", params: { threads: 1 }, instanceType: "c8i.24xlarge", runs: steady(150_000) });
+		const memRandom1t = makeSeries({ benchmark: "memory_read_random", params: { threads: 1 }, instanceType: "c8i.24xlarge", runs: steady(80) });
+
+		const all = [hashSmt, hashNonSmt, memRead1t, memStream1t, compressSmt, sortDefault, sort1t, mutex1t, memRandom1t];
+		const cpu: Record<string, RunCpu> = {};
+		for (const s of all) {
+			Object.assign(cpu, cpuEvidenceFor(s, s.series.target.provider === "aws" && s.series.target.instance_type === "c8gn.24xlarge" ? nonSmtTopo : smtTopo));
+		}
+
+		const derived = derive({ runs: runsFile(all), prices: [fleetPrices()], evidence: { runs: {}, cpu } });
+		const byId = new Map(derived.derivations.map((d) => [d.series.id, d]));
+
+		// 1. SMT 2:1 hash on c8i.24xlarge ($4.08/hr, 48 cores / 96 vCPUs): per_vcpu === per_physical_core / 2
+		const dHashSmt = byId.get(hashSmt.series.id)!;
+		expect(dHashSmt.profile.single_threaded_cpu).toBe(true);
+		expect(dHashSmt.cpu).toEqual(smtTopo);
+		const smtCore = dHashSmt.per_physical_core as UnitRatios;
+		const smtVcpu = dHashSmt.per_vcpu as UnitRatios;
+		expect(covered(smtCore.usd_per_hour).value).toBe(4.08 / 48);
+		expect(covered(smtVcpu.usd_per_hour).value).toBe(4.08 / 96);
+		expect(covered(smtVcpu.usd_per_hour).value).toBe(covered(smtCore.usd_per_hour).value / 2);
+		expect(covered(smtCore.usd_per_hour).formula).toContain("physical_cores");
+		expect(covered(smtVcpu.usd_per_hour).formula).toContain("vcpus");
+		expect(covered(smtCore.usd_per_hour).citations).toEqual(covered(dHashSmt.ratios.usd_per_hour).citations);
+		expect(covered(smtVcpu.usd_per_hour).citations).toEqual(covered(dHashSmt.ratios.usd_per_hour).citations);
+		expect(covered(smtCore.compute_usd_per_1m_ops).value).toBeCloseTo(((4.08 / 48) / 3600) * (100 / 1 / 1e9) * 1e6, 15);
+		expect(covered(smtVcpu.compute_usd_per_1m_ops).value).toBeCloseTo(covered(smtCore.compute_usd_per_1m_ops).value / 2, 15);
+		expect(covered(smtCore.usd_per_1m_ops).value).toBe(covered(smtCore.compute_usd_per_1m_ops).value);
+		expect(covered(smtVcpu.usd_per_1m_ops).value).toBe(covered(smtVcpu.compute_usd_per_1m_ops).value);
+		expect(smtCore.usd_per_gb_s).toBeNull();
+		expect(smtCore.usd_per_tb_transferred).toBeNull();
+		// Whole-box ratio remains 100% unchanged!
+		expect(covered(dHashSmt.ratios.compute_usd_per_1m_ops).value).toBeCloseTo((4.08 / 3600) * (100 / 1 / 1e9) * 1e6, 15);
+
+		// 2. Non-SMT 1:1 hash on c8gn.24xlarge ($5.76/hr, 96 cores / 96 vCPUs): per_vcpu === per_physical_core exactly!
+		const dHashNonSmt = byId.get(hashNonSmt.series.id)!;
+		const nsCore = dHashNonSmt.per_physical_core as UnitRatios;
+		const nsVcpu = dHashNonSmt.per_vcpu as UnitRatios;
+		expect(covered(nsCore.usd_per_hour).value).toBe(5.76 / 96);
+		expect(covered(nsVcpu.usd_per_hour).value).toBe(covered(nsCore.usd_per_hour).value);
+		expect(covered(nsVcpu.compute_usd_per_1m_ops).value).toBe(covered(nsCore.compute_usd_per_1m_ops).value);
+		expect(covered(nsVcpu.usd_per_1m_ops).value).toBe(covered(nsCore.usd_per_1m_ops).value);
+
+		// 3. Single-threaded bandwidth: memory_read (1t, SMT) & memory_stream (1t, non-SMT) & compress (SMT)
+		const dMemRead = byId.get(memRead1t.series.id)!;
+		expect(covered(dMemRead.per_physical_core!.usd_per_gb_s).value).toBeCloseTo((4.08 / 48) / 20, 15);
+		expect(covered(dMemRead.per_vcpu!.usd_per_gb_s).value).toBeCloseTo(covered(dMemRead.per_physical_core!.usd_per_gb_s).value / 2, 15);
+		expect(covered(dMemRead.per_physical_core!.usd_per_tb_transferred).value).toBeCloseTo(((4.08 / 48) * (1e12 / 20e9)) / 3600, 15);
+		expect(covered(dMemRead.per_vcpu!.usd_per_tb_transferred).value).toBeCloseTo(covered(dMemRead.per_physical_core!.usd_per_tb_transferred).value / 2, 15);
+		expect(dMemRead.per_physical_core!.compute_usd_per_1m_ops).toBeNull();
+
+		const dMemStream = byId.get(memStream1t.series.id)!;
+		expect(covered(dMemStream.per_vcpu!.usd_per_gb_s).value).toBe(covered(dMemStream.per_physical_core!.usd_per_gb_s).value);
+		expect(covered(dMemStream.per_vcpu!.usd_per_tb_transferred).value).toBe(covered(dMemStream.per_physical_core!.usd_per_tb_transferred).value);
+
+		const dCompress = byId.get(compressSmt.series.id)!;
+		expect(dCompress.profile.single_threaded_cpu).toBe(true);
+		expect(covered(dCompress.per_physical_core!.usd_per_gb_s).value).toBeCloseTo((4.08 / 48) / 0.5, 15);
+		expect(covered(dCompress.per_vcpu!.usd_per_gb_s).value).toBeCloseTo(covered(dCompress.per_physical_core!.usd_per_gb_s).value / 2, 15);
+
+		// 4. sort (absent threads and threads: 1), mutex (threads: 1 with 10,000 ops/rep), memory_read_random (threads: 1)
+		expect(byId.get(sortDefault.series.id)!.profile.single_threaded_cpu).toBe(true);
+		expect(covered(byId.get(sortDefault.series.id)!.per_physical_core!.compute_usd_per_1m_ops).value).toBeCloseTo(((4.08 / 48) / 3600) * (2_000_000 / 1 / 1e9) * 1e6, 15);
+		expect(byId.get(sort1t.series.id)!.profile.single_threaded_cpu).toBe(true);
+
+		const dMutex1t = byId.get(mutex1t.series.id)!;
+		expect(dMutex1t.profile.single_threaded_cpu).toBe(true);
+		expect(covered(dMutex1t.per_physical_core!.compute_usd_per_1m_ops).value).toBeCloseTo(((4.08 / 48) / 3600) * (150_000 / 10000 / 1e9) * 1e6, 15);
+		expect(covered(dMutex1t.per_vcpu!.compute_usd_per_1m_ops).value).toBeCloseTo(covered(dMutex1t.per_physical_core!.compute_usd_per_1m_ops).value / 2, 15);
+
+		const dMemRand = byId.get(memRandom1t.series.id)!;
+		expect(dMemRand.profile.single_threaded_cpu).toBe(true);
+		expect(covered(dMemRand.per_physical_core!.usd_per_hour).value).toBe(4.08 / 48);
+		expect(dMemRand.per_physical_core!.usd_per_gb_s).toBeNull();
+		expect(dMemRand.per_physical_core!.compute_usd_per_1m_ops).toBeNull();
+	});
+
+	test("single_threaded_cpu is false (and per_physical_core / per_vcpu are null) for multi-threaded, contended mutex, disk, S3, network, and probe benchmarks", () => {
+		const smtTopo: ObservedCpu = { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "lscpu" };
+		const excluded = [
+			makeSeries({ benchmark: "sort", params: { threads: "all" }, instanceType: "c8i.24xlarge", runs: steady(500_000) }),
+			makeSeries({ benchmark: "sort", params: { threads: 4 }, instanceType: "c8i.24xlarge", runs: steady(600_000) }),
+			makeSeries({ benchmark: "memory_read", params: { threads: "all" }, instanceType: "c8i.24xlarge", runs: steady(5_000_000, 3, 200e9) }),
+			makeSeries({ benchmark: "memory_write", params: { threads: "all" }, instanceType: "c8i.24xlarge", runs: steady(5_000_000, 3, 200e9) }),
+			makeSeries({ benchmark: "memory_stream", params: { threads: "all" }, instanceType: "c8i.24xlarge", runs: steady(5_000_000, 3, 200e9) }),
+			makeSeries({ benchmark: "compress", params: { threads: "all" }, instanceType: "c8i.24xlarge", runs: steady(500_000, 3, 10e9) }),
+			makeSeries({ benchmark: "mutex", params: { threads: 2 }, instanceType: "c8i.24xlarge", runs: steady(500_000) }),
+			makeSeries({ benchmark: "mutex", params: {}, instanceType: "c8i.24xlarge", runs: steady(500_000) }),
+			makeSeries({ benchmark: "disk_read_random", params: { disk: "instance_store" }, instanceType: "c8i.24xlarge", runs: steady(50_000) }),
+			makeSeries({ benchmark: "disk_read_sequential", params: { disk: "instance_store" }, instanceType: "c8i.24xlarge", runs: steady(10_000, 3, 1e9) }),
+			makeSeries({ benchmark: "disk_read_io_uring", params: { disk: "instance_store", access: "random" }, instanceType: "c8i.24xlarge", runs: steady(20_000) }),
+			makeSeries({ benchmark: "s3_throughput", params: { concurrency: 64 }, service: "s3_fixtures", instanceType: "c8i.24xlarge", runs: steady(1e8, 3, 5e9) }),
+			makeSeries({ benchmark: "s3_put_throughput", params: { concurrency: 64 }, service: "s3_fixtures", instanceType: "c8i.24xlarge", runs: steady(1e8, 3, 3e9) }),
+			makeSeries({ benchmark: "http_get", params: { key: "k" }, service: "s3_fixtures", instanceType: "c8i.24xlarge", runs: steady(1e7) }),
+			makeSeries({ benchmark: "net_throughput", params: { scope: "same_az" }, instanceType: "c8i.24xlarge", runs: steady(1e8, 3, 2e9) }),
+			makeSeries({ benchmark: "tcp_echo", params: {}, instanceType: "c8i.24xlarge", runs: steady(20_000) }),
+			makeSeries({ benchmark: "ec2_launch_probe", params: { mode: "spot_price" }, instanceType: "c8i.24xlarge", runs: steady(50_000_000) }),
+		];
+		const cpu: Record<string, RunCpu> = {};
+		for (const s of excluded) Object.assign(cpu, cpuEvidenceFor(s, smtTopo));
+
+		const derived = derive({ runs: runsFile(excluded), prices: [fleetPrices()], evidence: { runs: {}, cpu } });
+		for (const d of derived.derivations) {
+			expect([d.series.benchmark, d.series.params, d.profile.single_threaded_cpu]).toEqual([d.series.benchmark, d.series.params, false]);
+			expect(d.per_physical_core).toBeNull();
+			expect(d.per_vcpu).toBeNull();
+			// CPU topology is still exposed cleanly for every AWS Series.
+			expect(d.cpu).toEqual(smtTopo);
+		}
+	});
+
+	test("backward-compatible when evidence omits cpu: whole-box ratios stay covered, per_physical_core and per_vcpu report covered: false with clear reason", () => {
+		const s = makeSeries({ benchmark: "hash", params: { algo: "sha256" }, instanceType: "c8i.24xlarge", runs: steady(100) });
+		const derived = derive({ runs: runsFile([s]), prices: [fleetPrices()], evidence: { runs: {} } });
+		const d = derived.derivations[0]!;
+		expect(d.cpu).toBeNull();
+		expect(d.ratios.usd_per_hour.covered).toBe(true);
+		expect(d.ratios.compute_usd_per_1m_ops?.covered).toBe(true);
+		expect(notCovered(d.per_physical_core!.usd_per_hour)).toContain("no CPU topology evidence was gathered");
+		expect(notCovered(d.per_physical_core!.compute_usd_per_1m_ops)).toContain("no CPU topology evidence was gathered");
+		expect(notCovered(d.per_vcpu!.usd_per_hour)).toContain("no CPU topology evidence was gathered");
+		expect(notCovered(d.per_vcpu!.usd_per_1m_ops)).toContain("no CPU topology evidence was gathered");
+	});
+
+	test("contradictory lscpu fields block ec2_instance fallback even when Thread(s) per core is missing or socket layout is complete", () => {
+		const validEc2 = {
+			"$ aws ec2 describe-instances --instance-ids i-123": {
+				exit: 0,
+				stdout: JSON.stringify({ Reservations: [{ Instances: [{ CpuOptions: { CoreCount: 48, ThreadsPerCore: 2 } }] }] }),
+				stderr: "",
+			},
+		};
+		// Case 1: 96 vCPUs with 64 cores/socket × 2 sockets = 128 physical cores, missing Thread(s) per core.
+		const missingThreadsContradictory = {
+			"$ lscpu -J": {
+				exit: 0,
+				stdout: JSON.stringify({
+					lscpu: [
+						{ field: "CPU(s):", data: "96" },
+						{ field: "Core(s) per socket:", data: "64" },
+						{ field: "Socket(s):", data: "2" },
+					],
+				}),
+				stderr: "",
+			},
+		};
+		const r1 = cpuOfRun({ lscpu: missingThreadsContradictory, ec2_instance: validEc2 });
+		expect(r1.cpu).toBeNull();
+		expect(r1.reason).toContain("disagrees with itself");
+
+		// Case 2: complete socket layout (96 vCPUs, 2 threads/core, 24 cores/socket, 2 sockets = 48 cores) plus conflicting cluster fields (8 × 4 = 32 cores).
+		const conflictingCluster = {
+			"$ lscpu -J": {
+				exit: 0,
+				stdout: JSON.stringify({
+					lscpu: [
+						{ field: "CPU(s):", data: "96" },
+						{ field: "Thread(s) per core:", data: "2" },
+						{ field: "Core(s) per socket:", data: "24" },
+						{ field: "Socket(s):", data: "2" },
+						{ field: "Core(s) per cluster:", data: "8" },
+						{ field: "Cluster(s):", data: "4" },
+					],
+				}),
+				stderr: "",
+			},
+		};
+		const r2 = cpuOfRun({ lscpu: conflictingCluster, ec2_instance: validEc2 });
+		expect(r2.cpu).toBeNull();
+		expect(r2.reason).toContain("disagrees between socket topology");
+
+		// Case 3: 96 vCPUs, 2 sockets × 24 cores = 48 cores, 32 clusters (does not divide 48), missing Thread(s) per core — must fail closed, never fall back to EC2.
+		const partialContradictoryCluster = {
+			"$ lscpu -J": {
+				exit: 0,
+				stdout: JSON.stringify({
+					lscpu: [
+						{ field: "CPU(s):", data: "96" },
+						{ field: "Core(s) per socket:", data: "24" },
+						{ field: "Socket(s):", data: "2" },
+						{ field: "Cluster(s):", data: "32" },
+					],
+				}),
+				stderr: "",
+			},
+		};
+		const r3 = cpuOfRun({ lscpu: partialContradictoryCluster, ec2_instance: validEc2 });
+		expect(r3.cpu).toBeNull();
+		expect(r3.reason).toContain("not divisible by Cluster(s) 32");
+
+		// Case 4: partial lscpu with only Cluster(s): 32 (no established core total in lscpu), disagreeing with EC2 fallback's 48 physical cores — must fail closed.
+		const partialDisagreesWithEc2 = {
+			"$ lscpu -J": {
+				exit: 0,
+				stdout: JSON.stringify({
+					lscpu: [
+						{ field: "CPU(s):", data: "96" },
+						{ field: "Cluster(s):", data: "32" },
+					],
+				}),
+				stderr: "",
+			},
+		};
+		const r4 = cpuOfRun({ lscpu: partialDisagreesWithEc2, ec2_instance: validEc2 });
+		expect(r4.cpu).toBeNull();
+		expect(r4.reason).toContain("disagrees with partial lscpu");
+
+		// Case 5: partial lscpu with CPU(s): 64 disagreeing with EC2 fallback's 96 vCPUs — must fail closed.
+		const partialVcpuMismatch = {
+			"$ lscpu -J": {
+				exit: 0,
+				stdout: JSON.stringify({ lscpu: [{ field: "CPU(s):", data: "64" }] }),
+				stderr: "",
+			},
+		};
+		const r5 = cpuOfRun({ lscpu: partialVcpuMismatch, ec2_instance: validEc2 });
+		expect(r5.cpu).toBeNull();
+		expect(r5.reason).toContain("disagreeing with lscpu CPU(s) 64");
+
+		// Case 6: consistent partial lscpu (missing Thread(s) per core, sockets & cores & vCPUs all agree with EC2) succeeds via ec2_instance fallback.
+		const partialConsistent = {
+			"$ lscpu -J": {
+				exit: 0,
+				stdout: JSON.stringify({
+					lscpu: [
+						{ field: "CPU(s):", data: "96" },
+						{ field: "Core(s) per socket:", data: "24" },
+						{ field: "Socket(s):", data: "2" },
+					],
+				}),
+				stderr: "",
+			},
+		};
+		const r6 = cpuOfRun({ lscpu: partialConsistent, ec2_instance: validEc2 });
+		expect(r6).toEqual({ cpu: { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "ec2_instance" }, reason: null });
 	});
 });

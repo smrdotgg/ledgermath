@@ -86,6 +86,24 @@ export interface Profile {
 	network: boolean;
 	/** The name of the disk the benchmark used, when it names one. */
 	disk: string | null;
+	/** A single-threaded CPU or memory compute benchmark whose unit economics also have per-physical-core and per-vCPU bases. */
+	single_threaded_cpu: boolean;
+}
+
+/** Single-threaded CPU unit-economics ratios on a per-physical-core or per-vCPU basis. */
+export interface UnitRatios {
+	usd_per_hour: Figure;
+	usd_per_gb_s: Figure | null;
+	usd_per_tb_transferred: Figure | null;
+	compute_usd_per_1m_ops: Figure | null;
+	usd_per_1m_ops: Figure | null;
+}
+
+/** The basis figures needed to derive per-physical-core and per-vCPU ratios. */
+export interface UnitBasis {
+	time_per_repetition_ns: number | null;
+	bytes_per_second: number | null;
+	operations_per_repetition: number;
 }
 
 /** Benchmarks whose bytes per second is a sustained rate. */
@@ -103,6 +121,18 @@ const S3_REQUESTS: Readonly<Record<string, S3Request>> = Object.freeze({
 	http_put: { tier: "Tier1", verb: "PUT" },
 });
 const NETWORK: ReadonlySet<string> = new Set(["net_rtt", "net_throughput", "net_region_mesh", "tcp_echo", "http_get", "http_head", "http_put", "s3_throughput", "s3_put_throughput"]);
+/** CPU and memory compute benchmarks that run single-threaded when params.threads is absent or 1. */
+const SINGLE_THREADED_CPU: ReadonlySet<string> = new Set([
+	"syscall",
+	"hash",
+	"compressed_memory_read",
+	"compress",
+	"sort",
+	"memory_read",
+	"memory_write",
+	"memory_stream",
+	"memory_read_random",
+]);
 
 /** The name of the Service that is S3 Express One Zone. */
 export const S3_EXPRESS_SERVICE = "s3_express";
@@ -121,6 +151,8 @@ export function profileOf(benchmark: string, params: Readonly<Record<string, Par
 	if ((benchmark === "net_rtt" || benchmark === "net_throughput") && (params.scope === "cross_az" || params.scope === "same_az")) transfer = params.scope;
 	else if (service === S3_EXPRESS_SERVICE && (benchmark === "http_get" || benchmark === "s3_throughput")) transfer = "s3_express_retrieval";
 	else if (service === S3_EXPRESS_SERVICE && (benchmark === "http_put" || benchmark === "s3_put_throughput")) transfer = "s3_express_upload";
+	const threads = params.threads;
+	const singleThreadedCpu = (SINGLE_THREADED_CPU.has(benchmark) && (threads === undefined || threads === 1)) || (benchmark === "mutex" && threads === 1);
 	return {
 		bandwidth,
 		iops,
@@ -130,6 +162,48 @@ export function profileOf(benchmark: string, params: Readonly<Record<string, Par
 		transfer,
 		network: NETWORK.has(benchmark),
 		disk,
+		single_threaded_cpu: singleThreadedCpu,
+	};
+}
+
+/**
+ * Single-threaded CPU unit-economics ratios on a per-physical-core or per-vCPU
+ * basis, derived from a unit hourly rate Figure (already divided by physical
+ * cores or vCPUs) and the medians of a group or sliding window.
+ */
+export function unitRatiosFromHourly(profile: Profile, unitHourly: Figure, basis: UnitBasis, missingBasisPrefix: string): UnitRatios {
+	const cite = unitHourly.covered ? unitHourly.citations : [];
+	const hourlyFormula = unitHourly.covered ? unitHourly.formula : "";
+	const withHourly = (make: (hourly: number) => Figure): Figure => (unitHourly.covered ? make(unitHourly.value) : uncovered(unitHourly.reason));
+	const needs = (value: number | null, what: string, make: (value: number, hourly: number) => Figure): Figure =>
+		value === null ? uncovered(`${missingBasisPrefix} ${what}`) : withHourly((hourly) => make(value, hourly));
+	const bps = basis.bytes_per_second;
+	const t = basis.time_per_repetition_ns;
+	const ops = basis.operations_per_repetition;
+	const usdPerGbS = profile.bandwidth
+		? needs(bps, "bytes per second", (rate, hourly) => figure(hourly / (rate / 1e9), "USD per hour per GB/s", `(${hourlyFormula}) ÷ (${rate} bytes per second ÷ 10^9)`, cite))
+		: null;
+	const usdPerTb = profile.bandwidth
+		? needs(bps, "bytes per second", (rate, hourly) =>
+				figure((hourly * (1e12 / rate)) / 3600, "USD per 10^12 bytes", `(${hourlyFormula}) × (10^12 ÷ ${rate} bytes per second) ÷ 3600 seconds`, cite),
+			)
+		: null;
+	const compute = profile.per_operation
+		? needs(t, "a time per repetition", (time, hourly) =>
+				figure(
+					(hourly / 3600) * (time / ops / 1e9) * 1e6,
+					"USD per 10^6 operations",
+					`((${hourlyFormula}) ÷ 3600 seconds) × (${time} ns ÷ ${ops} operations per repetition ÷ 10^9) × 10^6`,
+					cite,
+				),
+			)
+		: null;
+	return {
+		usd_per_hour: unitHourly,
+		usd_per_gb_s: usdPerGbS,
+		usd_per_tb_transferred: usdPerTb,
+		compute_usd_per_1m_ops: compute,
+		usd_per_1m_ops: compute,
 	};
 }
 

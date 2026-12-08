@@ -35,7 +35,7 @@ import { canonicalJson, compareText } from "../../run";
 import type { DerivationsFile as RunsFile, SeriesDerivation as RunsSeries } from "../../runs/v1/output";
 import { type CitedRun, compareSeries, type SeriesIdentity } from "../../series";
 import { type Basis, basisOf } from "./basis";
-import { isEbsDisk, type VolumeEvidence, type VolumeSource, volumeOfGroup } from "./evidence";
+import { cpuOfGroup, isEbsDisk, type ObservedCpu, type VolumeEvidence, type VolumeSource, volumeOfGroup } from "./evidence";
 import {
 	citationOf,
 	type IndexedPriceFile,
@@ -60,6 +60,8 @@ import {
 	type Profile,
 	profileOf,
 	S3_EXPRESS_SERVICE,
+	type UnitRatios,
+	unitRatiosFromHourly,
 	uncovered,
 	type VolumeSpec,
 	volumeMonthly,
@@ -68,9 +70,10 @@ import {
 export type { Citation, LoadedPriceFile, PriceFileLike } from "./prices";
 export { loadPriceFile, SHA256, sha256Of } from "./prices";
 export type { Basis } from "./basis";
-export type { Gathered, GatherOptions, ObservedVolume, RunVolume, VolumeEvidence, VolumeSections, VolumeSource } from "./evidence";
-export { gather, isEbsDisk, volumeOfGroup, volumeOfRun } from "./evidence";
-export type { Figure, Profile, VolumeSpec } from "./ratios";
+export type { CpuSections, CpuSource, CpuTopology, Gathered, GatherOptions, ObservedCpu, ObservedVolume, RunCpu, RunVolume, VolumeEvidence, VolumeSections, VolumeSource } from "./evidence";
+export { cpuOfGroup, cpuOfRun, cpuText, gather, isEbsDisk, volumeOfGroup, volumeOfRun } from "./evidence";
+export type { Figure, Profile, UnitBasis, UnitRatios, VolumeSpec } from "./ratios";
+export { unitRatiosFromHourly } from "./ratios";
 
 export interface MethodName {
 	name: "economics";
@@ -139,6 +142,21 @@ export const DEFINITIONS: Record<string, string> = {
 	internet_egress_usd_per_gb:
 		"Beside a benchmark that moves data over a network, for reference: the first paid tier of data transfer out of the Region to the internet, " +
 		"the tier beginning lowest among those priced above zero.",
+	cpu:
+		"For an AWS Series: the instance's vcpus, physical_cores and threads_per_core as every counted Run of the newest group recorded them. " +
+		"Read primarily from each Run's before-dump section lscpu; when lscpu is unavailable or incomplete, read from section ec2_instance's CpuOptions " +
+		"(CoreCount and ThreadsPerCore). Every counted Run must record the same valid topology where vcpus equals physical_cores × threads_per_core: " +
+		"source is lscpu when every Run's came from lscpu, ec2_instance otherwise. Null when any counted Run recorded none or two disagreed, or on non-AWS Series.",
+	cpu_by_group:
+		"Each group's recorded CPU topology, keyed by runs v1's group letter: recorded for the newest group of every AWS Series and for every group of a single-threaded CPU Series (null otherwise, or when missing, disagreeing or non-AWS).",
+	per_physical_core:
+		"For a single-threaded CPU or memory compute benchmark (profile.single_threaded_cpu true): unit economics priced on one physical core of the instance, " +
+		"the instance's On-Demand hourly price divided by physical_cores, citing the same EC2 price row. Gives usd_per_hour, and where applicable usd_per_gb_s, " +
+		"usd_per_tb_transferred, compute_usd_per_1m_ops and usd_per_1m_ops. Null for multi-threaded, disk, network, S3 and probe benchmarks.",
+	per_vcpu:
+		"For a single-threaded CPU or memory compute benchmark (profile.single_threaded_cpu true): unit economics priced on one vCPU of the instance, " +
+		"the instance's On-Demand hourly price divided by vcpus, citing the same EC2 price row. On non-SMT instances (threads_per_core of 1, where vcpus equals physical_cores), " +
+		"values equal per_physical_core. Null for multi-threaded, disk, network, S3 and probe benchmarks.",
 	covered: "A figure that applies but cannot be made (a price no file holds, no counted Run, a division that would not give a finite number) is not covered, with why; a figure that does not apply to the benchmark is null.",
 };
 
@@ -192,11 +210,19 @@ export interface SeriesEconomics {
 	profile: Profile;
 	/** The EBS volume the benchmark measured, when it measured one, as its Runs recorded it: what its volume figures are made from. Null when any counted Run of the newest group recorded none, or two recorded different specs. */
 	volume: SeriesVolume | null;
+	/** The instance's CPU topology as every counted Run of the newest group recorded it (lscpu primary, ec2_instance fallback). Null when missing, disagreeing, or non-AWS. */
+	cpu: ObservedCpu | null;
+	/** Each group's recorded CPU topology, keyed by runs v1's group letter (null when missing, disagreeing, or non-AWS). */
+	cpu_by_group: Record<string, ObservedCpu | null>;
 	basis: Basis;
 	/** Whether the instance's price is covered: false when no file holds it, with why. */
 	covered: boolean;
 	reason: string | null;
 	ratios: Ratios;
+	/** Single-threaded CPU unit economics on a per-physical-core basis (instanceHourly / physical_cores); null when profile.single_threaded_cpu is false. */
+	per_physical_core: UnitRatios | null;
+	/** Single-threaded CPU unit economics on a per-vCPU basis (instanceHourly / vcpus); null when profile.single_threaded_cpu is false. */
+	per_vcpu: UnitRatios | null;
 }
 
 /** An EBS volume as a Series measured it: its name (the disk param), its spec, and where its Runs' spec was read (evidence.ts). */
@@ -261,8 +287,25 @@ function deriveSeries(
 	const instanceType = target.provider === "aws" ? (target.instance_type ?? null) : null;
 	const region = target.provider === "aws" ? regionOfZoneId(target.availability_zone_id) : null;
 	const ebs = isEbsDisk(profile.disk) ? profile.disk : null;
-	const measured = ebs === null || target.provider !== "aws" ? null : volumeOfGroup(ebs, runs.map((run) => run.id), evidence);
+	const runIds = runs.map((run) => run.id);
+	const measured = ebs === null || target.provider !== "aws" ? null : volumeOfGroup(ebs, runIds, evidence);
 	const volume: SeriesVolume | null = ebs !== null && measured?.volume ? { name: ebs, ...measured.volume } : null;
+	const measuredCpu = target.provider !== "aws" ? null : cpuOfGroup(runIds, evidence);
+	const cpu: ObservedCpu | null = measuredCpu?.cpu ?? null;
+	const cpuByGroup: Record<string, ObservedCpu | null> = {};
+	const groupsSorted = [...series.groups].sort((a, b) => compareText(a.id, b.id));
+	for (const g of groupsSorted) {
+		if (target.provider !== "aws") {
+			cpuByGroup[g.id] = null;
+		} else if (g.id === group) {
+			cpuByGroup[g.id] = cpu;
+		} else if (profile.single_threaded_cpu) {
+			const gRunIds = g.percentiles.time_per_repetition_ns?.runs ?? [];
+			cpuByGroup[g.id] = cpuOfGroup(gRunIds, evidence, `group ${g.id}`).cpu;
+		} else {
+			cpuByGroup[g.id] = null;
+		}
+	}
 
 	let instance: Figure;
 	if (target.provider !== "aws") instance = uncovered(`the Series ran on provider ${target.provider}, and only AWS's prices are read`);
@@ -361,6 +404,26 @@ function deriveSeries(
 			: lookupFigure(internetEgress(files, region), 1, "USD per GB", (price) => `the first paid tier of data out of ${region} to the internet, ${price} per GB`)
 		: null;
 
+	let perPhysicalCore: UnitRatios | null = null;
+	let perVcpu: UnitRatios | null = null;
+	if (profile.single_threaded_cpu) {
+		let perCoreHourly: Figure;
+		let perVcpuHourly: Figure;
+		if (!instance.covered) {
+			perCoreHourly = because(instance);
+			perVcpuHourly = because(instance);
+		} else if (cpu === null) {
+			const cpuReason = measuredCpu?.reason ?? "CPU topology was not read";
+			perCoreHourly = uncovered(cpuReason);
+			perVcpuHourly = uncovered(cpuReason);
+		} else {
+			perCoreHourly = figure(instance.value / cpu.physical_cores, "USD per hour per physical core", `${instance.value} per hour ÷ ${cpu.physical_cores} physical_cores`, instance.citations);
+			perVcpuHourly = figure(instance.value / cpu.vcpus, "USD per hour per vCPU", `${instance.value} per hour ÷ ${cpu.vcpus} vcpus`, instance.citations);
+		}
+		perPhysicalCore = unitRatiosFromHourly(profile, perCoreHourly, basis, "no counted Run of the newest group gives");
+		perVcpu = unitRatiosFromHourly(profile, perVcpuHourly, basis, "no counted Run of the newest group gives");
+	}
+
 	return {
 		method: METHOD,
 		series: identity,
@@ -372,6 +435,8 @@ function deriveSeries(
 		derived_by: derivedBy.get(identity.id) ?? [],
 		profile,
 		volume,
+		cpu,
+		cpu_by_group: cpuByGroup,
 		basis,
 		covered: instance.covered,
 		reason: instance.covered ? null : instance.reason,
@@ -389,6 +454,35 @@ function deriveSeries(
 			transfer_usd_per_gb: transfer,
 			internet_egress_usd_per_gb: egress,
 		},
+		per_physical_core: perPhysicalCore,
+		per_vcpu: perVcpu,
+	};
+}
+
+/** Normalizes an earlier economics v1 derivation (pre-core-aware fields) into the current SeriesEconomics shape without inventing CPU topology. */
+export function normalizeSeriesEconomics(raw: SeriesEconomics): SeriesEconomics {
+	const singleThreaded =
+		typeof raw.profile?.single_threaded_cpu === "boolean"
+			? raw.profile.single_threaded_cpu
+			: profileOf(raw.series.benchmark, raw.series.params, raw.series.service).single_threaded_cpu;
+	const profile: Profile = { ...raw.profile, single_threaded_cpu: singleThreaded };
+	const cpu: ObservedCpu | null = raw.cpu === undefined ? null : raw.cpu;
+	const cpuByGroup: Record<string, ObservedCpu | null> =
+		raw.cpu_by_group !== undefined ? raw.cpu_by_group : raw.group_id !== null ? { [raw.group_id]: cpu } : {};
+	const legacyUnit = (): UnitRatios | null => {
+		if (!singleThreaded) return null;
+		const hourly = raw.ratios.usd_per_hour.covered
+			? uncovered("CPU topology was not recorded by this economics v1 derivation")
+			: because(raw.ratios.usd_per_hour);
+		return unitRatiosFromHourly(profile, hourly, raw.basis, "no counted Run of the newest group gives");
+	};
+	return {
+		...raw,
+		profile,
+		cpu,
+		cpu_by_group: cpuByGroup,
+		per_physical_core: raw.per_physical_core === undefined ? legacyUnit() : raw.per_physical_core,
+		per_vcpu: raw.per_vcpu === undefined ? legacyUnit() : raw.per_vcpu,
 	};
 }
 

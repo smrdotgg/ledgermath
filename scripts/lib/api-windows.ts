@@ -30,8 +30,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
+import type { ObservedCpu } from "../../methods/economics/v1/evidence";
 import type { SeriesEconomics } from "../../methods/economics/v1/index";
-import { type Figure, figure, HOURS_PER_MONTH, uncovered } from "../../methods/economics/v1/ratios";
+import { type Figure, figure, HOURS_PER_MONTH, type UnitRatios, unitRatiosFromHourly, uncovered } from "../../methods/economics/v1/ratios";
 import type { Finding as FindingV2, Kind as FindingV2Kind } from "../../methods/findings/v2/index";
 import { KINDS as FINDING_V2_KINDS } from "../../methods/findings/v2/index";
 import type { BytesPerSecond as OpsBps, Point as OpPoint, PooledMetric, SeriesDerivation as SeriesOps } from "../../methods/ops/v1/index";
@@ -947,6 +948,32 @@ export const ECONOMICS_FIGURE_KEYS = [
 
 export type EconomicsFigures = Record<(typeof ECONOMICS_FIGURE_KEYS)[number], number | null>;
 
+export const ECONOMICS_UNIT_FIGURE_KEYS = ["usd_per_hour", "usd_per_gb_s", "usd_per_1m_ops", "compute_usd_per_1m_ops"] as const;
+
+export type EconomicsUnitFigures = Record<(typeof ECONOMICS_UNIT_FIGURE_KEYS)[number], number | null>;
+
+export interface CompactCpu {
+	vcpus: number;
+	physical_cores: number;
+	threads_per_core: number;
+}
+
+export function compactCpu(cpu: ObservedCpu | null | undefined): CompactCpu | null {
+	if (cpu === null || cpu === undefined) return null;
+	return { vcpus: cpu.vcpus, physical_cores: cpu.physical_cores, threads_per_core: cpu.threads_per_core };
+}
+
+export function compactUnitFigures(ratios: UnitRatios | null | undefined): EconomicsUnitFigures | null {
+	if (ratios === null || ratios === undefined) return null;
+	const val = (f: Figure | null): number | null => (f !== null && f.covered ? f.value : null);
+	return {
+		usd_per_hour: val(ratios.usd_per_hour),
+		usd_per_gb_s: val(ratios.usd_per_gb_s),
+		usd_per_1m_ops: val(ratios.usd_per_1m_ops),
+		compute_usd_per_1m_ops: val(ratios.compute_usd_per_1m_ops),
+	};
+}
+
 export interface EconomicsWindowRatios {
 	usd_per_hour: Figure;
 	volume_usd_per_month: Figure | null;
@@ -960,6 +987,12 @@ export interface EconomicsWindowRatios {
 	compute_usd_per_1m_ops: Figure | null;
 	transfer_usd_per_gb: Figure | null;
 	internet_egress_usd_per_gb: Figure | null;
+}
+
+export interface CompactCpu {
+	vcpus: number;
+	physical_cores: number;
+	threads_per_core: number;
 }
 
 export interface EconomicsWindowGroup {
@@ -978,8 +1011,11 @@ export interface EconomicsWindow {
 	reason: string | null;
 	groups: string[];
 	basis_runs: number;
+	cpu: CompactCpu | null;
 	figures: EconomicsFigures;
 	ratios: EconomicsWindowRatios;
+	per_physical_core: UnitRatios | null;
+	per_vcpu: UnitRatios | null;
 	by_group: Record<string, EconomicsWindowGroup>;
 }
 
@@ -998,13 +1034,62 @@ function isEbsSeries(ofEconomics: SeriesEconomics): boolean {
 	return ofEconomics.profile.disk !== null && ofEconomics.profile.disk !== "instance_store";
 }
 
+function resolveGroupCpu(ofEconomics: SeriesEconomics, group: string): CompactCpu | null {
+	const byGroup = ofEconomics.cpu_by_group;
+	const raw =
+		byGroup !== undefined
+			? Object.hasOwn(byGroup, group)
+				? (byGroup[group] ?? null)
+				: null
+			: group === ofEconomics.group_id
+				? (ofEconomics.cpu ?? null)
+				: null;
+	if (raw === null) return null;
+	return { vcpus: raw.vcpus, physical_cores: raw.physical_cores, threads_per_core: raw.threads_per_core };
+}
+
+function resolveWindowCpu(ofEconomics: SeriesEconomics, countedGroups: readonly string[]): { cpu: CompactCpu | null; reason: string | null } {
+	if (countedGroups.length === 0) return { cpu: null, reason: "no counted Run in this window" };
+	let agreed: CompactCpu | null = null;
+	for (const group of countedGroups) {
+		const gCpu = resolveGroupCpu(ofEconomics, group);
+		if (gCpu === null) {
+			if (countedGroups.length === 1 && group === ofEconomics.group_id && ofEconomics.per_physical_core !== null && !ofEconomics.per_physical_core.usd_per_hour.covered) {
+				return { cpu: null, reason: ofEconomics.per_physical_core.usd_per_hour.reason };
+			}
+			return {
+				cpu: null,
+				reason:
+					countedGroups.length === 1
+						? `CPU topology was not recorded for group ${group}`
+						: "CPU topology was not recorded for every contributing group in this window",
+			};
+		}
+		if (agreed === null) {
+			agreed = gCpu;
+		} else if (agreed.vcpus !== gCpu.vcpus || agreed.physical_cores !== gCpu.physical_cores || agreed.threads_per_core !== gCpu.threads_per_core) {
+			return { cpu: null, reason: "contributing groups in this window recorded different CPU topologies" };
+		}
+	}
+	return { cpu: agreed, reason: null };
+}
+
 function computeWindowEconomics(
 	ofEconomics: SeriesEconomics,
 	basisRuns: number,
 	pcts: RunsWindowPercentiles,
 	emptyReason: string,
 	countedGroups: readonly string[],
-): { covered: boolean; reason: string | null; basis_runs: number; figures: EconomicsFigures; ratios: EconomicsWindowRatios } {
+): {
+	covered: boolean;
+	reason: string | null;
+	basis_runs: number;
+	cpu: CompactCpu | null;
+	figures: EconomicsFigures;
+	ratios: EconomicsWindowRatios;
+	per_physical_core: UnitRatios | null;
+	per_vcpu: UnitRatios | null;
+} {
 	const profile = ofEconomics.profile;
 	const base = ofEconomics.ratios;
 
@@ -1024,7 +1109,16 @@ function computeWindowEconomics(
 			transfer_usd_per_gb: profile.transfer !== null ? noRuns : null,
 			internet_egress_usd_per_gb: profile.network ? noRuns : null,
 		};
-		return { covered: false, reason: emptyReason, basis_runs: 0, figures: nullFigures(), ratios };
+		const emptyUnit: UnitRatios | null = profile.single_threaded_cpu
+			? {
+					usd_per_hour: noRuns,
+					usd_per_gb_s: profile.bandwidth ? noRuns : null,
+					usd_per_tb_transferred: profile.bandwidth ? noRuns : null,
+					compute_usd_per_1m_ops: profile.per_operation ? noRuns : null,
+					usd_per_1m_ops: profile.per_operation ? noRuns : null,
+				}
+			: null;
+		return { covered: false, reason: emptyReason, basis_runs: 0, cpu: null, figures: nullFigures(), ratios, per_physical_core: emptyUnit, per_vcpu: emptyUnit };
 	}
 
 	// Method economics v1 records EBS volume specifications only for the newest group (ofEconomics.group_id).
@@ -1106,12 +1200,47 @@ function computeWindowEconomics(
 		transfer_usd_per_gb: val(ratios.transfer_usd_per_gb),
 	};
 
+	const resolvedCpu = resolveWindowCpu(ofEconomics, countedGroups);
+	const windowBasis = { time_per_repetition_ns: t, bytes_per_second: bps, operations_per_repetition: ops };
+	let perPhysicalCore: UnitRatios | null = null;
+	let perVcpu: UnitRatios | null = null;
+	if (profile.single_threaded_cpu) {
+		let perCoreHourly: Figure;
+		let perVcpuHourly: Figure;
+		if (!base.usd_per_hour.covered) {
+			perCoreHourly = because(base.usd_per_hour);
+			perVcpuHourly = because(base.usd_per_hour);
+		} else if (resolvedCpu.cpu === null) {
+			const reason = resolvedCpu.reason ?? "CPU topology was not recorded for this window";
+			perCoreHourly = uncovered(reason);
+			perVcpuHourly = uncovered(reason);
+		} else {
+			perCoreHourly = figure(
+				base.usd_per_hour.value / resolvedCpu.cpu.physical_cores,
+				"USD per hour per physical core",
+				`${base.usd_per_hour.value} per hour ÷ ${resolvedCpu.cpu.physical_cores} physical_cores`,
+				base.usd_per_hour.citations,
+			);
+			perVcpuHourly = figure(
+				base.usd_per_hour.value / resolvedCpu.cpu.vcpus,
+				"USD per hour per vCPU",
+				`${base.usd_per_hour.value} per hour ÷ ${resolvedCpu.cpu.vcpus} vcpus`,
+				base.usd_per_hour.citations,
+			);
+		}
+		perPhysicalCore = unitRatiosFromHourly(profile, perCoreHourly, windowBasis, "no counted Run in this window gives");
+		perVcpu = unitRatiosFromHourly(profile, perVcpuHourly, windowBasis, "no counted Run in this window gives");
+	}
+
 	return {
 		covered: ofEconomics.covered,
 		reason: ofEconomics.reason,
 		basis_runs: basisRuns,
+		cpu: resolvedCpu.cpu,
 		figures,
 		ratios,
+		per_physical_core: perPhysicalCore,
+		per_vcpu: perVcpu,
 	};
 }
 

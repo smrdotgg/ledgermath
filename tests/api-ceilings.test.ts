@@ -35,14 +35,14 @@
  */
 
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { readFileSync } from "node:fs";
-
+import * as economics from "../methods/economics/v1";
 import { DEFINITIONS as FINDINGS_V2_DEFINITIONS, KINDS as FINDINGS_V2_KINDS, METHOD as FINDINGS_V2_METHOD, THRESHOLDS as FINDINGS_V2_THRESHOLDS } from "../methods/findings/v2";
 import { SERIES_DEFINITION } from "../methods/series";
+import { readPriceDirectory } from "../scripts/derive";
 import {
 	ABOUT,
 	apiJson,
@@ -67,6 +67,7 @@ import {
 	ROUNDS,
 	ROW_ECONOMICS,
 	ROW_METRICS,
+	ROW_UNIT_ECONOMICS,
 	SERIES_FILES,
 	seriesPath,
 	VERSIONING,
@@ -124,8 +125,8 @@ const FIGURES_BEFORE_METHODS = FIGURES.replace(
 );
 /** The layout-3 ceilings: what the check refused before the four Methods of 2026-12-02. */
 const LAYOUT_3 = { index: 123_000, list: 1_155_000, series: 1_470_000 };
-/** The layout-3 ceilings after the four Methods + probes v1, before layout 4 (sliding windows + findings v2). */
-const LAYOUT_3_METHODS = { index: 150_000, list: 6_293_000, series: 1_470_000 };
+/** The layout-3 ceilings after the four Methods + probes v1 + core-aware economics, before layout 4 (sliding windows + findings v2). */
+const LAYOUT_3_METHODS = { index: 150_000, list: 7_282_000, series: 1_470_000 };
 
 describe("each ceiling layout 2 raised rose by the most layout 2 can add, derived from the writer", () => {
 	test("the list of Series: a row gains at most its boots, against the least a layout-1 row takes", () => {
@@ -318,7 +319,14 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 				launch_latency: { runs: MAX, count: MAX, min_ns: FIGURE, p50_ns: FIGURE, p95_ns: FIGURE, max_ns: FIGURE },
 			},
 		},
-		economics_v1: { method: { name: "economics", version: 1 }, covered: false, figures: Object.fromEntries(ROW_ECONOMICS.map((name) => [name, FIGURE])) },
+		economics_v1: {
+			method: { name: "economics", version: 1 },
+			covered: false,
+			figures: Object.fromEntries(ROW_ECONOMICS.map((name) => [name, FIGURE])),
+			cpu: { vcpus: MAX, physical_cores: MAX, threads_per_core: MAX },
+			per_physical_core: Object.fromEntries(ROW_UNIT_ECONOMICS.map((name) => [name, FIGURE])),
+			per_vcpu: Object.fromEntries(ROW_UNIT_ECONOMICS.map((name) => [name, FIGURE])),
+		},
 		findings_v1: {
 			method: { name: "findings", version: 1 },
 			count: MAX,
@@ -328,7 +336,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 	};
 
 	test("a row gains at most what each Method's summary takes at its longest", () => {
-		expect(adds({ economics_v1: summaries.economics_v1 })).toBe(396);
+		expect(adds({ economics_v1: summaries.economics_v1 })).toBe(878);
 		expect(adds({ findings_v1: summaries.findings_v1 })).toBe(322);
 		expect(adds({ ops_v1: summaries.ops_v1 })).toBe(3_723);
 		expect(adds({ requests_v2: summaries.requests_v2 })).toBe(3_343);
@@ -452,7 +460,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		};
 		expect(fixture.economics.regions.map((region) => region.region)).toEqual(["us-east-2"]);
 		const headers = written({ methods: { runs_v1: {}, ...words } }, shapes["series-list"]) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
-		expect(headers).toBe(71_938);
+		expect(headers).toBe(73_678);
 		const perRow = adds({ economics_v1: summaries.economics_v1 }) + adds({ findings_v1: summaries.findings_v1 });
 		const bound =
 			LAYOUT_3.list +
@@ -461,7 +469,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) +
 			SCHEDULED.probes.series * adds({ probes_v1: summaries.probes_v1 }) +
 			headers;
-		expect(bound).toBe(6_291_773);
+		expect(bound).toBe(7_281_613);
 		expect([LAYOUT_3_METHODS.list >= bound, LAYOUT_3_METHODS.list - bound < 2_000]).toEqual([true, true]);
 	});
 
@@ -586,6 +594,64 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		});
 		const size = (path: string): number => (tree.get(path) as Uint8Array).length;
 		for (const id of [fixture.head, fixture.netRtt, fixture.ec2Probe, fixture.syscall]) expect(size(seriesPath(id))).toBeLessThan(ceiling("a Series file") / 10);
+		// A single-threaded syscall Series with 250 actual hourly Runs, each in a distinct group (written by buildApi and checked by checkApi), stays under the Series file ceiling.
+		const startMs = Date.parse("2026-11-01T00:00:00Z");
+		const many250 = await makeManyFixture(
+			Array.from({ length: 250 }, (_, i) => ({
+				benchmark: "syscall",
+				params: { name: "getpid" },
+				startedAt: new Date(startMs + i * 3_600_000).toISOString(),
+				processor: `processor ${i}`,
+			})),
+		);
+		const cpu250: Record<string, economics.RunCpu> = {};
+		const smtTopo: economics.ObservedCpu = { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "lscpu" };
+		for (const s of many250.runsV1.derivations) {
+			for (const p of s.points) cpu250[p.run] = { cpu: smtTopo, reason: null };
+		}
+		const prices250 = readPriceDirectory(join(fixture.runs, "prices"));
+		const econ250 = JSON.parse(
+			economics.serialize(economics.derive({ runs: many250.runsV1, prices: prices250, evidence: { runs: {}, cpu: cpu250 } })),
+		) as economics.EconomicsFile;
+		const tree250 = buildApi({
+			base: DEFAULT_BASE,
+			docs: "https://example.test/docs",
+			runsV1: many250.runsV1,
+			requests: many250.requests,
+			economics: econ250,
+			prices: readPriceFiles(fixture.runs),
+			boots: new Map(),
+			bootFiles: [],
+			schemas: readApiSchemas(),
+		});
+		const id250 = many250.runsV1.derivations[0]!.series.id;
+		const detail250Bytes = (tree250.get(seriesPath(id250)) as Uint8Array).length;
+		expect(detail250Bytes).toBeLessThan(ceiling("a Series file"));
+		const dir250 = mkdtempSync(join(tmpdir(), "api-ceilings-250-"));
+		try {
+			for (const [path, content] of tree250) {
+				mkdirSync(dirname(join(dir250, path)), { recursive: true });
+				writeFileSync(join(dir250, path), content);
+			}
+			// Copy price files into many250.runs so checkApi can verify price evidence.
+			for (const pf of readPriceFiles(fixture.runs)) {
+				const dest = join(many250.runs, pf.path);
+				mkdirSync(dirname(dest), { recursive: true });
+				writeFileSync(dest, pf.bytes);
+			}
+			const checked250 = checkApi({
+				tree: dir250,
+				runs: many250.runs,
+				base: DEFAULT_BASE,
+				runsV1: many250.runsV1,
+				requests: many250.requests,
+				economics: econ250,
+			});
+			expect(checked250.problems).toEqual([]);
+		} finally {
+			rmSync(dir250, { recursive: true, force: true });
+			rmSync(many250.runs, { recursive: true, force: true });
+		}
 		// A month of 31 days at four Runs a day, each Run's points as large as the largest the fixture gives of its Series.
 		for (const id of [fixture.head, fixture.netRtt, fixture.ec2Probe]) {
 			const month = JSON.parse(new TextDecoder().decode(tree.get(monthPath(id, "2026-11")))) as Json;

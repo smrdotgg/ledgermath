@@ -48,13 +48,32 @@ export type ObservedVolume = VolumeSpec & { source: VolumeSource };
 /** What one Run recorded of the volume its benchmark measured: the spec, or why none can be read. */
 export type RunVolume = { volume: ObservedVolume; reason: null } | { volume: null; reason: string };
 
-/** What gather() gives derive(): each Run's volume, by Run id, for the Runs of the newest group of every Series on an EBS disk. */
+/** Where a machine's CPU topology was read: lscpu -J, or EC2's describe-instances CpuOptions fallback. */
+export type CpuSource = "lscpu" | "ec2_instance";
+
+/** A machine's CPU topology, as one Run recorded it. */
+export interface CpuTopology {
+	vcpus: number;
+	physical_cores: number;
+	threads_per_core: number;
+}
+
+/** A machine's CPU topology with where it was read. */
+export type ObservedCpu = CpuTopology & { source: CpuSource };
+
+/** What one Run recorded of its machine's CPU topology: the topology, or why none can be read. */
+export type RunCpu = { cpu: ObservedCpu; reason: null } | { cpu: null; reason: string };
+
+/** What gather() gives derive(): each Run's EBS volume (for EBS disk Series) and CPU topology (for AWS Series), by Run id. */
 export interface VolumeEvidence {
 	runs: Readonly<Record<string, RunVolume>>;
+	/** Each Run's CPU topology, by Run id, for the Runs of the newest group of every AWS Series. Optional for callers passing volume evidence alone. */
+	cpu?: Readonly<Record<string, RunCpu>>;
 }
 
 /** What gather() read: the evidence, and how many distinct blobs it fetched. */
 export interface Gathered extends VolumeEvidence {
+	cpu: Readonly<Record<string, RunCpu>>;
 	blobs_read: number;
 }
 
@@ -68,6 +87,12 @@ export interface VolumeSections {
 	ec2_volumes?: unknown;
 	ec2_instance?: unknown;
 	provision?: unknown;
+}
+
+/** The dump sections a Run's CPU topology is read from, each parsed from its blob's JSON; undefined when the dump does not name it. */
+export interface CpuSections {
+	lscpu?: unknown;
+	ec2_instance?: unknown;
 }
 
 /** Whether a disk param names an EBS volume: the root volume or an attached one, not the instance store. */
@@ -269,15 +294,261 @@ export function volumeOfRun(disk: string, sections: VolumeSections): RunVolume {
 	return disk === ROOT_VOLUME ? rootVolume(sections) : attachedVolume(disk, sections);
 }
 
+const POSITIVE_INT_TEXT = /^[1-9][0-9]*$/;
+const LSCPU_TOPOLOGY_FIELDS: ReadonlySet<string> = new Set([
+	"CPU(s)",
+	"Thread(s) per core",
+	"Core(s) per socket",
+	"Socket(s)",
+	"Core(s) per cluster",
+	"Cluster(s)",
+]);
+
+function parsePositiveIntText(text: string): number | null {
+	const trimmed = text.trim();
+	if (!POSITIVE_INT_TEXT.test(trimmed)) return null;
+	const value = Number(trimmed);
+	return Number.isSafeInteger(value) && value >= 1 ? value : null;
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+}
+
+/** Collects lscpu -J topology fields recursively across flat and nested (`children`) entries. Returns a conflict reason if any topology field disagrees with itself. */
+function collectLscpuFields(items: readonly unknown[], out: Map<string, string>): string | null {
+	for (const item of items) {
+		if (!isObject(item)) continue;
+		if (typeof item.field === "string" && typeof item.data === "string") {
+			const name = item.field.trim().replace(/:$/, "").trim();
+			if (LSCPU_TOPOLOGY_FIELDS.has(name)) {
+				const value = item.data.trim();
+				const existing = out.get(name);
+				if (existing !== undefined && existing !== value) {
+					return `lscpu -J in the section lscpu gives conflicting values for ${name}: ${existing} and ${value}`;
+				}
+				out.set(name, value);
+			}
+		}
+		if (Array.isArray(item.children)) {
+			const conflict = collectLscpuFields(item.children, out);
+			if (conflict !== null) return conflict;
+		}
+	}
+	return null;
+}
+
+interface PartialLscpu {
+	vcpus: number | null;
+	threadsPerCore: number | null;
+	coresPerSocket: number | null;
+	sockets: number | null;
+	coresPerCluster: number | null;
+	clusters: number | null;
+}
+
+const EMPTY_PARTIAL_LSCPU: PartialLscpu = {
+	vcpus: null,
+	threadsPerCore: null,
+	coresPerSocket: null,
+	sockets: null,
+	coresPerCluster: null,
+	clusters: null,
+};
+
+type LscpuRead =
+	| { cpu: ObservedCpu; reason: null; fallback: false; partial: null }
+	| { cpu: null; reason: string; fallback: false; partial: null }
+	| { cpu: null; reason: string; fallback: true; partial: PartialLscpu };
+
+/** Checks every recorded lscpu field against an established physical core count. Returns a contradiction reason or null. */
+function checkPartialAgainstPhysicalCores(physicalCores: number, p: PartialLscpu): string | null {
+	if (p.coresPerSocket !== null && p.sockets !== null && p.coresPerSocket * p.sockets !== physicalCores) {
+		return `lscpu -J disagrees with itself: ${physicalCores} physical cores != Core(s) per socket ${p.coresPerSocket} × Socket(s) ${p.sockets} (${p.coresPerSocket * p.sockets})`;
+	}
+	if (p.coresPerCluster !== null && p.clusters !== null && p.coresPerCluster * p.clusters !== physicalCores) {
+		return `lscpu -J disagrees with itself: ${physicalCores} physical cores != Core(s) per cluster ${p.coresPerCluster} × Cluster(s) ${p.clusters} (${p.coresPerCluster * p.clusters})`;
+	}
+	if (p.coresPerSocket !== null && physicalCores % p.coresPerSocket !== 0) {
+		return `lscpu -J disagrees with itself: ${physicalCores} physical cores is not divisible by Core(s) per socket ${p.coresPerSocket}`;
+	}
+	if (p.sockets !== null && physicalCores % p.sockets !== 0) {
+		return `lscpu -J disagrees with itself: ${physicalCores} physical cores is not divisible by Socket(s) ${p.sockets}`;
+	}
+	if (p.coresPerCluster !== null && physicalCores % p.coresPerCluster !== 0) {
+		return `lscpu -J disagrees with itself: ${physicalCores} physical cores is not divisible by Core(s) per cluster ${p.coresPerCluster}`;
+	}
+	if (p.clusters !== null && physicalCores % p.clusters !== 0) {
+		return `lscpu -J disagrees with itself: ${physicalCores} physical cores is not divisible by Cluster(s) ${p.clusters}`;
+	}
+	return null;
+}
+
+/** Verifies an EC2 CpuOptions fallback topology agrees with every topology field lscpu recorded. */
+function ec2AgreesWithPartialLscpu(cpu: ObservedCpu, p: PartialLscpu): string | null {
+	if (p.vcpus !== null && p.vcpus !== cpu.vcpus) {
+		return `ec2_instance reports ${cpu.vcpus} vCPUs, disagreeing with lscpu CPU(s) ${p.vcpus}`;
+	}
+	if (p.threadsPerCore !== null && p.threadsPerCore !== cpu.threads_per_core) {
+		return `ec2_instance reports ${cpu.threads_per_core} threads per core, disagreeing with lscpu Thread(s) per core ${p.threadsPerCore}`;
+	}
+	const coreMismatch = checkPartialAgainstPhysicalCores(cpu.physical_cores, p);
+	if (coreMismatch !== null) {
+		return `ec2_instance (${cpu.physical_cores} physical cores, ${cpu.vcpus} vCPUs) disagrees with partial lscpu: ${coreMismatch}`;
+	}
+	return null;
+}
+
+/** Reads CPU topology from the before-dump's `lscpu` section (`$ lscpu -J`). Validates all present fields and cross-field constraints before allowing fallback (`fallback: true` only when `lscpu` is unavailable or incomplete without contradicting itself). */
+function lscpuTopology(section: unknown): LscpuRead {
+	const found = answer(section, "lscpu", "$ lscpu -J");
+	if (typeof found === "string") return { cpu: null, reason: found, fallback: true, partial: EMPTY_PARTIAL_LSCPU };
+	if (!Array.isArray(found.lscpu)) return { cpu: null, reason: "lscpu -J in the section lscpu holds no lscpu array", fallback: true, partial: EMPTY_PARTIAL_LSCPU };
+	const fields = new Map<string, string>();
+	const conflict = collectLscpuFields(found.lscpu, fields);
+	if (conflict !== null) return { cpu: null, reason: conflict, fallback: false, partial: null };
+
+	const parseField = (name: string): { value: number | null; error: string | null } => {
+		const raw = fields.get(name);
+		if (raw === undefined || raw === "-") return { value: null, error: null };
+		const parsed = parsePositiveIntText(raw);
+		if (parsed === null) return { value: null, error: `lscpu -J in the section lscpu gives invalid ${name} ${JSON.stringify(raw)}` };
+		return { value: parsed, error: null };
+	};
+
+	const fVcpus = parseField("CPU(s)");
+	if (fVcpus.error !== null) return { cpu: null, reason: fVcpus.error, fallback: false, partial: null };
+	const fThreads = parseField("Thread(s) per core");
+	if (fThreads.error !== null) return { cpu: null, reason: fThreads.error, fallback: false, partial: null };
+	const fCoresPerSocket = parseField("Core(s) per socket");
+	if (fCoresPerSocket.error !== null) return { cpu: null, reason: fCoresPerSocket.error, fallback: false, partial: null };
+	const fSockets = parseField("Socket(s)");
+	if (fSockets.error !== null) return { cpu: null, reason: fSockets.error, fallback: false, partial: null };
+	const fCoresPerCluster = parseField("Core(s) per cluster");
+	if (fCoresPerCluster.error !== null) return { cpu: null, reason: fCoresPerCluster.error, fallback: false, partial: null };
+	const fClusters = parseField("Cluster(s)");
+	if (fClusters.error !== null) return { cpu: null, reason: fClusters.error, fallback: false, partial: null };
+
+	const vcpus = fVcpus.value;
+	const threadsPerCore = fThreads.value;
+	const coresPerSocket = fCoresPerSocket.value;
+	const sockets = fSockets.value;
+	const coresPerCluster = fCoresPerCluster.value;
+	const clusters = fClusters.value;
+	const partial: PartialLscpu = { vcpus, threadsPerCore, coresPerSocket, sockets, coresPerCluster, clusters };
+
+	const socketCores = coresPerSocket !== null && sockets !== null ? coresPerSocket * sockets : null;
+	if (socketCores !== null && !Number.isSafeInteger(socketCores)) {
+		return { cpu: null, reason: `lscpu -J in the section lscpu overflows Core(s) per socket ${coresPerSocket} × Socket(s) ${sockets}`, fallback: false, partial: null };
+	}
+	const clusterCores = coresPerCluster !== null && clusters !== null ? coresPerCluster * clusters : null;
+	if (clusterCores !== null && !Number.isSafeInteger(clusterCores)) {
+		return { cpu: null, reason: `lscpu -J in the section lscpu overflows Core(s) per cluster ${coresPerCluster} × Cluster(s) ${clusters}`, fallback: false, partial: null };
+	}
+	if (socketCores !== null && clusterCores !== null && socketCores !== clusterCores) {
+		return {
+			cpu: null,
+			reason: `lscpu -J in the section lscpu disagrees between socket topology (${coresPerSocket} × ${sockets} = ${socketCores}) and cluster topology (${coresPerCluster} × ${clusters} = ${clusterCores})`,
+			fallback: false,
+			partial: null,
+		};
+	}
+
+	const establishedCores = socketCores ?? clusterCores;
+	if (establishedCores !== null) {
+		const mismatch = checkPartialAgainstPhysicalCores(establishedCores, partial);
+		if (mismatch !== null) return { cpu: null, reason: mismatch, fallback: false, partial: null };
+	}
+
+	if (vcpus !== null) {
+		if (socketCores !== null && (vcpus < socketCores || vcpus % socketCores !== 0)) {
+			return {
+				cpu: null,
+				reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is inconsistent with Core(s) per socket ${coresPerSocket} × Socket(s) ${sockets} (${socketCores} physical cores)`,
+				fallback: false,
+				partial: null,
+			};
+		}
+		if (clusterCores !== null && (vcpus < clusterCores || vcpus % clusterCores !== 0)) {
+			return {
+				cpu: null,
+				reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is inconsistent with Core(s) per cluster ${coresPerCluster} × Cluster(s) ${clusters} (${clusterCores} physical cores)`,
+				fallback: false,
+				partial: null,
+			};
+		}
+		if (coresPerSocket !== null && vcpus % coresPerSocket !== 0) {
+			return { cpu: null, reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is not divisible by Core(s) per socket ${coresPerSocket}`, fallback: false, partial: null };
+		}
+		if (sockets !== null && vcpus % sockets !== 0) {
+			return { cpu: null, reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is not divisible by Socket(s) ${sockets}`, fallback: false, partial: null };
+		}
+		if (coresPerCluster !== null && vcpus % coresPerCluster !== 0) {
+			return { cpu: null, reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is not divisible by Core(s) per cluster ${coresPerCluster}`, fallback: false, partial: null };
+		}
+		if (clusters !== null && vcpus % clusters !== 0) {
+			return { cpu: null, reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is not divisible by Cluster(s) ${clusters}`, fallback: false, partial: null };
+		}
+	}
+
+	if (vcpus === null) return { cpu: null, reason: "lscpu -J in the section lscpu gives no CPU(s)", fallback: true, partial };
+	if (threadsPerCore === null) return { cpu: null, reason: "lscpu -J in the section lscpu gives no Thread(s) per core", fallback: true, partial };
+
+	if (vcpus % threadsPerCore !== 0) {
+		return { cpu: null, reason: `lscpu -J in the section lscpu gives CPU(s) ${vcpus} not divisible by Thread(s) per core ${threadsPerCore}`, fallback: false, partial: null };
+	}
+	const physicalCores = vcpus / threadsPerCore;
+	if (!Number.isSafeInteger(physicalCores) || physicalCores < 1) {
+		return { cpu: null, reason: `lscpu -J in the section lscpu gives inconsistent topology (${vcpus} vCPUs, ${threadsPerCore} threads per core)`, fallback: false, partial: null };
+	}
+	const mismatch = checkPartialAgainstPhysicalCores(physicalCores, partial);
+	if (mismatch !== null) return { cpu: null, reason: mismatch, fallback: false, partial: null };
+
+	return { cpu: { vcpus, physical_cores: physicalCores, threads_per_core: threadsPerCore, source: "lscpu" }, reason: null, fallback: false, partial: null };
+}
+
+/** Fallback CPU topology from EC2's describe-instances (`ec2_instance` section, `CpuOptions.CoreCount` and `CpuOptions.ThreadsPerCore`). */
+function ec2InstanceTopology(section: unknown): RunCpu {
+	const instance = answer(section, "ec2_instance", "$ aws ec2 describe-instances ");
+	if (typeof instance === "string") return { cpu: null, reason: instance };
+	const reservations = Array.isArray(instance.Reservations) ? instance.Reservations : [];
+	const first = isObject(reservations[0]) && Array.isArray(reservations[0].Instances) ? reservations[0].Instances[0] : undefined;
+	if (!isObject(first)) return { cpu: null, reason: "describe-instances in the section ec2_instance holds no instance" };
+	const cpuOptions = first.CpuOptions;
+	if (!isObject(cpuOptions)) return { cpu: null, reason: "describe-instances in the section ec2_instance gives no CpuOptions" };
+	const coreCount = cpuOptions.CoreCount;
+	const threadsPerCore = cpuOptions.ThreadsPerCore;
+	if (!isPositiveSafeInt(coreCount)) return { cpu: null, reason: "describe-instances in the section ec2_instance gives no positive integer CpuOptions.CoreCount" };
+	if (!isPositiveSafeInt(threadsPerCore)) return { cpu: null, reason: "describe-instances in the section ec2_instance gives no positive integer CpuOptions.ThreadsPerCore" };
+	const vcpus = coreCount * threadsPerCore;
+	if (!isPositiveSafeInt(vcpus)) return { cpu: null, reason: "describe-instances in the section ec2_instance gives non-safe-integer vCPU count" };
+	return { cpu: { vcpus, physical_cores: coreCount, threads_per_core: threadsPerCore, source: "ec2_instance" }, reason: null };
+}
+
+/** What one Run recorded of its machine's CPU topology, from its dump's sections (`lscpu` primary, `ec2_instance` fallback). Pure. */
+export function cpuOfRun(sections: CpuSections): RunCpu {
+	const fromLscpu = lscpuTopology(sections.lscpu);
+	if (fromLscpu.cpu !== null) return { cpu: fromLscpu.cpu, reason: null };
+	if (!fromLscpu.fallback) return { cpu: null, reason: fromLscpu.reason };
+	const fromEc2 = ec2InstanceTopology(sections.ec2_instance);
+	if (fromEc2.cpu !== null) {
+		const disagreement = ec2AgreesWithPartialLscpu(fromEc2.cpu, fromLscpu.partial);
+		if (disagreement !== null) return { cpu: null, reason: disagreement };
+		return fromEc2;
+	}
+	return { cpu: null, reason: `${fromLscpu.reason}, and ${fromEc2.reason}` };
+}
+
 /** The sections a disk's volume is read from. */
 function sectionsFor(disk: string): ReadonlyArray<keyof VolumeSections> {
 	return disk === ROOT_VOLUME ? ["ec2_instance", "ec2_volumes"] : ["provision", "ec2_volumes"];
 }
 
 /**
- * Reads, for every AWS Series of runs v1's Derivations whose disk is an EBS
- * volume, what each Run of its newest group recorded of that volume. Only
- * those Runs' dumps are read, each blob once, at most `concurrency` at a
+ * Reads, for every AWS Series of runs v1's Derivations, what each Run of its
+ * newest group recorded of its CPU topology (lscpu, with ec2_instance fallback)
+ * and, for Series on an EBS disk, what each Run recorded of that EBS volume.
+ * Only those Runs' dumps are read, each blob once, at most `concurrency` at a
  * time. A Run whose file is not given, does not validate, or is not the file
  * runs v1 cited, has no evidence, with why. Throws if a dump names a blob
  * that cannot be fetched.
@@ -287,18 +558,41 @@ export async function gather(files: readonly RunFile[], runs: RunsFile, fetchBlo
 	const byPath = new Map(files.map((file) => [file.path, file]));
 	const validate = schemaValidators().run;
 	const evidence: Record<string, RunVolume> = {};
-	const wanted: Array<{ id: string; disk: string; run: Run }> = [];
+	const cpuEvidence: Record<string, RunCpu> = {};
+	const wantedVolumes: Array<{ id: string; disk: string; run: Run }> = [];
+	const wantedCpu = new Map<string, Run>();
+
 	for (const series of runs.derivations) {
 		const { target, benchmark, params, service } = series.series;
 		if (target.provider !== "aws") continue;
 		const profile = profileOf(benchmark, params, service);
-		if (!isEbsDisk(profile.disk)) continue;
-		for (const cited of basisOf(series, profile).runs) {
+		const ebs = isEbsDisk(profile.disk) ? profile.disk : null;
+		const newestRuns = new Set(basisOf(series, profile).runs.map((cited) => cited.id));
+		const citedById = new Map(series.runs.map((cited) => [cited.id, cited]));
+		// Gather CPU topology for the newest group of every AWS Series, plus every historical group of single-threaded CPU Series
+		// (so sliding windows and by_group use each group's own topology without fetching historical dumps for disk/network/S3/all-core Series).
+		const allCpuRunIds = new Set<string>(newestRuns);
+		if (profile.single_threaded_cpu) {
+			for (const group of series.groups) {
+				for (const id of group.percentiles.time_per_repetition_ns?.runs ?? []) allCpuRunIds.add(id);
+			}
+		}
+		for (const id of allCpuRunIds) {
+			const cited = citedById.get(id);
+			if (cited === undefined) continue;
+			const needVolume = ebs !== null && newestRuns.has(id);
 			const file = byPath.get(cited.path);
-			if (file === undefined) evidence[cited.id] = { volume: null, reason: `the Run file ${cited.path} was not given` };
-			else if (file.sha256 !== cited.sha256) evidence[cited.id] = { volume: null, reason: `the Run file ${cited.path} given is not the one runs v1 cited` };
-			else if (!validate(file.record)) evidence[cited.id] = { volume: null, reason: `the Run file ${cited.path} does not validate: ${schemaErrors(validate)}` };
-			else wanted.push({ id: cited.id, disk: profile.disk, run: file.record });
+			const fail = (reason: string): void => {
+				if (needVolume) evidence[cited.id] = { volume: null, reason };
+				cpuEvidence[cited.id] = { cpu: null, reason };
+			};
+			if (file === undefined) fail(`the Run file ${cited.path} was not given`);
+			else if (file.sha256 !== cited.sha256) fail(`the Run file ${cited.path} given is not the one runs v1 cited`);
+			else if (!validate(file.record)) fail(`the Run file ${cited.path} does not validate: ${schemaErrors(validate)}`);
+			else {
+				if (needVolume) wantedVolumes.push({ id: cited.id, disk: ebs, run: file.record });
+				wantedCpu.set(cited.id, file.record);
+			}
 		}
 	}
 
@@ -311,14 +605,24 @@ export async function gather(files: readonly RunFile[], runs: RunsFile, fetchBlo
 			blobs.set(hash, bytes);
 		});
 	};
-	await fetchAll(wanted.map(({ run }) => run.environment.before));
-	const indexes = new Map(wanted.map(({ id, run }) => [id, parseDumpIndex(run.environment.before, blobs.get(run.environment.before) as Uint8Array).sections]));
-	await fetchAll(
-		wanted.flatMap(({ id, disk }) => {
+
+	const allWantedRuns = new Map<string, Run>();
+	for (const { id, run } of wantedVolumes) allWantedRuns.set(id, run);
+	for (const [id, run] of wantedCpu) allWantedRuns.set(id, run);
+
+	await fetchAll([...allWantedRuns.values()].map((run) => run.environment.before));
+	const indexes = new Map([...allWantedRuns].map(([id, run]) => [id, parseDumpIndex(run.environment.before, blobs.get(run.environment.before) as Uint8Array).sections]));
+
+	await fetchAll([
+		...wantedVolumes.flatMap(({ id, disk }) => {
 			const sections = indexes.get(id) as Record<string, string>;
 			return sectionsFor(disk).flatMap((name) => (Object.hasOwn(sections, name) ? [sections[name] as string] : []));
 		}),
-	);
+		...[...wantedCpu.keys()].flatMap((id) => {
+			const sections = indexes.get(id) as Record<string, string>;
+			return Object.hasOwn(sections, "lscpu") ? [sections.lscpu as string] : [];
+		}),
+	]);
 
 	const parsed = new Map<string, unknown>();
 	const sectionOf = (hash: string): unknown => {
@@ -333,15 +637,50 @@ export async function gather(files: readonly RunFile[], runs: RunsFile, fetchBlo
 		}
 		return parsed.get(hash);
 	};
-	for (const { id, disk } of wanted) {
+
+	for (const { id, disk } of wantedVolumes) {
 		const index = indexes.get(id) as Record<string, string>;
 		const sections: VolumeSections = {};
 		for (const name of sectionsFor(disk)) if (Object.hasOwn(index, name)) sections[name] = sectionOf(index[name] as string);
 		evidence[id] = volumeOfRun(disk, sections);
 	}
+
+	// First pass: parse lscpu for each wanted Run; only fetch ec2_instance fallback blobs when lscpu is unavailable or incomplete without contradicting itself.
+	const needsEc2Fallback: Array<{ id: string; lscpuReason: string; partial: PartialLscpu }> = [];
+	for (const id of wantedCpu.keys()) {
+		const index = indexes.get(id) as Record<string, string>;
+		const lscpuSection = Object.hasOwn(index, "lscpu") ? sectionOf(index.lscpu as string) : undefined;
+		const fromLscpu = lscpuTopology(lscpuSection);
+		if (fromLscpu.cpu !== null) cpuEvidence[id] = { cpu: fromLscpu.cpu, reason: null };
+		else if (!fromLscpu.fallback) cpuEvidence[id] = { cpu: null, reason: fromLscpu.reason };
+		else needsEc2Fallback.push({ id, lscpuReason: fromLscpu.reason, partial: fromLscpu.partial });
+	}
+
+	if (needsEc2Fallback.length > 0) {
+		await fetchAll(
+			needsEc2Fallback.flatMap(({ id }) => {
+				const index = indexes.get(id) as Record<string, string>;
+				return Object.hasOwn(index, "ec2_instance") ? [index.ec2_instance as string] : [];
+			}),
+		);
+		for (const { id, lscpuReason, partial } of needsEc2Fallback) {
+			const index = indexes.get(id) as Record<string, string>;
+			const ec2Section = Object.hasOwn(index, "ec2_instance") ? sectionOf(index.ec2_instance as string) : undefined;
+			const fromEc2 = ec2InstanceTopology(ec2Section);
+			if (fromEc2.cpu !== null) {
+				const disagreement = ec2AgreesWithPartialLscpu(fromEc2.cpu, partial);
+				cpuEvidence[id] = disagreement !== null ? { cpu: null, reason: disagreement } : fromEc2;
+			} else {
+				cpuEvidence[id] = { cpu: null, reason: `${lscpuReason}, and ${fromEc2.reason}` };
+			}
+		}
+	}
+
 	const sorted: Record<string, RunVolume> = {};
 	for (const id of Object.keys(evidence).sort(compareText)) sorted[id] = evidence[id] as RunVolume;
-	return { runs: sorted, blobs_read: blobs.size };
+	const sortedCpu: Record<string, RunCpu> = {};
+	for (const id of Object.keys(cpuEvidence).sort(compareText)) sortedCpu[id] = cpuEvidence[id] as RunCpu;
+	return { runs: sorted, cpu: sortedCpu, blobs_read: blobs.size };
 }
 
 /** A spec as a reason names it: gp3, 32 GiB, 16000 IOPS, 1000 MiB/s. */
@@ -398,4 +737,53 @@ export function volumeOfGroup(disk: string, runIds: readonly string[], evidence:
 	}
 	const [{ spec }] = [...specs.values()] as [{ spec: VolumeSpec; runs: number }];
 	return { volume: { ...spec, source: ec2 ? "ec2_volumes" : "provision" }, reason: null };
+}
+
+/** A CPU topology as a reason names it: 48 physical cores, 96 vCPUs, 2 threads/core. */
+export function cpuText(cpu: CpuTopology): string {
+	return `${cpu.physical_cores} physical core${cpu.physical_cores === 1 ? "" : "s"}, ${cpu.vcpus} vCPU${cpu.vcpus === 1 ? "" : "s"}, ${cpu.threads_per_core} thread${cpu.threads_per_core === 1 ? "" : "s"}/core`;
+}
+
+/**
+ * The CPU topology a Series' newest group ran on, from what each of its counted
+ * Runs recorded: every counted Run must have recorded a valid topology, and all
+ * the same `{ vcpus, physical_cores, threads_per_core }`; source is `lscpu`
+ * when every Run's was `lscpu`, `ec2_instance` otherwise. Pure.
+ */
+export function cpuOfGroup(runIds: readonly string[], evidence: VolumeEvidence | undefined, groupLabel = "the newest group"): { cpu: ObservedCpu; reason: null } | { cpu: null; reason: string } {
+	if (runIds.length === 0) return { cpu: null, reason: `${groupLabel} has no counted Run to read CPU topology from` };
+	const cpuMap = evidence?.cpu;
+	const recorded = runIds.map((id): [string, RunCpu] => [
+		id,
+		cpuMap !== undefined && Object.hasOwn(cpuMap, id) ? (cpuMap[id] as RunCpu) : { cpu: null, reason: "no CPU topology evidence was gathered for it" },
+	]);
+	const missing = recorded.flatMap(([id, one]) => (one.cpu === null ? [{ id, reason: one.reason }] : []));
+	if (missing.length > 0) {
+		const ids = listed(missing.map(({ id }) => id).sort(compareText), 5, ", ");
+		const reasons = listed([...new Set(missing.map(({ reason }) => reason))].sort(compareText), 3, "; ");
+		return {
+			cpu: null,
+			reason: `${missing.length} of the ${runIds.length} counted Runs of ${groupLabel} recorded no complete CPU topology (Run${missing.length === 1 ? "" : "s"} ${ids}: ${reasons}); every counted Run must, and no other source is read`,
+		};
+	}
+	const seen = new Map<string, { topology: CpuTopology; runs: number }>();
+	let allLscpu = true;
+	for (const [, { cpu }] of recorded) {
+		if (cpu === null) continue;
+		const topology: CpuTopology = { vcpus: cpu.vcpus, physical_cores: cpu.physical_cores, threads_per_core: cpu.threads_per_core };
+		const key = JSON.stringify([topology.vcpus, topology.physical_cores, topology.threads_per_core]);
+		const found = seen.get(key) ?? { topology, runs: 0 };
+		found.runs += 1;
+		seen.set(key, found);
+		allLscpu &&= cpu.source === "lscpu";
+	}
+	if (seen.size > 1) {
+		const summary = [...seen.values()]
+			.map(({ topology, runs }) => `${cpuText(topology)} (${runs} Run${runs === 1 ? "" : "s"})`)
+			.sort(compareText)
+			.join("; ");
+		return { cpu: null, reason: `the counted Runs of ${groupLabel} recorded CPU topology differently: ${summary}` };
+	}
+	const [{ topology }] = [...seen.values()] as [{ topology: CpuTopology; runs: number }];
+	return { cpu: { ...topology, source: allLscpu ? "lscpu" : "ec2_instance" }, reason: null };
 }
