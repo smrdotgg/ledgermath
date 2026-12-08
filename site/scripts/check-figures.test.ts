@@ -42,24 +42,23 @@ type Built = { out: string; status: number; stdout: string; stderr: string; raw:
 /** HTML without Solid's hydration markers and keys, which say nothing a reader sees. */
 const withoutHydration = (html: string) => html.replace(/<!--[^>]*-->/g, "").replace(/ _hk=\w+/g, "");
 
-function build(tree: string, name: string, env: Record<string, string> = {}): Built {
+async function build(tree: string, name: string, env: Record<string, string> = {}): Promise<Built> {
 	const out = join(work, `site-${name}`);
-	const run = Bun.spawnSync(["bun", "scripts/build.ts", "--tree", tree, "--out", out], {
+	const proc = Bun.spawn(["bun", "scripts/build.ts", "--tree", tree, "--out", out], {
 		cwd: SITE,
 		// LEDGERMATH_SITE_ORIGIN cleared: these sites are checked as production's, whatever the shell says.
 		env: { ...process.env, LEDGERMATH_TREE: "", LEDGERMATH_SITE_ORIGIN: "", ...env },
 		stdout: "pipe",
 		stderr: "pipe",
 	});
-	const stdout = run.stdout.toString();
-	const stderr = run.stderr.toString();
+	const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 	let raw = "";
 	let regionsRaw = "";
 	try {
 		raw = readFileSync(join(out, "index.html"), "utf8");
 		regionsRaw = readFileSync(join(out, "regions", "index.html"), "utf8");
 	} catch {}
-	return { out, status: run.exitCode ?? -1, stdout, stderr, raw, html: withoutHydration(raw), regionsRaw, regionsHtml: withoutHydration(regionsRaw), tree: readTree(tree) };
+	return { out, status: exitCode ?? -1, stdout, stderr, raw, html: withoutHydration(raw), regionsRaw, regionsHtml: withoutHydration(regionsRaw), tree: readTree(tree) };
 }
 
 let fixture: Built;
@@ -74,50 +73,37 @@ const hashOn = (tree: Tree, type: string) => tree.seriesList.series.find((r) => 
 const s3On = (tree: Tree, type: string) => tree.seriesList.series.find((r) => r.benchmark === "http_get" && instanceTypeOf(r) === type && r.params.object_bytes === 4096 && r.params.connection === "reused" && r.build === "static")!;
 const sortOn = (tree: Tree, type: string) => tree.seriesList.series.find((r) => r.benchmark === "sort" && instanceTypeOf(r) === type && r.build === "static")!;
 
-beforeAll(() => {
+beforeAll(async () => {
 	const tree = readTree(FIXTURE);
 	const hashC8i = hashOn(tree, "c8i.2xlarge");
 	const p95Gone = hashOn(tree, "m5.large");
 	const untyped = sortOn(tree, "i4i.2xlarge");
 	const unused = tree.seriesList.series.find((r) => r.benchmark === "memory_read" && r.build === "dynamic")!;
-	nulls = build(
-		treeCopy("nulls", (path, json) => {
-			if (path !== "v1/series.json") return;
-			const find = (id: string) => json.series.find((r: { id: string }) => r.id === id);
-			find(hashC8i.id).derivations.runs_v1.percentiles.time_per_repetition_ns.p50 = null;
-			find(p95Gone.id).derivations.runs_v1.percentiles.time_per_repetition_ns.p95 = null;
-			find(untyped.id).target.instance_type = null;
-			find(unused.id).derivations.runs_v1.percentiles.bytes_per_second.p50 = null;
-		}),
-		"nulls",
-	);
-	fixture = build(FIXTURE, "fixture");
-	lacking = build(
-		treeCopy("lacking", (path, json) => {
-			if (path === "v1/index.json") {
-				delete json.recent_rounds;
-				json.series.count -= 1;
-			}
-			if (path === "v1/series.json") {
-				json.series = json.series.filter((r: { id: string }) => r.id !== hashC8i.id);
-				json.count -= 1;
-			}
-		}),
-		"lacking",
-	);
+	const nullsTree = treeCopy("nulls", (path, json) => {
+		if (path !== "v1/series.json") return;
+		const find = (id: string) => json.series.find((r: { id: string }) => r.id === id);
+		find(hashC8i.id).derivations.runs_v1.percentiles.time_per_repetition_ns.p50 = null;
+		find(p95Gone.id).derivations.runs_v1.percentiles.time_per_repetition_ns.p95 = null;
+		find(untyped.id).target.instance_type = null;
+		find(unused.id).derivations.runs_v1.percentiles.bytes_per_second.p50 = null;
+	});
+	const lackingTree = treeCopy("lacking", (path, json) => {
+		if (path === "v1/index.json") {
+			delete json.recent_rounds;
+			json.series.count -= 1;
+		}
+		if (path === "v1/series.json") {
+			json.series = json.series.filter((r: { id: string }) => r.id !== hashC8i.id);
+			json.count -= 1;
+		}
+	});
 	const s3 = s3On(tree, "c8i.2xlarge");
-	requestsOnly = build(
-		treeCopy("requests-only", (path, json) => {
-			if (path === "v1/series.json") delete json.series.find((r: { id: string }) => r.id === s3.id).derivations.runs_v1;
-		}),
-		"requests-only",
-	);
-	failing = build(
-		treeCopy("failing", (path, json) => {
-			if (path === "v1/index.json") json.recent_rounds.rounds[0].failed_runs = 3;
-		}),
-		"failing",
-	);
+	const requestsOnlyTree = treeCopy("requests-only", (path, json) => {
+		if (path === "v1/series.json") delete json.series.find((r: { id: string }) => r.id === s3.id).derivations.runs_v1;
+	});
+	const failingTree = treeCopy("failing", (path, json) => {
+		if (path === "v1/index.json") json.recent_rounds.rounds[0].failed_runs = 3;
+	});
 	// The findings: v1/findings.json and the Series file of its multimodal finding (whose Runs then
 	// resolve); and a tree with the table of contents' list alone.
 	const { file, entry } = fixtureFindings();
@@ -128,13 +114,30 @@ beforeAll(() => {
 	const opened = fixtureSeriesFiles().find((f) => f.id === (file.findings[1] as { series_id: string }).series_id)!;
 	mkdirSync(dirname(join(findingsTree, opened.path)), { recursive: true });
 	writeFileSync(join(findingsTree, opened.path), opened.body);
-	withFindings = build(findingsTree, "findings");
-	indexFindings = build(
-		treeCopy("index-findings", (path, json) => {
-			if (path === "v1/index.json") json.findings = entry;
-		}),
-		"index-findings",
-	);
+	const indexFindingsTree = treeCopy("index-findings", (path, json) => {
+		if (path === "v1/index.json") json.findings = entry;
+	});
+	// Run up to 4 Vite builds concurrently to match 4-vCPU CI runners without thrashing.
+	const specs: Array<[string, string]> = [
+		[nullsTree, "nulls"],
+		[FIXTURE, "fixture"],
+		[lackingTree, "lacking"],
+		[requestsOnlyTree, "requests-only"],
+		[failingTree, "failing"],
+		[findingsTree, "findings"],
+		[indexFindingsTree, "index-findings"],
+	];
+	const built = new Array<Built>(specs.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < specs.length) {
+			const i = next++;
+			const [t, name] = specs[i]!;
+			built[i] = await build(t, name);
+		}
+	};
+	await Promise.all(Array.from({ length: 4 }, worker));
+	[nulls, fixture, lacking, requestsOnly, failing, withFindings, indexFindings] = built as [Built, Built, Built, Built, Built, Built, Built];
 }, 240_000);
 
 describe("the build", () => {
@@ -603,7 +606,7 @@ describe("the machine pages", () => {
 		expect(mathHourProblems(op({ cost: 0.00006, usdPerHour: 4.08, usdPerHourBasis: undefined }), tree, row.id)).toEqual([]);
 	});
 
-	test("refuse a directory figure changed, a type missing, and a Spot price mismatch; accept real probes_v1 Spot prices on directory and profile", () => {
+	test("refuse a directory figure changed, a type missing, and a Spot price mismatch; accept real probes_v1 Spot prices on directory and profile", async () => {
 		const html = withoutHydration(readFileSync(machineFile(fixture, null), "utf8"));
 		const changed = html.replace(/(<tr[^>]* data-machine="c8i\.2xlarge"[\s\S]*?<span title="Sequential read, all cores: [^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${bump(figure)}`);
 		expect(changed).not.toBe(html);
@@ -654,7 +657,7 @@ describe("the machine pages", () => {
 			);
 			json.count = json.series.length;
 		});
-		const withSpot = build(spotTree, "with-spot");
+		const withSpot = await build(spotTree, "with-spot");
 		expect(withSpot.status).toBe(0);
 		const dirHtml = withoutHydration(readFileSync(machineFile(withSpot, null), "utf8"));
 		expect(dirHtml).toContain('data-sort="spot"');

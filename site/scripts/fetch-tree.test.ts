@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { FINDINGS_URL, fixtureFindings } from "../fixtures/findings";
 import { fixtureSeriesFiles } from "../fixtures/series-files";
 import { readTree } from "../src/data/tree";
-import { drawerLines, fetchTree, INDEX_URL, retryAfterMs, THROTTLE_RETRIES } from "./fetch-tree";
+import { DRAWER_CONCURRENCY, drawerLines, fetchTree, INDEX_URL, retryAfterMs, THROTTLE_RETRIES } from "./fetch-tree";
 
 const FIXTURE = join(import.meta.dir, "..", "fixtures", "tree");
 const BASE = "https://api.ledgermath.com/";
@@ -229,7 +229,7 @@ describe("the list of findings", () => {
 });
 
 describe("the drawers' Series files", () => {
-	test("are fetched at most four at a time", async () => {
+	test("are fetched at most DRAWER_CONCURRENCY at a time", async () => {
 		let now = 0;
 		let most = 0;
 		const get = async (url: string, init: RequestInit) => {
@@ -241,7 +241,7 @@ describe("the drawers' Series files", () => {
 		};
 		const tree = await fetchTree(fresh(), { get });
 		expect(tree.drawers.fetched).toBe(DRAWERS.length);
-		expect(most).toBe(4);
+		expect(most).toBe(Math.min(DRAWER_CONCURRENCY, DRAWERS.length));
 		most = 0;
 		await fetchTree(fresh(), { get, drawerConcurrency: 1 });
 		expect(most).toBe(1);

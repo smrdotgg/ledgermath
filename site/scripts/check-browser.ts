@@ -202,6 +202,7 @@
  * Exit 0 when every check passes, 1 when one fails (each failure listed).
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, type Locator, type Page, type Request } from "playwright";
 import { MATH_PATH, PRESETS } from "../src/math/math";
@@ -1155,7 +1156,15 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 	const { origin, stop } = serve(root);
 	const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
 	const browser = await chromium.launch(executablePath ? { executablePath } : undefined);
-	const results: { name: string; problems: string[] }[] = [];
+	type Result = { name: string; problems: string[] };
+	const tasks: Array<() => Promise<void>> = [];
+	const quietTasks: Array<() => Promise<void>> = [];
+	const slots: Result[][] = [];
+	const add = (fn: (results: Result[]) => Promise<void>, quiet = false) => {
+		const slot: Result[] = [];
+		slots.push(slot);
+		(quiet ? quietTasks : tasks).push(() => fn(slot));
+	};
 	const pack = hasPack(root);
 	PACK_FILES = packFiles(root);
 	try {
@@ -1164,6 +1173,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 		const paths = [...PATHS, ...opPaths(root), ...[...COMPARE_PATHS, ...MACHINE_PATHS].filter((path) => existsSync(join(root, path.slice(1), "index.html"))), ...(hasFindings ? [FINDINGS_PATH] : []), ...(hasMath ? [MATH_PATH] : []), ...[...RUNS_PATHS, ...BLOG_PATHS].filter((path) => existsSync(join(root, path.slice(1), "index.html")))];
 		for (const size of SIZES) {
 			for (const path of paths) {
+				add(async (results) => {
 				const name = `${path} at ${size.name} size`;
 				const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
 				const page = await context.newPage();
@@ -1187,13 +1197,14 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				}
 				results.push({ name, problems: seen.problems });
 				await context.close();
+				});
 			}
 		}
 
 		// The home page: the timetable's head above the fold, and, when the page has "Latest runs"
 		// (check-figures holds it to the tree: there iff the tree gives recent_rounds), each round's
 		// age said once the page is running, moving nothing.
-		if (existsSync(join(root, "index.html"))) {
+		if (existsSync(join(root, "index.html"))) add(async (results) => {
 			const where = () =>
 				Array.from(document.querySelectorAll(".latest li, table.tt thead")).map((e) => {
 					const r = e.getBoundingClientRect();
@@ -1242,10 +1253,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: latest ? `the home page: the timetable's head above the fold; "Latest runs" says each round's age, moving nothing` : `the home page (no "Latest runs"): the timetable's head above the fold`, problems: [...seen.problems, ...problems] });
 			await context.close();
-		}
+		});
 
 		// The documentation's list of pages: its last link in reach wherever the page stands.
-		for (const viewport of [{ width: 1280, height: 800 }, { width: 1440, height: 900 }]) {
+		for (const viewport of [{ width: 1280, height: 800 }, { width: 1440, height: 900 }]) add(async (results) => {
 			const path = existsSync(join(root, DOCS_PAGE.slice(1), "index.html")) ? DOCS_PAGE : "/docs/";
 			const context = await browser.newContext({ viewport, reducedMotion: "reduce" });
 			const page = await context.newPage();
@@ -1281,10 +1292,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: `${path} at ${viewport.width}×${viewport.height}: the list of pages scrolled to its end shows its last link, at the top of the page and scrolled down`, problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// In-app navigation, from the header's links.
-		{
+		add(async (results) => {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin);
@@ -1310,10 +1321,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "/ → /regions → /docs/ → / in place", problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// The window switch (4b).
-		if (existsSync(join(root, "index.html")) && existsSync(join(root, "assets")) && readdirSync(join(root, "assets")).some((f) => /^window-.*\.json$/.test(f))) {
+		if (existsSync(join(root, "index.html")) && existsSync(join(root, "assets")) && readdirSync(join(root, "assets")).some((f) => /^window-.*\.json$/.test(f))) add(async (results) => {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin, API);
@@ -1376,10 +1387,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "the window switch: / in another window, its pack once, kept by /regions in place, and back", problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// Every click finds its page's chunk loaded ahead (20).
-		{
+		add(async (results) => {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			await context.addInitScript(recordClicks);
 			const page = await context.newPage();
@@ -1434,10 +1445,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: `a click finds its page's chunk loaded ahead: ${["/", ...walked].join(" → ")}`, problems: seen.problems });
 			await context.close();
-		}
+		}, true);
 
 		// A reader who asks to save data is spared what the router loads ahead, and a click still changes the page in place (20).
-		if (existsSync(join(root, "compare", "index.html"))) {
+		if (existsSync(join(root, "compare", "index.html"))) add(async (results) => {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			await context.addInitScript(() => Object.defineProperty(navigator, "connection", { value: { saveData: true, effectiveType: "4g" } }));
 			await context.addInitScript(recordClicks);
@@ -1464,12 +1475,12 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "with Save-Data: nothing loaded ahead, and / → /compare in place", problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// The fonts (21): a page set in Geist Serif, loaded cold, shows its first frame in it; every
 		// other face comes in the background once the page has loaded and the browser is idle, and not
 		// at all for a reader who asks to save data.
-		{
+		add(async (results) => {
 			const serifLoaded = () => [...document.fonts].some((f) => f.family.replace(/"/g, "") === "Geist Serif" && f.status === "loaded");
 			const serifPages = ["/blog", ...(existsSync(join(root, "blog")) ? readdirSync(join(root, "blog")).map((name) => `/blog/${name}`) : [])].filter((path) => {
 				const file = join(root, path.slice(1), "index.html");
@@ -1540,12 +1551,12 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				results.push({ name: saveData ? "with Save-Data: / loads no face it does not use" : "/ loads Geist Serif and the other scheme's pixel face in the background, after its load event", problems: seen.problems });
 				await context.close();
 			}
-		}
+		});
 
 		// A press on a link (22): taken when the button goes down (src/press.ts), one entry in the
 		// history, and not taken from the keyboard's Enter, a middle click, a click with a modifier,
 		// or a link the browser is to load itself (target="_self").
-		{
+		add(async (results) => {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin);
@@ -1626,10 +1637,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "a press on a link is taken when the button goes down, once; Enter works; middle, Control and target=_self clicks are the browser's; the blog in place", problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// In-app navigation, from a row's drawer to its operation page.
-		if (existsSync(join(root, "op"))) {
+		if (existsSync(join(root, "op"))) add(async (results) => {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin, API);
@@ -1659,11 +1670,11 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "/ → a row's drawer → its operation page in place", problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// Drawers from the pack, at both sizes: at once, and nothing asked of the data API.
 		if (pack) {
-			for (const size of SIZES) {
+			for (const size of SIZES) add(async (results) => {
 				const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
 				const page = await context.newPage();
 				const seen = await watch(page, origin);
@@ -1708,11 +1719,11 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				}
 				results.push({ name: `drawers on / and /regions from the pack, nothing from the data API, at ${size.name} size`, problems: seen.problems });
 				await context.close();
-			}
+			});
 		}
 
 		// /regions: every measure, option and percentile, and a drawer of each.
-		for (const size of SIZES) {
+		for (const size of SIZES) add(async (results) => {
 			const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin, pack ? undefined : API);
@@ -1758,10 +1769,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: `/regions: every measure, option and percentile, a drawer of each, at ${size.name} size`, problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// A histogram's range: P99, P99.9 or Max, in a drawer on /regions.
-		if (pack) {
+		if (pack) add(async (results) => {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin);
@@ -1866,10 +1877,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "/regions: a drawer's histogram at P99, P99.9 and Max, in Log and Linear, the choice kept; its ticks clear at 390 px", problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// The range is the tab's: P99 chosen in a drawer on /regions holds on the operation page's overlay.
-		if (pack) {
+		if (pack) add(async (results) => {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			// The operation page may fetch a checked row the pack lacks: refused without counting, as in 5.
@@ -1909,10 +1920,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "/regions → its operation page in place: the histogram's range chosen in a drawer holds on the overlay", problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// /regions: the other views of every matrix, and a drawer from each.
-		for (const size of SIZES) {
+		for (const size of SIZES) add(async (results) => {
 			const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin, pack ? undefined : API);
@@ -2023,10 +2034,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: `/regions: Reciprocity, Given vs received and Same vs cross for every choice, a drawer from each, at ${size.name} size`, problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// /regions, Reciprocity: the readout is of the matrix shown, never a pair's figures from the one before.
-		{
+		add(async (results) => {
 			const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin, pack ? undefined : API);
@@ -2055,10 +2066,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "/regions, Reciprocity: a pair focused, then another measure: the readout is the new matrix's", problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// /regions at 1280 and 390 px: nothing below the controls moves, whatever is chosen.
-		for (const size of [{ name: "1280 px", viewport: { width: 1280, height: 900 }, isMobile: false, deviceScaleFactor: 1 }, { ...SIZES[1]!, name: "390 px" }]) {
+		for (const size of [{ name: "1280 px", viewport: { width: 1280, height: 900 }, isMobile: false, deviceScaleFactor: 1 }, { ...SIZES[1]!, name: "390 px" }]) add(async (results) => {
 			const context = await browser.newContext({ viewport: size.viewport, isMobile: size.isMobile, deviceScaleFactor: size.deviceScaleFactor, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin, pack ? undefined : API);
@@ -2104,14 +2115,14 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: `/regions at ${size.name}: no view or choice of the controls, and no mark pointed at, moves what is below them`, problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// The race charts: on the showdowns' sections that race, the operation pages that race, and
 		// /regions' Race view; at both sizes, each standing on its freeze-frame with reduced motion, laid
 		// out within its box (at 390 px, a lane on two lines), passing axe-core; at desktop size (dark)
 		// each control doing what it says, Live tail drawing from histograms the API is played to give
 		// (only once asked) or, on /regions, from the drawers pack (nothing asked of the API).
-		for (const size of SIZES) {
+		for (const size of SIZES) add(async (results) => {
 			const full = size.name === "desktop";
 			const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce", colorScheme: full ? "dark" : "light" });
 			const page = await context.newPage();
@@ -2150,9 +2161,9 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: `the race charts of the showdowns and operation pages: freeze-frame, layout, axe-core${full ? ", every control, Live tail only once asked" : ""}, at ${size.name} size`, problems: seen.problems });
 			await context.close();
-		}
+		});
 		// /regions' Race view, at both sizes: from each Region, for TCP RTT, a lane a destination, each opening its pair's drawer and Close giving the focus back to it; Live tail from the lanes' own Series files.
-		for (const size of SIZES) {
+		for (const size of SIZES) add(async (results) => {
 			const full = size.name === "desktop";
 			const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce", colorScheme: full ? "light" : "dark" });
 			const page = await context.newPage();
@@ -2248,10 +2259,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: `/regions, Race: from each Region, a lane a destination opening its drawer, Close back to the lane, Live tail from the pack, at ${size.name} size`, problems: seen.problems });
 			await context.close();
-		}
+		});
 		// With motion allowed: a race still starts paused, running no frames on screen until Play is
 		// pressed; then its frames run on screen, stop while it is off screen, and run again once back.
-		if (existsSync(join(root, "compare", "s3", "index.html"))) {
+		if (existsSync(join(root, "compare", "s3", "index.html"))) add(async (results) => {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "no-preference" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin, API);
@@ -2288,12 +2299,12 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "/compare/s3#small with motion allowed: starts paused, plays on Play, stops its frames off screen and runs them again on screen, and paused, scrolling starts nothing", problems: seen.problems });
 			await context.close();
-		}
+		}, true);
 		// The speed slider changes how fast the balls run, where they are: at 10× a race counts many
 		// times the crossings it counts at 0.1× in the same time, no counter going back as the speed
 		// changes, at P50 and in a live tail alike.
 		const speedAt = [...RACE_OPS, ...RACE_COMPARE].find((p) => existsSync(join(root, p.slice(1), "index.html")));
-		if (speedAt) {
+		if (speedAt) add(async (results) => {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin, API);
@@ -2345,10 +2356,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: `${speedAt ?? "an operation page"}: the speed slider, at P50 and in a live tail, makes 10× count many times the crossings of 0.1×, no counter going back`, problems: seen.problems });
 			await context.close();
-		}
+		}, true);
 		// The race's controls at 1280 and 390 px, dark and light: within the chart, the speed control's parts side by side, nothing scrolling sideways, axe-core content.
 		for (const width of [1280, 390])
-			for (const scheme of ["dark", "light"] as const) {
+			for (const scheme of ["dark", "light"] as const) add(async (results) => {
 				const phone = width === 390;
 				const context = await browser.newContext({ viewport: { width, height: phone ? 844 : 900 }, deviceScaleFactor: phone ? 2 : 1, isMobile: phone, reducedMotion: "reduce", colorScheme: scheme });
 				const page = await context.newPage();
@@ -2372,10 +2383,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				}
 				results.push({ name: `the race controls at ${width} px, ${scheme}: within the chart, the speed control's parts side by side, no sideways scroll, axe-core`, problems: seen.problems });
 				await context.close();
-			}
+			});
 		// Selected text in a chart's SVG turns over as the page's does: its glyphs painted in the background colour on the selection, so they show, in both schemes (Chromium ignores a ::selection fill of plain black).
 		if (existsSync(join(root, "compare", "s3", "index.html")))
-			for (const scheme of ["dark", "light"] as const) {
+			for (const scheme of ["dark", "light"] as const) add(async (results) => {
 				const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce", colorScheme: scheme });
 				const page = await context.newPage();
 				const seen = await watch(page, origin, API);
@@ -2424,10 +2435,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				}
 				results.push({ name: `/compare/s3, ${scheme}: selected SVG text shows on its selection`, problems: seen.problems });
 				await context.close();
-			}
+			});
 		// Live tail with histograms that arrive late and one at a time: each lane takes its own up where it stands, and no counter goes back.
 		const lateAt = [...RACE_OPS, ...RACE_COMPARE].find((p) => existsSync(join(root, p.slice(1), "index.html")));
-		if (lateAt) {
+		if (lateAt) add(async (results) => {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin, API);
@@ -2471,10 +2482,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: `${lateAt ?? "an operation page"}: Live tail, its histograms arriving late and one at a time, keeps every ball's place and count`, problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// In-app navigation, through the showdowns.
-		if (existsSync(join(root, "compare", "index.html"))) {
+		if (existsSync(join(root, "compare", "index.html"))) add(async (results) => {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin, API);
@@ -2507,10 +2518,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "/ → /compare → a showdown → an operation page in place", problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// The Run inspector, against a data API played here.
-		if (existsSync(join(root, "runs", "index.html"))) {
+		if (existsSync(join(root, "runs", "index.html"))) add(async (results) => {
 			for (const size of SIZES) {
 				const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
 				const page = await context.newPage();
@@ -2668,10 +2679,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				results.push({ name: "/runs/index.html is the lookup, asking the data API nothing", problems });
 				await context.close();
 			}
-		}
+		});
 
 		// In-app navigation, through the machine pages.
-		if (existsSync(join(root, "machines", "c8i.2xlarge", "index.html"))) {
+		if (existsSync(join(root, "machines", "c8i.2xlarge", "index.html"))) add(async (results) => {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin, API);
@@ -2702,11 +2713,11 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "/ → /machines → c8i.2xlarge's row → its profile → an operation page in place", problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// /machines: every column's head sorts, and a second click at the same point flips it, with nothing moving.
 		if (existsSync(join(root, "machines", "index.html"))) {
-			for (const size of SIZES) {
+			for (const size of SIZES) add(async (results) => {
 				const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
 				const page = await context.newPage();
 				const seen = await watch(page, origin, API);
@@ -2775,7 +2786,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				}
 				results.push({ name: `/machines: each head sorts, a second click at the same point turns it round, nothing moves, dashes last, at ${size.name} size`, problems: seen.problems });
 				await context.close();
-			}
+			});
 		}
 
 		// The other sortable tables, at both sizes and at 1100 px: each head sorts the rows into the order their cells say, a second click turns it round, nothing moves, the keyboard works, P99/P50 is each row's own, and no page scrolls sideways.
@@ -2793,7 +2804,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				...docsSorted(root).map((path) => ({ path, tables: "article.prose table:has(th[data-sort])" })),
 			];
 			for (const size of [...SIZES, MID]) {
-				for (const target of targets) {
+				for (const target of targets) add(async (results) => {
 					const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
 					const page = await context.newPage();
 					const seen = await watch(page, origin, API);
@@ -2835,11 +2846,13 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 					}
 					results.push({ name: `${target.path}: each table's heads sort its rows into the order their cells say, a second click at the same point turns it round, nothing moves, the keyboard sorts, every P99/P50 its row's own, the page never sideways, at ${size.name} size`, problems: seen.problems });
 					await context.close();
-				}
+				});
 			}
 		}
 
 		// "Copy page" on a documentation page, at both sizes: its states, nothing moving, and each page's its own.
+		// Both sizes run in one task so they never contend for Chromium's process-wide clipboard.
+		add(async (results) => {
 		for (const size of SIZES) {
 			const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
 			await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
@@ -3011,9 +3024,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			results.push({ name: `/docs: "Copy page" copies, says Copying, Copied or Copy failed for ${COPY_SHOWN_FOR} ms, then offers itself again, moving nothing, each page its own, at ${size.name} size`, problems: seen.problems });
 			await context.close();
 		}
+		});
 
 		// /findings: every kind and severity filter, at both sizes, nothing fetched.
-		if (hasFindings) {
+		if (hasFindings) add(async (results) => {
 			for (const size of SIZES) {
 				const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce" });
 				const page = await context.newPage();
@@ -3092,10 +3106,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "/findings → a card's operation page in place", problems: seen.problems });
 			await context.close();
-		}
+		});
 
 		// /math: presets, adding and removing a row, a quantity changed, a shared address and a hostile one, at both sizes (one dark, one light), nothing fetched but the pack.
-		if (hasMath) {
+		if (hasMath) add(async (results) => {
 			for (const size of SIZES) {
 				const colorScheme = size.name === "desktop" ? "dark" : "light";
 				const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce", colorScheme });
@@ -3195,12 +3209,23 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			}
 			results.push({ name: "/docs/ → the footer's Math → /math in place", problems: seen.problems });
 			await context.close();
-		}
+		});
+
+		const concurrency = Math.max(1, Math.min(Number(process.env.LM_BROWSER_JOBS || 0) || Math.min(6, Math.max(4, availableParallelism() * 2)), 8));
+		let next = 0;
+		const worker = async () => {
+			while (next < tasks.length) {
+				const i = next++;
+				await tasks[i]!();
+			}
+		};
+		await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, worker));
+		for (const task of quietTasks) await task();
 	} finally {
 		await browser.close();
 		stop();
 	}
-	return results;
+	return slots.flat();
 }
 
 if (import.meta.main) {
