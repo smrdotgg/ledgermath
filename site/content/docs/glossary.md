@@ -10,7 +10,7 @@ The number of requests ranked at or above a percentile reported by Method `reque
 
 ## Availability Zone ID
 
-The AWS identifier for an Availability Zone, such as `use2-az1`, `use2-az2`, or `use2-az3`, read from the instance metadata service (IMDS). It is part of every Series key (`target.availability_zone_id`), keeping different AZs in the same Region as separate Series. Runs also record the zone name in `provider.availability_zone` (such as `us-east-2c`). Found in: every Series identity and [Machines](/docs/machines).
+The AWS identifier for an Availability Zone, such as `use2-az1`, `use2-az2`, or `use2-az3`, read from the instance metadata service (IMDS). It is part of every Series key (`target.availability_zone_id`), keeping different AZs in the same Region as separate Series. Primary targets run in `us-east-2c`, while multi-AZ probe targets (`az_targets`) run in `us-east-2a` and `us-east-2b`. Runs also record the zone name in `provider.availability_zone`. Found in: every Series identity and [Machines](/docs/machines).
 
 ## benchmark
 
@@ -58,7 +58,7 @@ A point sets `bytes_per_second` to null if the Run does not count, if the benchm
 
 ## counted Run
 
-A Run that a Method includes in its aggregate statistics. Each Method publishes its exact acceptance rule in `definitions.counted`. In outline, `runs` v1 requires exit code 0, a valid event stream obeying ordering rules, and the exact requested sample count. Method `requests` v1 also accepts exit code 4 and requires every sample to parse as one request. A Run can count under one Method and fail under another. Found in: `counted` on every point, `counted_runs`, and [Methods](/docs/methods).
+A Run that a Method includes in its aggregate statistics. Each Method publishes its exact acceptance rule in `definitions.counted`. In outline, `runs` v1 requires exit code 0, a valid event stream obeying ordering rules, and the exact requested sample count. Methods `requests` v1, `requests` v2, `ops` v1, and `probes` v1 also accept exit code 4 when their stream rules pass. A Run can count under one Method and fail under another. Found in: `counted` on every point, `counted_runs`, and [Methods](/docs/methods).
 
 ## Derivation
 
@@ -86,7 +86,7 @@ The immutable source artifacts backing published numbers, linked by URL rather t
 
 ## exit code
 
-How a benchmark binary terminated, recorded in `exit` on a Run file. It stores either `code` or terminating `signal`, plus `timeout_seconds` if the runner killed the process for timing out. Exit code 0 indicates normal completion. Nonzero codes follow benchmark-specific conventions and do not necessarily mean an incomplete stream. Method `runs` v1 counts exit code 0 only, while `requests` v1 accepts 0 and 4. Found in: [Run files](/docs/api/run) and `exit_code` on `requests` v1 points.
+How a benchmark binary terminated, recorded in `exit` on a Run file. It stores either `code` or terminating `signal`, plus `timeout_seconds` if the runner killed the process for timing out. Exit code 0 indicates normal completion. Nonzero codes follow benchmark-specific conventions and do not necessarily mean an incomplete stream. Method `runs` v1 counts exit code 0 only, while `requests` v1, `requests` v2, `ops` v1, and `probes` v1 accept 0 and 4. Found in: [Run files](/docs/api/run) and `exit_code` on request, ops, and probe points.
 
 ## failed request
 
@@ -96,13 +96,17 @@ In Method `requests` v1, a counted request that did not succeed (`definitions.fa
 
 A Run that a Method excludes from its statistics. The API still publishes a point for it with `counted: false` and a `failure` summary. That summary lists up to 10 reasons (each truncated to 500 characters), joined by `"; "`, plus the remaining count. Failed Runs increment `failed_runs` and stay excluded from all percentiles. Found in: [month files](/docs/api/series-month).
 
+## finding
+
+A deterministic signal emitted by Method `findings` v1 (`v1/findings.json`) or Method `findings` v2 (`v1/findings-v2.json`). Findings include `code_or_kernel_shift`, `cloud_drift`, `multimodal_levels`, and `best_value` in both versions, plus `cloud_step` and `transient_spike` in version 2. Every `findings` v2 item carries UTC `started_at` and `ended_at` timestamps from its underlying Runs for sliding-window overlap filtering. Found in: `v1/findings-v2.json`, `v1/findings.json`, `findings` in the [table of contents](/docs/api/table-of-contents), and `derivations.findings_v2` in [Series files](/docs/api/series).
+
 ## Fixture
 
 Pre-populated data written in a deterministic pattern so a benchmark can verify what it reads. Examples include disk benchmark files created at boot and S3 objects fetched by `http_get`. Found in: `definitions.succeeded` in Method `requests` v1 ("its body matched the Fixture").
 
 ## group
 
-Within a Series, the subset of Runs sharing identical split facts (`definitions.groups`). LedgerMath letters groups A, B, C, and so on in order of first appearance, and groups may interleave over time. Both `runs` v1 and `requests` v1 compute Series-wide and per-group figures using identical group letters. Found in: `groups` in [Series files](/docs/api/series) and `group` on every point.
+Within a Series, the subset of Runs sharing identical split facts (`definitions.groups`). LedgerMath letters groups A, B, C, and so on in order of first appearance, and groups may interleave over time. All Series-level Methods (`runs` v1, `requests` v1, `requests` v2, `ops` v1, and `probes` v1) compute Series-wide and per-group figures using identical group letters. Layout 4 also stratifies each sliding window by group under `by_group`. Found in: `groups` and `windows.<window>.by_group` in [Series files](/docs/api/series) and `group` on every point.
 
 ## histogram
 
@@ -114,7 +118,7 @@ The AWS Machine Image ID that the box booted, recorded in `provider.image_id` (s
 
 ## instance store
 
-The local NVMe disk attached directly to an EC2 instance (selected by `params.disk` equal to `instance_store`), rather than an EBS volume. The runner uses it only when it detects one empty `Amazon EC2 NVMe Instance Storage` device matching the EC2 catalog count. It formats that disk with XFS, mounts it at `/mnt/lm/instance-store`, writes read Fixtures there, and lets `disk_write` create a test file there. Currently, only `i4i.2xlarge` runs instance-store parameter sets. Found in: `params.disk` on [disk_read_random](/docs/benchmarks/disk_read_random), [disk_read_sequential](/docs/benchmarks/disk_read_sequential), [disk_read_io_uring](/docs/benchmarks/disk_read_io_uring), and [disk_write](/docs/benchmarks/disk_write), plus dump sections `provision` and `devices`.
+The local NVMe disk attached directly to an EC2 instance (selected by `params.disk` equal to `instance_store`), rather than an EBS volume. The runner uses it only when it detects one empty `Amazon EC2 NVMe Instance Storage` device matching the EC2 catalog count. It formats that disk with XFS, mounts it at `/mnt/lm/instance-store`, writes read Fixtures there, and lets write benchmarks create test files there. Five scheduled targets run instance-store parameter sets: `i4i.2xlarge`, `i4g.2xlarge`, `i7i.4xlarge`, `i8g.4xlarge`, and `m6id.2xlarge`. Found in: `params.disk` on [disk_read_random](/docs/benchmarks/disk_read_random), [disk_read_sequential](/docs/benchmarks/disk_read_sequential), [disk_read_io_uring](/docs/benchmarks/disk_read_io_uring), [disk_read_latency](/docs/benchmarks/disk_read_latency), [disk_write](/docs/benchmarks/disk_write), [disk_write_io_uring](/docs/benchmarks/disk_write_io_uring), and [disk_write_latency](/docs/benchmarks/disk_write_latency), plus dump sections `provision` and `devices`.
 
 ## instance type
 
@@ -126,7 +130,7 @@ See [reused connection](#reused-connection).
 
 ## layout
 
-An integer in `v1/index.json` (`layout`, set to 2 on 2026-11-26) that increments whenever the API file format changes. Within a single layout, month files change only for the four causes listed under `months` in the table of contents. Found in: the [table of contents](/docs/api/table-of-contents).
+An integer in `v1/index.json` (`layout`, currently `4` since 2026-12-08) that increments whenever the API file format changes. Layout 4 added per-window catalogs (`v1/windows/{1d,7d,30d,365d}.json`), sliding-window `windows` and `by_group` stratification in Series files, and `v1/findings-v2.json` without changing month file bytes. Within a single layout, month files change only for the four causes listed under `months` in the table of contents. Found in: the [table of contents](/docs/api/table-of-contents).
 
 ## left out
 
@@ -138,7 +142,18 @@ The file `v1/series.json`, which contains one summary row per Series (identity, 
 
 ## Method
 
-A versioned procedure that turns Runs into published figures. For example, `runs` version 1 (named `series` until 2026-11-30) derives every Series, while `requests` version 1 derives Series containing HTTP requests. Each Method publishes its own definitions in the API (`definitions.applies_to`), while LedgerMath defines Series keys globally (see [Series](#series)). Found in: [Methods](/docs/methods) and `methods` in `v1/series.json`.
+A versioned procedure that turns Runs into published figures. Eight Methods run in the pipeline, each publishing its own definitions under `methods.<name>_v<version>` in `v1/series.json`:
+
+- `runs_v1`: Per-Run latency and throughput percentiles across every Series (named `series` until 2026-11-30).
+- `requests_v1`: Per-phase HTTP request latencies for streams ending in `response_ended` (`http_get`).
+- `requests_v2`: Per-phase HTTP operation latencies for streams ending in `http_op_ended` (`http_head` and `http_put`).
+- `ops_v1`: Per-operation latency distributions from `op_histogram` events.
+- `probes_v1`: EC2 Spot price, offering availability, and launch-latency summaries from `ec2_probe` events (`ec2_launch_probe`).
+- `economics_v1`: Unit economics and AWS price citations for every `runs` v1 Series.
+- `findings_v1`: Four deterministic anomaly and best-value finding kinds (`v1/findings.json`).
+- `findings_v2`: Six dated full-timeline finding kinds including `cloud_step` and `transient_spike` (`v1/findings-v2.json`).
+
+LedgerMath defines Series keys globally (see [Series](#series)). Found in: [Methods](/docs/methods) and `methods` in `v1/series.json`.
 
 ## month file
 
@@ -183,7 +198,7 @@ In Method `requests` v1, the combined succeeded requests across a set of counted
 
 ## price file
 
-A daily snapshot of AWS public On-Demand prices selected by LedgerMath rules, preserving AWS records verbatim. LedgerMath writes at most one file per UTC day (named by fetch start date), never edits it, and serves it at `v1/prices/<yyyy-mm-dd>.json`. Found in: [Prices](/docs/prices) and `prices` in the [table of contents](/docs/api/table-of-contents).
+A daily snapshot of AWS public On-Demand prices selected by LedgerMath rules, preserving AWS records verbatim. Under rule set version 3, each file captures primary-Region (`us-east-2`) compute, EBS, S3, and transfer prices. It also captures Linux On-Demand EC2 hourly prices across all six remote Regions in `measured.remote_regions`. LedgerMath writes at most one file per UTC day (named by fetch start date), never edits it, and serves it at `v1/prices/<yyyy-mm-dd>.json`. Found in: [Prices](/docs/prices) and `prices` in the [table of contents](/docs/api/table-of-contents).
 
 ## provider
 
@@ -191,7 +206,7 @@ The cloud provider metadata recorded in `provider` on a Run file. If the box cou
 
 ## Region
 
-The AWS Region where a box ran, recorded in `provider.region` (for example, `us-east-2`). LedgerMath runs primary targets in `us-east-2c` (`use2-az3`), AZ probe targets in `us-east-2a` (`use2-az1`) and `us-east-2b` (`use2-az2`), and remote targets in six other Regions (`us-east-1`, `us-west-2`, `eu-west-1`, `eu-central-1`, `ap-northeast-1`, and `ap-southeast-1`, listed on [Machines](/docs/machines)). On a Series key, `target.availability_zone_id` identifies the source Region and AZ. Found in: `recorded.regions` in Method `requests` v1 and `measured.region` in [price files](/docs/prices).
+The AWS Region where a box ran, recorded in `provider.region` (for example, `us-east-2`). LedgerMath runs primary targets in `us-east-2c` (`use2-az3`), multi-AZ probe targets (`az_targets`) in `us-east-2a` (`use2-az1`) and `us-east-2b` (`use2-az2`), and remote targets in six other Regions (`us-east-1`, `us-west-2`, `eu-west-1`, `eu-central-1`, `ap-northeast-1`, and `ap-southeast-1`, listed on [Machines](/docs/machines)). On a Series key, `target.availability_zone_id` identifies the source Region and AZ. Found in: `recorded.regions` in Method `requests` v1, and `measured.region` and `measured.remote_regions` in [price files](/docs/prices).
 
 ## repetition
 
@@ -211,7 +226,7 @@ In `http_get`, a connection opened and secured outside any timed sample and reus
 
 ## root volume
 
-In disk benchmarks, the instance's boot EBS volume holding the root filesystem (selected by `params.disk` equal to `root_volume`). Disk read benchmarks read a Fixture created at boot under `/var/tmp/ledgermath/disk`, and `disk_write` writes a test file there. Check each benchmark page to see what a figure measures. Dump section `ec2_volumes` records the volume type, size, provisioned IOPS, and throughput when available. The schedule runs `root_volume` sets on every instance type. Found in: `params.disk` on [disk_read_random](/docs/benchmarks/disk_read_random), [disk_read_sequential](/docs/benchmarks/disk_read_sequential), [disk_read_io_uring](/docs/benchmarks/disk_read_io_uring), and [disk_write](/docs/benchmarks/disk_write).
+In disk benchmarks, the instance's boot EBS volume holding the root filesystem (selected by `params.disk` equal to `root_volume`). Disk read benchmarks read a Fixture created at boot under `/var/tmp/ledgermath/disk`, and disk write benchmarks write test files there. Check each benchmark page to see what a figure measures. Dump section `ec2_volumes` records the volume type, size, provisioned IOPS, and throughput when available. The schedule runs `root_volume` sets on every instance type. Found in: `params.disk` on [disk_read_random](/docs/benchmarks/disk_read_random), [disk_read_sequential](/docs/benchmarks/disk_read_sequential), [disk_read_io_uring](/docs/benchmarks/disk_read_io_uring), [disk_read_latency](/docs/benchmarks/disk_read_latency), [disk_write](/docs/benchmarks/disk_write), [disk_write_io_uring](/docs/benchmarks/disk_write_io_uring), and [disk_write_latency](/docs/benchmarks/disk_write_latency).
 
 ## round
 
@@ -253,17 +268,26 @@ For example, Series `de1c23bb672d` hashes `{"benchmark":"compressed_memory_read"
 
 ## Series file
 
-The file `v1/series/<id>.json`, containing one Series identity, summaries and definitions for every Method deriving it, points for its newest Runs, and its month file list. Build its URL from `series.series_file_url_template` in the table of contents by replacing `{id}` with the Series ID. Found in: [Series file](/docs/api/series).
+The file `v1/series/<id>.json`, holding one Series identity, every deriving Method's summaries and definitions, and its month file list. It also includes sliding-window × group breakdowns (`windows.{1d,7d,30d,365d}` with `by_group`) and points for its newest Runs. Build its URL from `series.series_file_url_template` in the table of contents by replacing `{id}` with the Series ID. Found in: [Series file](/docs/api/series).
 
 ## Service
 
 An external managed service or peer measured by a benchmark. The schedule names each Service, and each Run records it in `service` with its non-secret inputs and secret input names (never secret values). Currently scheduled Services include:
 
-- `s3_fixtures` (primary private S3 Fixture bucket in `us-east-2`) and six remote-region Fixture buckets (`s3_fixtures_us_east_1`, `s3_fixtures_us_west_2`, `s3_fixtures_eu_west_1`, `s3_fixtures_eu_central_1`, `s3_fixtures_ap_northeast_1`, `s3_fixtures_ap_southeast_1`).
+- `s3_fixtures` (primary private S3 Fixture bucket in `us-east-2`) and six remote-Region Fixture buckets (`s3_fixtures_us_east_1`, `s3_fixtures_us_west_2`, `s3_fixtures_eu_west_1`, `s3_fixtures_eu_central_1`, `s3_fixtures_ap_northeast_1`, and `s3_fixtures_ap_southeast_1`).
 - `s3_scratch` (for `http_put`) and `s3_express` (S3 Express One Zone directory bucket in `us-east-2b`).
-- `net_peer_same_az` and `net_peer_cross_az` (EC2 peer machines for `net_rtt` and `net_throughput`), plus `ec2_api` (for `ec2_launch_probe`).
+- `net_peer_same_az` and `net_peer_cross_az` (EC2 peer machines for `net_rtt` and `net_throughput`).
+- `ec2_api` (EC2 API in `us-east-2`) and six remote-Region EC2 API services (`ec2_api_us_east_1`, `ec2_api_us_west_2`, `ec2_api_eu_west_1`, `ec2_api_eu_central_1`, `ec2_api_ap_northeast_1`, and `ec2_api_ap_southeast_1`) for `ec2_launch_probe`.
 
 Only the Service name enters the Series key (`service`), so recreating a Service keeps the same Series ID. Found in: every Series identity and `recorded.services` in Method `requests` v1.
+
+## sliding window
+
+One of four fixed lookback intervals (`1d`, `7d`, `30d`, and `365d`) added in Layout 4 and anchored to `generated_at`. A Run belongs to a window when its start time falls between `generated_at` minus the window length and `generated_at`, inclusive. Compact per-window catalogs live at `v1/windows/<window>.json`, while each Series file holds full `windows.{1d,7d,30d,365d}` and per-group `by_group` breakdowns. Found in: `windows` in the [table of contents](/docs/api/table-of-contents) and [Series files](/docs/api/series).
+
+## Spot probe
+
+A scheduled `ec2_launch_probe` execution in `spot_price` mode that queries live EC2 Spot prices and instance type offering availability via `ec2_api` or `ec2_api_<region>`. LedgerMath probes all 24 measured `(instance_type, zone)` configurations (18 in `us-east-2` and 6 in remote Regions). Method `probes` v1 (`derivations.probes_v1`) aggregates probe counts, Spot prices, and launch latencies. Found in: [ec2_launch_probe](/docs/benchmarks/ec2_launch_probe) and [Methods](/docs/methods).
 
 ## split fact
 
@@ -287,7 +311,7 @@ The minimum request count required before Method `requests` v1 reports a percent
 
 ## table of contents
 
-The entry-point file `v1/index.json`. It links to Series lists, price files, JSON schemas, and evidence templates, and publishes the API versioning, figures, and months contracts. Found in: [table of contents](/docs/api/table-of-contents).
+The entry-point file `v1/index.json`. It links to Series lists, benchmark lists, sliding-window catalogs (`windows`, pointing to `v1/windows/{1d,7d,30d,365d}.json`), ranked findings (`findings`, pointing to `v1/findings-v2.json`), price files, JSON schemas, and evidence templates. It also publishes the API layout number, versioning, figures, and months contracts. Found in: [table of contents](/docs/api/table-of-contents).
 
 ## through
 

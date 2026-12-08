@@ -10,14 +10,14 @@ If your question needs only a price, such as an instance hour or outbound GB tra
 
 LedgerMath runs native benchmarks on real AWS instances several times a day and records every execution as a Run. A Series groups Runs sharing one benchmark, parameter set, build, instance type, and Availability Zone ID. Versioned Methods turn each Series into published statistics. LedgerMath also saves at most one daily price file containing verbatim AWS public On-Demand prices for measured resources.
 
-- **Measured figures:** Operations on [Machines](/docs/machines) targets, covering memory, hashing, sorting, system calls, mutexes, loopback TCP, and same-AZ versus cross-AZ VPC networking. Benchmarks also cover EBS (`gp3`, `io2`) and NVMe instance store I/O, S3 `GET`/`HEAD`/`PUT`, S3 streaming throughput, verifiable aged read-once objects, S3 Express One Zone, and a 7 × 7 inter-Region mesh. Each benchmark has its own page, such as [memory_read](/docs/benchmarks/memory_read).
-- **AWS prices:** Selected by LedgerMath rules for Linux On-Demand instances, EBS `gp3` storage/IOPS/throughput and `io2` storage and tiered IOPS, S3 Standard and Express One Zone, and `us-east-2` outbound transfer. See [Prices](/docs/prices).
+- **Measured figures:** Operations on [Machines](/docs/machines) targets, covering memory, hashing, sorting, system calls, mutexes, loopback TCP, and same-AZ versus cross-AZ VPC networking. Benchmarks also cover EBS (`gp3`, `io2`) and NVMe instance store I/O, S3 `GET`/`HEAD`/`PUT`, S3 streaming throughput, and aged read-once objects. Coverage extends to S3 Express One Zone, multi-AZ probes (`us-east-2a`, `us-east-2b`, `us-east-2c`), a 7 × 7 inter-Region mesh, and 24 EC2 Spot probes. Each benchmark has its own page, such as [memory_read](/docs/benchmarks/memory_read).
+- **AWS prices:** Rule set v3 selects Linux On-Demand EC2 hourly prices across all 7 measured Regions (`measured.region` and `measured.remote_regions`). In `us-east-2`, rules also select EBS `gp3` and `io2`, S3 Standard and Express One Zone, outbound internet transfer, and cross-AZ (`IntraRegion`) transfer. See [Prices](/docs/prices).
 - **Unmeasured resources:** LedgerMath has no benchmark figures for CDNs, GPUs, Regions outside [Machines](/docs/machines), or cloud providers other than AWS.
-- **Unpriced rates:** Price files (`v1/prices/`) hold only public AWS On-Demand prices in `us-east-2` (excluding Reserved Instances, Savings Plans, negotiated rates, and tax, see [Prices](/docs/prices)). Live EC2 Spot prices for measured configurations appear separately under `derivations.probes_v1` from `ec2_launch_probe` (`mode: "spot_price"`).
+- **Unpriced rates:** Price files (`v1/prices/`) hold only public AWS On-Demand prices (excluding Reserved Instances, Savings Plans, negotiated rates, and tax, see [Prices](/docs/prices)). Under rule set v3, Linux On-Demand EC2 prices cover all 7 measured Regions, while EBS, S3, and transfer rules cover `us-east-2` plus the global free tier. Live EC2 Spot prices for all 24 measured configurations appear separately under `derivations.probes_v1` from `ec2_launch_probe` (`mode: "spot_price"`).
 
-**Discovering coverage:** Check the API files directly to see what LedgerMath measures and prices. The table of contents lists benchmarks in `benchmarks.list[].name` up to its budget. It reports omitted lists in `benchmarks.unlisted` and unindexed Series in `benchmarks.left_out`. Each benchmark list puts its rows under `series` and reports omitted rows in `left_out`. The complete list at `https://api.ledgermath.com/v1/series.json` contains every Series with its `benchmark`, `params`, `build`, `target` (`instance_type` and `availability_zone_id`), `service`, and `newest_run_started_at`. In a price file, check `measured` for covered Regions and instance types, and `sources[].selections[].selects` for each active rule.
+**Discovering coverage:** Check the API files directly to see what LedgerMath measures and prices. The table of contents lists benchmarks in `benchmarks.list[].name` up to its budget. It reports omitted lists in `benchmarks.unlisted` and unindexed Series in `benchmarks.left_out`. Each benchmark list puts its rows under `series` and reports omitted rows in `left_out`. The complete list at `https://api.ledgermath.com/v1/series.json` contains every Series with its `benchmark`, `params`, `build`, `target` (`instance_type` and `availability_zone_id`), `service`, and `newest_run_started_at`. In a price file, check `measured` (`region`, `instance_types`, and `remote_regions`) for covered Regions and instance types, and `sources[].selections[].selects` for each active rule.
 
-**Data freshness:** Targets boot on the [Machines](/docs/machines) schedule: four times daily for most primary targets, daily for `m6id.2xlarge`, and twice daily for six remote targets. The API rebuilds after each round (scheduled at 00:05, 06:05, 12:05, and 18:05 UTC). Rebuilds can run late or fail, and boot uploads can arrive after a rebuild. Check `newest_run_started_at` and `recent_rounds` in `v1/index.json` to see how fresh your fetched files are.
+**Data freshness:** Targets boot on the [Machines](/docs/machines) schedule. Most primary targets and both multi-AZ probe targets (`us-east-2a` and `us-east-2b`) boot four times daily. The `m6id.2xlarge` target boots daily, and six remote targets boot twice daily. The API rebuilds after each round (scheduled at 00:05, 06:05, 12:05, and 18:05 UTC). Rebuilds can run late or fail, and boot uploads can arrive after a rebuild. Check `newest_run_started_at` and `recent_rounds` in `v1/index.json` to see how fresh your fetched files are.
 
 LedgerMath does not estimate on your behalf. Build the estimate from its numbers and keep every citation attached.
 
@@ -33,7 +33,7 @@ Over HTTPS GET, missing files under valid API paths (such as a nonexistent Serie
    curl -s https://api.ledgermath.com/v1/index.json
    ```
 
-   Each entry in `benchmarks.list[]` gives `name`, Series count (`series`), and `url`. If `benchmarks.unlisted` is nonzero, build unlisted benchmark URLs from `benchmarks.benchmark_file_url_template` by replacing `{benchmark}`. Follow `series.url` for the complete Series list, and `prices.newest.url` for the latest price file (`prices.newest` is null when none exists). See [the table of contents](/docs/api/table-of-contents).
+   Each entry in `benchmarks.list[]` gives `name`, Series count (`series`), and `url`. If `benchmarks.unlisted` is nonzero, build unlisted benchmark URLs from `benchmarks.benchmark_file_url_template` by replacing `{benchmark}`. Follow `series.url` for the complete Series list, `windows` for Layout 4 sliding-window catalogs (`v1/windows/1d.json`, `7d.json`, `30d.json`, `365d.json`), `findings.url` for dated findings (`v1/findings-v2.json`), and `prices.newest.url` for the latest price file (`prices.newest` is null when none exists). See [the table of contents](/docs/api/table-of-contents).
 
 2. Read the benchmark page, such as [memory_read](/docs/benchmarks/memory_read), before reading its numbers. Check what each figure measures, what it omits, and what each parameter controls.
 
@@ -45,7 +45,7 @@ Over HTTPS GET, missing files under valid API paths (such as a nonexistent Serie
 
    Each row under `series` gives `id`, `params`, `build`, `target` (`provider`, `instance_type`, and `availability_zone_id` on AWS), and `service` (or null). It also includes `runs`, Method summaries (`derivations`), and the Series file `url`. Check `left_out` for omitted rows, or fetch `https://api.ledgermath.com/v1/series.json` for all rows. See [a benchmark's list](/docs/api/benchmark-list) and [the list of Series](/docs/api/series-list).
 
-   **When the summary row is enough:** A row holds whole-Series summaries for every Method. For `runs` v1, `series[].derivations.runs_v1` gives `percentiles` (each with `count`), `counted_runs`, `failed_runs`, and `groups`. For `requests` v1, `series[].derivations.requests_v1` gives `pool` (`runs`, `requests`, `failed`, and `pool.phases`). To cite a whole-Series figure, the row and its `newest_run_started_at` are enough. Fetch the Series file when you need group figures, newest points, Method definitions, histograms, failures, or breakdowns.
+   **When the summary row is enough:** A row holds whole-Series summaries for every deriving Method (`runs_v1`, `requests_v1`, `requests_v2`, `ops_v1`, `probes_v1`, `economics_v1`, `findings_v1`, and `findings_v2`). For `runs` v1, `series[].derivations.runs_v1` gives `percentiles` (each with `count`), `counted_runs`, `failed_runs`, and `groups`. For `requests` v1 and `requests` v2, `pool` gives `runs`, `requests`, `failed`, and `pool.phases`. To cite a whole-Series figure, the row and its `newest_run_started_at` are enough. For recent sliding-window summaries across all Series, fetch `v1/windows/7d.json` or `v1/windows/30d.json`. Fetch the Series file when you need per-group figures, `windows.<window>.by_group`, newest points, Method definitions, histograms, failures, or breakdowns.
 
 4. Fetch the Series file at the row `url`:
 
@@ -53,7 +53,7 @@ Over HTTPS GET, missing files under valid API paths (such as a nonexistent Serie
    curl -s https://api.ledgermath.com/v1/series/059244469f06.json
    ```
 
-   Under `derivations.runs_v1` (and `derivations.requests_v1` for request benchmarks), each Series file pairs Method definitions with full figures. That includes top-level `percentiles`, per-group `groups[]` (`id`, `facts`, `counted_runs`, and `percentiles`), and `newest_points[]`. The `months[]` array lists each month file with its `url`, `sha256`, and `bytes`. See [a Series file](/docs/api/series).
+   Under `derivations` (`runs_v1`, `requests_v1`, `requests_v2`, `ops_v1`, `probes_v1`, `economics_v1`, `findings_v1`, and `findings_v2` as applicable), each Series file pairs Method definitions with full figures. That includes top-level summaries, per-group `groups[]`, sliding-window × group breakdowns (`windows.{1d,7d,30d,365d}` with `by_group`), and `newest_points[]`. The `months[]` array lists each month file with its `url`, `sha256`, and `bytes`. See [a Series file](/docs/api/series).
 
    Files fetched sequentially can come from different API updates and briefly disagree on counts or rows. Treat each file as consistent with its own update, and retry if you need them aligned.
 
@@ -69,7 +69,7 @@ Several Series can look similar. On 2026-11-26, `memory_read` had eight Series o
 - **Parameters (`params`):** Read "Parameters" on the benchmark page to see what each parameter changes.
 - **Build (`build`):** A named build configuration such as `static` or `dynamic`. Each build forms a separate Series.
 - **Target (`target`):** The execution environment. On AWS, match `target.instance_type` to the question (or state your chosen type or range when unspecified) and note `target.availability_zone_id`.
-- **Service (`service`):** The measured Service, such as `s3_fixtures`, `s3_fixtures_<region>`, `s3_express`, `s3_scratch`, `net_peer_same_az`, `net_peer_cross_az`, or `ec2_api`. It is null for local benchmarks and `net_region_mesh` (which sets the destination in `params.target_region`). On multi-Region benchmarks (`http_get`, `s3_throughput`, `net_region_mesh`), `target.availability_zone_id` names the source Region while `service` or `params.target_region` names the destination.
+- **Service (`service`):** The measured Service, such as `s3_fixtures`, `s3_fixtures_<region>`, `s3_express`, `s3_scratch`, `net_peer_same_az`, `net_peer_cross_az`, `ec2_api`, or `ec2_api_<region>`. It is null for local benchmarks and `net_region_mesh` (which sets the destination in `params.target_region`). On multi-Region benchmarks (`http_get`, `s3_throughput`, `net_region_mesh`), `target.availability_zone_id` names the source Region while `service` or `params.target_region` names the destination.
 
 If two Series fit equally well, report both or give the range across them.
 
@@ -129,9 +129,9 @@ Having a price does not mean LedgerMath benchmarks that service, and price files
 
 A complete citation lets another reader verify every number. As defined in [Methods](/docs/methods), a measurement citation names:
 
-- The Series ID and Method key (`runs_v1` or `requests_v1`).
-- The field path, such as `percentiles.bytes_per_second.p50` or `pool.phases.total.p99`.
-- The group letter, if citing one group.
+- The Series ID and Method key (`runs_v1`, `requests_v1`, `requests_v2`, `ops_v1`, `probes_v1`, `economics_v1`, `findings_v1`, or `findings_v2`).
+- The field path, such as `percentiles.bytes_per_second.p50`, `pool.phases.total.p99`, or `windows.7d.percentiles.time_per_repetition_ns.p50`.
+- The group letter (and window key, if quoting a sliding window), if citing one group or window.
 - The backing count: `count` for `runs` v1, phase `count` and `pool.runs` for pooled `requests` v1, or phase `count` and Run ID for a single Run.
 - The unit: nanoseconds of the Run clock for durations, or bytes per second for throughput.
 - The moment: `newest_run_started_at` from the Series file or row when you read it. Because a late-arriving Run with an earlier start time can change figures without changing `newest_run_started_at`, save exact values when reproducibility matters.

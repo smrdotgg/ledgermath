@@ -2,29 +2,33 @@
 
 A Method is a versioned procedure that turns Runs into published LedgerMath numbers. This page explains which Runs each Method counts, how it computes statistics, and when a field is null.
 
-A Series belongs to LedgerMath, not to any single Method. It groups every Run sharing a benchmark, `params`, `build`, `target`, and `service` (see the [glossary](/docs/glossary) and `series.definition` in `v1/index.json`). Six Methods exist:
+A Series belongs to LedgerMath, not to any single Method. It groups every Run sharing a benchmark, `params`, `build`, `target`, and `service` (see the [glossary](/docs/glossary) and `series.definition` in `v1/index.json`). Eight Methods exist:
 
-- `runs` version 1 (named `series` until 2026-11-30) derives every Series.
-- `requests` version 1 derives Series whose requests end in `response_ended` (on 2026-11-26, the 25 Series of `http_get`).
-- Since 2026-12-02, LedgerMath also runs `ops` version 1, `requests` version 2, `economics` version 1, and `findings` version 1.
+- `runs` version 1 (`runs_v1`, named `series` until 2026-11-30) derives every Series.
+- `requests` version 1 (`requests_v1`) derives Series whose requests end in `response_ended` or `request_failed` (`http_get`).
+- `requests` version 2 (`requests_v2`) derives Series whose requests end in `http_op_ended` or `http_op_failed` (`http_head` and `http_put`).
+- `ops` version 1 (`ops_v1`) derives Series whose Runs emit `op_histogram` events.
+- `probes` version 1 (`probes_v1`) derives Series whose Runs emit `ec2_probe` events (`ec2_launch_probe`).
+- `economics` version 1 (`economics_v1`) prices every `runs` v1 Series from its newest group medians and the daily price files.
+- `findings` version 1 (`findings_v1`) reads `runs` v1 and `economics` v1 to emit four finding kinds (`v1/findings.json`).
+- `findings` version 2 (`findings_v2`) reads `runs` v1 and `economics` v1 to emit six dated full-timeline finding kinds (`v1/findings-v2.json`).
 
-Each section below explains one Method. The [glossary](/docs/glossary) defines all API terms.
+Each section below explains one Method and Layout 4 sliding windows. The [glossary](/docs/glossary) defines all API terms.
 
 ## Each Method's own words
 
-Every Method publishes its own authoritative definitions in the API. You can read them in `https://api.ledgermath.com/v1/series.json` under `methods.runs_v1` and `methods.requests_v1`. Each Series file repeats every deriving Method's definitions under its own key (`derivations.<method>_v<version>`). That includes `derivations.runs_v1` in every Series file and `derivations.requests_v1` when `requests` v1 derives that Series (25 of 187 Series files on 2026-11-26).
+Every Method publishes its own authoritative definitions in `https://api.ledgermath.com/v1/series.json` under `methods.<method>_v<version>`. All eight keys appear there: `runs_v1`, `requests_v1`, `requests_v2`, `ops_v1`, `probes_v1`, `economics_v1`, `findings_v1`, and `findings_v2`. Each Series file repeats every deriving Method's definitions under `derivations.<method>_v<version>`, alongside its all-time summaries, groups, and Layout 4 sliding windows (`windows`).
 
 | Field | Contents |
 |---|---|
-| `definitions` | Authoritative prose explaining which Series the Method derives and how it computes each metric. For `runs` v1: `applies_to`, `time_per_repetition`, `bytes_per_second`, `percentiles`, `counted`, `groups`, `differed`. For `requests` v1: `applies_to`, `request`, `succeeded`, `failed`, `per_run`, `support`, `histogram`, `pooled`, `through`, `breakdown`, `recorded`, `groups`, `counted`. |
-| `split_on` | The recorded facts that split a Series into groups, with a description of each fact. |
+| `definitions` | Authoritative prose explaining which Series the Method derives and how it computes each metric. |
+| `split_on` | Recorded facts that split a Series into groups, with a description of each fact. |
 | `left_out` | Fields stripped from a dump section before comparison, and why. |
 | `not_split_on` | (`runs` v1) Recorded facts that do not split a Series into groups, and why. |
-| `phases`, `percentiles`, `histogram`, `request_facts` | (`requests` v1) Request phases, percentile support counts, histogram bin precision, and per-request facts. |
+| `phases`, `percentiles`, `histogram`, `request_facts` | (`requests` v1 and `requests` v2) Request phases, percentile support counts, histogram bin precision, and per-request facts. |
+| `thresholds`, `inputs` | (`findings` v1 and `findings` v2) Fixed detection thresholds and input Method versions. |
 
-The four Methods added on 2026-12-02 publish their definitions the same way under `methods.ops_v1`, `methods.requests_v2`, `methods.economics_v1`, and `methods.findings_v1`. Each Series file repeats them under `derivations`.
-
-This page quotes those published definitions and notes where it summarizes them. If this page and a published definition ever disagree, the published definition wins.
+This page quotes published definitions and notes where it summarizes them. If this page and a published definition ever disagree, the published definition wins.
 
 ## Method `runs`, version 1
 
@@ -223,11 +227,21 @@ Version 2 shares the phases, histograms, support rules, and percentiles of versi
 - `statuses` counts complete responses by HTTP status code, and `bytes_sent` totals bytes sent by succeeded requests.
 - `targets` counts distinct request targets within a Run.
 
+## Method `probes`, version 1
+
+**Which Series:** Any Series whose Runs emit an `ec2_probe` event carrying a string `status` (`definitions.applies_to`). On the current schedule, this covers `ec2_launch_probe` across all 24 measured Spot `(instance_type, zone)` configurations (18 in `us-east-2` and 6 in remote Regions).
+
+- **Counted Runs (`definitions.counted`):** A Run counts when it exits 0 or 4, passes stream validation, and emits one valid `ec2_probe` event per requested sample. Exit code 4 counts when a call or launch fails (such as a capacity error) while every counted sample records its `ec2_probe` event. Warmup samples do not count.
+- **Outcome counts (`counts`):** Reports `total`, `ok`, `capacity_error`, `timeout`, and `error` (which includes `ended_before_running` and `interrupted`), plus `offering_available_true` and `offering_available_false`.
+- **Spot price (`spot_price`):** Summarizes `spot_price_usd` (USD per hour) from `ok` events. Reports `count`, `latest_usd`, `min_usd`, `p50_usd` (R type 7), and `max_usd`, plus `runs` and `latest_at` in pools. Returns null when no Spot price appears.
+- **Launch latency (`launch_latency`):** Summarizes `launch_to_running_ns` (nanoseconds) from `ok` events. Reports `count`, `min_ns`, `p50_ns`, `p95_ns`, and `max_ns`, plus `runs` in pools. Returns null when no launch latency appears.
+- **Groups:** Uses the exact same split-fact groups and letters as `runs` v1.
+
 ## Method `economics`, version 1
 
 **Which Series:** Every `runs` v1 Series, priced from the medians of its newest group (`basis`) and the daily price files (`definitions.prices`).
 
-- `ratios.usd_per_hour` gives the On-Demand hourly rate of the instance type. `total_usd_per_hour` adds the hourly rate of any measured EBS volume (root or attached) to cover both instance and storage. Instance store storage comes with the instance rate, so instance-store and non-disk benchmarks cost the instance rate alone.
+- `ratios.usd_per_hour` gives the On-Demand hourly rate of the instance type in its Region. `total_usd_per_hour` adds the hourly rate of any measured EBS volume (root or attached) to cover both instance and storage. Instance store storage comes with the instance rate, so instance-store and non-disk benchmarks cost the instance rate alone.
 - `volume` records the EBS volume type, size, IOPS, and throughput from the dumps of counted Runs in the newest group. Its `source` is `ec2_volumes` (from the EC2 API) when every counted Run has it, or `provision` (the spec prepared by the box).
 - Every counted Run in the newest group must agree on the complete volume spec. If any Run omits it or two Runs disagree, `volume` is null and volume-dependent totals and ratios become uncovered with a `reason`, while `ratios.usd_per_hour` stays covered.
 - Benchmark-specific cost ratios follow and are null when inapplicable: `usd_per_gb_s`, `usd_per_tb_transferred`, `usd_per_10k_iops`, `compute_usd_per_1m_ops`, `usd_per_1m_ops`, and `transfer_usd_per_gb`.
@@ -237,35 +251,58 @@ Version 2 shares the phases, histograms, support rules, and percentiles of versi
 
 **Inputs:** `runs` v1 figures and `economics` v1 prices.
 
-Method `findings` v1 emits four deterministic finding types using published `thresholds`:
+Method `findings` v1 emits four deterministic finding kinds using published `thresholds`:
 
 - `code_or_kernel_shift`: The median shifted when the binary or kernel changed.
 - `cloud_drift`: Within a single group with unchanged recorded facts, the newest Runs drifted away.
 - `multimodal_levels`: Runs within one group cluster at distinct levels with no recorded difference.
 - `best_value`: The lowest-cost instance type per unit of work across Series sharing a benchmark, `params`, `build`, and Service.
 
-Each finding includes an `id`, `severity` (`high`, `medium`, or `info`), `summary`, and source metrics, ordered by `definitions.order`. Each Series file lists its findings under `derivations.findings_v1`, and `v1/index.json` highlights top findings under `findings`.
+Each finding includes an `id`, `severity` (`high`, `medium`, or `info`), `summary`, and source metrics, ordered by `definitions.order`. Each Series file lists its findings under `derivations.findings_v1`, and `v1/findings.json` publishes the full ranked list. When `findings` v2 is present, `v1/index.json` links `v1/findings.json` under `findings.v1_url`.
+
+## Method `findings`, version 2
+
+**Inputs:** `runs` v1 figures (with timestamps) and `economics` v1 prices.
+
+Method `findings` v2 emits six deterministic, dated full-timeline finding kinds. Every finding carries UTC `started_at` and `ended_at` timestamps from its underlying Runs, allowing exact overlap filtering against sliding windows.
+
+- `code_or_kernel_shift`: Median shifted across a binary or kernel change between groups, dated to the after group's counted Runs.
+- `cloud_step`: Permanent contiguous mid-group step-change with unchanged split facts that stays detected as newer Runs arrive, dated to the post-step regime's counted Runs.
+- `cloud_drift`: Recent tail or newest Run moved away from baseline inside a group not explained by `cloud_step` or interleaved `multimodal_levels`, dated to the tail Runs.
+- `transient_spike`: Isolated anomalous burst of 1 to 8 Runs inside a group that later recovered to normal baseline, dated to the burst's first and last Runs.
+- `multimodal_levels`: Two or three truly interleaved performance levels inside one group with no recorded difference, dated to the group's counted Runs.
+- `best_value`: Lowest-cost instance type per unit of work across comparable Series, dated across the compared Series' newest Runs.
+
+Each finding includes `id`, `kind`, `severity` (`high`, `medium`, or `info`), `started_at`, `ended_at`, `summary`, and kind-specific metrics, ordered by `definitions.order`. Each Series file lists its findings under `derivations.findings_v2`, and `v1/findings-v2.json` publishes the full ranked list (linked as `findings.url` in `v1/index.json`).
+
+## Sliding windows (Layout 4)
+
+Layout 4 adds four fixed sliding windows (`1d`, `7d`, `30d`, and `365d`) anchored to `generated_at` (defaulting to `newest_run_started_at`). A Run belongs to a window when its start timestamp falls between `generated_at` minus the window length and `generated_at`, inclusive.
+
+- **Per-window catalogs:** Four compact catalog files (`v1/windows/1d.json`, `v1/windows/7d.json`, `v1/windows/30d.json`, and `v1/windows/365d.json`) list per-Method summaries for every Series in each window without histograms or `by_group` breakdowns. The table of contents (`v1/index.json`) links each file under `windows` with its `url`, `sha256`, and `bytes`.
+- **Series-file stratification:** Every Series file includes `windows.1d`, `windows.7d`, `windows.30d`, and `windows.365d` under each deriving Method (`runs_v1`, `requests_v1`, `requests_v2`, `ops_v1`, `probes_v1`, `economics_v1`, and `findings_v2`). Each window includes `groups` and a per-group `by_group` breakdown.
+- **Month file stability:** Layout 4 changed Series files and added window catalogs without changing month file bytes (`v1/series/<id>/<yyyy-mm>.json`).
 
 ## Versions
 
-- Each Method uses a `<name>_v<version>` key: `runs_v1`, `requests_v1`, `ops_v1`, `requests_v2`, `economics_v1`, and `findings_v1`. From `versioning` in `https://api.ledgermath.com/v1/index.json`:
+- Each Method uses a `<name>_v<version>` key: `runs_v1`, `requests_v1`, `requests_v2`, `ops_v1`, `probes_v1`, `economics_v1`, `findings_v1`, and `findings_v2`. From `versioning` in `https://api.ledgermath.com/v1/index.json`:
 
 > A new Method, or a new version of one, is a new key beside the old ones.
 
 - That same versioning contract guarantees that once a field exists in a v1 file, it keeps its name, type, and meaning.
 - `requests` is a separate Method, not version 2 of `runs`. Method `runs` v1 still publishes one summary number per Run for request Series.
-- Stream Methods (`runs`, `requests`, `ops`) depend strictly on Run files and their linked blobs. Identical Runs always produce identical numbers.
-- `economics` v1 also reads daily price files, and `best_value` in `findings` v1 reads `economics` v1. A newer price file can change a cost ratio or the best-value instance even when Runs stay unchanged.
+- Stream Methods (`runs`, `requests`, `ops`, `probes`) depend strictly on Run files and their linked blobs. Identical Runs always produce identical numbers.
+- `economics` v1 also reads daily price files, and `best_value` in `findings` v1 and `findings` v2 reads `economics` v1. A newer price file can change a cost ratio or the best-value instance even when Runs stay unchanged.
 - Any figure can update when a Series gains a new Run. Record `newest_run_started_at` from the Series file as the moment you read the figure.
 
 ## What a quotation names
 
 Include these details whenever you cite a LedgerMath figure:
 
-- The Series ID and Method key (`runs_v1`, `requests_v1`, `ops_v1`, `requests_v2`, `economics_v1`, or `findings_v1`).
-- The field path of the figure, such as `percentiles.bytes_per_second.p50` or `pool.phases.total.p99`.
-- The group letter, if you quote a specific group.
-- The backing count: `count` for a `runs` v1 percentile, phase `count` and `pool.runs` for a pooled `requests` v1 percentile, or phase `count` and Run ID for a single Run.
-- The unit: nanoseconds of the Run clock for durations, or bytes per second for throughput.
+- The Series ID and Method key (`runs_v1`, `requests_v1`, `requests_v2`, `ops_v1`, `probes_v1`, `economics_v1`, `findings_v1`, or `findings_v2`).
+- The field path of the figure, such as `percentiles.bytes_per_second.p50`, `pool.phases.total.p99`, or `windows.7d.percentiles.time_per_repetition_ns.p50`.
+- The group letter (and window key, if quoting a sliding window), when citing a specific group or window.
+- The backing count: `count` for a `runs` v1 percentile, phase `count` and `pool.runs` for a pooled `requests` v1 or `requests` v2 percentile, or phase `count` and Run ID for a single Run.
+- The unit: nanoseconds of the Run clock for durations, bytes per second for throughput, or USD per hour for Spot and On-Demand rates.
 - The moment: `newest_run_started_at` from the Series file when you read the figure.
 - For `economics` v1 figures or `best_value` findings, also cite `price_file`, `sku`, and `rate_code` from `citations`, because the timestamp alone does not pin prices.
