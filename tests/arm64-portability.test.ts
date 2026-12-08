@@ -190,9 +190,10 @@ describe("the baseline the preserved benchmarks are compared with", () => {
 
 	test("check.yml's test job checks out every branch's history, so origin/main is there", () => {
 		const workflow = Bun.YAML.parse(readFileSync(join(ROOT, ".github", "workflows", "check.yml"), "utf8")) as {
-			jobs: { test: { steps: Array<{ uses?: string; with?: Record<string, unknown> }> } };
+			jobs: Record<string, { steps: Array<{ uses?: string; with?: Record<string, unknown> }> }>;
 		};
-		const checkout = workflow.jobs.test.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+		const testJob = workflow.jobs["test-shard"] ?? workflow.jobs.test;
+		const checkout = testJob?.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
 		expect(checkout?.with?.["fetch-depth"]).toBe(0);
 	});
 });

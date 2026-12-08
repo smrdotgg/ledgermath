@@ -3211,7 +3211,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			await context.close();
 		});
 
-		const concurrency = Math.max(1, Math.min(Number(process.env.LM_BROWSER_JOBS || 0) || Math.min(4, availableParallelism()), 8));
+		const concurrency = Math.max(1, Math.min(Number(process.env.LM_BROWSER_JOBS || 0) || Math.min(6, Math.max(4, availableParallelism() * 2)), 8));
 		let next = 0;
 		const worker = async () => {
 			while (next < tasks.length) {
