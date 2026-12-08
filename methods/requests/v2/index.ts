@@ -55,93 +55,79 @@ const pct = (perMille: number): string => `${perMille / 10}th`;
 
 export const DEFINITIONS: Record<string, string> = {
 	applies_to:
-		`The Series, as LedgerMath defines it (not this Method), any of whose Runs' streams holds a request that ends in an ${ENDED} ` +
-		`or ${FAILED} event carrying an integer \`request\`; every Run of such a Series is then shown, counted or not. A Series ` +
-		"whose requests end in response_ended or request_failed is Method requests version 1's, which goes on deriving it: " +
-		"this version does not replace version 1, and no Series is derived by both.",
+		`Every Series (as LedgerMath defines it, not this Method) where any Run stream holds an ${ENDED} or ${FAILED} event with an integer \`request\`. ` +
+		"Every Run of such a Series appears here, counted or not. " +
+		"Series whose requests end in response_ended or request_failed stay on Method requests v1. " +
+		"Version 2 runs alongside version 1, and no Series is derived by both.",
 	request:
-		"One counted sample of the stream (warmup false): the events from its sample_started to its sample_ended. Its " +
-		"phases are differences of event timestamps, in nanoseconds of the Run's clock (see phases). A request over a " +
-		`reused connection has no dns, connect or tls; a request whose ${ENDED} gives no bytes (the response body's ` +
-		"length; a HEAD response has no body) has no body phase.",
-	succeeded: `A counted request whose response is complete and whose status (${ENDED}.status) is 2xx. Only succeeded requests are in a time.`,
+		"One counted sample of the stream (warmup false): the events from sample_started to sample_ended. " +
+		"Its phases are differences of event timestamps in nanoseconds of the Run's clock (see phases). " +
+		"A request over a reused connection has no dns, connect, or tls phase. " +
+		`A request whose ${ENDED} omits bytes (such as a HEAD response without a body) has no body phase.`,
+	succeeded: `A counted request whose response is complete and whose status (${ENDED}.status) is 2xx. Only succeeded requests enter timing figures.`,
 	failed:
-		`A counted request that holds an ${FAILED} (counted by its phase and error) or whose status is not 2xx (phase ` +
-		"response, kind status_<code>: a conditional write refused with 412 Precondition Failed is phase response, kind " +
-		"status_412), or one of whose lines the binary withheld (phase record, its kind from the first withheld line of the " +
-		"request, in stream order, that is not a certificate's: line_withheld_<event> when that line names the event it " +
-		"replaced as a word of a-z, 0-9 and _ starting with a letter, and line_withheld when it does not). A withheld " +
-		"certificate line is aside, like a certificate event. Counted per Run and pooled; never in a time. The warmup " +
-		"request's failure and failed reused-connection setups (connection_failed, outside any sample) are counted apart.",
+		`A counted request with ${FAILED} (counted by phase and error), a non-2xx status (phase response, kind status_<code>, such as status_412), or a withheld line. ` +
+		"Withheld lines count once per request in phase record, using the first non-certificate withheld line in stream order. " +
+		"The kind is line_withheld_<event> when the event name matches a-z, 0-9, and _ starting with a letter, or line_withheld otherwise. " +
+		"A withheld certificate line is skipped like a certificate event and is not a failure. " +
+		"Failures are counted per Run and pooled, never included in timing figures. " +
+		"Warmup failures and failed reused-connection setups (connection_failed outside any sample) are counted separately.",
 	statuses:
-		"Each counted request whose response is complete, by its status, 2xx and not, with how many: per Run and summed " +
-		"across a pool. The 2xx ones are the succeeded requests; each other one is a failure in phase response.",
-	bytes_sent: `The sum of ${ENDED}.bytes_sent over the succeeded counted requests that give it, per Run and summed across a pool; null when none does.`,
+		"Counts every completed counted request by HTTP status (2xx and non-2xx), per Run and summed across each pool. " +
+		"Every 2xx status counts as succeeded, while every other status counts as a failure in phase response.",
+	bytes_sent: `The sum of ${ENDED}.bytes_sent over succeeded counted requests that report it, per Run and summed across a pool, or null when none reports it.`,
 	targets:
-		"How many distinct targets (request_sent.target) the succeeded counted requests of a Run went to: one when every " +
-		"request names one key, as many as the requests when each writes a key of its own. Not a breakdown: the pooled " +
-		"figures are never broken down by target.",
+		"Counts distinct targets (request_sent.target) among a Run's succeeded counted requests. " +
+		"This is 1 when every request hits one key, and equals the request count when each writes a separate key. " +
+		"Pooled figures are never broken down by target.",
 	per_run:
-		"For each phase of a counted Run: the count of its succeeded requests, the least and greatest time, and each " +
-		"percentile the count supports, exactly, by linear interpolation between closest ranks (R type 7): with n times " +
-		"sorted and h = (n − 1) × q / 1000 for the q-th per mille, x[⌊h⌋] + (h − ⌊h⌋) × (x[⌊h⌋+1] − x[⌊h⌋]).",
+		"For each phase of a counted Run, reports the succeeded request count, min, max, and each supported percentile using R type 7 interpolation. " +
+		"With n sorted times and h = (n − 1) × q / 1000 for the q-th per mille, the percentile is x[⌊h⌋] + (h − ⌊h⌋) × (x[⌊h⌋+1] − x[⌊h⌋]).",
 	support:
-		"The q-th per-mille percentile of n requests is reported only when n × (1000 − q) ≥ 1000: at least one request is " +
-		`expected above it. So the ${PERCENTILES.map(({ perMille }) => `${pct(perMille)} needs ${leastCount(perMille)}`).join(", ")} ` +
-		"requests. Beside each percentile reported, at_or_above is how many requests are ranked at or above it: n − ⌈h⌉ " +
-		"(ties counted by rank).",
+		"The q-th per-mille percentile of n requests is reported only when n × (1000 − q) ≥ 1000, so at least one request is expected above it. " +
+		`Thus the ${PERCENTILES.map(({ perMille }) => `${pct(perMille)} needs ${leastCount(perMille)}`).join(", ")} requests. ` +
+		"Beside each reported percentile, at_or_above gives how many requests rank at or above it: n − ⌈h⌉ (ties counted by rank).",
 	histogram:
-		`Each phase's times are tallied in fixed bins, the same for every Run and the same as version 1's, so tallies add: below ${2 * SUB_BINS} ns every ` +
-		`nanosecond is a bin of its own; from ${2 * SUB_BINS} ns each doubling [2^e, 2^(e+1)) is cut into ${SUB_BINS} bins of ` +
-		`width 2^(e−6): bin = ${SUB_BINS} × (e − 5) + ⌊ns / 2^(e−6)⌋ − ${SUB_BINS}, with e = ⌊log2 ns⌋. A bin is at most 1/${SUB_BINS} ` +
-		"as wide as the least time in it.",
+		`Each phase's times are tallied in the same fixed bins as version 1 across all Runs so tallies add cleanly. ` +
+		`Below ${2 * SUB_BINS} ns, every nanosecond has a separate bin. ` +
+		`From ${2 * SUB_BINS} ns, each doubling [2^e, 2^(e+1)) splits into ${SUB_BINS} bins of width 2^(e−6), where e = ⌊log2 ns⌋. ` +
+		`The bin index is ${SUB_BINS} × (e − 5) + ⌊ns / 2^(e−6)⌋ − ${SUB_BINS}, and each bin is at most 1/${SUB_BINS} as wide as its minimum time.`,
 	pooled:
-		"Across the counted Runs of a Series, and of each group: the Runs' tallies summed. The count, least and greatest " +
-		"time are exact; each percentile is read from the sum by the same rule as per Run, with each ranked time taken as " +
-		"the middle of its bin (the time itself in a bin of width 1), held between the least and greatest, so it is within " +
-		`${(TALLY_PRECISION * 100).toFixed(2)}% of the exact percentile of the same requests.`,
+		"Across the counted Runs of a Series and of each group, the Runs' tallies are summed. " +
+		"Count, minimum, and maximum are exact. " +
+		"Percentiles use the same interpolation rule on the summed tally, placing each ranked value at its bin midpoint (or exact value for width-1 bins) clamped to [min, max]. " +
+		`Each pooled percentile stays within ${(TALLY_PRECISION * 100).toFixed(2)}% of the exact percentile of the same requests.`,
 	through:
-		"On each Run of a Series, the pooled figures (without histograms) of the counted Runs that started at or before it, " +
-		"in the Series' time order; and of its group's, when the Series has more than one group.",
+		"On each Run of a Series, gives the pooled figures (without histograms) of counted Runs starting at or before it in time order. " +
+		"When the Series has multiple groups, group_through gives the same cumulative summary for the Run's group.",
 	breakdown:
-		"The pooled figures again for the requests that had each value of a fact each request records of its connection " +
-		"or of itself (see request_facts), for every fact that took more than one value among the pool's succeeded requests.",
+		"Repeats pooled figures grouped by each value of a recorded request fact (see request_facts) for every fact taking more than one value among succeeded requests.",
 	recorded:
-		"What a Series' Runs record beside their requests, for a reader: the box's Region (provider.region), the Service " +
-		"each Run names and its inputs that are not secret, as delivered (Run.service), and in each pool every value each " +
-		"request fact took. Words, not figures.",
+		"Records non-numeric context beside each Series' requests: the box's Region (provider.region), each Run's Service name and non-secret inputs (Run.service), and every pool request-fact value. " +
+		"These are context words, not figures.",
 	groups:
-		"Method runs v1's groups: within a Series, the Runs whose split facts are all equal, lettered in the order each " +
-		"first appears; the same letters runs v1 gives the same Runs.",
+		"Uses Method runs v1's groups: Runs within a Series whose split facts are all equal, lettered in order of first appearance. " +
+		"Every Run gets the same group letter as in runs v1.",
 	counted:
-		"A Run counts when its binary exited 0 or 4 (the Method reads nothing into a 4 that it does not read into a 0, " +
-		"but for the last rule here), every stdout line is an event that matches the events schema (which the data API " +
-		"serves at v1/schemas/events.schema.json), the stream obeys every order rule Method runs v1's definition counted " +
-		"lists, the stream has as many counted samples as the Run asked for (fewer: the Run was cut short), every " +
-		`timestamp is a whole number a JavaScript number holds exactly (at most 2^53 − 1), the stream holds an ${ENDED} or ` +
-		`${FAILED} carrying an integer request, every sample in it, the warmup's included, reads as one request, the ` +
-		"counted requests that succeeded all have the same phases (all over a new connection or all over a reused one, " +
-		"and all with a body or all without), the succeeded requests' bytes sent add to a whole number a JavaScript number " +
-		"holds exactly, every connection_failed outside a sample has a phase and an error that are words of a-z, 0-9 and _ " +
-		"starting with a letter, and an exit 0 has no failed request, no failed warmup request and no failed setup of a " +
-		"kept connection. A sample reads as one request when every event in it that names a request names the sample's " +
-		"number and, its certificate events and a withheld certificate line aside, either it holds a line_withheld (the " +
-		`request then failed in phase record); or it ends with an ${FAILED} at sample_ended's t, whose phase is dns, ` +
-		"connect, tls, send, first_byte, headers or body, whose phase and error are such words, before which come the first " +
-		"events of a new connection's order or a reused one's (below), up to where that phase got (dns after none or " +
-		"name_resolved, connect and tls after connection_opened, send after connection_secured or, over a reused " +
-		"connection, after none, first_byte after request_sent, headers after first_byte or response_headers, body after " +
-		"response_headers), and whose connection holds; or its events are exactly a new connection's order, " +
-		`name_resolved, connection_opened, connection_secured, request_sent, first_byte, response_headers, ${ENDED}, or a ` +
-		`reused one's, its last four, its connection holds, every phase is at least 0, ${ENDED} is at or after response_headers (with a body or without one), sample_ended is at ${ENDED}'s t, ` +
-		`${ENDED}.bytes, when given, is a whole number of at least 0, and ${ENDED}.status is a three-digit whole number ` +
-		"that response_headers.status, when given, equals. Its connection holds when, over a new connection, its " +
-		"connection_secured and request_sent name the connection its connection_opened names, and when its request_sent, " +
-		"if present, names an integer connection whose latest connection_opened gave a non-empty address, whose latest " +
-		"connection_secured gave a non-empty TLS version, cipher and group, and which no connection_closed has closed " +
-		"since. Any other Run is failed: shown, with its reasons (the first 10, each cut to its first 500 characters, " +
-		"then how many more there are), and in no figure. A counted Run's failed requests are counted; its succeeded " +
-		"requests are in the figures.",
+		"A Run counts when its binary exited 0 or 4 (both are treated alike except the last rule, which applies only to exit 0). " +
+		"Every stdout line must match the events schema (v1/schemas/events.schema.json) and obey Method runs v1's stream order rules. " +
+		"The stream must include every requested counted sample (fewer means the Run stopped early) and exact JavaScript integer timestamps (at most 2^53 − 1). " +
+		`It must hold an ${ENDED} or ${FAILED} event with integer request, and every sample including warmup must parse as one request. ` +
+		"All succeeded counted requests must share the same phases (all new or all reused connections, and all with or all without a body). " +
+		"Total bytes_sent across succeeded requests must fit in an exact JavaScript integer. " +
+		"Every connection_failed outside a sample must have phase and error tokens using a-z, 0-9, and _ starting with a letter. " +
+		"An exit-0 Run must have zero failed requests, zero warmup failures, and zero failed kept-connection setups. " +
+		"A sample parses as one request when every event naming a request matches the sample number, ignoring certificate events and withheld certificate lines. " +
+		`A sample either holds line_withheld (failing in phase record), ends with ${FAILED} at sample_ended's timestamp, or completes normally. ` +
+		"A failing request must name a valid phase (dns, connect, tls, send, first_byte, headers, or body) and error token, preceded by valid events up to that phase on a valid connection. " +
+		`A completed request must emit the exact new-connection sequence (name_resolved through ${ENDED}) or the last four events on a reused connection. ` +
+		`Its connection must hold, every phase must be non-negative, ${ENDED} must occur at or after response_headers, and sample_ended must match ${ENDED}'s timestamp. ` +
+		`When present, ${ENDED}.bytes must be a non-negative integer, and ${ENDED}.status must be a three-digit integer matching response_headers.status if given. ` +
+		"On a new connection, connection_secured and request_sent must match connection_opened's connection value. " +
+		"When request_sent names an integer connection, its latest connection_opened must have a non-empty address and must not be closed by connection_closed. " +
+		"That connection's latest connection_secured must also carry a non-empty TLS version, cipher, and group. " +
+		"Any other Run is failed: shown with its first 10 reasons (truncated to 500 characters each, plus the remaining count) and excluded from every figure. " +
+		"A counted Run's failed requests are counted, while only its succeeded requests enter timing figures.",
 };
 
 // ---------------------------------------------------------------- what it writes

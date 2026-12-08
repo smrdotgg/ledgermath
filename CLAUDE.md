@@ -48,5 +48,5 @@ The public glossary (`site/content/docs/glossary.md`) for the words of the built
 
 ### Public documentation style
 
-When editing `site/content/docs/` or `README.md`, read `DOCS_STYLE.md` first and follow its Plain Technical English rules.
-Before committing, run `vale site/content/docs/ README.md` and confirm it exits with zero errors.
+When editing `site/content/docs/`, `README.md`, `schemas/`, or Data API prose (`scripts/lib/api.ts`, `methods/series.ts`, `methods/*/v*/`), read `DOCS_STYLE.md` first and follow its Plain Technical English rules.
+Before committing, run `vale site/content/docs/ README.md` and `bun scripts/lint-api-prose.ts` and confirm both exit with zero errors.

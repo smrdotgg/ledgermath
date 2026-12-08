@@ -484,9 +484,9 @@ describe("Method requests v2 over Runs", () => {
 
 	test("the record keys of runs v1 and requests v1 are main's, and no file of the new Methods is in their digests", () => {
 		// Pinned to prevent accidental cache invalidation: a change here makes every Run's stream be read again at the next publish.
-		// RUNS_RECORD_KEY is unchanged since db4d400; REQUESTS_RECORD_KEY was intentionally bumped when MAX_FACT_VALUES / by_capped was added to requests v1.
-		expect(RUNS_RECORD_KEY).toBe("runs-v1-3bfb35e17cecc82c");
-		expect(REQUESTS_RECORD_KEY).toBe("requests-v1-abbff53a02dbfaf3");
+		// Both keys were intentionally bumped when API prose in methods/runs/v1/facts.ts and methods/requests/v1/requests.ts was rewritten to Plain Technical English for Vale.
+		expect(RUNS_RECORD_KEY).toBe("runs-v1-91c4a8e6cfb41842");
+		expect(REQUESTS_RECORD_KEY).toBe("requests-v1-056e31ac68594a01");
 		for (const entry of ["methods/runs/v1/record.ts", "methods/requests/v1/record.ts"]) {
 			const { files } = codeDigest([`${ROOT}/${entry}`], SCHEMA_FILES);
 			expect(files.filter((file) => file.startsWith("methods/ops/") || file.startsWith("methods/requests/v2/"))).toEqual([]);

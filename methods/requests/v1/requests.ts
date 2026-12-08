@@ -31,7 +31,7 @@ export const PHASE_WORDS: Readonly<Record<Phase, { name: string; interval: strin
 	dns: { name: "name lookup", interval: "name_resolved.t − sample_started.t (new connection only)" },
 	connect: { name: "connect (TCP)", interval: "connection_opened.t − name_resolved.t (new connection only)" },
 	tls: { name: "TLS handshake", interval: "connection_secured.t − connection_opened.t (new connection only)" },
-	send: { name: "send the request", interval: "request_sent.t − connection_secured.t; over a reused connection, request_sent.t − sample_started.t" },
+	send: { name: "send the request", interval: "request_sent.t − connection_secured.t, or request_sent.t − sample_started.t over a reused connection" },
 	first_byte: { name: "wait for the first byte", interval: "first_byte.t − request_sent.t" },
 	headers: { name: "headers", interval: "response_headers.t − first_byte.t" },
 	body: { name: "body", interval: "response_ended.t − response_headers.t" },
@@ -55,15 +55,15 @@ export const CAPPED_FACT_VALUE = `(more than ${MAX_FACT_VALUES} distinct values)
 
 export const REQUEST_FACT_WORDS: Readonly<Record<RequestFact, string>> = {
 	address_block:
-		"the server's address block: the /16 of the IPv4 address connected to (connection_opened.address), written a.b.0.0/16; any other address whole",
+		"the server's address block: the /16 of the connected IPv4 address (connection_opened.address) written a.b.0.0/16, or any other address whole",
 	cipher: "the TLS cipher suite negotiated (connection_secured.cipher)",
 	tls_version: "the TLS version negotiated (connection_secured.tls)",
 	tls_group: "the key-exchange group negotiated (connection_secured.group)",
 	method: "the request's method, as sent (request_sent.method), or (none) when that is not a non-empty string",
 	target: "the request's target, as sent (request_sent.target), or (none) when that is not a non-empty string",
 	signing:
-		"how the request was signed, as sent: request_sent.signing.algorithm; unsigned when the request carries no signing, " +
-		"and (no algorithm) when its signing is not an object whose algorithm is a non-empty string",
+		"the signing algorithm sent in request_sent.signing.algorithm. " +
+		"Uses unsigned when the request carries no signing, and (no algorithm) when signing has no non-empty algorithm string",
 };
 
 /** A request that succeeded: each of its phases in nanoseconds, and its connection's facts. */

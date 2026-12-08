@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:ledgermath:api:v1:findings-v2",
   "title": "LedgerMath data API, version 1: the list of dated findings (version 2)",
-  "description": "v1/findings-v2.json: the ranked list of every dated full-timeline finding Method findings v2 reads from the Series' figures, each carrying started_at and ended_at in UTC from its underlying Run points plus the address of its Series' file, its counts by severity and kind, and the Method's own definitions, thresholds and inputs. Each finding is identical to the finding in its Series' file under derivations.findings_v2.findings, with the Series' file address (url) added beside series_id so a reader reaches any Series in one step. Of the findings whose entry takes at most 16384 bytes written as JSON with no white space, this file lists, in rank order, as many as fit in 950000 bytes, each entry counted as those bytes and 6 more; the first that does not fit and every one after it are left out, as is a longer entry, and left_out counts them: each is still in its Series' file. Each finding is written on one line of its own. The table of contents, the list of findings and a Series' file are each whole, but fetched together they can be of different updates of the files: where two differ, fetch them again later, and they agree once both are of one update. Version 1 only ever gains fields: a field, once in a v1 file, keeps its name, its type and its meaning, and a reader ignores any field it does not know, which is why no object in this schema forbids members it does not list. A change that would break a reader is published as v2, beside v1.",
+  "description": "Ranked list of dated full-timeline findings from Method findings v2 at `v1/findings-v2.json`. Includes severity and kind counts, UTC `started_at` and `ended_at` timestamps, Series file URLs, and Method definitions, thresholds, and inputs. Each entry matches `derivations.findings_v2.findings` in its Series file, with `url` added beside `series_id` for direct lookup. Entries whose compact JSON fits in 16,384 bytes are listed in rank order up to 950,000 bytes total (counting each entry's size plus 6 bytes). Larger entries and entries past the budget are omitted and counted in `left_out`, while staying in their Series files. Each finding sits on a separate line. Because files publish independently, this list, the index, and Series files can come from different updates: retry later if they disagree. Version 1 only ever gains fields, keeping each field's name, type, and meaning while readers ignore unknown members. That is why no object in this schema forbids unlisted members. Breaking changes ship as v2, beside v1.",
   "type": "object",
   "required": ["schema", "schema_url", "index", "url", "method", "definitions", "thresholds", "inputs", "count", "left_out", "by_severity", "by_kind", "findings"],
   "properties": {
@@ -51,13 +51,13 @@
     "string_or_null": { "description": "A string, or null.", "anyOf": [{ "type": "string" }, { "type": "null" }] },
     "definitions": { "description": "How each number is made, in the Method's words, by name.", "type": "object", "additionalProperties": { "description": "One definition, in the Method's words, under the name of what it defines.", "type": "string" } },
     "target": {
-      "description": "What the Series' Runs ran on, in the provider's own words, as each Run file gives them: provider, the provider's name; for aws, instance_type and availability_zone_id too, each null when the box could not read it. For any other provider, unknown included, provider alone.",
+      "description": "What the Series' Runs ran on, in the provider's own vocabulary from each Run file. Always includes `provider`. For `aws`, also includes `instance_type` and `availability_zone_id` (null if unreadable). Other providers, including `unknown`, include `provider` alone.",
       "type": "object",
       "required": ["provider"],
       "properties": {
-        "provider": { "description": "The provider the Runs ran on: aws; or unknown, when the box could not read its instance ID.", "type": "string" },
-        "instance_type": { "description": "For aws: the EC2 instance type; null when the box could not read it. Absent for any other provider.", "anyOf": [{ "type": "string" }, { "type": "null" }] },
-        "availability_zone_id": { "description": "For aws: the Availability Zone ID; null when the box could not read it. Absent for any other provider.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
+        "provider": { "description": "Provider the Runs ran on (`aws`, or `unknown` when the box could not read its instance ID).", "type": "string" },
+        "instance_type": { "description": "For `aws`, the EC2 instance type, or null when unreadable. Absent for other providers.", "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "availability_zone_id": { "description": "For `aws`, the Availability Zone ID, or null when unreadable. Absent for other providers.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
       },
       "additionalProperties": { "description": "Another field of what the Runs ran on, for a provider whose target LedgerMath reads with other fields.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
     },
@@ -91,16 +91,16 @@
       }
     },
     "finding_v2": {
-      "description": "One dated finding of Method findings v2: its Series' identity and file address, its kind, severity, started_at and ended_at UTC timestamps, its summary in words, and the figures it was read from by kind.",
+      "description": "One dated finding from Method findings v2. Includes Series identity, Series file URL, kind, severity, UTC `started_at` and `ended_at`, summary text, and kind-specific source figures.",
       "type": "object",
       "required": ["id", "kind", "severity", "started_at", "ended_at", "series_id", "url", "benchmark", "params", "build", "service", "target", "summary"],
       "properties": {
-        "id": { "description": "The first 12 lower-case hex digits of the SHA-256 of canonical JSON of the finding's kind, its Series' id and what tells it from another finding of that kind on that Series.", "type": "string" },
+        "id": { "description": "First 12 lowercase hex digits of the SHA-256 of canonical JSON holding the finding's kind, Series ID, and distinguishing fields.", "type": "string" },
         "kind": { "description": "Which rule found it.", "enum": ["code_or_kernel_shift", "cloud_step", "cloud_drift", "transient_spike", "multimodal_levels", "best_value"] },
         "severity": { "description": "How much a reader should mind it.", "enum": ["high", "medium", "info"] },
         "started_at": { "description": "When the finding began (UTC timestamp from the underlying Run points).", "$ref": "#/$defs/time" },
         "ended_at": { "description": "When the finding ended or was most recently observed (UTC timestamp from the underlying Run points).", "$ref": "#/$defs/time" },
-        "series_id": { "description": "The id of the Series it is of; for best_value, the leader's.", "type": "string" },
+        "series_id": { "description": "The Series ID this finding describes (for `best_value`, the leader's Series ID).", "type": "string" },
         "url": { "description": "The address of that Series' file, v1/series/<id>.json.", "$ref": "#/$defs/url" },
         "benchmark": { "description": "The Series' benchmark.", "type": "string" },
         "params": { "description": "The Series' parameter set.", "type": "object", "additionalProperties": { "description": "One parameter's value, under its name.", "anyOf": [{ "type": "string" }, { "type": "number" }, { "type": "boolean" }] } },
@@ -153,7 +153,7 @@
             "properties": {
               "id": true, "kind": true, "severity": true, "started_at": true, "ended_at": true, "series_id": true, "url": true, "benchmark": true, "params": true, "build": true, "service": true, "target": true, "summary": true,
               "group": { "description": "The group's letter.", "type": "string" },
-              "window": { "description": "tail: the newest Runs; newest_run: the newest alone.", "enum": ["tail", "newest_run"] },
+              "window": { "description": "Detection window: `tail` for the newest Runs, or `newest_run` for the newest Run alone.", "enum": ["tail", "newest_run"] },
               "direction": { "$ref": "#/$defs/finding_direction" },
               "pct_change": { "$ref": "#/$defs/finding_pct_change" },
               "z_score": { "description": "The change in baseline standard deviations.", "type": "number" },

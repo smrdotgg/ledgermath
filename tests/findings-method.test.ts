@@ -270,7 +270,7 @@ describe("cloud_drift", () => {
 		expect(drift.recent).toEqual({ runs: 4, median_ns: medianOf(tail), run_ids: series.points.slice(20).map((p) => p.run) });
 		expect(drift.baseline).toMatchObject({ runs: 20, median_ns: center, first_run: series.points[0]?.run, last_run: series.points[19]?.run });
 		expect(drift.severity).toBe("medium");
-		expect(drift.summary).toContain("the newest 4 Runs of group A are");
+		expect(drift.summary).toContain("The newest 4 Runs of group A are");
 		expect(drift.summary).toContain("slower than the 20 Runs before them, with no recorded fact changing");
 	});
 
@@ -292,7 +292,7 @@ describe("cloud_drift", () => {
 		expect(drifts[0]?.window).toBe("newest_run");
 		expect(drifts[0]?.severity).toBe("info");
 		expect(drifts[0]?.recent.run_ids).toEqual([series.points[20]?.run as string]);
-		expect(drifts[0]?.summary).toContain("the newest Run of group A is");
+		expect(drifts[0]?.summary).toContain("The newest Run of group A is");
 	});
 
 	test("not with fewer than 6 Runs", () => {
@@ -434,7 +434,7 @@ describe("best_value", () => {
 		expect(memory.series_id).toBe(memory.leader.series_id);
 		expect(file.by_series[memory.runner_up.series_id]).toContain(memory.id);
 		expect(memory.summary).toBe(
-			"memory_read (path avx2, threads 1), static build: of 3 instance types priced, m5.large has the lowest price per GB/s of sustained rate, per hour, $0.009600, 4.76 times less than i4i.2xlarge at $0.04573.",
+			"memory_read (path avx2, threads 1), static build. Of 3 priced instance types, m5.large has the lowest price per GB/s of sustained rate, per hour at $0.009600. That is 4.76 times less than i4i.2xlarge at $0.04573.",
 		);
 		const disk = values[1] as ValueFinding;
 		expect(disk.leader.instance_type).toBe("m5.large");
@@ -452,7 +452,7 @@ describe("best_value", () => {
 		expect(value?.metric).toBe("compute_usd_per_1m_ops");
 		expect(value?.leader.value).toBeCloseTo((0.096 / 3600) * 20e-9 * 1e6, 20);
 		expect(value?.summary).toBe(
-			"hash (algorithm crc32), static build: of 2 instance types priced, m5.large has the lowest cost of the box's time per million operations, $5.333e-7, 7.08 times less than c6i.8xlarge at $3.778e-6.",
+			"hash (algorithm crc32), static build. Of 2 priced instance types, m5.large has the lowest cost of the box's time per million operations at $5.333e-7. That is 7.08 times less than c6i.8xlarge at $3.778e-6.",
 		);
 	});
 
@@ -526,7 +526,7 @@ describe("the file", () => {
 			expect(finding.summary).not.toContain("timeout_ms");
 		}
 		const drift = of(file, "cloud_drift")[0] as DriftFinding;
-		expect(drift.summary.startsWith("disk_read_random (disk root_volume), static build, on m5.large in zone use2-az3: the newest 4 Runs of group A are")).toBe(true);
+		expect(drift.summary.startsWith("disk_read_random (disk root_volume), static build, on m5.large in zone use2-az3. The newest 4 Runs of group A are")).toBe(true);
 	});
 
 	test("a param, service or instance type that would name an option, an issue, a section, a file or a README is left out of a summary, which still passes the published words' rules", () => {
@@ -541,8 +541,8 @@ describe("the file", () => {
 		const file = derive({ runs: runsFile(series), economics: priced });
 		const drifts = of(file, "cloud_drift");
 		expect(drifts).toHaveLength(2);
-		for (const drift of drifts) expect(drift.summary.startsWith("hash (path scalar), static build, on an unknown instance type in zone use2-az3: the newest 4 Runs of group A are")).toBe(true);
-		expect(of(file, "best_value")[0]?.summary.startsWith("hash (path scalar), static build: of 2 instance types priced, ")).toBe(true);
+		for (const drift of drifts) expect(drift.summary.startsWith("hash (path scalar), static build, on an unknown instance type in zone use2-az3. The newest 4 Runs of group A are")).toBe(true);
+		expect(of(file, "best_value")[0]?.summary.startsWith("hash (path scalar), static build. Of 2 priced instance types, ")).toBe(true);
 		for (const finding of file.findings) {
 			expect({ kind: finding.kind, found: rules.referencesIn(finding.summary) }).toEqual({ kind: finding.kind, found: [] });
 			for (const word of ["--quick", "test:", "pr 5", "section 2", "readme", "dev-log", "bun.lock"]) expect({ kind: finding.kind, word, holds: finding.summary.includes(word) }).toEqual({ kind: finding.kind, word, holds: false });

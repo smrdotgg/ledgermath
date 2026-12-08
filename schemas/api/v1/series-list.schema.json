@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:ledgermath:api:v1:series-list",
   "title": "LedgerMath data API, version 1: the list of Series",
-  "description": "v1/series.json: one row per Series, each with the address of its own file; what a Series is, in LedgerMath's words (definition); the Run files read, and those that could not be (runs_read, unreadable); and each Method's own words for what its numbers mean. A Series is the Runs of one benchmark, parameter set (params), build, target (what they ran on, in the provider's words: for aws, the instance type and Availability Zone ID) and Service: LedgerMath's own definition, the same for every Method. A versioned Method turns a Series' Runs into a Derivation; a row holds a summary of each Method's Derivation of the Series under derivations, keyed <method name>_v<version>, and the Series' file holds them in full. The row's figures are the Derivations' own, at the same paths, nothing rounded, less the bulky parts. The histograms are in the Series' file. The lists of Runs behind each figure are in no file: each is recovered from the points of the Series' month files (the Series' file lists them), in order of start, then Run id: for a percentile of time per repetition, every counted point; for a percentile of bytes per second, every counted point whose bytes_per_repetition is not null; for a group, under either Method, the points with that group's letter, counted or not, and then, for one of the group's percentiles, the same filter as the Series' percentile of that statistic. Each row is written on one line of its own. Each benchmark's rows are also in a file of their own, v1/benchmarks/<benchmark>.json, which the table of contents lists (benchmarks), byte for byte as they are here when both files are of one update, so that a reader need not fetch this whole list to find one Series; the table of contents says when the two can differ and which rows are in no such file (benchmarks.about), and counts them. Version 1 only ever gains fields: a field, once in a v1 file, keeps its name, its type and its meaning, and a reader ignores any field it does not know, which is why no object in this schema forbids members it does not list. A new Method, or a new version of one, is a new key beside the old ones. A change that would break a reader is published as v2, beside v1.",
+  "description": "Complete Series catalog at `v1/series.json`, with one row per Series and its Series file URL. Also includes LedgerMath's Series `definition`, `runs_read`, `unreadable` Run files, and each Method's definitions. A Series groups Runs sharing benchmark, `params`, `build`, `target` (for `aws`, instance type and Availability Zone ID), and `service` across every Method. Each row summarizes every Method's Derivation under `derivations` (`<method name>_v<version>`), while the Series file holds full details and histograms. Row numbers match the Derivations unrounded, omitting bulky fields and per-figure Run ID lists. Recover any figure's Run IDs from the Series' month files in start-time then Run-ID order. For `time_per_repetition_ns`, take all counted points. For `bytes_per_second`, take counted points with non-null `bytes_per_repetition`. For a group, filter points by group letter and apply the same metric filter. Each row sits on a separate line. Each benchmark's rows also appear in `v1/benchmarks/<benchmark>.json`, byte for byte as they are here when both files are of one update. Check `benchmarks.about` in the table of contents for update timing and omitted rows. Version 1 only ever gains fields, keeping each field's name, type, and meaning while readers ignore unknown members. That is why no object in this schema forbids unlisted members. New Methods appear under new keys, and breaking changes ship as v2, beside v1.",
   "type": "object",
   "required": ["schema", "schema_url", "index", "url", "count", "newest_run_started_at", "definition", "runs_read", "unreadable", "methods", "series"],
   "properties": {
@@ -12,22 +12,22 @@
     "url": { "description": "This file's own address.", "$ref": "#/$defs/url" },
     "count": { "description": "How many Series are listed.", "type": "integer", "minimum": 0 },
     "newest_run_started_at": {
-      "description": "When the newest Run of any Series started; null when there is no Series.",
+      "description": "Start time of the newest Run across all Series, or null when there are no Series.",
       "anyOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }]
     },
     "definition": { "$ref": "#/$defs/series_definition" },
     "runs_read": { "description": "Run files read: every Run file of the evidence, whether it validates against the Run schema or not. Which can be read is decided before any Method runs, the same for every Method.", "type": "integer", "minimum": 0 },
     "unreadable": {
-      "description": "The Run files that could not be read, in order of path: each does not validate against the Run schema, so it is in no Series and no Method reads it. Each is listed with why and the address of the file.",
+      "description": "Run files that failed Run-schema validation, sorted by path, with each file's URL and validation errors. These files belong to no Series and no Method reads them.",
       "type": "array",
       "items": { "$ref": "#/$defs/unreadable" }
     },
     "methods": {
-      "description": "Each Method's own words, as LedgerMath's Method writes them beside its Derivations, keyed <method name>_v<version>: which Series it derives (definitions.applies_to), how each number is made, and what splits a Series into groups. A Method's words do not say what a Series is: definition does, for every Method.",
+      "description": "Method documentation keyed `<method name>_v<version>`, covering which Series each Method derives (`definitions.applies_to`), figure formulas, and group split rules. The top-level `definition` defines what a Series is across all Methods.",
       "type": "object",
       "properties": {
         "runs_v1": {
-          "description": "Method runs, version 1: every Series; one number per Run, and the 5th, 50th and 95th percentiles across Runs.",
+          "description": "Method runs v1 documentation: covers every Series with one median per Run and 5th, 50th, and 95th percentiles across Runs.",
           "type": "object",
           "required": ["method", "definitions", "split_on", "left_out", "not_split_on", "sections"],
           "properties": {
@@ -48,7 +48,7 @@
                   "changed_within_run": { "description": "Of those, the Runs whose before-dump and after-dump hold different hashes for it, or only one of which holds it.", "type": "integer", "minimum": 0 },
                   "boot_pairs": { "description": "Pairs of consecutive Runs of one boot, whatever their Series, at least one of whose before-dumps holds the section. A pair neither of whose before-dumps holds it is not counted for it, so the count can differ from section to section.", "type": "integer", "minimum": 0 },
                   "changed_within_boot": { "description": "Of those, the pairs whose before-dumps hold different hashes for it, or only one of which holds it.", "type": "integer", "minimum": 0 },
-                  "series_pairs": { "description": "Pairs of consecutive Runs of one Series, summed over every Series, at least one of whose before-dumps holds the section. A pair neither of whose before-dumps holds it is not counted for it: a section the dumps began to hold later is counted only from the pair where it first appears, so the count can differ from section to section.", "type": "integer", "minimum": 0 },
+                  "series_pairs": { "description": "Total consecutive Run pairs across all Series where at least one before-dump includes this section. Pairs where neither dump includes the section are skipped, so newer sections have lower pair counts.", "type": "integer", "minimum": 0 },
                   "changed_between_runs": { "description": "Of those, the pairs whose before-dumps hold different hashes for it, or only one of which holds it.", "type": "integer", "minimum": 0 },
                   "split_on": { "description": "The split fact read from the section, or null.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
                 }
@@ -57,7 +57,7 @@
           }
         },
         "requests_v1": {
-          "description": "Method requests, version 1: the Series whose samples are requests; each phase of a request, across the requests, within each Run and pooled across Runs.",
+          "description": "Method requests v1 documentation: per-Run and pooled request phase latency distributions for Series whose samples are HTTP requests.",
           "type": "object",
           "required": ["method", "definitions", "phases", "percentiles", "histogram", "request_facts", "split_on", "left_out"],
           "properties": {
@@ -72,7 +72,7 @@
           }
         },
         "ops_v1": {
-          "description": "Method ops, version 1: the Series whose streams tally their operations' times in op_histogram events; each metric's times, within each Run and pooled across Runs. Present when the files are cut from it.",
+          "description": "Method ops v1 documentation: per-Run and pooled latency distributions for Series whose streams emit `op_histogram` events. Present when ops v1 ran.",
           "type": "object",
           "required": ["method", "definitions", "percentiles", "histogram", "split_on", "left_out"],
           "properties": {
@@ -94,7 +94,7 @@
               "required": ["bins_per_doubling", "exact_below_ns", "precision", "definition"],
               "properties": {
                 "bins_per_doubling": { "description": "How many bins each doubling of time is cut into, from exact_below_ns on.", "type": "integer" },
-                "exact_below_ns": { "description": "Below this many nanoseconds, every nanosecond is a bin of its own.", "type": "integer" },
+                "exact_below_ns": { "description": "Below this nanosecond threshold, every nanosecond has a separate bin.", "type": "integer" },
                 "precision": { "description": "A percentile is within this fraction of the exact percentile of the same times.", "type": "number" },
                 "definition": { "description": "How a time's bin is found, in the Method's words.", "type": "string" }
               }
@@ -104,7 +104,7 @@
           }
         },
         "requests_v2": {
-          "description": "Method requests, version 2: the Series whose requests end in http_op_ended or http_op_failed; each phase of a request, within each Run and pooled across Runs. Version 1 goes on deriving the Series whose requests end in response_ended, and no Series is derived by both. Present when the files are cut from it.",
+          "description": "Method requests v2 documentation: per-Run and pooled request phase latencies for streams ending in `http_op_ended` or `http_op_failed`. Version 1 continues deriving `response_ended` Series with no overlap. Present when requests v2 ran.",
           "type": "object",
           "required": ["method", "definitions", "phases", "percentiles", "histogram", "request_facts", "split_on", "left_out"],
           "properties": {
@@ -119,7 +119,7 @@
           }
         },
         "probes_v1": {
-          "description": "Method probes, version 1: the Series whose streams emit ec2_probe events; probe outcome counts, Spot prices and launch-to-running latencies, within each Run and pooled across Runs. Present when the files are cut from it.",
+          "description": "Method probes v1 documentation: per-Run and pooled probe counts, Spot prices, and launch latencies for Series emitting `ec2_probe` events. Present when probes v1 ran.",
           "type": "object",
           "required": ["method", "definitions", "split_on", "left_out"],
           "properties": {
@@ -130,7 +130,7 @@
           }
         },
         "economics_v1": {
-          "description": "Method economics, version 1: the unit economics of every Series of runs v1, each figure citing the AWS prices it was made from, read from the price files the table of contents lists. Present when the files are cut from it.",
+          "description": "Method economics v1 documentation: unit economics for every runs v1 Series, citing AWS prices from the daily price files. Present when economics v1 ran.",
           "type": "object",
           "required": ["method", "definitions", "constants", "volumes", "regions"],
           "properties": {
@@ -138,7 +138,7 @@
             "definitions": { "$ref": "#/$defs/definitions" },
             "constants": { "$ref": "#/$defs/economics_constants" },
             "volumes": {
-              "description": "Each distinct EBS volume the Series measured, as their Runs recorded it (each Series' volume), sorted by name, then type, size, IOPS and throughput: one name may appear with more than one spec, the root volume of one instance type and of another.",
+              "description": "Distinct EBS volume specs recorded across measured Series, sorted by name, type, size, IOPS, and throughput. One disk name can appear multiple times with different specs across instance types.",
               "type": "array",
               "items": {
                 "description": "One EBS volume.",
@@ -170,7 +170,7 @@
           }
         },
         "findings_v1": {
-          "description": "Method findings, version 1: what the figures show that a reader should know, each finding by a fixed rule, ranked. Present when the files are cut from it; each Series' file gives its findings, and the table of contents the first of every Series'.",
+          "description": "Method findings v1 documentation: deterministic ranked findings across all Series. Present when findings v1 ran, with per-Series findings in each Series file and top findings in the index.",
           "type": "object",
           "required": ["method", "definitions", "thresholds", "inputs"],
           "properties": {
@@ -194,7 +194,7 @@
       }
     },
     "series": {
-      "description": "One row per Series, in the order benchmark; target (its provider, then, for aws, instance type and zone ID); service; params; build.",
+      "description": "One row per Series, ordered by `benchmark`, `target` (`provider`, then `instance_type` and `availability_zone_id` for `aws`), `service`, `params`, and `build`.",
       "type": "array",
       "items": { "$ref": "#/$defs/row" }
     }
@@ -216,12 +216,12 @@
     },
     "definitions": { "description": "How each number is made, in the Method's words, by name.", "type": "object", "additionalProperties": { "description": "One definition, in the Method's words, under the name of what it defines.", "type": "string" } },
     "split_fact": {
-      "description": "A fact the Runs record, by name, with the Method's words for it: under split_on, a fact a Series is split into groups on, and where it is read from; under not_split_on, one or more Run fields or dump sections that do not split a Series, and why.",
+      "description": "A Run-recorded fact paired with the Method's explanation. Under `split_on`, describes a fact that splits a Series into groups. Under `not_split_on`, lists Run fields or dump sections that do not split groups and why.",
       "type": "object",
       "required": ["fact", "what"],
       "properties": {
-        "fact": { "description": "The fact's name. In split_on, the name under which a group's facts give its value; in not_split_on, the Run fields or dump sections it names, separated by commas when there are more than one.", "type": "string" },
-        "what": { "description": "In the Method's words: in split_on, what the fact is and where it is read from; in not_split_on, why it does not split a Series.", "type": "string" },
+        "fact": { "description": "Fact name. In `split_on`, matches the key in the `facts` object of each group. In `not_split_on`, lists Run fields or dump sections (comma-separated when multiple).", "type": "string" },
+        "what": { "description": "Method explanation: in `split_on`, what the fact is and where it comes from. In `not_split_on`, why it does not split groups.", "type": "string" },
         "section": { "description": "The dump section it is read from, if it is.", "type": "string" }
       }
     },
@@ -236,14 +236,14 @@
       }
     },
     "unreadable": {
-      "description": "A Run file that could not be read: it does not validate against the Run schema, so it is in no Series and no Method reads it.",
+      "description": "A Run file that failed Run-schema validation, so it belongs to no Series and no Method reads it.",
       "type": "object",
       "required": ["id", "path", "sha256", "reason", "evidence"],
       "properties": {
         "id": { "description": "The Run file's name without .json, taken from its path whatever the file holds.", "type": "string" },
         "path": { "description": "The Run file's path, runs/<yyyy>/<mm>/<dd>/<id>.json: the name LedgerMath gives it, and its address under the API's base (evidence).", "type": "string" },
         "sha256": { "description": "The sha256 of the Run file's bytes, in hex.", "type": "string", "pattern": "^[0-9a-f]{64}$" },
-        "reason": { "description": "Why it does not validate against the Run schema: each error the validator gives, with where in the file it is, joined by \"; \".", "type": "string" },
+        "reason": { "description": "Validation errors explaining why the Run file failed the Run schema, with locations joined by `\"; \"`.", "type": "string" },
         "evidence": { "description": "The Run file's address.", "$ref": "#/$defs/url" }
       }
     },
@@ -268,12 +268,12 @@
       }
     },
     "histogram_definition": {
-      "description": "How each phase's times are tallied in fixed bins, the same for every Run, so that the tallies of different Runs add: a pooled percentile is read from the summed bins.",
+      "description": "Fixed binning scheme shared across all Runs so phase tallies add cleanly. Pooled percentiles are computed from summed bins.",
       "type": "object",
       "required": ["bins_per_doubling", "exact_below_ns", "precision", "definition"],
       "properties": {
         "bins_per_doubling": { "description": "How many bins each doubling of time is cut into, from exact_below_ns on.", "type": "integer" },
-        "exact_below_ns": { "description": "Below this many nanoseconds, every nanosecond is a bin of its own.", "type": "integer" },
+        "exact_below_ns": { "description": "Below this nanosecond threshold, every nanosecond has a separate bin.", "type": "integer" },
         "precision": { "description": "A pooled percentile is within this fraction of the exact percentile of the same requests.", "type": "number" },
         "definition": { "description": "How a time's bin is found, in the Method's words.", "type": "string" }
       }
@@ -293,18 +293,18 @@
       "additionalProperties": { "description": "One parameter's value, under the parameter's name, as each Run was given it.", "anyOf": [{ "type": "string" }, { "type": "number" }, { "type": "boolean" }] }
     },
     "target": {
-      "description": "What the Series' Runs ran on, in the provider's own words, as each Run file gives them: provider, the provider's name; for aws, instance_type and availability_zone_id too, each null when the box could not read it. For any other provider, unknown included (a box that could not read its instance ID), provider alone: no field of one provider is in another's target. A field of a provider whose target LedgerMath reads with other fields is a member of its own, a string or null.",
+      "description": "What the Series' Runs ran on, in the provider's own vocabulary from each Run file. Always includes `provider`. For `aws`, also includes `instance_type` and `availability_zone_id` (each null if unreadable). For any other provider, including `unknown`, includes `provider` alone. Additional provider-specific target fields appear as separate string-or-null members.",
       "type": "object",
       "required": ["provider"],
       "properties": {
-        "provider": { "description": "The provider the Runs ran on, whose words the other members are: aws; or unknown, when the box could not read its instance ID.", "type": "string" },
-        "instance_type": { "description": "For aws: the EC2 instance type, as the provider names it; null when the box could not read it. Absent for any other provider.", "anyOf": [{ "type": "string" }, { "type": "null" }] },
-        "availability_zone_id": { "description": "For aws: the Availability Zone ID, as the provider names it (such as use2-az3, which names the same zone in every account); null when the box could not read it. Absent for any other provider.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
+        "provider": { "description": "Provider the Runs ran on (`aws`, or `unknown` when the box could not read its instance ID).", "type": "string" },
+        "instance_type": { "description": "For `aws`, the EC2 instance type reported by the box, or null when unreadable. Absent for other providers.", "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "availability_zone_id": { "description": "For `aws`, the provider Availability Zone ID (such as `use2-az3`, consistent across accounts), or null when unreadable. Absent for other providers.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
       },
       "additionalProperties": { "description": "Another field of what the Runs ran on, for a provider whose target LedgerMath reads with other fields: the provider's words, or null when the box could not read them.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
     },
     "service": {
-      "description": "The name of the Service the Series' Runs measured, such as s3_fixtures, or null for Runs that measured none. The Service's inputs (its endpoint, say) are not part of the Series, so a Service set up anew stays one Series: they are in each Run file, and, for a Series Method requests v1 derives, in its recorded services.",
+      "description": "Name of the Service measured by this Series (such as `s3_fixtures`), or null when none applies. Service inputs such as endpoints are excluded from the Series key, so recreated Services stay in one Series. Those inputs live in each Run file and in `recorded.services` for requests v1 Series.",
       "anyOf": [{ "type": "string" }, { "type": "null" }]
     },
     "series_definition": {
@@ -327,7 +327,7 @@
       }
     },
     "stat_summary": {
-      "description": "Percentiles of time per repetition across the Series' counted Runs. Every counted Run has a time per repetition. A counted Run's time per repetition is infinite, past a double's range, when it is the mean of its two middle samples' ns_per_repetition and their sum overflows (both near the top of a double's range; no real clock comes near): JSON cannot hold it, so its point shows null, and it is counted here all the same; a percentile taken from it, or interpolated towards it, is null. The Runs behind them are the Series' counted points, as its month files hold them.",
+      "description": "Percentiles of time per repetition across counted Runs of the Series. Every counted Run has a time per repetition, though an overflowing even-count median cannot be written in JSON and appears as null on its point. Such a Run still counts here, and any percentile equal to or interpolated toward it is null. The underlying Runs are the counted points in the Series' month files.",
       "type": "object",
       "required": ["count", "p5", "p50", "p95"],
       "properties": {
@@ -338,18 +338,18 @@
       }
     },
     "bytes_per_second_summary": {
-      "description": "Percentiles of bytes per second across the Series' counted Runs that observed a finite bytes per repetition above 0. A Run among them whose bytes per second is infinite, past a double's range (chiefly one whose time per repetition is 0), cannot have it written in JSON: it is counted here all the same, and a percentile taken from it, or interpolated towards it, is null. The Runs behind them are the Series' counted points whose bytes_per_repetition is not null, as its month files hold them.",
+      "description": "Percentiles of bytes per second across counted Runs of the Series that observed a finite positive bytes_per_repetition. If a Run's bytes per second overflows a double (for example when time per repetition is 0), JSON cannot represent it. That Run still counts here, and any percentile equal to or interpolated toward it is null. The underlying Runs are the counted points with non-null bytes_per_repetition in the Series' month files.",
       "type": "object",
       "required": ["count", "p5", "p50", "p95"],
       "properties": {
         "count": { "description": "Counted Runs that observed a finite bytes per repetition above 0, a Run with a bytes per second that is not a finite number included.", "type": "integer", "minimum": 1 },
-        "p5": { "description": "The 5th percentile of the bytes per second of the counted Runs that observed a finite bytes per repetition above 0 (count of them), by linear interpolation between closest ranks (R type 7). Null when it is infinite or undefined: taken from, or interpolated towards, a bytes per second that is not a finite number.", "$ref": "#/$defs/number_or_null" },
-        "p50": { "description": "The 50th percentile of the bytes per second of the counted Runs that observed a finite bytes per repetition above 0 (count of them), by linear interpolation between closest ranks (R type 7). Null when it is infinite or undefined: taken from, or interpolated towards, a bytes per second that is not a finite number.", "$ref": "#/$defs/number_or_null" },
-        "p95": { "description": "The 95th percentile of the bytes per second of the counted Runs that observed a finite bytes per repetition above 0 (count of them), by linear interpolation between closest ranks (R type 7). Null when it is infinite or undefined: taken from, or interpolated towards, a bytes per second that is not a finite number.", "$ref": "#/$defs/number_or_null" }
+        "p5": { "description": "The 5th percentile of bytes per second across the counted Runs that observed finite positive bytes_per_repetition, using R type 7 linear interpolation. Null when infinite or undefined because of a non-finite Run value.", "$ref": "#/$defs/number_or_null" },
+        "p50": { "description": "The 50th percentile of bytes per second across the counted Runs that observed finite positive bytes_per_repetition, using R type 7 linear interpolation. Null when infinite or undefined because of a non-finite Run value.", "$ref": "#/$defs/number_or_null" },
+        "p95": { "description": "The 95th percentile of bytes per second across the counted Runs that observed finite positive bytes_per_repetition, using R type 7 linear interpolation. Null when infinite or undefined because of a non-finite Run value.", "$ref": "#/$defs/number_or_null" }
       }
     },
     "request_stats": {
-      "description": "One phase over a set of requests, in nanoseconds: the count of requests, the least and greatest time, and each percentile the count supports (null when it does not), with how many requests are ranked at or above each one reported.",
+      "description": "Statistics in nanoseconds for one request phase: count, min, max, and each supported percentile (null if unsupported). Also includes `at_or_above` counts for every reported percentile.",
       "type": "object",
       "required": ["count", "min", "max", "p50", "p90", "p95", "p99", "p99.9", "at_or_above"],
       "properties": {
@@ -365,18 +365,18 @@
           "description": "For each percentile reported, how many requests are ranked at or above it (ties counted by rank).",
           "type": "object",
           "properties": {
-            "p50": { "description": "How many requests are ranked at or above the 50th percentile; absent when it is not reported.", "type": "integer" },
-            "p90": { "description": "How many requests are ranked at or above the 90th percentile; absent when it is not reported.", "type": "integer" },
-            "p95": { "description": "How many requests are ranked at or above the 95th percentile; absent when it is not reported.", "type": "integer" },
-            "p99": { "description": "How many requests are ranked at or above the 99th percentile; absent when it is not reported.", "type": "integer" },
-            "p99.9": { "description": "How many requests are ranked at or above the 99.9th percentile; absent when it is not reported.", "type": "integer" }
+            "p50": { "description": "How many requests rank at or above the 50th percentile. Absent when p50 is null.", "type": "integer" },
+            "p90": { "description": "How many requests rank at or above the 90th percentile. Absent when p90 is null.", "type": "integer" },
+            "p95": { "description": "How many requests rank at or above the 95th percentile. Absent when p95 is null.", "type": "integer" },
+            "p99": { "description": "How many requests rank at or above the 99th percentile. Absent when p99 is null.", "type": "integer" },
+            "p99.9": { "description": "How many requests rank at or above the 99.9th percentile. Absent when p99.9 is null.", "type": "integer" }
           }
         }
       }
     },
     "number_or_null": { "description": "A number, or null.", "anyOf": [{ "type": "number" }, { "type": "null" }] },
     "phase_stats": {
-      "description": "Each phase's statistics, by phase; a phase no request had is absent (dns, connect and tls over a kept connection).",
+      "description": "Statistics keyed by request phase. Any phase absent from all requests is omitted (such as dns, connect, and tls over a reused connection).",
       "type": "object",
       "properties": {
         "dns": { "$ref": "#/$defs/request_stats" },
@@ -402,11 +402,11 @@
         "target": { "$ref": "#/$defs/target" },
         "service": { "$ref": "#/$defs/service" },
         "runs": { "description": "Runs in the Series, counted or not.", "type": "integer", "minimum": 1 },
-        "boots": { "description": "How many boots its Runs were made on: the distinct boots its points name, counted or not. A boot is one fresh machine; each point names its boot (boot) and links its summary (boot_summary). Written since layout 2 (the layout of v1/index.json); a row written before it lacks it.", "type": "integer", "minimum": 1 },
+        "boots": { "description": "How many distinct boots produced this Series' Runs, counted or not. A boot is one fresh machine, named in the `boot` field of each point alongside its `boot_summary` link. Written since layout 2, so rows written earlier omit it.", "type": "integer", "minimum": 1 },
         "oldest_run_started_at": { "description": "When its oldest Run started.", "$ref": "#/$defs/time" },
         "newest_run_started_at": { "description": "When its newest Run started: the moment a citation of the Series as it stands names.", "$ref": "#/$defs/time" },
         "derivations": {
-          "description": "A summary of each Method's Derivation of the Series, keyed <method name>_v<version>: a key for each Method that derives it, at least one. Method runs v1 derives every Series; Method requests v1 only those whose samples are requests, and its key is absent from the others.",
+          "description": "Summary of each Method's Derivation of the Series, keyed as `<method name>_v<version>`, with at least one key. Method runs v1 derives every Series. Method requests v1 derives only request Series and is absent from others.",
           "type": "object",
           "minProperties": 1,
           "properties": {
@@ -417,10 +417,10 @@
               "properties": {
                 "method": { "$ref": "#/$defs/method_runs" },
                 "counted_runs": { "description": "Runs this Method counts.", "type": "integer", "minimum": 0 },
-                "failed_runs": { "description": "Runs it does not count: shown in their month's file with why, in no percentile.", "type": "integer", "minimum": 0 },
+                "failed_runs": { "description": "Runs excluded by this Method, shown in their month file with failure reasons and omitted from every percentile.", "type": "integer", "minimum": 0 },
                 "groups": { "description": "How many groups its split facts make of the Series' Runs.", "type": "integer", "minimum": 1 },
                 "percentiles": {
-                  "description": "Across every counted Run of the Series, whatever its group. time_per_repetition_ns is null when no Run counts; bytes_per_second is null when no counted Run observed a finite bytes per repetition above 0.",
+                  "description": "Percentiles across every counted Run of the Series regardless of group. `time_per_repetition_ns` is null when no Run counts. `bytes_per_second` is null when no counted Run observed finite positive bytes_per_repetition.",
                   "type": "object",
                   "required": ["time_per_repetition_ns", "bytes_per_second"],
                   "properties": {
@@ -431,7 +431,7 @@
               }
             },
             "requests_v1": {
-              "description": "A summary of Method requests v1's Derivation of the Series; absent when that Method does not derive it.",
+              "description": "Summary of Method requests v1's Derivation of the Series. Absent when requests v1 does not derive it.",
               "type": "object",
               "required": ["method", "counted_runs", "failed_runs", "groups", "pool"],
               "properties": {
@@ -453,13 +453,13 @@
               }
             },
             "ops_v1": {
-              "description": "A summary of Method ops v1's Derivation of the Series; absent when that Method does not derive it.",
+              "description": "Summary of Method ops v1's Derivation of the Series. Absent when ops v1 does not derive it.",
               "type": "object",
               "required": ["method", "counted_runs", "failed_runs", "groups", "pool"],
               "properties": {
                 "method": { "$ref": "#/$defs/method_ops" },
                 "counted_runs": { "description": "Runs this Method counts.", "type": "integer", "minimum": 0 },
-                "failed_runs": { "description": "Runs it does not count: shown in their month's file with why, in no figure.", "type": "integer", "minimum": 0 },
+                "failed_runs": { "description": "Runs excluded by this Method, shown in their month file with failure reasons and omitted from every figure.", "type": "integer", "minimum": 0 },
                 "groups": { "description": "How many groups its split facts, Method runs v1's, make of the Series' Runs.", "type": "integer", "minimum": 1 },
                 "pool": {
                   "description": "Every counted Run of the Series, pooled.",
@@ -467,10 +467,10 @@
                   "required": ["runs", "metrics", "metrics_left_out", "bytes_per_second"],
                   "properties": {
                     "runs": { "description": "Counted Runs.", "type": "integer", "minimum": 0 },
-                    "metrics": { "description": "At most 8 of the metrics, those whose names take at most 64 characters, in name order, each without its histogram; the Series' file holds every metric.", "type": "object", "additionalProperties": { "description": "One metric pooled, under its name.", "$ref": "#/$defs/row_ops_metric" } },
+                    "metrics": { "description": "Up to 8 metrics (with names up to 64 characters, sorted by name) without histograms. The Series file holds every metric.", "type": "object", "additionalProperties": { "description": "One metric pooled, under its name.", "$ref": "#/$defs/row_ops_metric" } },
                     "metrics_left_out": { "description": "The pool's metrics not in metrics.", "type": "integer", "minimum": 0 },
                     "bytes_per_second": {
-                      "description": "The least, median and greatest of its Runs' bytes per second, with how many gave one; null when none did.",
+                      "description": "Minimum, median, and maximum bytes per second across counted Runs that reported one, plus their count, or null when none reported it.",
                       "anyOf": [
                         {
                           "type": "object",
@@ -485,7 +485,7 @@
               }
             },
             "requests_v2": {
-              "description": "A summary of Method requests v2's Derivation of the Series; absent when that Method does not derive it.",
+              "description": "Summary of Method requests v2's Derivation of the Series. Absent when requests v2 does not derive it.",
               "type": "object",
               "required": ["method", "counted_runs", "failed_runs", "groups", "pool"],
               "properties": {
@@ -502,31 +502,31 @@
               }
             },
             "probes_v1": {
-              "description": "A summary of Method probes v1's Derivation of the Series; absent when that Method does not derive it.",
+              "description": "Summary of Method probes v1's Derivation of the Series. Absent when probes v1 does not derive it.",
               "type": "object",
               "required": ["method", "counted_runs", "failed_runs", "groups", "pool"],
               "properties": {
                 "method": { "$ref": "#/$defs/method_probes" },
                 "counted_runs": { "description": "Runs this Method counts (exit 0 or 4, with one valid ec2_probe event per counted sample).", "type": "integer", "minimum": 0 },
-                "failed_runs": { "description": "Runs it does not count: shown in their month's file with why, in no figure.", "type": "integer", "minimum": 0 },
+                "failed_runs": { "description": "Runs excluded by this Method, shown in their month file with failure reasons and omitted from every figure.", "type": "integer", "minimum": 0 },
                 "groups": { "description": "How many groups its split facts, Method runs v1's, make of the Series' Runs.", "type": "integer", "minimum": 1 },
                 "pool": { "$ref": "#/$defs/probes_pool" }
               }
             },
             "economics_v1": {
-              "description": "A summary of Method economics v1's Derivation of the Series; absent when that Method does not price it.",
+              "description": "Summary of Method economics v1's Derivation of the Series. Absent when economics v1 does not price it.",
               "type": "object",
               "required": ["method", "covered", "figures", "cpu", "per_physical_core", "per_vcpu"],
               "properties": {
                 "method": { "$ref": "#/$defs/method_economics" },
                 "covered": { "description": "Whether the instance's price is covered.", "type": "boolean" },
                 "figures": {
-                  "description": "Some of its figures, by name, each its value when covered, null when not covered or when it does not apply: the Series' file gives each with its unit, formula and the prices it cites.",
+                  "description": "Selected economics figures by name, giving each numeric value when covered or null when not covered or not applicable. The Series file gives every figure's unit, formula, and cited prices.",
                   "type": "object",
                   "required": ["usd_per_hour", "total_usd_per_hour", "usd_per_gb_s", "usd_per_10k_iops", "usd_per_1m_ops", "compute_usd_per_1m_ops", "transfer_usd_per_gb"],
                   "properties": {
                     "usd_per_hour": { "description": "The On-Demand price per hour of the instance type, in USD.", "$ref": "#/$defs/number_or_null" },
-                    "total_usd_per_hour": { "description": "What the box costs per hour while the benchmark runs, in USD: the instance, plus the EBS volume a disk benchmark measured (root or attached); the instance alone for the instance store and any benchmark on no disk.", "$ref": "#/$defs/number_or_null" },
+                    "total_usd_per_hour": { "description": "Hourly machine cost in USD while the benchmark runs: the instance plus any measured EBS volume (root or attached). Uses the instance price alone for instance-store and non-disk benchmarks.", "$ref": "#/$defs/number_or_null" },
                     "usd_per_gb_s": { "description": "The price per hour of one GB/s of the benchmark's sustained rate, in USD.", "$ref": "#/$defs/number_or_null" },
                     "usd_per_10k_iops": { "description": "The price per hour of 10,000 IOPS, in USD.", "$ref": "#/$defs/number_or_null" },
                     "usd_per_1m_ops": { "description": "The price of a million operations, in USD.", "$ref": "#/$defs/number_or_null" },
@@ -535,21 +535,21 @@
                   }
                 },
                 "cpu": {
-                  "description": "Compact CPU topology as every counted Run of the newest group recorded it; null when missing, disagreeing or non-AWS.",
+                  "description": "Compact CPU topology recorded by every counted Run of the newest group, or null when missing, disagreeing, or non-AWS.",
                   "anyOf": [{ "$ref": "#/$defs/compact_cpu" }, { "type": "null" }]
                 },
                 "per_physical_core": {
-                  "description": "Core-aware summary figures priced per physical core for single-threaded CPU benchmarks; null for multi-threaded, disk, network, S3 and probe benchmarks.",
+                  "description": "Summary figures priced per physical core for single-threaded CPU benchmarks, or null for multi-threaded, disk, network, S3, and probe benchmarks.",
                   "anyOf": [{ "$ref": "#/$defs/unit_economics_figures" }, { "type": "null" }]
                 },
                 "per_vcpu": {
-                  "description": "Core-aware summary figures priced per vCPU for single-threaded CPU benchmarks; null for multi-threaded, disk, network, S3 and probe benchmarks.",
+                  "description": "Summary figures priced per vCPU for single-threaded CPU benchmarks, or null for multi-threaded, disk, network, S3, and probe benchmarks.",
                   "anyOf": [{ "$ref": "#/$defs/unit_economics_figures" }, { "type": "null" }]
                 }
               }
             },
             "findings_v1": {
-              "description": "How many findings Method findings v1 gives of the Series, by severity and by kind; absent when that Method does not read it. The Series' file gives each.",
+              "description": "Counts of Method findings v1 findings for this Series, by severity and kind. Absent when findings v1 is not included. The Series file holds every finding in full.",
               "type": "object",
               "required": ["method", "count", "by_severity", "by_kind"],
               "properties": {
@@ -575,7 +575,7 @@
               }
             },
             "findings_v2": {
-              "description": "How many dated findings Method findings v2 gives of the Series, by severity and by kind; absent when that Method does not read it. The Series' file gives each.",
+              "description": "Counts of Method findings v2 dated findings for this Series, by severity and kind. Absent when findings v2 is not included. The Series file holds every finding in full.",
               "type": "object",
               "required": ["method", "count", "by_severity", "by_kind"],
               "properties": {
@@ -672,8 +672,8 @@
       "properties": {
         "runs": { "description": "Counted Runs.", "type": "integer", "minimum": 0 },
         "counts": { "$ref": "#/$defs/probes_counts" },
-        "spot_price": { "description": "Pooled Spot price summary across counted ok ec2_probe events; null when none observed a Spot price.", "anyOf": [{ "$ref": "#/$defs/probes_pooled_spot_price" }, { "type": "null" }] },
-        "launch_latency": { "description": "Pooled launch-to-running latency summary across counted ok ec2_probe events; null when none observed a launch latency.", "anyOf": [{ "$ref": "#/$defs/probes_pooled_launch_latency" }, { "type": "null" }] }
+        "spot_price": { "description": "Pooled Spot price summary across counted ok ec2_probe events, or null when none observed a Spot price.", "anyOf": [{ "$ref": "#/$defs/probes_pooled_spot_price" }, { "type": "null" }] },
+        "launch_latency": { "description": "Pooled launch-to-running latency summary across counted ok ec2_probe events, or null when none observed launch latency.", "anyOf": [{ "$ref": "#/$defs/probes_pooled_launch_latency" }, { "type": "null" }] }
       }
     },
     "method_economics": {
@@ -702,14 +702,14 @@
         "runs": { "description": "How many counted Runs gave the metric.", "type": "integer", "minimum": 0 },
         "count": { "description": "Every time tallied, the times past the last bin (overflow) included.", "type": "integer", "minimum": 0 },
         "overflow": { "description": "The times past the last bin.", "type": "integer", "minimum": 0 },
-        "min_ns": { "description": "The least time, in nanoseconds, exactly; null when count is 0.", "$ref": "#/$defs/number_or_null" },
-        "max_ns": { "description": "The greatest time, in nanoseconds, exactly; null when count is 0.", "$ref": "#/$defs/number_or_null" },
-        "mean_ns": { "description": "The sum of the times / count, in nanoseconds; null when count is 0.", "$ref": "#/$defs/number_or_null" },
-        "p50_ns": { "description": "The 50th percentile, in nanoseconds, read from the bins (within 1/128); null when count is under 2 or it falls past the bins.", "$ref": "#/$defs/number_or_null" },
-        "p90_ns": { "description": "The 90th percentile, in nanoseconds, read from the bins (within 1/128); null when count is under 10 or it falls past the bins.", "$ref": "#/$defs/number_or_null" },
-        "p95_ns": { "description": "The 95th percentile, in nanoseconds, read from the bins (within 1/128); null when count is under 20 or it falls past the bins.", "$ref": "#/$defs/number_or_null" },
-        "p99_ns": { "description": "The 99th percentile, in nanoseconds, read from the bins (within 1/128); null when count is under 100 or it falls past the bins.", "$ref": "#/$defs/number_or_null" },
-        "p99_9_ns": { "description": "The 99.9th percentile, in nanoseconds, read from the bins (within 1/128); null when count is under 1000 or it falls past the bins.", "$ref": "#/$defs/number_or_null" }
+        "min_ns": { "description": "Exact minimum time in nanoseconds, or null when count is 0.", "$ref": "#/$defs/number_or_null" },
+        "max_ns": { "description": "Exact maximum time in nanoseconds, or null when count is 0.", "$ref": "#/$defs/number_or_null" },
+        "mean_ns": { "description": "Mean time (sum divided by count) in nanoseconds, or null when count is 0.", "$ref": "#/$defs/number_or_null" },
+        "p50_ns": { "description": "The 50th percentile in nanoseconds read from histogram bins (within 1/128), or null when count is under 2 or it falls in overflow.", "$ref": "#/$defs/number_or_null" },
+        "p90_ns": { "description": "The 90th percentile in nanoseconds read from histogram bins (within 1/128), or null when count is under 10 or it falls in overflow.", "$ref": "#/$defs/number_or_null" },
+        "p95_ns": { "description": "The 95th percentile in nanoseconds read from histogram bins (within 1/128), or null when count is under 20 or it falls in overflow.", "$ref": "#/$defs/number_or_null" },
+        "p99_ns": { "description": "The 99th percentile in nanoseconds read from histogram bins (within 1/128), or null when count is under 100 or it falls in overflow.", "$ref": "#/$defs/number_or_null" },
+        "p99_9_ns": { "description": "The 99.9th percentile in nanoseconds read from histogram bins (within 1/128), or null when count is under 1000 or it falls in overflow.", "$ref": "#/$defs/number_or_null" }
       }
     },
     "method_name": {
@@ -732,7 +732,7 @@
       }
     },
     "figure": {
-      "description": "One figure of Method economics v1: covered, with its value, unit, formula and the prices it was made from; or not covered, with why.",
+      "description": "One Method economics v1 figure: either covered (with value, unit, formula, and cited prices) or not covered (with a reason).",
       "anyOf": [
         {
           "type": "object",
@@ -767,7 +767,7 @@
             "description": "One tier of a volume's IOPS.",
             "type": "object",
             "required": ["group", "from", "to"],
-            "properties": { "group": { "description": "AWS's group for the tier's price.", "type": "string" }, "from": { "description": "The first IOPS of the tier.", "type": "number" }, "to": { "description": "The last IOPS of the tier; null for the last tier, which has no end.", "$ref": "#/$defs/number_or_null" } }
+            "properties": { "group": { "description": "AWS's group for the tier's price.", "type": "string" }, "from": { "description": "The first IOPS of the tier.", "type": "number" }, "to": { "description": "Upper IOPS bound of the tier, or null for the unbounded top tier.", "$ref": "#/$defs/number_or_null" } }
           }
         },
         "operations_per_repetition": { "description": "The operations one repetition of each benchmark makes, by the benchmark's name, where it is more than one.", "type": "object", "additionalProperties": { "description": "One benchmark's operations per repetition, under its name.", "type": "number" } }

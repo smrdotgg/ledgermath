@@ -2820,13 +2820,13 @@ address is `--base`, so a private or test address can stand in.
   contents said 40 `memory_read` Series and 2,336 Runs while the list it links held 41 and
   2,337. As `months` gives the reader's rule for a month file and its Series file,
   `benchmarks.about` gives it for these, word for word in the schema `benchmark`: "The table
-  of contents, a benchmark's list, the list of every Series and a Series' file are each
-  whole, but fetched together they can be of different updates of the files: an update
-  writes them one after another, a cache may hold one of them from before another changed,
-  and an update that stopped part way leaves them so until the next one. Their counts and
-  rows can then differ: one may hold a Series, or count a Run, that another does not. So a
-  reader takes each file as true of its own update; where two of them differ, it fetches
-  them again later, and they agree once both are of one update." **Every benchmark whose name an address takes
+  of contents, benchmark lists, the full Series list, and Series files are each written
+  whole. Fetched together, however, they can come from different updates. An update
+  publishes files one after another, a cache may hold an older copy, and an interrupted
+  update leaves files from different updates. Their counts and rows can then differ: one
+  file may include a Series or Run that another does not. Treat each file as consistent with
+  its own update. When two files disagree, fetch them again later until both come from the
+  same update." **Every benchmark whose name an address takes
   has its list, always**: 1 to 64 characters, a lower-case letter, then lower-case letters,
   digits and underscores (what the Run schema admits for `benchmark`, which sets no length;
   `BENCHMARK_NAME` in `infra/runs/api-bucket.ts`, which the edge serves). Once published, a
@@ -2942,20 +2942,20 @@ address is `--base`, so a private or test address can stand in.
   point's `through` for exactly the points before the first point of a second group, in a
   Series of more than one group, and this field for every other point.
 - **When a month file changes.** For a given layout (the layout of v1/index.json), a month
-  file's bytes change only when (a) a Run that started in that month is added, (b) a boot
-  summary that was missing arrives, (c) a Run arrives late, having started before a Run of
-  the Series already in the files, in that month or an earlier one, or (d) a Method first
-  applies to the Series; otherwise they do not change. These four are the only causes for a
-  given layout: layout increases when LedgerMath changes how the files are written, and
-  only then may a file's bytes change without one of them. A past month is therefore not
-  immutable: each entry of the Series file's months gives its month file's sha256 and size
-  in bytes, so a reader holding a copy can tell whether it is current, and fetches the file
-  again only when the sha256 differs. A Series file and a month file fetched together can
-  still be from different updates of the files: a cache may hold one of them from before
-  the other changed, and an update that stopped halfway leaves them so until the next one.
-  So a reader checks the sha256 of every month file it fetches against the one its Series
-  file lists; on a mismatch, it fetches the Series file again, then the month file, and
-  compares again; while they still differ, it uses neither, and tries again later. (a)
+  file's bytes change only for four causes. (a) A Run that started in that month is added.
+  (b) A missing boot summary arrives. (c) A Run arrives late after starting before an
+  already published Run of the Series in that month or an earlier month. (d) A Method first
+  applies to the Series. Otherwise the bytes do not change. These four are the only causes
+  for a given layout. The layout number increases when LedgerMath changes how it writes
+  files, and only then may bytes change without one of these causes. A past month is
+  therefore not immutable. Each entry in a Series file's months list gives the month file's
+  sha256 and size in bytes. A reader holding a copy can check whether it is current and
+  fetch the file again only when the sha256 differs. A Series file and a month file fetched
+  together can still come from different updates. A cache may hold one file from before the
+  other changed, or an interrupted update may leave them out of sync until the next update.
+  Check the sha256 of every fetched month file against the value in its Series file. On a
+  mismatch, fetch the Series file again, then fetch the month file, and compare again.
+  While they still differ, use neither file and try again later. (a)
   brings the Run's point, its pair entry, and the
   month's count and span; (b) turns a point's `boot_summary` from null into its address,
   and nothing else; (c) does what (a) does and, in that month and every later one, may

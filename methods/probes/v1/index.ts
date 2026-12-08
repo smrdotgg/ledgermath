@@ -51,45 +51,36 @@ export const METHOD: MethodName = { name: "probes", version: 1 };
 
 export const DEFINITIONS: Record<string, string> = {
 	applies_to:
-		"The Series, as LedgerMath defines it (not this Method), any of whose Runs' streams holds an ec2_probe event " +
-		"carrying a string status; every Run of such a Series is then shown, counted or not. No benchmark is named: a " +
-		"stream holds probes when it holds an ec2_probe event, whatever wrote it.",
+		"Every Series (as LedgerMath defines it, not this Method) where any Run stream holds an ec2_probe event with a string status. " +
+		"Every Run of such a Series appears here, counted or not. " +
+		"No benchmark is named explicitly: any stream holding an ec2_probe event is included.",
 	ec2_probe:
-		"One event of a stream per sample: the outcome of one EC2 control-plane probe, either a Spot price and offering " +
-		"check or a launch-to-running probe. Warmup samples (sample_started with warmup true) are left out. Its counted " +
-		"members: sample, a whole number matching a counted sample_started; status, one of ok, capacity_error, timeout, " +
-		"error, ended_before_running or interrupted (the last two counted under error); capacity_error, a boolean matching " +
-		"whether status is capacity_error; offering_available, a boolean or null; spot_price_usd, null or a non-negative " +
-		"finite decimal string in USD per hour (collected only on ok events); and launch_to_running_ns, null or a whole " +
-		"number of nanoseconds of at least 0 (collected only on ok events). Other members are not read.",
+		"One stream event per sample recording one EC2 control-plane probe, either a Spot price and offering check or a launch-to-running probe. " +
+		"Warmup samples (sample_started with warmup true) are excluded. " +
+		"Counted fields: sample (integer matching a counted sample_started) and status (ok, capacity_error, timeout, error, ended_before_running, or interrupted). " +
+		"The last two statuses count under error, and capacity_error is a boolean matching whether status is capacity_error. " +
+		"Other fields are offering_available (boolean or null), spot_price_usd (null or non-negative decimal USD per hour on ok events), and launch_to_running_ns (null or non-negative integer nanoseconds on ok events). " +
+		"Other members are ignored.",
 	counts:
-		"Across the counted samples' ec2_probe events of a Run, or pooled across the counted Runs of a Series or group: " +
-		"total probe events, and how many ended with status ok, capacity_error, timeout or error (which add up to total), " +
-		"plus how many reported offering_available true or false.",
+		"Counts counted ec2_probe events per Run or pooled across a Series or group. " +
+		"Reports total probes, counts by status (ok, capacity_error, timeout, error, summing to total), and offering_available true and false counts.",
 	spot_price:
-		"Over the spot_price_usd values collected from counted ok ec2_probe events, or null when there are none: count, " +
-		"the observations collected; latest_usd, the newest observation (in stream order within a Run; in a pool, the " +
-		"newest observation of the newest counted Run that observed a Spot price, with latest_at as that Run's start time " +
-		"and runs as how many counted Runs observed one); and min_usd, p50_usd and max_usd, the least, 50th percentile " +
-		"(by linear interpolation between closest ranks, R type 7) and greatest of the observations.",
+		"Summarizes spot_price_usd values collected from counted ok ec2_probe events, or null when none exists. " +
+		"Reports count, min_usd, p50_usd (R type 7 linear interpolation), max_usd, and latest_usd. " +
+		"Within a Run, latest_usd is the last observation in stream order. " +
+		"In a pool, latest_usd comes from the newest counted Run with a Spot price, alongside latest_at (that Run's start time) and runs.",
 	launch_latency:
-		"Over the launch_to_running_ns values collected from counted ok ec2_probe events, or null when there are none: " +
-		"count, the observations collected (with runs in a pool for how many counted Runs observed one); and min_ns, " +
-		"p50_ns, p95_ns and max_ns, the least, 50th and 95th percentiles (by linear interpolation between closest ranks, " +
-		"R type 7) and greatest of the observations, in nanoseconds.",
+		"Summarizes launch_to_running_ns values collected from counted ok ec2_probe events in nanoseconds, or null when none exists. " +
+		"Reports count (plus runs in pools), min_ns, p50_ns, p95_ns (R type 7 linear interpolation), and max_ns.",
 	groups:
-		"Method runs v1's groups: within a Series, the Runs whose split facts are all equal, lettered in the order each " +
-		"first appears; the same letters runs v1 gives the same Runs.",
+		"Uses Method runs v1's groups: Runs within a Series whose split facts are all equal, lettered in order of first appearance. " +
+		"Every Run gets the same group letter as in runs v1.",
 	counted:
-		"A Run counts when its binary exited 0 or 4, every stdout line is an event that matches the events schema (which " +
-		"the data API serves at v1/schemas/events.schema.json), the stream obeys every order rule Method runs v1's " +
-		"definition counted lists (among them that its started does not say quick: true), the stream has as many counted " +
-		"samples as the Run asked for (fewer: the Run was cut short), every timestamp is a whole number a JavaScript " +
-		"number holds exactly (at most 2^53 − 1), the stream holds an ec2_probe event carrying a string status, and every " +
-		"counted sample has exactly one ec2_probe event that reads as the definition ec2_probe says. An exit 4 (the binary " +
-		"saw a call or launch fail, such as a capacity refusal) counts so long as every counted sample's ec2_probe event " +
-		"is recorded. Any other Run is failed: shown, with its reasons (the first 10, each cut to its first 500 " +
-		"characters, then how many more there are), and in no figure.",
+		"A Run counts when its binary exited 0 or 4, every stdout line matches the events schema (v1/schemas/events.schema.json), and the stream obeys runs v1 order rules. " +
+		"The stream must exclude quick: true, include every requested counted sample, and use exact JavaScript integer timestamps (at most 2^53 − 1). " +
+		"It must hold an ec2_probe event with a string status, and every counted sample must have one valid ec2_probe event matching the ec2_probe definition. " +
+		"An exit-4 Run (such as a capacity refusal) counts as long as every counted sample records a valid ec2_probe event. " +
+		"Any other Run is failed: shown with its first 10 reasons (truncated to 500 characters each, plus the remaining count) and excluded from every figure.",
 };
 
 // ---------------------------------------------------------------- what it writes

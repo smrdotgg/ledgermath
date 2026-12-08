@@ -291,14 +291,15 @@ const RECENT_ROUNDS = 8;
 const ROUND_GAP_NS = 40n * 60n * 1_000_000_000n;
 /** How the table of contents' words for a round must begin, word for word: the rule and the count the check holds the rounds to. The rest explains. */
 const ROUND_OPENING =
-	"A round is the boots that belong together in time, worked out from the boot summaries alone, so the same boot summaries always give the same rounds: " +
-	"the boots in order of their start, a boot starting a new round when it started more than 40 minutes after the boot before it. " +
+	"A round groups boots that belong together in time, computed from boot summaries alone. " +
+	"The same boot summaries always produce the same rounds. " +
+	"Boots are ordered by start time, with a boot starting a new round when it started more than 40 minutes after the boot before it. " +
 	`rounds holds the newest ${RECENT_ROUNDS} rounds, newest first. `;
 /** How many boot summaries left out of the rounds the table of contents lists, by the design; the rest are counted. */
 const LEFT_OUT_LISTED = 8;
 /** Why a boot summary is left out of the rounds, by the design: the first that applies, in this order, word for word. */
 const LEFT_OUT_BECAUSE = {
-	address: "the API does not serve its address: a boot summary is served only under its boot's id, a UUID, and a boot whose id could not be read writes unknown.json",
+	address: "the API does not serve its address: boot summaries are served only under a UUID boot ID, whereas unreadable IDs write unknown.json",
 	json: "it is not strict JSON",
 	schema: "it is not a ledgermath.boot/1 summary",
 	boot: "it names no boot",

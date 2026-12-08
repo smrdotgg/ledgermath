@@ -84,80 +84,83 @@ export const METHOD: MethodName = { name: "economics", version: 1 };
 
 export const DEFINITIONS: Record<string, string> = {
 	applies_to:
-		"Every Series of Method runs, version 1, as LedgerMath defines it (not this Method). A Series whose target is not an AWS " +
-		"instance in an Availability Zone whose Region can be read, or whose instance type no price file prices, is listed as not covered, with why.",
+		"Every Series of Method runs, version 1, as LedgerMath defines it (not this Method). " +
+		"A Series is marked not covered with a reason if it is non-AWS, its Region is unreadable, or no price file prices its instance type.",
 	basis:
-		"The group of the Series' newest counted Run (runs version 1's split-fact groups), and that group's 50th percentiles across its counted Runs: " +
-		"the time per repetition in nanoseconds and, where the benchmark observed bytes per repetition, the bytes per second. Each figure is made " +
-		"from these medians, and cites the Runs behind them.",
+		"Uses the split-fact group of the Series' newest counted Run from Method runs v1. " +
+		"Takes that group's 50th percentiles across counted Runs for time per repetition in nanoseconds and, when observed, bytes per second. " +
+		"Every figure is computed from these medians and cites the Runs behind them.",
 	prices:
-		"Each price is the newest price file's that holds it, the files ordered by when each was fetched: a price is found by AWS's own attributes " +
-		"(product family, Region, instance type or volume type, group, usage type, unit), whatever rule set the file was cut with. A price no file " +
-		"holds is not covered, and the figures that need it say which price and why. Every figure cites each price it used: the price file's path, " +
-		"the SKU, the rate code, the USD price as AWS wrote it, AWS's unit, and the rule that selected the SKU. The Method's file records the " +
-		"SHA-256 of each price file it read (price_files), and the data API serves those files, byte for byte, at v1/prices/<yyyy-mm-dd>.json.",
+		"Each price comes from the newest price file that holds it, ordered by fetch time. " +
+		"Prices match AWS attributes (product family, Region, instance or volume type, group, usage type, unit) regardless of rule set version. " +
+		"Missing prices mark dependent figures as not covered with the missing price and reason. " +
+		"Every figure cites each price file path, SKU, rate code, raw AWS USD price, AWS unit, and selecting rule. " +
+		"The Method's file records each price file's SHA-256 (price_files), and the data API serves them byte for byte at v1/prices/<yyyy-mm-dd>.json.",
 	volume:
-		"For a disk benchmark whose disk param names an EBS volume (root_volume, the volume the instance boots from, or an attached one; not instance_store): " +
-		"the volume's type, size, IOPS and throughput as the counted Runs of the newest group recorded them, which every volume figure is made from. " +
-		"Each Run's before-dump holds what the EC2 API described of the volumes attached (section ec2_volumes) and, taken at the same boot, the instance " +
-		"(ec2_instance: the root volume is the one at its root device name) and the record of preparing the disks (provision: an attached volume is the " +
-		"entry of the disk param's name, in state ready, found in ec2_volumes by its volume ID, never another volume at the same device). A Run's spec is " +
-		"what ec2_volumes describes, what AWS bills; the spec the provision record declares, the one the volume was launched with, only when ec2_volumes " +
-		"could not be read, or describes the volume but for its throughput and the declared spec agrees on type, size and IOPS. A spec is complete when " +
-		"its size is above 0, its IOPS above 0 for gp3 and io2, and, for gp3, its throughput above 0. Every counted Run must have recorded a complete " +
-		"spec, and all the same one: source is ec2_volumes when every Run's was read from ec2_volumes, provision otherwise. When any counted Run recorded " +
-		"none, or two recorded different specs, volume is null and the volume figures, the total and the ratios made from it are not covered, with why " +
-		"(the instance's own price still is): a volume is never read from anywhere else.",
-	usd_per_hour: "The On-Demand price per hour of the Series' instance type in its Region: Linux, shared tenancy, no pre-installed software, no licence, no capacity reservation.",
+		"Applies to disk benchmarks whose disk param names an EBS volume (root_volume or an attached volume, not instance_store). " +
+		"Records the volume type, size, IOPS, and throughput from counted Runs of the newest group, which all volume figures use. " +
+		"Each before-dump holds EC2 volume descriptions (ec2_volumes), instance info (ec2_instance, naming the root device), and disk setup (provision). " +
+		"An attached volume matches the ready provision entry for the disk param, looked up in ec2_volumes by volume ID. " +
+		"Each Run's spec comes from ec2_volumes (what AWS bills). " +
+		"The declared provision spec is used only when ec2_volumes is unreadable, or when ec2_volumes lacks throughput while matching type, size, and IOPS. " +
+		"A spec is complete when size is above 0, IOPS is above 0 for gp3 and io2, and throughput is above 0 for gp3. " +
+		"Every counted Run must record the exact same complete spec. " +
+		"source is ec2_volumes when every Run came from ec2_volumes, or provision otherwise. " +
+		"If any counted Run lacks a spec or two Runs disagree, volume is null and volume-dependent figures are not covered (instance pricing still applies).",
+	usd_per_hour: "The On-Demand hourly price of the Series' instance type in its Region: Linux, shared tenancy, no pre-installed software, no license, no capacity reservation.",
 	volume_usd_per_month:
-		"For a disk benchmark whose disk is an EBS volume, the root volume or an attached one: the volume's storage (its GiB at the price per GB-month) plus its provisioned IOPS and " +
-		"throughput above what its type includes. gp3 includes 3,000 IOPS and 125 MiB/s, and its throughput price per GiBps-month is divided by 1,024 for " +
-		"each MiB/s. io2 includes none, and prices the first 32,000 IOPS of a volume, the next 32,000, and every IOPS above 64,000 at three rates. " +
-		"A volume of any other type is not covered. Null for any other benchmark, and for the instance store, which is in the instance's price.",
+		"For disk benchmarks on an EBS volume (root or attached), sums storage (GiB times price per GB-month) plus extra provisioned IOPS and throughput. " +
+		"gp3 includes 3,000 IOPS and 125 MiB/s, dividing its GiBps-month throughput price by 1,024 per MiB/s. " +
+		"io2 includes no baseline IOPS and prices up to 32,000 IOPS, the next 32,000, and above 64,000 at three tiered rates. " +
+		"Other volume types are not covered. " +
+		"Null for non-disk benchmarks and instance store, which is included in the instance price.",
 	volume_usd_per_hour: "The volume's price per month divided by 730 hours.",
 	total_usd_per_hour:
-		"What the box costs while the benchmark runs: the instance's price per hour, plus, for a disk benchmark on an EBS volume (the root volume or an " +
-		"attached one), that volume's per hour: the instance and the medium measured. For a benchmark on the instance store, and any benchmark that " +
-		"measures no disk, the instance's price alone: an instance store is in the instance's price. Every ratio below is made from it.",
+		"What the machine costs per hour while running the benchmark: instance hourly price plus, for EBS disk benchmarks, the volume hourly price. " +
+		"For instance-store and non-disk benchmarks, this equals the instance hourly price alone. " +
+		"Every ratio below builds from this figure.",
 	usd_per_gb_s:
-		"For a benchmark whose bytes per second is a sustained rate (memory read and write, a sequential disk read, an S3 or network throughput): " +
-		"the total price per hour divided by the bytes per second in units of 10^9: what one GB/s of that rate costs for an hour.",
-	usd_per_tb_transferred: "Beside it: the total price per hour × (10^12 / the bytes per second) / 3,600, what the box's time costs to move 10^12 bytes at that rate.",
+		"For sustained-bandwidth benchmarks (memory read and write, sequential disk read, S3 throughput, network throughput): total_usd_per_hour divided by GB/s (10^9 bytes/s). " +
+		"Shows what 1 GB/s of sustained throughput costs for one hour.",
+	usd_per_tb_transferred: "Beside usd_per_gb_s: total_usd_per_hour × (10^12 / bytes per second) / 3,600, showing the machine cost to transfer 10^12 bytes.",
 	usd_per_10k_iops:
-		"For a benchmark whose repetition is one I/O to a disk (a sequential io_uring read aside, and a disk_write with sync none, whose writes the page cache " +
-		"absorbs, so its rate is the page cache's and not the device's): IOPS is 10^9 / the time per repetition in nanoseconds, " +
-		"and this is the total price per hour divided by (IOPS / 10,000).",
+		"For single-I/O disk benchmarks (excluding sequential io_uring reads and disk_write with sync none, which measure page cache): IOPS is 10^9 / time per repetition in nanoseconds. " +
+		"Computes total_usd_per_hour divided by (IOPS / 10,000).",
 	usd_per_10k_iops_month: "The same, per month: the total price per hour × 730 / (IOPS / 10,000).",
 	compute_usd_per_1m_ops:
-		"For a benchmark whose repetition is a fixed number of operations (a system call, a hash, a sort, 10,000 critical sections of a mutex, a disk I/O) " +
-		"and for an S3 request benchmark: what the box's time costs per million operations, (the total price per hour / 3,600) × (the time per " +
-		"repetition in nanoseconds / the operations per repetition / 10^9) × 10^6.",
+		"Applies to fixed-operation benchmarks (syscall, hash, sort, mutex at 10,000 critical sections, disk I/O) and S3 request benchmarks. " +
+		"Computes machine cost per million operations: (total_usd_per_hour / 3,600) × (time_per_repetition_ns / operations_per_repetition / 10^9) × 10^6.",
 	usd_per_1m_ops:
-		"For an S3 request benchmark: AWS's price for a million of its requests, GET and HEAD at the Tier2 price, PUT at the Tier1 price, of S3 Express " +
-		"One Zone for that Service and of S3 Standard otherwise; the box's time is apart, in compute_usd_per_1m_ops. For any other benchmark the box's time is the whole cost, so it is compute_usd_per_1m_ops.",
+		"For S3 request benchmarks, gives AWS's price per million requests: GET and HEAD at Tier2, PUT at Tier1, on S3 Express One Zone or S3 Standard. " +
+		"Machine compute time is reported separately in compute_usd_per_1m_ops. " +
+		"For all other benchmarks, machine time is the full cost, so this equals compute_usd_per_1m_ops.",
 	transfer_usd_per_gb:
-		"What AWS charges per GB for the bytes a benchmark moves: between Availability Zones, twice the price per GB of data transferred within the " +
-		"Region (it is charged out of one zone and into the other); within one Availability Zone, between instances over private addresses, 0; to " +
-		"or from S3 Express One Zone, its price per GB of object retrieval (GET) or upload (PUT). Not shown where no such charge applies.",
+		"AWS per-GB data transfer charge for bytes moved by the benchmark. " +
+		"Cross-AZ traffic costs twice the intra-Region per-GB rate (billed out of one zone and into the other), while same-AZ private traffic costs 0. " +
+		"S3 Express One Zone uses its per-GB retrieval (GET) or upload (PUT) charge. " +
+		"Omitted where no transfer charge applies.",
 	internet_egress_usd_per_gb:
-		"Beside a benchmark that moves data over a network, for reference: the first paid tier of data transfer out of the Region to the internet, " +
-		"the tier beginning lowest among those priced above zero.",
+		"Reference rate beside network benchmarks: the first paid tier of data transfer out of the Region to the internet (lowest tier above zero).",
 	cpu:
-		"For an AWS Series: the instance's vcpus, physical_cores and threads_per_core as every counted Run of the newest group recorded them. " +
-		"Read primarily from each Run's before-dump section lscpu; when lscpu is unavailable or incomplete, read from section ec2_instance's CpuOptions " +
-		"(CoreCount and ThreadsPerCore). Every counted Run must record the same valid topology where vcpus equals physical_cores × threads_per_core: " +
-		"source is lscpu when every Run's came from lscpu, ec2_instance otherwise. Null when any counted Run recorded none or two disagreed, or on non-AWS Series.",
+		"For an AWS Series, reports vcpus, physical_cores, and threads_per_core as recorded by every counted Run of the newest group. " +
+		"Reads from before-dump section lscpu first, falling back to ec2_instance CpuOptions (CoreCount and ThreadsPerCore) when lscpu is missing or incomplete. " +
+		"Every counted Run must record the same valid topology where vcpus equals physical_cores × threads_per_core. " +
+		"source is lscpu when every Run used lscpu, or ec2_instance otherwise. " +
+		"Null when any counted Run lacks topology, two Runs disagree, or the Series is non-AWS.",
 	cpu_by_group:
-		"Each group's recorded CPU topology, keyed by runs v1's group letter: recorded for the newest group of every AWS Series and for every group of a single-threaded CPU Series (null otherwise, or when missing, disagreeing or non-AWS).",
+		"Each group's recorded CPU topology, keyed by runs v1's group letter. " +
+		"Populated for the newest group of every AWS Series and every group of single-threaded CPU Series (null if missing, disagreeing, or non-AWS).",
 	per_physical_core:
-		"For a single-threaded CPU or memory compute benchmark (profile.single_threaded_cpu true): unit economics priced on one physical core of the instance, " +
-		"the instance's On-Demand hourly price divided by physical_cores, citing the same EC2 price row. Gives usd_per_hour, and where applicable usd_per_gb_s, " +
-		"usd_per_tb_transferred, compute_usd_per_1m_ops and usd_per_1m_ops. Null for multi-threaded, disk, network, S3 and probe benchmarks.",
+		"For single-threaded CPU or memory benchmarks (profile.single_threaded_cpu true), prices unit economics on one physical core (instance hourly price / physical_cores). " +
+		"Cites the same EC2 price row and reports usd_per_hour plus applicable usd_per_gb_s, usd_per_tb_transferred, compute_usd_per_1m_ops, and usd_per_1m_ops. " +
+		"Null for multi-threaded, disk, network, S3, and probe benchmarks.",
 	per_vcpu:
-		"For a single-threaded CPU or memory compute benchmark (profile.single_threaded_cpu true): unit economics priced on one vCPU of the instance, " +
-		"the instance's On-Demand hourly price divided by vcpus, citing the same EC2 price row. On non-SMT instances (threads_per_core of 1, where vcpus equals physical_cores), " +
-		"values equal per_physical_core. Null for multi-threaded, disk, network, S3 and probe benchmarks.",
-	covered: "A figure that applies but cannot be made (a price no file holds, no counted Run, a division that would not give a finite number) is not covered, with why; a figure that does not apply to the benchmark is null.",
+		"For single-threaded CPU or memory benchmarks (profile.single_threaded_cpu true), prices unit economics on one vCPU (instance hourly price / vcpus), citing the same EC2 price row. " +
+		"On non-SMT instances (threads_per_core is 1, so vcpus equals physical_cores), values equal per_physical_core. " +
+		"Null for multi-threaded, disk, network, S3, and probe benchmarks.",
+	covered:
+		"A figure that applies but cannot be computed (missing price, no counted Run, or non-finite division) is marked not covered with a reason. " +
+		"A figure that does not apply to the benchmark is null.",
 };
 
 /** Another Method's file, read only for which Series it derived. */

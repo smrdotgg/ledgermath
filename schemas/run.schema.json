@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:ledgermath:run:1",
   "title": "Run",
-  "description": "One execution of one benchmark binary, written whether it succeeded or failed. A Run describes itself: it holds the parameters the binary was given, the provider's own words for where it ran, the bytes that ran, the box's environment before and after, and the binary's stdout, whose lines are its events. Nothing in it is a judgement. Every value of the form sha256:<hex> names a blob stored at blobs/sha256/<hex> whose bytes hash to it. The root is closed: a key not listed here makes a record invalid.",
+  "description": "One execution of one benchmark binary, written whether it succeeded or failed. A Run is self-describing: it holds parameters, raw provider metadata, the executed binary, before-and-after environment dumps, and stdout events. Nothing in a Run is a judgment. Every `sha256:<hex>` value names a blob at `blobs/sha256/<hex>` with matching bytes. The root is closed, so any unlisted key makes a record invalid.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -44,7 +44,7 @@
     },
     "samples": { "description": "Delivered to the binary as LM_SAMPLES.", "type": "integer", "minimum": 1 },
     "service": {
-      "description": "Present when the schedule entry named a Service the benchmark measures, such as s3_fixtures (the stage's private bucket of Fixtures). Its inputs were delivered to the binary beside its params, each as LM_SERVICE_<KEY>. `inputs` holds every input that is not secret, exactly as delivered; `secret_inputs` names the ones that are, such as short-lived keys, whose values are never written anywhere: not here, not in a blob, a dump, the boot summary or a log.",
+      "description": "Present when the schedule entry named a Service to measure, such as `s3_fixtures`. Non-secret inputs were passed to the binary as `LM_SERVICE_<KEY>` and are recorded verbatim in `inputs`. `secret_inputs` lists secret input names whose values are never written to any Run, blob, dump, boot summary, or log.",
       "type": "object",
       "additionalProperties": false,
       "required": ["name", "inputs", "secret_inputs"],
@@ -90,8 +90,8 @@
       "description": "Where this ran, in the provider's own words: under LedgerMath's names for them, each value is the provider's, verbatim, or null when the box could not read it. `name` says whose words the values are.",
       "type": "object",
       "required": ["name"],
-      "properties": { "name": { "description": "Whose words the other keys' values are: aws; or unknown, with no other key, when the box could not read its instance ID from the instance metadata service.", "type": "string" } },
-      "additionalProperties": { "description": "One fact of where the binary ran: the key is LedgerMath's name for it, the value the provider's words, verbatim; null when the box could not read that value. For aws, read from the instance metadata service: instance_type, region, availability_zone, availability_zone_id, image_id (the service's ami-id) and instance_id.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
+      "properties": { "name": { "description": "Whose vocabulary the other keys use: `aws`, or `unknown` (with no other keys) when the box could not read its instance ID from IMDS.", "type": "string" } },
+      "additionalProperties": { "description": "One provider fact about where the binary ran, with LedgerMath's key and the provider's verbatim value (or null if unreadable). For `aws`, IMDS provides `instance_type`, `region`, `availability_zone`, `availability_zone_id`, `image_id` (`ami-id`), and `instance_id`.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
     },
     "environment": {
       "description": "The box's environment dump taken just before the launch and just after the exit. Each names an index blob that lists the dump's sections by hash.",
@@ -104,7 +104,7 @@
       }
     },
     "runner": {
-      "description": "The runner that launched the binary: a blob listing every file of the directory named runner in the source archive (source), one line each, its sha256 in hex, two spaces and its path within that directory, sorted by path, leaving out any directory named build or __pycache__.",
+      "description": "Manifest blob of the runner that launched the binary, listing every file under the runner directory in the source archive. Each line holds `<sha256>  <path>` sorted by path, excluding `build` and `__pycache__` directories.",
       "$ref": "#/$defs/hash"
     },
     "exit": {
@@ -115,7 +115,7 @@
           "additionalProperties": false,
           "required": ["code"],
           "properties": {
-            "code": { "description": "The binary's exit status, when it exited by itself rather than being killed by a signal. 0 means it completed. Each benchmark defines what its other codes mean; a non-zero code does not by itself mean the binary stopped short (http_get exits 4 only after printing its whole stream, finished included). Method runs v1 counts a Run only when its code is 0; Method requests v1 accepts 4 as well, subject to its other checks.", "type": "integer", "minimum": 0 },
+            "code": { "description": "The binary's exit status when it exited normally instead of via a signal, where 0 means complete. Each benchmark defines its own non-zero codes, and non-zero does not always mean early termination (for example, http_get exits 4 after printing `finished`). Method runs v1 counts only exit code 0, while Method requests v1 also accepts 4.", "type": "integer", "minimum": 0 },
             "runner_signal": { "$ref": "#/$defs/runner_signal" }
           }
         },
@@ -132,7 +132,7 @@
       ]
     },
     "events": {
-      "description": "Carried only by Runs written before the runner stopped copying stdout into the Run (they have no `stdout_bytes`): the JSON objects parsed from the binary's stdout lines, in order, up to and not including the first line the runner that wrote the Run could not parse as a JSON object, which `events_error` then names. Later Runs do not carry it. For every Run the `stdout` blob is the source of its events, and every reader reads them there, parsed the same way; for a Run that carries `events`, they must equal the events read from the blob, line for line.",
+      "description": "Legacy inline JSON events from Runs written before `stdout_bytes` existed, stopping before the first unparseable line named by `events_error`. Newer Runs omit this field. Every reader parses events from the `stdout` blob instead. When `events` is present, it must match the `stdout` blob line for line.",
       "type": "array",
       "items": {
         "type": "object",
@@ -153,8 +153,8 @@
         "message": { "description": "Why it could not be parsed: not JSON, with the parser's error, or not a JSON object.", "type": "string" }
       }
     },
-    "stdout": { "description": "The binary's stdout, exactly as it printed it. Each line is meant to be one event, of the shape the events schema gives (the data API serves it at v1/schemas/events.schema.json), and a Method counts a Run only when every line is; a line may fail that, or not be JSON at all. The source of the Run's events for every Run.", "$ref": "#/$defs/hash" },
-    "stdout_bytes": { "description": "The length of the stdout blob, in bytes. Written, with `stdout_lines`, by every Run since the runner stopped copying stdout into the Run; such a Run carries no `events`.", "type": "integer", "minimum": 0 },
+    "stdout": { "description": "The binary's exact stdout blob, the authoritative source of events for every Run. Each line should match the events schema (`v1/schemas/events.schema.json`), though a line may fail validation or be invalid JSON. A Method counts a Run only when every line matches.", "$ref": "#/$defs/hash" },
+    "stdout_bytes": { "description": "The length of the stdout blob in bytes. Written with `stdout_lines` on every Run since the runner stopped copying stdout inline, and paired with no `events` field.", "type": "integer", "minimum": 0 },
     "stdout_lines": {
       "description": "The number of lines in the stdout blob: the pieces between newlines, a last line without one counted too. Written with `stdout_bytes`.",
       "type": "integer",
