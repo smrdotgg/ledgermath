@@ -57,6 +57,99 @@ export function picks(rows: readonly SeriesRow[]) {
 	};
 }
 
+// ---------------------------------------------------------------- economics v1, made up
+
+/**
+ * Method economics v1 for some of the fixture's rows (the fixture tree gives none), as the API
+ * writes it since it priced single-threaded CPU Series per physical core and per vCPU:
+ *  - hash (single-threaded): per physical core and per vCPU on every machine but c6i.8xlarge,
+ *    whose economics are as a tree written before the bases (no cpu, per_physical_core, per_vcpu);
+ *    on m5.large in 7 and 30 days, groups of different CPU topologies, so no per-core figure there;
+ *  - memory_read with one thread (single-threaded): per physical core and per vCPU; with every
+ *    thread (multi-threaded): per_physical_core null;
+ *  - disk_read_random (I/O): per_physical_core null.
+ * Hourly prices and topologies made up for the tests (c8a.2xlarge without SMT); every figure the
+ * Method's arithmetic of them and the row's own medians, scaled as the window's are.
+ */
+const HOURLY: Record<string, number> = { "c8i.2xlarge": 0.3528, "c8a.2xlarge": 0.4, "m5.large": 0.096, "i4i.2xlarge": 0.686, "c6i.8xlarge": 1.36 };
+const TOPOLOGY: Record<string, { vcpus: number; physical_cores: number; threads_per_core: number }> = {
+	"c8i.2xlarge": { vcpus: 8, physical_cores: 4, threads_per_core: 2 },
+	"c8a.2xlarge": { vcpus: 8, physical_cores: 8, threads_per_core: 1 },
+	"m5.large": { vcpus: 2, physical_cores: 1, threads_per_core: 2 },
+	"i4i.2xlarge": { vcpus: 8, physical_cores: 4, threads_per_core: 2 },
+	"c6i.8xlarge": { vcpus: 32, physical_cores: 16, threads_per_core: 2 },
+};
+const PRICE_FILE = "prices/2026/11/19/aws.json";
+/** Why a window of m5.large's hash has no per-core figure: the API's words. */
+export const MIXED_TOPOLOGY = "contributing groups in this window recorded different CPU topologies";
+
+type EconProfile = { kind: "compute" | "bandwidth" | "iops"; single: boolean; legacy: boolean };
+
+/** How economics v1 prices ROW in the fixture, or null when it does not. */
+export function econProfile(row: SeriesRow): EconProfile | null {
+	const type = String(row.target.instance_type);
+	if (HOURLY[type] === undefined) return null;
+	if (row.benchmark === "hash") return { kind: "compute", single: true, legacy: type === "c6i.8xlarge" };
+	if (row.benchmark === "memory_read") return { kind: "bandwidth", single: row.params.threads === 1, legacy: false };
+	if (row.benchmark === "disk_read_random") return { kind: "iops", single: false, legacy: false };
+	return null;
+}
+
+/** Whether ROW's Runs in window W (null: every Run) are of groups with different CPU topologies. */
+const mixedIn = (row: SeriesRow, w: W | null) => row.benchmark === "hash" && row.target.instance_type === "m5.large" && row.params.algorithm === "sha256" && (w === "7d" || w === "30d");
+
+/** A covered figure, as the API writes one. */
+const fig = (value: number, unit: string, formula: string) => ({ covered: true, value, unit, formula, citations: [{ price_file: PRICE_FILE, rate_code: "FIXTURE.JRTCKXETXF.6YS6EN2CT7" }] });
+
+/** Economics v1 of ROW over Runs whose medians are the row's scaled by F (times ×F, rates ÷F), in window W (null: every Run): figures, and Figures as a Series file gives them. */
+export function econOf(row: SeriesRow, f: number, w: W | null) {
+	const p = econProfile(row);
+	if (!p) return null;
+	const type = String(row.target.instance_type);
+	const H = HOURLY[type]!;
+	const topology = TOPOLOGY[type]!;
+	const pct = (row.derivations.runs_v1 as Loose).percentiles as Loose;
+	const t = typeof pct.time_per_repetition_ns?.p50 === "number" ? pct.time_per_repetition_ns.p50 * f : null;
+	const bps = typeof pct.bytes_per_second?.p50 === "number" ? pct.bytes_per_second.p50 * (1 / f) : null;
+	const key = p.kind === "compute" ? "compute_usd_per_1m_ops" : p.kind === "bandwidth" ? "usd_per_gb_s" : "usd_per_10k_iops";
+	const of = (h: number): number | null => (p.kind === "compute" ? (t === null ? null : (h / 3600) * (t / 1e9) * 1e6) : p.kind === "bandwidth" ? (bps === null ? null : h / (bps / 1e9)) : t === null ? null : h / (1e9 / t / 1e4));
+	const unit = p.kind === "compute" ? "USD per 10^6 operations" : p.kind === "bandwidth" ? "USD per hour per GB/s" : "USD per hour per 10^4 IOPS";
+	const box = of(H);
+	const figures: Loose = { usd_per_hour: H, total_usd_per_hour: H, usd_per_gb_s: null, usd_per_10k_iops: null, usd_per_1m_ops: null, compute_usd_per_1m_ops: null, transfer_usd_per_gb: null, [key]: box };
+	const mixed = mixedIn(row, w);
+	const cpu = mixed ? null : topology;
+	// One basis' compact figures and Figures, from its hourly price (H ÷ cores or vCPUs).
+	const basis = (divisor: number, per: string, field: string) => {
+		if (mixed) {
+			const no = { covered: false, reason: MIXED_TOPOLOGY };
+			return {
+				compact: { usd_per_hour: null, usd_per_gb_s: null, usd_per_1m_ops: null, compute_usd_per_1m_ops: null },
+				full: { usd_per_hour: no, usd_per_gb_s: p.kind === "bandwidth" ? no : null, usd_per_tb_transferred: p.kind === "bandwidth" ? no : null, compute_usd_per_1m_ops: p.kind === "compute" ? no : null, usd_per_1m_ops: p.kind === "compute" ? no : null },
+			};
+		}
+		const h = H / divisor;
+		const v = of(h);
+		const hourly = fig(h, `USD per hour per ${per}`, `${H} per hour ÷ ${divisor} ${field}`);
+		const made = v === null ? null : fig(v, unit, `(${hourly.formula}) priced on the medians`);
+		return {
+			compact: { usd_per_hour: h, usd_per_gb_s: p.kind === "bandwidth" ? v : null, usd_per_1m_ops: p.kind === "compute" ? v : null, compute_usd_per_1m_ops: p.kind === "compute" ? v : null },
+			full: { usd_per_hour: hourly, usd_per_gb_s: p.kind === "bandwidth" ? made : null, usd_per_tb_transferred: null, compute_usd_per_1m_ops: p.kind === "compute" ? made : null, usd_per_1m_ops: p.kind === "compute" ? made : null },
+		};
+	};
+	const core = p.single ? basis(topology.physical_cores, "physical core", "physical_cores") : null;
+	const vcpu = p.single ? basis(topology.vcpus, "vCPU", "vcpus") : null;
+	const bases = p.legacy ? {} : { cpu, per_physical_core: core?.compact ?? null, per_vcpu: vcpu?.compact ?? null };
+	const fullBases = p.legacy ? {} : { cpu: cpu ? { ...cpu, source: "lscpu" } : null, per_physical_core: core?.full ?? null, per_vcpu: vcpu?.full ?? null };
+	const ratios: Loose = { usd_per_hour: fig(H, "USD per hour", `${H} per hour`), total_usd_per_hour: fig(H, "USD per hour", `${H} per hour`), [key]: box === null ? { covered: false, reason: "no counted Run gives a median" } : fig(box, unit, `${H} per hour priced on the medians`) };
+	return { key, figures, bases, fullBases, ratios };
+}
+
+/** ROW with economics v1 in its derivations (econOf over every Run), when the fixture prices it. */
+function withEconomics(row: Loose): Loose {
+	const e = econOf(row as SeriesRow, 1, null);
+	return e ? { ...row, derivations: { ...row.derivations, economics_v1: { method: { name: "economics", version: 1 }, covered: true, figures: e.figures, ...e.bases } } } : row;
+}
+
 /** Percentiles scaled by F (times) or 1/F (rates): a window's made-up figures. */
 const scaled = (p: Loose | null | undefined, f: number): Loose | null => (p ? { ...p, p5: p.p5 === null ? null : p.p5 * f, p50: p.p50 === null ? null : p.p50 * f, p95: p.p95 === null ? null : p.p95 * f } : null);
 
@@ -69,7 +162,8 @@ function plan(row: SeriesRow, index: number, w: W, step: string): { runs: number
 	return index % 3 === 0 || row.id === step ? { runs: 1, f: 1.08, groups: row.id === step ? ["A"] : ids.slice(-1) } : null;
 }
 
-function catalogRow(row: SeriesRow, p: { runs: number; f: number; groups: string[] } | null, findings: Loose[], bounds: { start: string; end: string }): Loose {
+function catalogRow(row: SeriesRow, p: { runs: number; f: number; groups: string[] } | null, findings: Loose[], bounds: { start: string; end: string }, w: W): Loose {
+	const econ = econOf(row, p?.f ?? 1, w);
 	const runsV1 = row.derivations.runs_v1 as Loose | undefined;
 	const runs = p?.runs ?? 0;
 	const counted = Math.min(runs, runsV1?.counted_runs ?? runs);
@@ -111,7 +205,8 @@ function catalogRow(row: SeriesRow, p: { runs: number; f: number; groups: string
 					return [[name, { method: d.method, runs, counted_runs: c, failed_runs: runs - c, groups: p?.groups ?? [], pool: p ? d.pool : { runs: 0, requests: 0, failed: 0, phases: {}, metrics: {}, metrics_left_out: 0, bytes_per_second: null } }]];
 				}),
 			),
-			...((row.derivations as Loose).economics_v1 ? { economics_v1: { method: (row.derivations as Loose).economics_v1.method, covered: (row.derivations as Loose).economics_v1.covered, basis_runs: counted, figures: (row.derivations as Loose).economics_v1.figures } } : {}),
+			// economics v1's figures over the window's Runs (econOf), and a single-threaded CPU Series' bases.
+			...(econ ? { economics_v1: { method: { name: "economics", version: 1 }, covered: true, basis_runs: counted, figures: econ.figures, ...econ.bases } } : {}),
 			findings_v2: {
 				method: { name: "findings", version: 2 },
 				count: overlapping.length,
@@ -296,6 +391,38 @@ export function layout4SeriesFile(row: SeriesRow, index: number, step: string, f
 		};
 	}
 	const mine = findings.filter((f) => f.series_id === row.id);
+	// economics v1 as a Series file gives it: its Figures over every Run, and each window's figures, bases and Groups' figures.
+	const all = econOf(row, 1, null);
+	const economics = all
+		? {
+				method: { name: "economics", version: 1 },
+				covered: true,
+				reason: null,
+				group_id: ids.at(-1),
+				ratios: all.ratios,
+				...all.fullBases,
+				windows: Object.fromEntries(
+					WINDOWS.map((w) => {
+						const pl = plan(row, index, w, step);
+						const e = econOf(row, pl?.f ?? 1, w)!;
+						const groups = pl?.groups ?? [];
+						return [
+							w,
+							{
+								covered: true,
+								reason: null,
+								groups,
+								basis_runs: windows[w].counted_runs,
+								figures: e.figures,
+								...e.fullBases,
+								...("cpu" in e.fullBases ? { cpu: e.bases.cpu } : {}),
+								by_group: Object.fromEntries(groups.map((g) => [g, { covered: true, reason: null, figures: econOf(row, (g === "A" ? 0.98 : 1.3) * (pl?.f ?? 1), w)!.figures }])),
+							},
+						];
+					}),
+				),
+			}
+		: undefined;
 	return {
 		schema: SERIES_SCHEMA,
 		index: `${BASE}v1/index.json`,
@@ -318,6 +445,7 @@ export function layout4SeriesFile(row: SeriesRow, index: number, step: string, f
 				windows,
 			},
 			...(mine.length > 0 ? { findings_v2: { method: { name: "findings", version: 2 }, findings: mine } } : {}),
+			...(economics ? { economics_v1: economics } : {}),
 		},
 	};
 }
@@ -333,8 +461,11 @@ export function writeLayout4Tree(dir: string): string {
 	};
 	mkdirSync(join(dir, "v1", "prices"), { recursive: true });
 	copyFileSync(join(FIXTURE_TREE, source.paths.prices), join(dir, source.paths.prices));
-	copyFileSync(join(FIXTURE_TREE, source.paths.seriesList), join(dir, source.paths.seriesList));
-	const rows = source.seriesList.series;
+	// The Series list with economics v1 where the fixture prices a row (withEconomics).
+	const list = JSON.parse(readFileSync(join(FIXTURE_TREE, source.paths.seriesList), "utf8")) as Loose;
+	list.series = (list.series as Loose[]).map(withEconomics);
+	write(source.paths.seriesList, JSON.stringify(list, null, "\t"));
+	const rows = source.seriesList.series.map((row) => withEconomics(row) as SeriesRow);
 	const findings = layout4Findings(rows);
 	const step = picks(rows).step.id;
 
@@ -355,7 +486,7 @@ export function writeLayout4Tree(dir: string): string {
 				start: bounds.start,
 				end: bounds.end,
 				series_count: rows.length,
-				series: rows.map((row, i) => catalogRow(row, plan(row, i, w, step), findings, bounds)),
+				series: rows.map((row, i) => catalogRow(row, plan(row, i, w, step), findings, bounds, w)),
 			}),
 		);
 		links[w] = { url, sha256: createHash("sha256").update(text).digest("hex"), bytes: Buffer.byteLength(text) };

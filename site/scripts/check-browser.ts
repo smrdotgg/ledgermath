@@ -160,7 +160,7 @@
  *     Reciprocity's (the most uneven pair first). Before any click, every row's words and, column
  *     by column, the value it sorts by are read from its cells alone, never from the page's sort:
  *     a time or a rate the first figure of the cell's title (every digit, in the unit shown), a unit
- *     cost its dollars grouped by the unit its title names, a Runs cell its counted and failed Runs,
+ *     cost its dollars (from its title) grouped by the unit the cell shows (per core or not), a Runs cell its counted and failed Runs,
  *     P99/P50 the row's P99 over its P50, words as shown, and a column of words that all start with a
  *     figure by that figure (a documentation table's: a time of day by its hours and minutes, a
  *     range by its first figure, times, rates and IOPS each in their own group). Then for each head, two clicks at one
@@ -524,7 +524,7 @@ type ReadRow = { id: string; key: null | number | string | [number, number] | { 
  * the page's own sort (src/tables/sort.ts): a time or a rate the first figure of the cell's title
  * (every digit, in the unit shown, per critical section where the page says so), else of its
  * text, in nanoseconds or bytes per second; a unit cost its title's dollars, grouped by the unit
- * the title names; a Runs cell its counted Runs and its failed; P99/P50 the row's own P99 over its
+ * the cell shows beside them; a Runs cell its counted Runs and its failed; P99/P50 the row's own P99 over its
  * own P50, from their cells; words as shown (a cell's badges joined by spaces; a Region pair by
  * its Regions' names); a column whose every cell starts with a number (a documentation table's) by
  * that number. A dash, "—", "none" or an empty cell is null.
@@ -583,8 +583,10 @@ const readRows = (table: Locator, key: string) =>
 				return { id, key: m ? [Number(m[1]!.replaceAll(",", "")), -Number(m[2]!.replaceAll(",", ""))] : null, exact: true };
 			}
 			if (key === "cost") {
-				const m = /^\$(\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?) (.*)$/.exec(titleOf(cell!));
-				return { id, key: m ? { group: m[2]!, by: Number(m[1]!.replaceAll(",", "")) } : null, exact: !!m };
+				// Its dollars every digit, from its title; its group the unit the cell shows beside them ("/1M ops", or "/1M ops·core" per physical core).
+				const m = /^\$(\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?) /.exec(titleOf(cell!));
+				const unit = /^\$[\d,.e+-]+\s+(.+)$/.exec(words(cell));
+				return { id, key: m && unit ? { group: unit[1]!, by: Number(m[1]!.replaceAll(",", "")) } : null, exact: !!m && !!unit };
 			}
 			if (["p50", "p99", "rate", "ab", "ba", "row", "col", "apart", "ratio", "tail"].includes(key)) {
 				const f = figure(cell!);

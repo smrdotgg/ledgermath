@@ -8,13 +8,15 @@
  * a benchmark that times a loop, runs v1's time per repetition (P5, P50, P95 across counted Runs);
  * the median bytes per second, from the Method its P99 is from (ops v1's own rate where ops v1
  * publishes one, else runs v1's); the economics v1 figure the benchmark's page shows (OP_META's
- * `cost`); for a request, each phase's own P50; and the params that tell it from the benchmark's
+ * `cost`: per physical core for a single-threaded CPU Series the API prices on that basis, else
+ * the whole box's, ./corecost.ts); for a request, each phase's own P50; and the params that tell it from the benchmark's
  * other Series. The params every Series of the benchmark shares are said once, for the page
  * (`fixed`), so that a page with 250 Series stays small.
  *
  * Plain TypeScript with no file system: the build (scripts/build.ts), the checks
  * (scripts/check-figures.ts) and the page itself (src/op/Page.tsx) all import it.
  */
+import { type CoreCost, coreCostOf, shownCost } from "./corecost";
 import { type CostKey, type MethodKey, TIMETABLE_ROWS } from "./timetable";
 import { instanceTypeOf, regionOf, type SeriesRow } from "./tree";
 import { type Flag, rowFlags } from "./windows";
@@ -211,8 +213,10 @@ export type OpRow = {
 	runs: [number | null, number | null, number | null, number] | null;
 	/** The median bytes per second: ops v1's pooled rate where the row's Method is ops v1 and it publishes one, else runs v1's. */
 	rate: number | null;
-	/** The page's economics v1 figure. */
+	/** The page's economics v1 figure: per physical core where `core` gives one, else the whole box's. */
 	cost: number | null;
+	/** A single-threaded CPU Series' figure on each basis and the box's topology (./corecost.ts); absent for any other Series, and on a tree written before the API gave them. */
+	core?: CoreCost;
 	/** Each request phase's own P50 (requests v1 and v2), in nanoseconds. */
 	phases: Record<string, number> | null;
 	newest: string | null;
@@ -411,6 +415,7 @@ function rowOf(meta: OpMeta, row: SeriesRow): OpRow {
 	const rateFigure = opsRate != null ? num(opsRate.p50) : bps ? num(bps.p50) : null;
 	const e = d.economics_v1 as Loose | undefined;
 	const figures = e?.covered ? (e.figures as Loose) : null;
+	const core = coreCostOf(e, meta.cost);
 	return {
 		id: row.id,
 		url: row.url,
@@ -428,7 +433,8 @@ function rowOf(meta: OpMeta, row: SeriesRow): OpRow {
 		metric: method === "ops_v1" ? (metric ?? null) : null,
 		runs: time ? [num(time.p5), num(time.p50), num(time.p95), time.count ?? 0] : null,
 		rate: rateFigure,
-		cost: meta.cost && figures ? num(figures[meta.cost]) : null,
+		cost: shownCost(meta.cost && figures ? num(figures[meta.cost]) : null, core),
+		...(core ? { core } : {}),
 		phases,
 		newest: (row.newest_run_started_at as string | undefined) ?? null,
 		...(rowFlags(row) ? { flags: rowFlags(row) } : {}),

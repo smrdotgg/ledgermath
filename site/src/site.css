@@ -194,7 +194,7 @@ th:first-child, td:first-child { padding-left: 0; text-align: left; }
 .tt .c-p50 { width: 12rem; }
 .tt .c-p99 { width: 8.5rem; }
 .tt .c-rate { width: 6.75rem; }
-.tt .c-cost { width: 10.25rem; }
+.tt .c-cost { width: 11.5rem; }
 .tt .c-host { width: 7.5rem; }
 .tt th, .tt td { padding: .48rem 0 .48rem .85rem; vertical-align: middle; }
 .tt th:first-child, .tt td:first-child { padding-left: 0; }
@@ -238,6 +238,8 @@ tbody:first-of-type .section th { padding-top: 0; }
 .ins-title h3 { margin: 0; }
 /* What a panel of the drawer is of, beside its name: every Run, a window, a Group. */
 .ins-scope { font-size: .75rem; font-weight: normal; }
+/* A unit cost's other bases (per vCPU, whole box), the box's topology and hourly prices, under its figure. */
+.econ-bases { font-size: .75rem; margin: .2rem 0 0; overflow-wrap: anywhere; }
 /* The Runs over time, under a pooled histogram. */
 .ins-dist + .ins-title { margin-top: 1.25rem; }
 .ins-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }

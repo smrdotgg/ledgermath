@@ -10,7 +10,7 @@
 // fetched while the drawer shows them (./runpoints.ts); the pooled histograms the drawers pack leaves
 // out come with the Series' own file, fetched when the drawer draws one.
 import { createEffect, createMemo, createSignal, For, type Signal, Show } from "solid-js";
-import { type CostKey, COST_UNITS, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
+import { type CostKey, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
 import { opPath } from "../data/ops";
 import { RUN_ID, runPath } from "../runs/address";
 import { histogramsDeferred, type Load, type Loader, type Takes, takeAll, wholeFile } from "./loader";
@@ -18,8 +18,9 @@ import { Provenance } from "./Provenance";
 import { type Flag, WINDOW_LABELS, type WindowInfo } from "../data/windows";
 import { kept, windowOf } from "../windows";
 import { FindingsPanel, GroupStrip } from "./Groups";
-import { type Figures, windowView } from "./groupview";
-import { duration, exactly, rate, said, usd } from "./format";
+import { type CostBases, type Figures, windowView } from "./groupview";
+import { basesSaid, basisCostSaid, basisLong, costShown, duration, exactly, rate, said, usd } from "./format";
+import { smtSaid, topologySaid } from "../data/corecost";
 import { axisTicks, barsOf, domainOf, type Mark, type Range, RANGES, range, rangesOf, setRange, shareOf, viewOf } from "./histogram";
 import { type Bounds, inBounds, mergedPoints, monthsNeeded, ofGroup, pointValue, type RunPoint, runPoints } from "./runpoints";
 import { machineLines, pathOf, plotOf } from "./trend";
@@ -299,7 +300,7 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 									</Show>
 									<NewestRuns row={row} cell={props.cell} points={() => ofGroup(points(), group())} scope={scope} />
 									<Show when={row.cost}>
-										<CostSummary costKey={row.cost!} cost={() => shownFigures()?.cost ?? null} scope={scope} />
+										<CostSummary costKey={row.cost!} figures={shownFigures} bases={() => view()?.bases ?? null} single={() => props.cell().core !== undefined} group={group} scope={scope} />
 									</Show>
 								</div>
 							</div>
@@ -543,7 +544,7 @@ export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[
 
 // ---------------------------------------------------------------- a loop's Runs: across machines
 
-type Bar = { index: number; machine: PageMachine; cell: TimetableCell; value: number | null; text: string };
+type Bar = { index: number; machine: PageMachine; cell: TimetableCell; value: number | null; text: string; basis?: "core" | "box" };
 
 /**
  * The row on every machine type that has a cell, as bars: by speed (the median rate, longest
@@ -560,7 +561,8 @@ function AcrossMachines(props: { row: TimetableRow; across: Across; colored?: ()
 		const list = all().map((x): Bar => {
 			if (mode === "cost") {
 				const v = x.cell.cost;
-				return { ...x, value: v, text: v != null ? `$${usd(v).short} ${COST_UNITS[props.row.cost!].short}` : "—" };
+				const c = v != null ? costShown(props.row.cost!, v, x.cell.core) : null;
+				return { ...x, value: v, basis: c?.basis, text: c ? `${c.short} ${c.unit}` : "—" };
 			}
 			if (byRate()) {
 				const v = x.cell.rate;
@@ -570,14 +572,16 @@ function AcrossMachines(props: { row: TimetableRow; across: Across; colored?: ()
 			return { ...x, value: v, text: v != null ? said(duration(v, props.row)) : "—" };
 		});
 		const descending = mode === "speed" && byRate();
-		return list.sort((a, b) => (a.value === null ? 1 : b.value === null ? -1 : descending ? b.value - a.value : a.value - b.value));
+		// A per-core cost compares with per-core costs only: those first, then any machine's whole-box cost (a window without one topology).
+		const rank = (b: Bar) => (b.basis === "box" ? 1 : 0);
+		return list.sort((a, b) => (a.value === null ? 1 : b.value === null ? -1 : rank(a) - rank(b) || (descending ? b.value - a.value : a.value - b.value)));
 	};
 	const most = () => Math.max(0, ...bars().map((b) => b.value ?? 0));
 	const title = (b: Bar) => {
 		const parts = [b.machine.instanceType];
 		if (b.cell.rate != null) parts.push(`median ${exactly(rate(b.cell.rate))}`);
 		if (b.cell.p50 != null) parts.push(`P50 ${exactly(duration(b.cell.p50, props.row))}`);
-		if (props.row.cost && b.cell.cost != null) parts.push(`$${usd(b.cell.cost).full} ${COST_UNITS[props.row.cost].long}`);
+		if (props.row.cost && b.cell.cost != null) parts.push(costShown(props.row.cost, b.cell.cost, b.cell.core).title);
 		return parts.join(" · ");
 	};
 	return (
@@ -1002,10 +1006,31 @@ function NewestRuns(props: { row: TimetableRow; cell: () => TimetableCell; point
 
 // ---------------------------------------------------------------- compact cost line (its formula and price file are under Code & config)
 
-/** The unit cost of the Runs the drawer shows (COST: the Group's, else the window's; economics v1's), and which Runs it is of (SCOPE). */
-function CostSummary(props: { costKey: CostKey; cost: () => number | null; scope: () => string | null }) {
+/**
+ * The unit cost of the Runs the drawer shows (FIGURES: the Group's, else the window's; economics
+ * v1's), and which Runs it is of (SCOPE). For a single-threaded CPU Series (SINGLE: its cell
+ * carries the bases) the window's cost on every basis the API gives (BASES): per physical core, per
+ * vCPU on a box with SMT, and the whole box, with the hourly price of each, the box's topology and,
+ * over every Run, the formula of the per-core price; or, where the window's per-core cost is not
+ * covered, the whole box's and the API's reason. A Group's cost is the whole box's: the API gives
+ * no per-core figure of a Group.
+ */
+function CostSummary(props: { costKey: CostKey; figures: () => Figures | null; bases: () => CostBases | null; single: () => boolean; group: () => string | null; scope: () => string | null }) {
+	const cost = () => props.figures()?.cost ?? null;
+	const line = () => basisCostSaid(props.costKey, cost()!, props.figures()!.basis, props.single());
+	const b = () => (props.group() === null ? props.bases() : null);
+	const onCore = () => props.figures()?.basis === "core" && b() !== null && b()!.core !== null;
+	const smt = () => (b()?.cpu?.smt ?? 1) > 1;
+	const hourly = () => {
+		const x = b()!;
+		const parts: string[] = [];
+		if (x.coreHour !== null) parts.push(`$${usd(x.coreHour).short}/hr per ${smt() ? "physical core" : "core"}`);
+		if (smt() && x.vcpuHour !== null) parts.push(`$${usd(x.vcpuHour).short}/hr per vCPU`);
+		if (x.boxHour !== null) parts.push(`$${usd(x.boxHour).short}/hr whole box`);
+		return parts.join(" · ");
+	};
 	return (
-		<Show when={props.cost() !== null}>
+		<Show when={cost() !== null}>
 			<section class="econ">
 				<h3>
 					Cost
@@ -1013,9 +1038,28 @@ function CostSummary(props: { costKey: CostKey; cost: () => number | null; scope
 						<span class="ins-scope muted"> · {props.scope()}</span>
 					</Show>
 				</h3>
-				<p title={`${usd(props.cost()!).full} ${COST_UNITS[props.costKey].long}`}>
-					${usd(props.cost()!).short} <span class="muted">{COST_UNITS[props.costKey].short}</span>
+				<p title={onCore() ? `${basesSaid({ ...b()!, core: b()!.core! })}: ${basisLong(props.costKey)}` : line().title}>
+					{line().short} <span class="muted">{line().unit}</span>
+					<Show when={props.single() && !onCore()}>
+						<span class="muted"> whole box</span>
+					</Show>
 				</p>
+				<Show when={onCore()}>
+					<p class="econ-bases muted" title={basesSaid({ ...b()!, core: b()!.core! })}>
+						{smt() ? "per physical core" : "per core (1 vCPU = 1 core)"}
+						<Show when={smt() && b()!.vcpu !== null}> · ${usd(b()!.vcpu!).short} per vCPU ({smtSaid(b()!.cpu!)})</Show>
+						<Show when={b()!.box !== null}> · ${usd(b()!.box!).short} whole box</Show>
+					</p>
+					<Show when={b()!.cpu}>{(cpu) => <p class="econ-bases muted">{topologySaid(cpu())}</p>}</Show>
+					<Show when={hourly()}>{(h) => <p class="econ-bases muted">{h()}</p>}</Show>
+					<Show when={b()!.coreHourFormula}>{(m) => <p class="econ-bases muted">Price per core: {m()}</p>}</Show>
+				</Show>
+				<Show when={props.single() && props.group() !== null}>
+					<p class="econ-bases muted">Per-core figures are given for the whole window, not per Group.</p>
+				</Show>
+				<Show when={props.single() && props.group() === null && !onCore()}>
+					<p class="econ-bases muted">No per-core figure: {b()?.why ?? "this Series file gives none for these Runs"}.</p>
+				</Show>
 			</section>
 		</Show>
 	);

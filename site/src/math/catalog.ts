@@ -3,6 +3,7 @@
 // Methods derived them. Read at build time (scripts/math-page.ts writes the result into the page's
 // chunk) and by `bun run check` (scripts/check-figures.ts), never in the browser.
 import { COST_UNITS, type SiteData, type TimetableCell, type TimetableRow } from "../data";
+import { costShown } from "../home/format";
 import type { MathGroup, MathOp, TallyAt } from "./math";
 
 /**
@@ -50,8 +51,12 @@ export function mathCatalog(data: Pick<SiteData, "timetable" | "machines">): Mat
 		if (!isCell(cell)) {
 			return { ...base, seriesId: null, url: null, method: null, p50: null, p99: null, rate: null, cost: null, usdPerHour: null, tally: null, absent: cell?.absent ?? "no machine of its Reference stack has a Series" };
 		}
+		// The cell's cost as the timetable says it: per physical core for a single-threaded CPU operation the API prices on that basis (its unit says so), else the whole box's.
+		const shown = row.cost && cell.cost !== null && cell.core ? costShown(row.cost, cell.cost, cell.core) : null;
+		const basis = shown && row.cost ? { costUnit: { short: shown.unit, long: COST_UNITS[row.cost].long }, costTitle: shown.title, costBasis: shown.basis } : {};
 		return {
 			...base,
+			...basis,
 			seriesId: cell.id,
 			url: cell.url,
 			method: cell.method,

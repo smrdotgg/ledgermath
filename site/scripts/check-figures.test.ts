@@ -10,7 +10,7 @@ import { instanceTypeOf, readTree, regionOf, type Tree } from "../src/data/tree"
 import { cellOf, matchesRow, TIMETABLE_ROWS } from "../src/data/timetable";
 import { profileCells } from "../src/machines/said";
 import { NO_TREE, REPOSITORY } from "./build";
-import { checkCompareFigures, checkFigures, checkFindingsFigures, checkMachineFigures, checkMathFigures, checkOpFigures, docsPageFiles, type Element, parseHtml, rawCellProblems, tableProblems } from "./check-figures";
+import { checkCompareFigures, checkFigures, checkFindingsFigures, checkMachineFigures, checkMathFigures, checkOpFigures, docsPageFiles, type Element, parseHtml, rawCellProblems, tableProblems, treeCost } from "./check-figures";
 import { docsTableUnsorted, UNSORTED_DOCS_TABLES } from "../src/docs/tables";
 import { fixtureFindings } from "../fixtures/findings";
 import { fixtureSeriesFiles } from "../fixtures/series-files";
@@ -551,6 +551,33 @@ describe("the machine pages", () => {
 		expect(said(own)).toMatchObject({ title: expect.stringMatching(/^Median throughput \(ops v1\): /) });
 		expect(rawCellProblems({ ...own, rate: 1_000_000, rateMethod: "runs_v1" }, def, tree, type, region)).toEqual([`Series ${row.id}'s rate is 2500000 in the tree, the page's 1000000`]);
 		expect(rawCellProblems({ ...own, rateMethod: "runs_v1" }, def, tree, type, region)).toEqual([`Series ${row.id}'s rate is ops_v1's in the tree, the page says runs_v1's`]);
+	});
+
+	test("hold a unit cost to per_physical_core where economics v1 gives one, else to the whole box's, and a cell's bases to the tree's", () => {
+		const tree = structuredClone(fixture.tree);
+		const def = TIMETABLE_ROWS.find((d) => d.key === "hash-sha256")!;
+		const row = tree.seriesList.series.find((r) => matchesRow(def, r) && instanceTypeOf(r) === "c8i.2xlarge")!;
+		const [type, region] = [instanceTypeOf(row)!, regionOf(row)!];
+		const figures = { usd_per_hour: 4.08, total_usd_per_hour: 4.08, compute_usd_per_1m_ops: 0.00006 };
+		const d = row.derivations as Record<string, any>;
+		// A legacy tree: the whole box's.
+		d.economics_v1 = { covered: true, figures };
+		expect(treeCost(row, "compute_usd_per_1m_ops")).toEqual({ cost: 0.00006, core: undefined });
+		expect(rawCellProblems(cellOf(def, row), def, tree, type, region)).toEqual([]);
+		// SMT 2:1, per physical core.
+		d.economics_v1 = { covered: true, figures, cpu: { vcpus: 96, physical_cores: 48, threads_per_core: 2 }, per_physical_core: { usd_per_hour: 0.085, compute_usd_per_1m_ops: 0.00000125 }, per_vcpu: { usd_per_hour: 0.0425, compute_usd_per_1m_ops: 0.000000625 } };
+		const core = cellOf(def, row);
+		expect(core.cost).toBe(0.00000125);
+		expect(rawCellProblems(core, def, tree, type, region)).toEqual([]);
+		expect(rawCellProblems({ ...core, cost: 0.00006 }, def, tree, type, region)).toEqual([expect.stringMatching(new RegExp(`^Series ${row.id}'s compute_usd_per_1m_ops is 0\\.00000125 in the tree \\(per physical core where economics v1 gives one, else the whole box's\\), the page's 0\\.00006$`))]);
+		expect(rawCellProblems({ ...core, core: { ...core.core!, vcpu: 0.00000125 } }, def, tree, type, region)).toEqual([expect.stringMatching(/cost bases are .* in the tree, the page's /)]);
+		// Mixed topologies in the window: the whole box's, the bases null.
+		d.economics_v1 = { covered: true, figures, cpu: null, per_physical_core: { usd_per_hour: null, compute_usd_per_1m_ops: null }, per_vcpu: { usd_per_hour: null, compute_usd_per_1m_ops: null } };
+		expect(treeCost(row, "compute_usd_per_1m_ops")).toEqual({ cost: 0.00006, core: { core: null, vcpu: null, box: 0.00006, cpu: null } });
+		expect(rawCellProblems(cellOf(def, row), def, tree, type, region)).toEqual([]);
+		// An I/O or multi-threaded Series: the whole box's.
+		d.economics_v1 = { covered: true, figures, cpu: { vcpus: 96, physical_cores: 48, threads_per_core: 2 }, per_physical_core: null, per_vcpu: null };
+		expect(treeCost(row, "compute_usd_per_1m_ops")).toEqual({ cost: 0.00006, core: undefined });
 	});
 
 	test("refuse a directory figure changed, a type missing, and a Spot price mismatch; accept real probes_v1 Spot prices on directory and profile", () => {

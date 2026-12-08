@@ -219,6 +219,18 @@ export const windowWords = (w: SiteWindow) => (w === "all" ? "every Run" : WINDO
 const WINDOWED = ["runs_v1", "requests_v1", "ops_v1", "requests_v2", "probes_v1"] as const;
 
 /**
+ * A row's economics v1 (D) as window W gives it: its figures, and a single-threaded CPU Series'
+ * topology and cost per physical core and per vCPU (./corecost.ts), the window's. A window that
+ * gives no per-core figures (a catalog written before the API gave them) leaves the row none, so
+ * that its cells show the window's whole-box cost, never the row's per-core cost of every Run.
+ */
+function windowedEconomics(d: Loose, w: Loose): Loose {
+	const { cpu: _cpu, per_physical_core: _core, per_vcpu: _vcpu, ...rest } = d;
+	const bases = "per_physical_core" in w ? { cpu: w.cpu ?? null, per_physical_core: w.per_physical_core ?? null, per_vcpu: w.per_vcpu ?? null } : {};
+	return { ...rest, covered: w.covered, figures: w.figures, ...bases };
+}
+
+/**
  * ROW as window catalog row CAT gives it: its Runs, and each Method's counts, Groups (their count,
  * as a row gives them) and figures the window's; its economics v1 figures the window's; its
  * findings the window's counts. What the window does not give (the Methods' words) stays the row's.
@@ -234,7 +246,7 @@ function windowedRow(row: SeriesRow, cat: WindowCatalog["series"][number]): Seri
 			const { groups, runs: _runs, method: _method, ...rest } = w;
 			derivations[name] = { ...(d as Loose), ...rest, groups: Array.isArray(groups) ? groups.length : (groups ?? 0) };
 		} else if (name === "economics_v1") {
-			derivations[name] = w ? { ...(d as Loose), covered: w.covered, figures: w.figures } : d;
+			derivations[name] = w ? windowedEconomics(d as Loose, w) : d;
 		} else if (name === "findings_v2" && w) {
 			derivations[name] = { ...(d as Loose), count: w.count, by_severity: w.by_severity, by_kind: w.by_kind };
 		} else {

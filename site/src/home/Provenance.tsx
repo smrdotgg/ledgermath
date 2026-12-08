@@ -11,7 +11,8 @@ import { regionOf } from "../data/tree";
 import { RUN_ID, runPath } from "../runs/address";
 import { CODE } from "virtual:ledgermath-excerpts";
 import { excerptId, isArm, pathTaken } from "./excerpts";
-import { usd } from "./format";
+import { basisFigure } from "../data/corecost";
+import { coreUnit, usd } from "./format";
 import { factsChangedAcross } from "./groupview";
 
 type Loose = Record<string, any>;
@@ -37,6 +38,8 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 	const derivation = () => props.file().derivations?.[props.cell().method] as Loose | undefined;
 	const runsV1 = () => props.file().derivations?.runs_v1 as Loose | undefined;
 	const ratio = () => (props.row.cost ? (props.file().derivations?.economics_v1?.ratios?.[props.row.cost] as Loose | null | undefined) : null);
+	/** The cost per physical core over every Run, where the API gives one (a single-threaded CPU Series, ../data/corecost.ts). */
+	const coreRatio = () => (props.row.cost ? (basisFigure(props.file().derivations?.economics_v1?.per_physical_core, props.row.cost) as Loose | null | undefined) : null);
 	const target = () => (props.file().target ?? {}) as Loose;
 	const region = () => (target().region as string | undefined) ?? regionOf({ target: target() } as never);
 	const params = () => (props.file().params ?? {}) as Loose;
@@ -87,12 +90,19 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 		if (groups === 1) parts.push("same binary & kernel");
 		else if (groups > 1) parts.push(`${formatCount(groups).full} groups${changed.length ? ` (${changed.join(", ")})` : ""}`);
 		const r = ratio();
-		if (r?.covered && props.row.cost) parts.push(`$${usd(r.value).short} ${COST_UNITS[props.row.cost].short}`);
+		const c = coreRatio();
+		if (c?.covered && props.row.cost) parts.push(`$${usd(c.value).short} ${coreUnit(props.row.cost)}`);
+		else if (r?.covered && props.row.cost) parts.push(`$${usd(r.value).short} ${COST_UNITS[props.row.cost].short}${props.cell().core ? " whole box" : ""}`);
 		return parts.join(" · ");
 	};
+	/** The formulas of the cost over every Run: per physical core where the API gives one, then the whole box's. */
 	const priceMath = () => {
+		const out: { label: string; formula: string }[] = [];
+		const c = coreRatio();
+		if (c?.covered && typeof c.formula === "string") out.push({ label: "Price per physical core", formula: shortFormula(c.formula) });
 		const r = ratio();
-		return r?.covered && typeof r.formula === "string" ? shortFormula(r.formula) : null;
+		if (r?.covered && typeof r.formula === "string") out.push({ label: out.length > 0 || props.cell().core ? "Price, whole box" : "Price", formula: shortFormula(r.formula) });
+		return out;
 	};
 
 	return (
@@ -138,7 +148,13 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 				</div>
 			</div>
 			<p class="pv-summary">{summary()}</p>
-			<Show when={priceMath()}>{(m) => <p class="pv-price muted">Price: {m()}</p>}</Show>
+			<For each={priceMath()}>
+				{(m) => (
+					<p class="pv-price muted">
+						{m.label}: {m.formula}
+					</p>
+				)}
+			</For>
 		</section>
 	);
 }
