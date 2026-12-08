@@ -484,11 +484,17 @@ describe("the still-collecting words beside the caption", () => {
 		expect(collecting("tcp", matrixOf(0), "p50", "30d", WINDOWS, undefined)).toBeNull();
 	});
 
-	test("a window too short for P99.9 names the one that can, by whether any cell already has it", () => {
+	test("a window too short for P99.9 names the one that can, by whether any cell already has it or a shorter window can", () => {
 		// The live 7d view: the us-east-2 row has its P99.9 (4 boots a day of 50 or 200), the remote rows cannot (7 × 2 × 50 = 700).
 		const partial = matrixOf(7, 14, 1400);
 		expect(say("tcp", partial, "p99_9", "7d", LIVE)).toBe("30d for more P99.9 cells");
-		expect(say("tcp", matrixOf(0), "p99_9", "1d", LIVE)).toBe("P99.9 needs the 30d window");
+		// On LIVE, 7d already holds the us-east-2 row (1,400–5,600 ops), so 1d says "for more", not "needs".
+		expect(say("tcp", matrixOf(0), "p99_9", "1d", LIVE)).toBe("30d for more P99.9 cells");
+		// On c8gn.8xlarge warm GET, the home bucket holds 2,800 ops in 7d (2 boots × 200 × 7), while remotes hold 700.
+		const warmC8gn: Cadence[][] = AWS_REGIONS.map((_, i) => AWS_REGIONS.map((_, j) => (i === 0 && j === 0 ? [2, 200] : [2, 50]) as Cadence));
+		expect(say("warm", matrixOf(0), "p99_9", "1d", warmC8gn)).toBe("30d for more P99.9 cells");
+		// When no intermediate window can hold any cell (all 49 at 2 boots × 50 = 700 in 7d), only 30d shows any.
+		expect(say("tcp", matrixOf(0), "p99_9", "1d", TWICE)).toBe("P99.9 needs the 30d window");
 		expect(say("tcp", matrixOf(0), "p99_9", "7d", TWICE)).toBe("P99.9 needs the 30d window");
 		// None has it yet, but the us-east-2 row can in 7d (4 × 50 × 7 = 1,400): more, not only.
 		expect(say("aged", matrixOf(0), "p99_9", "7d", LIVE)).toBe("30d for more P99.9 cells");

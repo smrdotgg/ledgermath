@@ -137,12 +137,14 @@ export function collecting(measure: Measure, cells: readonly Cells[], pct: Pct, 
 	if (dashes <= COLLECTING_ABOVE || dashed.length === 0) return null;
 	const short = dashed.filter((d) => !holds(d, window));
 	if (short.length) {
-		const longer = available.filter((w) => WINDOW_DAYS[w] > WINDOW_DAYS[window]).sort((a, b) => WINDOW_DAYS[a] - WINDOW_DAYS[b]).find((w) => short.every((d) => holds(d, w)));
+		const above = available.filter((w) => WINDOW_DAYS[w] > WINDOW_DAYS[window]).sort((a, b) => WINDOW_DAYS[a] - WINDOW_DAYS[b]);
+		const longer = above.find((w) => short.every((d) => holds(d, w)));
 		const name = measure === "throughput" ? "a rate" : pctPill(pct);
 		if (!longer) return `Window too short for ${name}`;
 		const w = WINDOW_LABELS[longer].short;
-		// No cell has its figure, nor can in WINDOW: only the longer window shows any.
-		return filled === 0 && short.length === dashed.length ? `${name} needs the ${w} window` : `${w} for more ${name} cells`;
+		const intermediateHoldsAny = above.some((u) => WINDOW_DAYS[u] < WINDOW_DAYS[longer] && dashed.some((d) => holds(d, u)));
+		// No cell has its figure, nor can in WINDOW or any shorter window than LONGER: only LONGER shows any.
+		return filled === 0 && short.length === dashed.length && !intermediateHoldsAny ? `${name} needs the ${w} window` : `${w} for more ${name} cells`;
 	}
 	return `Collecting data · ${etaSaid(Math.max(...dashed.map(hoursOf)))}`;
 }
