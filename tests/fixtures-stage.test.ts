@@ -11,10 +11,14 @@ import {
 	AGED_PREFIX,
 	AGED_SLOTS,
 	agedSeederPolicy,
+	crc32c,
 	directoryBucketName,
 	ec2Endpoint,
 	ec2ProbePolicy,
 	fixtureBytes,
+	fixtureBytesRange,
+	fixtureWord,
+	fixturesBucketPolicy,
 	fixturesEndpoint,
 	fixturesReaderPolicy,
 	fixturesReaderTrustPolicy,
@@ -23,15 +27,23 @@ import {
 	HTTP_GET_POOL_FIXTURES,
 	REMOTE_S3_REGIONS,
 	remoteFixturesReaderPolicy,
+	S3_THROUGHPUT_LARGE_FIXTURES,
+	S3_THROUGHPUT_POOL_PREFIX,
+	S3_THROUGHPUT_POOLS,
 	s3Checksum,
+	s3Crc32cChecksum,
 	s3ExpressEndpoint,
 	s3ExpressLifecyclePolicy,
 	s3ExpressPolicy,
 	s3ExpressZoneProblem,
+	s3ThroughputPoolKey,
+	s3ThroughputPoolKeys,
+	s3ThroughputSeederPolicy,
 	SCRATCH_PREFIX,
 	writeFixtureFiles,
 } from "../infra/runs/fixtures";
 import { agedObjectKeys, copyAgedObject, seedBucket } from "../infra/runs/seed-aged-s3";
+import { seedS3ThroughputFixtures, uploadFixtureMultipart } from "../infra/runs/seed-s3-throughput-fixtures";
 import { AWS_LC_LOCK, readLock, tlsArchive } from "../infra/runs/tls-archive";
 
 // The stage's side of the s3_fixtures Service (infra/runs/fixtures.ts) and of
@@ -135,7 +147,9 @@ describe("the Fixture objects", () => {
 	});
 
 	test("are copied by S3 from their blob in the Runs bucket, with a SHA-256 over the whole object, into a bucket of their own", () => {
-		expect(STACK).toContain('const fixturesBucket = new sst.aws.Bucket("FixturesBucket", { cors: false });');
+		expect(STACK).toContain('const fixturesBucket = new sst.aws.Bucket("FixturesBucket", {');
+		expect(STACK).toContain("enforceHttps: false,");
+		expect(STACK).toContain("JSON.stringify(fixturesBucketPolicy(`arn:aws:s3:::${bucketName}`, vpceId))");
 		expect(STACK).toContain("const fixtureFiles = writeFixtureFiles(join($cli.paths.root, \".sst\", \"ledgermath-fixtures\"));");
 		expect(declaration("BucketObjectv2", "`FixtureBlob${fixture.bytes}`")).toContain(
 			"{\n\t\t\t\tbucket: bucket.name,\n\t\t\t\tkey: fixture.blobKey,\n\t\t\t\tsource: $asset(fixture.path),",
@@ -345,7 +359,7 @@ describe("the fixtures reader role", () => {
 		expect(JSON.stringify(fixturesReaderTrustPolicy(boxRole))).not.toContain("*");
 	});
 
-	test("may do one thing: s3:GetObject on each Fixture object, each key of the pool, and aged objects under AGED_PREFIX/", () => {
+	test("may do one thing: s3:GetObject on each Fixture object, each key of the pool, aged objects, large throughput fixtures, and multi-prefix pools", () => {
 		expect(fixturesReaderPolicy(bucketArn)).toEqual({
 			Version: "2012-10-17",
 			Statement: [
@@ -358,6 +372,11 @@ describe("the fixtures reader role", () => {
 						`${bucketArn}/http_get/v1/16777216`,
 						...Array.from({ length: 64 }, (_, index) => `${bucketArn}/http_get/v1/pool/4096/${String(index).padStart(4, "0")}`),
 						`${bucketArn}/${AGED_PREFIX}/*`,
+						`${bucketArn}/http_get/v1/67108864`,
+						`${bucketArn}/http_get/v1/1073741824`,
+						`${bucketArn}/http_get/v1/10737418240`,
+						`${bucketArn}/${S3_THROUGHPUT_POOL_PREFIX}/*`,
+						`${bucketArn}/??/${S3_THROUGHPUT_POOL_PREFIX}/*`,
 					],
 				},
 			],
@@ -502,5 +521,477 @@ describe("AWS-LC's source archive", () => {
 		expect(lock.AWS_LC_SHA256).toMatch(/^[0-9a-f]{64}$/);
 		// Without a local copy the deploy stops, naming this lock's release.
 		expect(() => tlsArchive(ROOT, { AWS_LC_ARCHIVE: join(scratch, "absent.tar.gz") })).toThrow(`AWS-LC ${lock.AWS_LC_VERSION}'s source archive is not at`);
+	});
+});
+
+describe("s3_throughput large fixtures, multi-prefix pools, and idempotent seeder", () => {
+	test("fixtureBytesRange matches BigInt fixtureWord across >4 GiB offsets and crc32c matches Castagnoli vectors", () => {
+		expect(crc32c(new TextEncoder().encode("123456789"))).toBe(0xe3069283);
+		expect(s3Crc32cChecksum(0xe3069283)).toBe(Buffer.from([0xe3, 0x06, 0x92, 0x83]).toString("base64"));
+		expect(crc32c(fixtureBytes(4096)).toString(16).padStart(8, "0")).toBe("4b209ed3");
+		expect(crc32c(fixtureBytes(16777216)).toString(16).padStart(8, "0")).toBe("72db7510");
+
+		// Verify offsets past 32-bit boundary (4 GiB and 10 GiB - 64) match BigInt mix64 exactly.
+		for (const offset of [0, 8, 67_108_864, 1_073_741_824, 4_294_967_296, 10_737_418_240 - 64]) {
+			const slice = fixtureBytesRange(offset, 64);
+			const view = new DataView(slice.buffer, slice.byteOffset, slice.byteLength);
+			for (let i = 0; i < 64; i += 8) {
+				expect(view.getBigUint64(i, true)).toBe(fixtureWord(BigInt(offset + i)));
+			}
+		}
+		expect(() => fixtureBytesRange(3, 8)).toThrow("multiple of 8");
+	});
+
+	test("large fixtures and pools define deterministic keys for 64 MiB, 1 GiB, 10 GiB, single_prefix, and spread_prefix", () => {
+		expect(S3_THROUGHPUT_LARGE_FIXTURES.map((f) => [f.key, f.bytes, f.crc32c])).toEqual([
+			["http_get/v1/67108864", 67_108_864, "e53efafd"],
+			["http_get/v1/1073741824", 1_073_741_824, "ea860fa3"],
+			["http_get/v1/10737418240", 10_737_418_240, "ae269e45"],
+		]);
+		expect(S3_THROUGHPUT_POOLS.map((p) => [p.name, p.mode, p.bytes, p.size])).toEqual([
+			["single_64m", "single_prefix", 67_108_864, 256],
+			["spread_64m", "spread_prefix", 67_108_864, 256],
+			["single_4k", "single_prefix", 4_096, 256],
+			["spread_4k", "spread_prefix", 4_096, 256],
+		]);
+		const singleKeys = s3ThroughputPoolKeys(S3_THROUGHPUT_POOLS[0]!);
+		expect(singleKeys[0]).toBe("s3_throughput/v1/pool/single/67108864/000");
+		expect(singleKeys[255]).toBe("s3_throughput/v1/pool/single/67108864/255");
+		const spreadKeys = s3ThroughputPoolKeys(S3_THROUGHPUT_POOLS[1]!);
+		expect(spreadKeys[0]).toBe("00/s3_throughput/v1/pool/67108864");
+		expect(spreadKeys[255]).toBe("ff/s3_throughput/v1/pool/67108864");
+		expect(new Set(spreadKeys.map((k) => k.slice(0, 2))).size).toBe(256);
+		expect(() => s3ThroughputPoolKey("spread_prefix", "s3_throughput/v1/pool/4096", 256)).toThrow("0..255");
+	});
+
+	test("seeder policy and stack wiring cover fixturesBucket and expressBucket", () => {
+		const fArn = "arn:aws:s3:::fixtures-bucket";
+		const eArn = "arn:aws:s3express:us-east-2:123456789012:bucket/lm-stage-123456789012--use2-az2--x-s3";
+		const policy = s3ThroughputSeederPolicy(fArn, eArn);
+		expect(policy.Statement).toHaveLength(2);
+		expect(policy.Statement[0]?.Resource).toContain(`${fArn}/http_get/v1/10737418240`);
+		expect(policy.Statement[0]?.Resource).toContain(`${fArn}/${S3_THROUGHPUT_POOL_PREFIX}/*`);
+		expect(policy.Statement[0]?.Resource).toContain(`${fArn}/??/${S3_THROUGHPUT_POOL_PREFIX}/*`);
+		expect(policy.Statement[1]).toEqual({ Effect: "Allow", Action: ["s3express:CreateSession"], Resource: [eArn] });
+		expect(STACK).toContain('new sst.aws.Function("SeedS3ThroughputFixturesHandler"');
+		expect(STACK).toContain("seedS3ThroughputFixturesFunction: seedThroughputFixtures.name");
+	});
+
+	test("S3 VPC Gateway Endpoint and FixturesBucket policy scope plaintext HTTP strictly to non-aged http_get/* GETs via the VPCE", () => {
+		expect(STACK).toContain("const vpcRouteTables = aws.ec2.getRouteTablesOutput({ vpcId: vpc.id });");
+		expect(STACK).toContain('const s3GatewayEndpoint = new aws.ec2.VpcEndpoint("S3GatewayEndpoint", {');
+		expect(STACK).toContain("vpcId: vpc.id,");
+		expect(STACK).toContain("serviceName: `com.amazonaws.${region}.s3`,");
+		expect(STACK).toContain('vpcEndpointType: "Gateway",');
+		expect(STACK).toContain("routeTableIds: vpcRouteTables.ids,");
+		expect(STACK).toContain("s3GatewayEndpoint: s3GatewayEndpoint.id,");
+		// No separate aws.s3.BucketPolicy for FixturesBucket (transform.policy modifies SST's single BucketPolicy in place).
+		expect(STACK).not.toMatch(/new aws\.s3\.BucketPolicy\([^)]*Fixtures/);
+
+		const bucketArn = "arn:aws:s3:::ledgermath-production-runs-fixturesbucket";
+		const vpceId = "vpce-0123456789abcdef0";
+		const doc = fixturesBucketPolicy(bucketArn, vpceId);
+		expect(doc.Version).toBe("2012-10-17");
+		expect(doc.Statement).toHaveLength(4);
+
+		// (a) Blocks ALL non-VPCE plaintext (public internet or any other VPCE).
+		expect(doc.Statement[0]).toEqual({
+			Sid: "DenyInsecureOutsideVpcEndpoint",
+			Effect: "Deny",
+			Principal: "*",
+			Action: "s3:*",
+			Resource: [bucketArn, `${bucketArn}/*`],
+			Condition: {
+				Bool: { "aws:SecureTransport": "false" },
+				StringNotEqualsIfExists: { "aws:SourceVpce": vpceId },
+			},
+		});
+		// (b) Blocks ALL non-GET plaintext, even via the VPC Gateway Endpoint.
+		expect(doc.Statement[1]).toEqual({
+			Sid: "DenyInsecureNonGetObject",
+			Effect: "Deny",
+			Principal: "*",
+			NotAction: "s3:GetObject",
+			Resource: [bucketArn, `${bucketArn}/*`],
+			Condition: { Bool: { "aws:SecureTransport": "false" } },
+		});
+		// (c) Blocks plaintext GET on any non-http_get/* key (scratch/*, pools, etc.) and on aged/* keys.
+		expect(doc.Statement[2]).toEqual({
+			Sid: "DenyInsecureNonFixtureGetObject",
+			Effect: "Deny",
+			Principal: "*",
+			Action: "s3:GetObject",
+			NotResource: `${bucketArn}/http_get/*`,
+			Condition: { Bool: { "aws:SecureTransport": "false" } },
+		});
+		expect(doc.Statement[3]).toEqual({
+			Sid: "DenyInsecureAgedGetObject",
+			Effect: "Deny",
+			Principal: "*",
+			Action: "s3:GetObject",
+			Resource: `${bucketArn}/${AGED_PREFIX}/*`,
+			Condition: { Bool: { "aws:SecureTransport": "false" } },
+		});
+
+		// Evaluate all four Deny statements directly across representative request contexts.
+		const wildcardMatch = (pattern: string, value: string): boolean => {
+			const re = new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`);
+			return re.test(value);
+		};
+		const isDenied = (req: { action: string; resource: string; secureTransport: boolean; sourceVpce?: string }): boolean => {
+			for (const stmt of doc.Statement) {
+				const actions = stmt.Action ? (Array.isArray(stmt.Action) ? stmt.Action : [stmt.Action]) : null;
+				const notActions = stmt.NotAction ? (Array.isArray(stmt.NotAction) ? stmt.NotAction : [stmt.NotAction]) : null;
+				const actionMatches = actions !== null ? actions.some((a) => wildcardMatch(a, req.action)) : !(notActions ?? []).some((a) => wildcardMatch(a, req.action));
+				if (!actionMatches) continue;
+
+				const resources = stmt.Resource ? (Array.isArray(stmt.Resource) ? stmt.Resource : [stmt.Resource]) : null;
+				const notResources = stmt.NotResource ? (Array.isArray(stmt.NotResource) ? stmt.NotResource : [stmt.NotResource]) : null;
+				const resourceMatches = resources !== null ? resources.some((r) => wildcardMatch(r, req.resource)) : !(notResources ?? []).some((r) => wildcardMatch(r, req.resource));
+				if (!resourceMatches) continue;
+
+				let condOk = true;
+				for (const [op, kv] of Object.entries(stmt.Condition)) {
+					for (const [key, expected] of Object.entries(kv)) {
+						if (op === "Bool" && key === "aws:SecureTransport") {
+							if (String(req.secureTransport) !== expected) condOk = false;
+						} else if (op === "StringNotEqualsIfExists" && key === "aws:SourceVpce") {
+							// ...IfExists evaluates true when the key is absent, and true when present and != expected.
+							if (req.sourceVpce !== undefined && req.sourceVpce === expected) condOk = false;
+						}
+					}
+				}
+				if (condOk) return true;
+			}
+			return false;
+		};
+
+		// Plaintext GET on fixture via our VPCE: allowed by bucket policy.
+		expect(isDenied({ action: "s3:GetObject", resource: `${bucketArn}/http_get/v1/16777216`, secureTransport: false, sourceVpce: vpceId })).toBe(false);
+		// Plaintext GET on fixture without VPCE (public internet) or wrong VPCE: DENIED.
+		expect(isDenied({ action: "s3:GetObject", resource: `${bucketArn}/http_get/v1/16777216`, secureTransport: false })).toBe(true);
+		expect(isDenied({ action: "s3:GetObject", resource: `${bucketArn}/http_get/v1/16777216`, secureTransport: false, sourceVpce: "vpce-other" })).toBe(true);
+		// Plaintext PUT / DELETE / ListBucket even via our VPCE: DENIED.
+		expect(isDenied({ action: "s3:PutObject", resource: `${bucketArn}/scratch/x`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
+		expect(isDenied({ action: "s3:PutObject", resource: `${bucketArn}/http_get/v1/16777216`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
+		expect(isDenied({ action: "s3:DeleteObject", resource: `${bucketArn}/scratch/x`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
+		expect(isDenied({ action: "s3:ListBucket", resource: bucketArn, secureTransport: false, sourceVpce: vpceId })).toBe(true);
+		// Plaintext GET on scratch/*, aged/*, or pool keys even via our VPCE: DENIED.
+		expect(isDenied({ action: "s3:GetObject", resource: `${bucketArn}/scratch/http_put/v1/abc`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
+		expect(isDenied({ action: "s3:GetObject", resource: `${bucketArn}/${AGED_PREFIX}/2026-12-08/us-east-2-reused-r0/0000`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
+		expect(isDenied({ action: "s3:GetObject", resource: `${bucketArn}/${S3_THROUGHPUT_POOL_PREFIX}/single/67108864/000`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
+		// HTTPS on any key/action (with or without VPCE): NOT denied.
+		expect(isDenied({ action: "s3:PutObject", resource: `${bucketArn}/scratch/x`, secureTransport: true })).toBe(false);
+		expect(isDenied({ action: "s3:GetObject", resource: `${bucketArn}/http_get/v1/16777216`, secureTransport: true })).toBe(false);
+	});
+
+	test("seedS3ThroughputFixtures exercises Express IAM-signed CopyObject & UploadPartCopy, HEAD identity verification, and idempotency", async () => {
+		interface StoredObject {
+			bytes: Uint8Array;
+			meta: Record<string, string>;
+			checksumSha256?: string;
+			checksumCrc32c?: string;
+		}
+		interface RecordedCall {
+			op: string;
+			method: string;
+			bucket: string;
+			key: string;
+			search: string;
+			headers: Record<string, string>;
+		}
+		const objects = new Map<string, StoredObject>();
+		const mpus = new Map<string, { bucket: string; key: string; meta: Record<string, string>; parts: Map<number, Uint8Array> }>();
+		let uploadSeq = 0;
+		const calls: RecordedCall[] = [];
+
+		// Pre-seed the 4 KiB core object in both buckets (created by SST stack).
+		const expressBucket = "lm-test-123456789012--use2-az2--x-s3";
+		const standardBucket = "fixtures-bucket";
+		const b4k = fixtureBytes(4096);
+		objects.set(`${standardBucket}/http_get/v1/4096`, { bytes: b4k, meta: {}, checksumSha256: s3Checksum(sha256(b4k)) });
+		objects.set(`${expressBucket}/http_get/v1/4096`, { bytes: b4k, meta: {}, checksumSha256: s3Checksum(sha256(b4k)) });
+
+		const extractMeta = (hdrs: Record<string, string>): Record<string, string> => {
+			const meta: Record<string, string> = {};
+			for (const [k, v] of Object.entries(hdrs)) {
+				if (k.toLowerCase().startsWith("x-amz-meta-")) meta[k.toLowerCase()] = v;
+			}
+			return meta;
+		};
+
+		const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			const url = new URL(String(input));
+			const method = init?.method ?? "GET";
+			const headers = (init?.headers ?? {}) as Record<string, string>;
+			const bucket = url.hostname.split(".")[0] as string;
+			const key = decodeURIComponent(url.pathname.slice(1));
+
+			// S3 Express CreateSession
+			if (method === "GET" && url.searchParams.has("session")) {
+				calls.push({ op: "CreateSession", method, bucket, key, search: url.search, headers });
+				return new Response(
+					"<CreateSessionResult><Credentials><AccessKeyId>ASIAEXPRESSSESSION01</AccessKeyId><SecretAccessKey>expressSecretKey0123456789</SecretAccessKey><SessionToken>expressSessionToken0123456789</SessionToken></Credentials></CreateSessionResult>",
+					{ status: 200 },
+				);
+			}
+			// HEAD
+			if (method === "HEAD") {
+				calls.push({ op: "HeadObject", method, bucket, key, search: url.search, headers });
+				const obj = objects.get(`${bucket}/${key}`);
+				if (!obj) return new Response("", { status: 404 });
+				const resHeaders: Record<string, string> = { "content-length": String(obj.bytes.length), ...obj.meta };
+				if (headers["x-amz-checksum-mode"] === "ENABLED") {
+					if (obj.checksumSha256) resHeaders["x-amz-checksum-sha256"] = obj.checksumSha256;
+					if (obj.checksumCrc32c) resHeaders["x-amz-checksum-crc32c"] = obj.checksumCrc32c;
+				}
+				return new Response("", { status: 200, headers: resHeaders });
+			}
+			// DELETE
+			if (method === "DELETE") {
+				const uploadId = url.searchParams.get("uploadId");
+				calls.push({ op: uploadId ? "AbortMultipartUpload" : "DeleteObject", method, bucket, key, search: url.search, headers });
+				if (uploadId) mpus.delete(uploadId);
+				else objects.delete(`${bucket}/${key}`);
+				return new Response("", { status: 204 });
+			}
+			// CreateMultipartUpload
+			if (method === "POST" && url.searchParams.has("uploads")) {
+				calls.push({ op: "CreateMultipartUpload", method, bucket, key, search: url.search, headers });
+				const id = `mpu-${++uploadSeq}`;
+				mpus.set(id, { bucket, key, meta: extractMeta(headers), parts: new Map() });
+				return new Response(`<InitiateMultipartUploadResult><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`, { status: 200 });
+			}
+			// CompleteMultipartUpload
+			if (method === "POST" && url.searchParams.has("uploadId")) {
+				calls.push({ op: "CompleteMultipartUpload", method, bucket, key, search: url.search, headers });
+				const id = url.searchParams.get("uploadId") as string;
+				const mpu = mpus.get(id)!;
+				const ordered = [...mpu.parts.entries()].sort((a, b) => a[0] - b[0]).map(([, b]) => b);
+				const total = ordered.reduce((s, b) => s + b.length, 0);
+				const merged = new Uint8Array(total);
+				let off = 0;
+				for (const part of ordered) {
+					merged.set(part, off);
+					off += part.length;
+				}
+				objects.set(`${mpu.bucket}/${mpu.key}`, {
+					bytes: merged,
+					meta: mpu.meta,
+					checksumCrc32c: `composite-${ordered.length}`,
+				});
+				mpus.delete(id);
+				return new Response(`<CompleteMultipartUploadResult><ETag>"done-${id}"</ETag></CompleteMultipartUploadResult>`, { status: 200 });
+			}
+			// UploadPart / UploadPartCopy
+			if (method === "PUT" && url.searchParams.has("uploadId")) {
+				const id = url.searchParams.get("uploadId") as string;
+				const partNum = Number(url.searchParams.get("partNumber"));
+				const mpu = mpus.get(id)!;
+				const copySrc = headers["x-amz-copy-source"];
+				if (copySrc) {
+					calls.push({ op: "UploadPartCopy", method, bucket, key, search: url.search, headers });
+					const srcPath = decodeURIComponent(copySrc.replace(/^\//, ""));
+					const srcBytes = objects.get(srcPath)!.bytes;
+					const rangeMatch = /^bytes=(\d+)-(\d+)$/.exec(headers["x-amz-copy-source-range"] ?? "");
+					const slice = rangeMatch ? srcBytes.subarray(Number(rangeMatch[1]), Number(rangeMatch[2]) + 1) : srcBytes;
+					mpu.parts.set(partNum, new Uint8Array(slice));
+					return new Response(`<CopyPartResult><ETag>"cp-${partNum}"</ETag><ChecksumCRC32C>${s3Crc32cChecksum(crc32c(slice))}</ChecksumCRC32C></CopyPartResult>`, { status: 200 });
+				}
+				calls.push({ op: "UploadPart", method, bucket, key, search: url.search, headers });
+				const body = new Uint8Array(init?.body as Uint8Array);
+				mpu.parts.set(partNum, body);
+				return new Response("", { status: 200, headers: { etag: `"up-${partNum}"` } });
+			}
+			// CopyObject
+			if (method === "PUT" && headers["x-amz-copy-source"]) {
+				calls.push({ op: "CopyObject", method, bucket, key, search: url.search, headers });
+				const srcPath = decodeURIComponent(headers["x-amz-copy-source"].replace(/^\//, ""));
+				const srcObj = objects.get(srcPath);
+				if (!srcObj) return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
+				const copied = new Uint8Array(srcObj.bytes);
+				const algo = headers["x-amz-checksum-algorithm"];
+				objects.set(`${bucket}/${key}`, {
+					bytes: copied,
+					meta: extractMeta(headers),
+					...(algo === "SHA256" ? { checksumSha256: s3Checksum(sha256(copied)) } : {}),
+					...(algo === "CRC32C" ? { checksumCrc32c: s3Crc32cChecksum(crc32c(copied)) } : {}),
+				});
+				return new Response('<CopyObjectResult><ETag>"copied"</ETag></CopyObjectResult>', { status: 200 });
+			}
+			// PutObject
+			if (method === "PUT") {
+				calls.push({ op: "PutObject", method, bucket, key, search: url.search, headers });
+				const body = new Uint8Array(init?.body as Uint8Array);
+				objects.set(`${bucket}/${key}`, {
+					bytes: body,
+					meta: extractMeta(headers),
+					checksumSha256: headers["x-amz-checksum-sha256"],
+				});
+				return new Response("", { status: 200, headers: { etag: '"put"' } });
+			}
+			return new Response("unexpected", { status: 500 });
+		}) as unknown as typeof fetch;
+
+		const testLarge = [
+			{ key: "http_get/v1/8192", bytes: 8192, sha256: sha256(fixtureBytes(8192)), crc32c: crc32c(fixtureBytes(8192)).toString(16).padStart(8, "0") },
+			{ key: "http_get/v1/24576", bytes: 24576, sha256: sha256(fixtureBytes(24576)), crc32c: crc32c(fixtureBytes(24576)).toString(16).padStart(8, "0") },
+			{ key: "http_get/v1/32768", bytes: 32768, sha256: null, crc32c: crc32c(fixtureBytes(32768)).toString(16).padStart(8, "0") },
+		] as const;
+		const testPools = [
+			{ name: "single_test", mode: "single_prefix" as const, baseKey: `${S3_THROUGHPUT_POOL_PREFIX}/single/8192`, sourceKey: "http_get/v1/8192", bytes: 8192, size: 4, crc32c: testLarge[0].crc32c, sha256: testLarge[0].sha256 },
+			{ name: "spread_test", mode: "spread_prefix" as const, baseKey: `${S3_THROUGHPUT_POOL_PREFIX}/8192`, sourceKey: "http_get/v1/8192", bytes: 8192, size: 4, crc32c: testLarge[0].crc32c, sha256: testLarge[0].sha256 },
+		];
+		const creds = {
+			accessKeyId: "ASIAIAMCALLEREXAMPLE",
+			secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			sessionToken: "iamCallerSessionToken0123456789",
+		};
+		const target = { region: "us-east-2", fixturesBucket: standardBucket, express: { bucket: expressBucket, zoneId: "use2-az2", region: "us-east-2" } };
+		// singleCopyMaxBytes: 24576 forces 32768 to exercise Express UploadPartCopy (4 x 8192 parts).
+		const opts = {
+			uploadPartBytes: 8192,
+			copyPartBytes: 8192,
+			singleCopyMaxBytes: 24576,
+			poolConcurrency: 4,
+			uploadConcurrency: 2,
+			largeFixtures: testLarge,
+			pools: testPools,
+		};
+
+		const first = await seedS3ThroughputFixtures(target, opts, creds, fakeFetch);
+		expect(first.fixtures.created).toHaveLength(3 + 8);
+		expect(first.fixtures.skipped).toBe(0);
+		expect(first.express?.created).toHaveLength(3 + 8);
+		expect(first.express?.skipped).toBe(0);
+
+		// Verify Express UploadPartCopy actually executed (4 parts for 32768 / 8192).
+		const expressCalls = calls.filter((c) => c.bucket === expressBucket);
+		const expressUploadPartCopies = expressCalls.filter((c) => c.op === "UploadPartCopy");
+		const expressCopyObjects = expressCalls.filter((c) => c.op === "CopyObject");
+		const expressSessionOps = expressCalls.filter((c) =>
+			c.op === "HeadObject" || c.op === "CreateMultipartUpload" || c.op === "CompleteMultipartUpload",
+		);
+		expect(expressUploadPartCopies).toHaveLength(4);
+		expect(expressCopyObjects.length).toBe(2 + 8); // 8192 + 24576 + 8 pool objects
+		expect(expressSessionOps.length).toBeGreaterThan(0);
+
+		// AWS S3 Express rule: CopyObject and UploadPartCopy MUST be signed with caller IAM credentials
+		// (x-amz-security-token, NO x-amz-s3session-token), service s3express.
+		for (const call of [...expressCopyObjects, ...expressUploadPartCopies]) {
+			expect(call.headers["x-amz-s3session-token"]).toBeUndefined();
+			expect(call.headers["x-amz-security-token"]).toBe(creds.sessionToken);
+			expect(call.headers["Authorization"]).toContain(`Credential=${creds.accessKeyId}/`);
+			expect(call.headers["Authorization"]).toContain("/us-east-2/s3express/aws4_request");
+		}
+		// Session-authenticated data-plane operations MUST carry x-amz-s3session-token and NO x-amz-security-token.
+		for (const call of expressSessionOps) {
+			expect(call.headers["x-amz-s3session-token"]).toBe("expressSessionToken0123456789");
+			expect(call.headers["x-amz-security-token"]).toBeUndefined();
+			expect(call.headers["Authorization"]).toContain("Credential=ASIAEXPRESSSESSION01/");
+			expect(call.headers["Authorization"]).toContain("/us-east-2/s3express/aws4_request");
+		}
+
+		// Verify byte-for-byte deterministic mix64 contents in both standard and express buckets.
+		for (const f of testLarge) {
+			const expected = fixtureBytes(f.bytes);
+			expect(Buffer.from(objects.get(`${standardBucket}/${f.key}`)!.bytes).equals(Buffer.from(expected))).toBe(true);
+			expect(Buffer.from(objects.get(`${expressBucket}/${f.key}`)!.bytes).equals(Buffer.from(expected))).toBe(true);
+		}
+		// Staging key for 24576 must have been cleaned up.
+		expect(objects.has(`${standardBucket}/scratch/seed/24576`)).toBe(false);
+		// Verify spread-prefix keys were populated in both buckets.
+		expect(objects.has(`${standardBucket}/03/${S3_THROUGHPUT_POOL_PREFIX}/8192`)).toBe(true);
+		expect(objects.has(`${expressBucket}/03/${S3_THROUGHPUT_POOL_PREFIX}/8192`)).toBe(true);
+
+		// Second run must be 100% idempotent (0 created, all 11 skipped per bucket).
+		const second = await seedS3ThroughputFixtures(target, opts, creds, fakeFetch);
+		expect(second.fixtures.created).toEqual([]);
+		expect(second.fixtures.skipped).toBe(11);
+		expect(second.express?.created).toEqual([]);
+		expect(second.express?.skipped).toBe(11);
+
+		// Corrupt a same-length object in standard (wrong SHA-256) and a same-length >5 GiB object in express (missing metadata) -> must re-seed both!
+		objects.set(`${standardBucket}/http_get/v1/8192`, {
+			bytes: new Uint8Array(8192),
+			meta: {},
+			checksumSha256: s3Checksum(sha256(new Uint8Array(8192))),
+		});
+		objects.set(`${expressBucket}/http_get/v1/32768`, {
+			bytes: new Uint8Array(32768),
+			meta: {},
+		});
+		const third = await seedS3ThroughputFixtures(target, opts, creds, fakeFetch);
+		expect(third.fixtures.created).toEqual(["http_get/v1/8192"]);
+		expect(third.fixtures.skipped).toBe(10);
+		expect(third.express?.created).toEqual(["http_get/v1/32768"]);
+		expect(third.express?.skipped).toBe(10);
+		expect(Buffer.from(objects.get(`${standardBucket}/http_get/v1/8192`)!.bytes).equals(Buffer.from(fixtureBytes(8192)))).toBe(true);
+		expect(Buffer.from(objects.get(`${expressBucket}/http_get/v1/32768`)!.bytes).equals(Buffer.from(fixtureBytes(32768)))).toBe(true);
+	});
+
+	test("uploadFixtureMultipart waits for all in-flight sibling parts to settle before calling AbortMultipartUpload", async () => {
+		const events: string[] = [];
+		let releasePart2!: () => void;
+		const part2Started = new Promise<void>((resolve) => {
+			releasePart2 = resolve;
+		});
+		let finishPart2!: () => void;
+		const part2Hold = new Promise<void>((resolve) => {
+			finishPart2 = resolve;
+		});
+
+		const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			const url = new URL(String(input));
+			const method = init?.method ?? "GET";
+			if (method === "POST" && url.searchParams.has("uploads")) {
+				events.push("init");
+				return new Response("<InitiateMultipartUploadResult><UploadId>mpu-race</UploadId></InitiateMultipartUploadResult>", { status: 200 });
+			}
+			if (method === "PUT" && url.searchParams.has("partNumber")) {
+				const part = url.searchParams.get("partNumber");
+				if (part === "1") {
+					await part2Started;
+					events.push("part1-fail");
+					// Trigger part2 completion shortly after part1 fails; Abort MUST wait for part2!
+					setTimeout(() => finishPart2(), 25);
+					return new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 });
+				}
+				events.push("part2-start");
+				releasePart2();
+				await part2Hold;
+				events.push("part2-done");
+				return new Response("", { status: 200, headers: { etag: '"p2"' } });
+			}
+			if (method === "DELETE" && url.searchParams.has("uploadId")) {
+				events.push("abort");
+				return new Response("", { status: 204 });
+			}
+			return new Response("unexpected", { status: 500 });
+		}) as unknown as typeof fetch;
+
+		const creds = { accessKeyId: "AKIAIOSFODNN7EXAMPLE", secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" };
+		await expect(
+			uploadFixtureMultipart(
+				{
+					bucket: "fixtures-bucket",
+					region: "us-east-2",
+					endpoint: fixturesEndpoint("fixtures-bucket", "us-east-2"),
+					service: "s3",
+					storageClass: "STANDARD",
+					getCredentials: async () => creds,
+					iamCredentials: creds,
+				},
+				"http_get/v1/32768",
+				32768,
+				8192,
+				"CRC32C",
+				2,
+				fakeFetch,
+			),
+		).rejects.toThrow("UploadPart 1/4");
+
+		expect(events.indexOf("part2-done")).toBeGreaterThan(-1);
+		expect(events.indexOf("abort")).toBeGreaterThan(events.indexOf("part2-done"));
 	});
 });

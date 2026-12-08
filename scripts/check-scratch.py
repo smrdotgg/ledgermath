@@ -208,16 +208,19 @@ class Standin:
         self.resolv_conf = os.path.join(self.directory, "resolv.conf")
         with open(self.resolv_conf, "w", encoding="ascii") as handle:
             handle.write("nameserver 127.0.0.1:%d\n" % self.ports["dns_port"])
-        print("the %s stand-in on 127.0.0.1: DNS on port %d, HTTPS on port %d" % (kind, self.ports["dns_port"], self.ports["https_port"]))
+        extra_http = (", HTTP on port %d" % self.ports["http_port"]) if "http_port" in self.ports else ""
+        print("the %s stand-in on 127.0.0.1: DNS on port %d, HTTPS on port %d%s" % (kind, self.ports["dns_port"], self.ports["https_port"], extra_http))
 
     def arguments(self, params, name="http_get"):
         """What `docker run` needs for a set: the network, the two files, the Service's variables."""
         host = {"http_get": "ok.s3.lm.test", "s3": "ok.s3.lm.test", "s3_put": "ok.s3.lm.test",
                 "aws": "ec2.lm.test" if name == "ec2_launch_probe" else "region.lm.test"}[self.kind]
-        if self.kind == "s3_put" and params.get("scheme") == "http":
-            service = {"LM_SERVICE_ENDPOINT": "http://%s:%d" % (host, self.ports["http_port"])}
+        scheme = params.get("scheme", "https") if self.kind in ("s3", "s3_put") else "https"
+        if scheme == "http" and "http_port" in self.ports:
+            endpoint = "http://%s:%d" % (host, self.ports["http_port"])
         else:
-            service = {"LM_SERVICE_ENDPOINT": "https://%s:%d" % (host, self.ports["https_port"])}
+            endpoint = "https://%s:%d" % (host, self.ports["https_port"])
+        service = {"LM_SERVICE_ENDPOINT": endpoint}
         if name != "net_region_mesh":
             service.update({
                 "LM_SERVICE_REGION": "us-east-2",
@@ -433,22 +436,43 @@ def benchmark_problem(name, ran, skipped):
     return "this machine can run none of its parameter sets, so nothing was shown"
 
 
+# Bounds for S3 throughput sets in scratch mode so multi-GiB / high-concurrency
+# scheduled entries stay fast and bounded against the local Python stand-ins
+# while still exercising every mode, auth, scheme, checksum/hash, Range GET, and key pool.
+SCRATCH_S3T_MAX_BYTES = 1 << 20          # 1 MiB
+SCRATCH_S3T_MAX_RANGE_BYTES = 256 << 10  # 256 KiB
+SCRATCH_S3T_MAX_CONCURRENCY = 8
+
+
 def scratch_params(name, params):
-    """Bound oversized scheduled parameters for the local --quick scratch stand-in.
-    Preserves every mode, auth, scheme, payload_hash, and key_mode path while
-    keeping the single-process Python stand-in fast and within CI runner limits."""
-    if name != "s3_put_throughput":
-        return params
-    out = dict(params)
-    if "concurrency" in out:
-        out["concurrency"] = min(int(out["concurrency"]), 4)
-    if out.get("mode") == "mpu":
-        size = min(int(out.get("object_bytes", 262144)), 262144)
-        out["object_bytes"] = size
-        out["part_bytes"] = size
-    elif "object_bytes" in out:
-        out["object_bytes"] = min(int(out["object_bytes"]), 262144)
-    return out
+    """Returns a scratch-bounded copy of `params` for `name`."""
+    if name == "s3_put_throughput":
+        out = dict(params)
+        if "concurrency" in out:
+            out["concurrency"] = min(int(out["concurrency"]), 4)
+        if out.get("mode") == "mpu":
+            size = min(int(out.get("object_bytes", 262144)), 262144)
+            out["object_bytes"] = size
+            out["part_bytes"] = size
+        elif "object_bytes" in out:
+            out["object_bytes"] = min(int(out["object_bytes"]), 262144)
+        return out
+    if name == "s3_throughput":
+        out = dict(params)
+        old_bytes = int(out.get("object_bytes", 65536))
+        new_bytes = min(old_bytes, SCRATCH_S3T_MAX_BYTES)
+        if new_bytes != old_bytes:
+            out["object_bytes"] = new_bytes
+            if "key" in out:
+                parts = str(out["key"]).split("/")
+                parts = [str(new_bytes) if part == str(old_bytes) else part for part in parts]
+                out["key"] = "/".join(parts)
+        if "range_bytes" in out and int(out["range_bytes"]) > 0:
+            out["range_bytes"] = min(int(out["range_bytes"]), SCRATCH_S3T_MAX_RANGE_BYTES, new_bytes)
+        if "concurrency" in out:
+            out["concurrency"] = min(int(out["concurrency"]), SCRATCH_S3T_MAX_CONCURRENCY)
+        return out
+    return params
 
 
 def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arches=None, run=None):
@@ -474,46 +498,46 @@ def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arch
         skipped = []
         seen_bounded = set()
         for params in sets:
-            effective = scratch_params(name, params)
-            if effective is not params:
-                key = json.dumps(effective, sort_keys=True)
-                if key in seen_bounded:
+            run_params = scratch_params(name, params)
+            other_arch = arch_skip(name, params, arch, arches)
+            if run_params is not params:
+                dedup_key = (json.dumps(run_params, sort_keys=True), other_arch)
+                if dedup_key in seen_bounded:
                     continue
-                seen_bounded.add(key)
+                seen_bounded.add(dedup_key)
             environment = []
-            for key, value in effective.items():
+            for key, value in run_params.items():
                 environment += ["-e", "LM_PARAM_%s=%s" % (key.upper(), param_text(value))]
-            label = "%s %s" % (name, json.dumps(effective))
-            reason = unmet(name, effective, topology)
+            label = "%s %s" % (name, json.dumps(run_params))
+            reason = unmet(name, run_params, topology)
             extra = []
-            if "dir" in effective and disk is not None:
-                extra += ["-v", "%s:%s" % (disk, effective["dir"])]
+            if "dir" in run_params and disk is not None:
+                extra += ["-v", "%s:%s" % (disk, run_params["dir"])]
             if name in IO_URING:
                 extra += ["--security-opt", "seccomp=unconfined"]
-            kind = standin_of(name, effective)
+            kind = standin_of(name, run_params)
             if kind is not None:
-                extra += standins[kind].arguments(effective, name)
+                extra += standins[kind].arguments(run_params, name)
             done = run(["docker", "run", "--rm", "--tmpfs", "/tmp"] + cpuset + extra + environment + [image, "--quick"],
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             stderr = done.stderr.decode("utf-8", "replace")
             if reason is None and name in IO_URING and done.returncode == 2 \
-                    and skip_problem(name, params, done.returncode, done.stdout, done.stderr) is None:
+                    and skip_problem(name, run_params, done.returncode, done.stdout, done.stderr) is None:
                 # kernel.io_uring_disabled said nothing (an older kernel, or the
                 # refusal is a sandbox's around this check), but the kernel refused
                 # io_uring_setup itself, and the binary says so in its own words.
                 reason = "this machine's kernel or sandbox refuses io_uring_setup"
             if reason is not None:
-                problem = skip_problem(name, params, done.returncode, done.stdout, done.stderr)
+                problem = skip_problem(name, run_params, done.returncode, done.stdout, done.stderr)
                 if problem is not None:
                     failures.append(label)
                     print("FAIL %s: this machine cannot provide it (%s), but the binary did not refuse it: %s\n%s"
                           % (label, reason, problem, stderr))
                     continue
-                said = next(line for line in stderr.splitlines() if line.startswith(refusal(name, params)))
+                said = next(line for line in stderr.splitlines() if line.startswith(refusal(name, run_params)))
                 print("skip %s: %s; the binary agrees: exit 2 after `started` alone, %s" % (label, reason, said))
                 skipped.append(SKIP_IO_URING if name in IO_URING else SKIP_PLACEMENT)
                 continue
-            other_arch = arch_skip(name, params, arch, arches)
             if other_arch is not None and done.returncode != 0:
                 problem = arch_refusal_problem(done.returncode, done.stdout, done.stderr)
                 if problem is not None:

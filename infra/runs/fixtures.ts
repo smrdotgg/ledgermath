@@ -144,11 +144,134 @@ export const READER_FIXTURES: readonly Fixture[] = [...HTTP_GET_FIXTURES, ...HTT
 /** The objects of the directory bucket, under the same keys: copies of the same blobs. */
 export const S3_EXPRESS_FIXTURES: readonly Fixture[] = HTTP_GET_FIXTURES;
 
+export interface LargeFixture {
+	/** The object's key in the fixtures bucket and S3 Express directory bucket. */
+	key: string;
+	bytes: number;
+	/** Full-object SHA-256 hex digest when verified as a single-part object; null for multipart-only objects (>5 GiB). */
+	sha256: string | null;
+	/** Full-object Castagnoli CRC32C (8 lower-case hex digits) of the deterministic mix64 Fixture bytes [0, bytes). */
+	crc32c: string;
+}
+
+/**
+ * Large deterministic mix64 fixtures for s3_throughput (64 MiB, 1 GiB, 10 GiB)
+ * in us-east-2 (s3_fixtures and s3_express). Every 8-byte little-endian word at
+ * byte offset o in [0, bytes) is lm_fixture_word(o) = mix64(o ^ 0x8d6d2f9d5f9d1b37),
+ * matching benchmarks/harness/c/lm_fixture.h. Seeded server-side in AWS by
+ * infra/runs/seed-s3-throughput-fixtures.ts without holding 10 GiB in RAM or
+ * uploading 10 GiB from a developer machine.
+ */
+export const S3_THROUGHPUT_LARGE_FIXTURES: readonly LargeFixture[] = [
+	{
+		key: "http_get/v1/67108864",
+		bytes: 67_108_864,
+		sha256: "252d74d0116741f7e349c17fd63dd3a300181c58981c60a057ac3639fe564617",
+		crc32c: "e53efafd",
+	},
+	{
+		key: "http_get/v1/1073741824",
+		bytes: 1_073_741_824,
+		sha256: "4e9361644c697aec9c7cde335919223c737c89e7c4527c9cdd4f3c841ea7446c",
+		crc32c: "ea860fa3",
+	},
+	{
+		key: "http_get/v1/10737418240",
+		bytes: 10_737_418_240,
+		sha256: null,
+		crc32c: "ae269e45",
+	},
+];
+
+export type S3ThroughputPoolMode = "single_prefix" | "spread_prefix";
+
+export interface S3ThroughputPool {
+	name: string;
+	mode: S3ThroughputPoolMode;
+	/** Base key passed as LM_PARAM_KEY to s3_throughput. */
+	baseKey: string;
+	/** Source fixture key in the same bucket for fast server-side CopyObject. */
+	sourceKey: string;
+	bytes: number;
+	size: number;
+	crc32c: string;
+	sha256: string;
+}
+
+/** Shared path segment for s3_throughput multi-key pools (under single prefix or 00..ff spread prefixes). */
+export const S3_THROUGHPUT_POOL_PREFIX = "s3_throughput/v1/pool";
+export const S3_THROUGHPUT_POOL_SIZE = 256;
+
+/**
+ * Multi-key 64 MiB and 4 KiB pools in us-east-2 (s3_fixtures and s3_express):
+ *   - single_prefix: 256 objects under one prefix (<baseKey>/000 .. <baseKey>/255)
+ *   - spread_prefix: 256 objects across 256 leading hex prefixes (00/<baseKey> .. ff/<baseKey>)
+ * All copies are made server-side inside S3 from http_get/v1/67108864 and http_get/v1/4096.
+ */
+export const S3_THROUGHPUT_POOLS: readonly S3ThroughputPool[] = [
+	{
+		name: "single_64m",
+		mode: "single_prefix",
+		baseKey: `${S3_THROUGHPUT_POOL_PREFIX}/single/67108864`,
+		sourceKey: "http_get/v1/67108864",
+		bytes: 67_108_864,
+		size: S3_THROUGHPUT_POOL_SIZE,
+		crc32c: "e53efafd",
+		sha256: "252d74d0116741f7e349c17fd63dd3a300181c58981c60a057ac3639fe564617",
+	},
+	{
+		name: "spread_64m",
+		mode: "spread_prefix",
+		baseKey: `${S3_THROUGHPUT_POOL_PREFIX}/67108864`,
+		sourceKey: "http_get/v1/67108864",
+		bytes: 67_108_864,
+		size: S3_THROUGHPUT_POOL_SIZE,
+		crc32c: "e53efafd",
+		sha256: "252d74d0116741f7e349c17fd63dd3a300181c58981c60a057ac3639fe564617",
+	},
+	{
+		name: "single_4k",
+		mode: "single_prefix",
+		baseKey: `${S3_THROUGHPUT_POOL_PREFIX}/single/4096`,
+		sourceKey: "http_get/v1/4096",
+		bytes: 4_096,
+		size: S3_THROUGHPUT_POOL_SIZE,
+		crc32c: "4b209ed3",
+		sha256: (HTTP_GET_FIXTURES[0] as Fixture).sha256,
+	},
+	{
+		name: "spread_4k",
+		mode: "spread_prefix",
+		baseKey: `${S3_THROUGHPUT_POOL_PREFIX}/4096`,
+		sourceKey: "http_get/v1/4096",
+		bytes: 4_096,
+		size: S3_THROUGHPUT_POOL_SIZE,
+		crc32c: "4b209ed3",
+		sha256: (HTTP_GET_FIXTURES[0] as Fixture).sha256,
+	},
+];
+
+/** Formats one object key in an s3_throughput key pool. */
+export function s3ThroughputPoolKey(mode: S3ThroughputPoolMode, baseKey: string, index: number): string {
+	if (!Number.isInteger(index) || index < 0) throw new Error(`pool index must be a non-negative integer, got ${index}`);
+	if (mode === "spread_prefix") {
+		if (index >= 256) throw new Error(`spread_prefix index must be 0..255, got ${index}`);
+		return `${index.toString(16).padStart(2, "0")}/${baseKey}`;
+	}
+	return `${baseKey}/${String(index).padStart(3, "0")}`;
+}
+
+/** Every object key in an s3_throughput key pool, in index order. */
+export function s3ThroughputPoolKeys(pool: Pick<S3ThroughputPool, "mode" | "baseKey" | "size">): string[] {
+	return Array.from({ length: pool.size }, (_, index) => s3ThroughputPoolKey(pool.mode, pool.baseKey, index));
+}
+
 const MASK = (1n << 64n) - 1n;
 const SEED = 0x8d6d2f9d5f9d1b37n;
 
-function mix64(value: bigint): bigint {
-	let x = value;
+/** Reference 64-bit SplitMix64 word at byte `offset`, matching lm_fixture_word(offset) in lm_fixture.h. */
+export function fixtureWord(offset: bigint): bigint {
+	let x = (offset ^ SEED) & MASK;
 	x ^= x >> 30n;
 	x = (x * 0xbf58476d1ce4e5b9n) & MASK;
 	x ^= x >> 27n;
@@ -157,16 +280,108 @@ function mix64(value: bigint): bigint {
 	return x;
 }
 
-/** The first `size` bytes of the Fixture pattern. */
-export function fixtureBytes(size: number): Uint8Array {
+/**
+ * Fast 32-bit unsigned multiplication of two 64-bit integers (hi/lo pairs) for
+ * SplitMix64 without BigInt allocations: exact match with mix64(BigInt) across
+ * the full 64-bit offset space [0, 2^53).
+ */
+function mul64LoHi(aLo: number, aHi: number, bLo: number, bHi: number): [number, number] {
+	const a00 = aLo & 0xffff;
+	const a16 = aLo >>> 16;
+	const b00 = bLo & 0xffff;
+	const b16 = bLo >>> 16;
+
+	const p00 = Math.imul(a00, b00) >>> 0;
+	const p01 = Math.imul(a00, b16) >>> 0;
+	const p10 = Math.imul(a16, b00) >>> 0;
+	const p11 = Math.imul(a16, b16) >>> 0;
+
+	const mid = (p00 >>> 16) + (p01 & 0xffff) + (p10 & 0xffff);
+	const lo = ((p00 & 0xffff) | (mid << 16)) >>> 0;
+	const carry = (mid >>> 16) + (p01 >>> 16) + (p10 >>> 16) + p11;
+	const hi = (carry + Math.imul(aLo, bHi) + Math.imul(aHi, bLo)) >>> 0;
+	return [lo, hi];
+}
+
+const SEED_LO = 0x5f9d1b37;
+const SEED_HI = 0x8d6d2f9d;
+const M1_LO = 0x1ce4e5b9;
+const M1_HI = 0xbf58476d;
+const M2_LO = 0x133111eb;
+const M2_HI = 0x94d049bb;
+
+/**
+ * Generates `size` deterministic Fixture bytes starting at 8-byte-aligned byte
+ * `offset` (up to 2^53 - 8). Every 64-bit little-endian word at byte offset o
+ * is mix64(o ^ 0x8d6d2f9d5f9d1b37), identical to benchmarks/harness/c/lm_fixture.h.
+ */
+export function fixtureBytesRange(offset: number, size: number): Uint8Array {
+	if (!Number.isSafeInteger(offset) || offset < 0 || offset % 8 !== 0) {
+		throw new Error(`offset must be a non-negative multiple of 8, got ${offset}`);
+	}
+	if (!Number.isSafeInteger(size) || size < 0) {
+		throw new Error(`size must be a non-negative safe integer, got ${size}`);
+	}
 	const words = Math.ceil(size / 8);
 	const buffer = new ArrayBuffer(words * 8);
-	const view = new DataView(buffer);
-	for (let word = 0; word < words; word++) {
-		const offset = word * 8;
-		view.setBigUint64(offset, mix64(BigInt(offset) ^ SEED), true);
+	const out = new Uint32Array(buffer);
+	let curLo = (offset % 0x100000000) >>> 0;
+	let curHi = Math.floor(offset / 0x100000000) >>> 0;
+	for (let w = 0; w < words; w++) {
+		let lo = (curLo ^ SEED_LO) >>> 0;
+		let hi = (curHi ^ SEED_HI) >>> 0;
+		// x ^= x >> 30
+		lo = (lo ^ ((lo >>> 30) | (hi << 2))) >>> 0;
+		hi = (hi ^ (hi >>> 30)) >>> 0;
+		// x *= 0xbf58476d1ce4e5b9
+		[lo, hi] = mul64LoHi(lo, hi, M1_LO, M1_HI);
+		// x ^= x >> 27
+		lo = (lo ^ ((lo >>> 27) | (hi << 5))) >>> 0;
+		hi = (hi ^ (hi >>> 27)) >>> 0;
+		// x *= 0x94d049bb133111eb
+		[lo, hi] = mul64LoHi(lo, hi, M2_LO, M2_HI);
+		// x ^= x >> 31
+		lo = (lo ^ ((lo >>> 31) | (hi << 1))) >>> 0;
+		hi = (hi ^ (hi >>> 31)) >>> 0;
+		// Little-endian uint64 = [lo, hi] on little-endian hosts (DataView fallback if big-endian).
+		out[w * 2] = lo;
+		out[w * 2 + 1] = hi;
+		const nextLo = (curLo + 8) >>> 0;
+		if (nextLo < curLo) curHi = (curHi + 1) >>> 0;
+		curLo = nextLo;
 	}
 	return new Uint8Array(buffer, 0, size);
+}
+
+/** The first `size` bytes of the Fixture pattern. */
+export function fixtureBytes(size: number): Uint8Array {
+	return fixtureBytesRange(0, size);
+}
+
+const CRC32C_TABLE = (() => {
+	const table = new Uint32Array(256);
+	for (let i = 0; i < 256; i++) {
+		let c = i;
+		for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? (0x82f63b78 ^ (c >>> 1)) >>> 0 : c >>> 1;
+		table[i] = c;
+	}
+	return table;
+})();
+
+/** Castagnoli CRC32C (unsigned 32-bit integer). Pass previous CRC as `prev` for incremental updates. */
+export function crc32c(bytes: Uint8Array, prev = 0): number {
+	let c = (prev ^ 0xffffffff) >>> 0;
+	for (let i = 0; i < bytes.length; i++) {
+		c = ((CRC32C_TABLE[(c ^ (bytes[i] as number)) & 0xff] as number) ^ (c >>> 8)) >>> 0;
+	}
+	return (c ^ 0xffffffff) >>> 0;
+}
+
+/** Castagnoli CRC32C formatted as S3's base64 x-amz-checksum-crc32c (4 big-endian bytes). */
+export function s3Crc32cChecksum(crc: number): string {
+	const buf = Buffer.alloc(4);
+	buf.writeUInt32BE(crc >>> 0, 0);
+	return buf.toString("base64");
 }
 
 /** The digest as S3 returns it in x-amz-checksum-sha256: base64. */
@@ -228,10 +443,90 @@ export function fixturesReaderTrustPolicy(boxRoleArn: string): PolicyDocument {
 }
 
 /**
- * What the fixtures reader role may do: s3:GetObject on the Fixture objects,
- * each named (the key pool's too), and nothing else. Without s3:ListBucket a
- * missing object is a 403, not a 404; either is an event in the Run. SSE-S3
- * needs no KMS action.
+ * Bucket policy statement for FixturesBucket, which supports NotAction and
+ * NotResource to scope plaintext HTTP strictly to deterministic fixture GETs
+ * traversing the default VPC's S3 Gateway Endpoint.
+ */
+export interface FixturesBucketPolicyStatement {
+	Sid: string;
+	Effect: "Deny";
+	Principal: "*";
+	Action?: string | string[];
+	NotAction?: string | string[];
+	Resource?: string | string[];
+	NotResource?: string | string[];
+	Condition: Record<string, Record<string, string>>;
+}
+
+export interface FixturesBucketPolicyDocument {
+	Version: "2012-10-17";
+	Statement: FixturesBucketPolicyStatement[];
+}
+
+/**
+ * Bucket policy for FixturesBucket: denies plaintext HTTP (`aws:SecureTransport`
+ * == "false") on all actions and resources EXCEPT `s3:GetObject` on
+ * `<bucket>/http_get/*` (excluding aged keys) when the request traverses
+ * `s3VpcEndpointId`. Keeps HTTPS strictly enforced for public traffic,
+ * `scratch/*` writes/reads, aged objects, and all non-GET actions.
+ */
+export function fixturesBucketPolicy(fixturesBucketArn: string, s3VpcEndpointId: string): FixturesBucketPolicyDocument {
+	return {
+		Version: "2012-10-17",
+		Statement: [
+			{
+				Sid: "DenyInsecureOutsideVpcEndpoint",
+				Effect: "Deny",
+				Principal: "*",
+				Action: "s3:*",
+				Resource: [fixturesBucketArn, `${fixturesBucketArn}/*`],
+				Condition: {
+					Bool: { "aws:SecureTransport": "false" },
+					StringNotEqualsIfExists: { "aws:SourceVpce": s3VpcEndpointId },
+				},
+			},
+			{
+				Sid: "DenyInsecureNonGetObject",
+				Effect: "Deny",
+				Principal: "*",
+				NotAction: "s3:GetObject",
+				Resource: [fixturesBucketArn, `${fixturesBucketArn}/*`],
+				Condition: {
+					Bool: { "aws:SecureTransport": "false" },
+				},
+			},
+			{
+				Sid: "DenyInsecureNonFixtureGetObject",
+				Effect: "Deny",
+				Principal: "*",
+				Action: "s3:GetObject",
+				NotResource: `${fixturesBucketArn}/http_get/*`,
+				Condition: {
+					Bool: { "aws:SecureTransport": "false" },
+				},
+			},
+			{
+				Sid: "DenyInsecureAgedGetObject",
+				Effect: "Deny",
+				Principal: "*",
+				Action: "s3:GetObject",
+				Resource: `${fixturesBucketArn}/${AGED_PREFIX}/*`,
+				Condition: {
+					Bool: { "aws:SecureTransport": "false" },
+				},
+			},
+		],
+	};
+}
+
+/**
+ * What the fixtures reader role may do: s3:GetObject on the core Fixture
+ * objects, the 4 KiB http_get key pool, aged objects under AGED_PREFIX/*, the
+ * large s3_throughput objects (64 MiB, 1 GiB, 10 GiB), and the single-prefix
+ * and spread-prefix s3_throughput key pools, and nothing else. Wildcards keep
+ * the inline role policy well under IAM's 10,240-byte limit while never
+ * reaching scratch/. Without s3:ListBucket a missing object is a 403, not a
+ * 404; either is an event in the Run. SSE-S3 needs no KMS action.
  */
 export function fixturesReaderPolicy(fixturesBucketArn: string, fixtures: readonly Fixture[] = READER_FIXTURES): PolicyDocument {
 	return {
@@ -240,8 +535,49 @@ export function fixturesReaderPolicy(fixturesBucketArn: string, fixtures: readon
 			{
 				Effect: "Allow",
 				Action: ["s3:GetObject"],
-				Resource: [...fixtures.map((fixture) => `${fixturesBucketArn}/${fixture.key}`), `${fixturesBucketArn}/${AGED_PREFIX}/*`],
+				Resource: [
+					...fixtures.map((fixture) => `${fixturesBucketArn}/${fixture.key}`),
+					`${fixturesBucketArn}/${AGED_PREFIX}/*`,
+					...S3_THROUGHPUT_LARGE_FIXTURES.map((fixture) => `${fixturesBucketArn}/${fixture.key}`),
+					`${fixturesBucketArn}/${S3_THROUGHPUT_POOL_PREFIX}/*`,
+					`${fixturesBucketArn}/??/${S3_THROUGHPUT_POOL_PREFIX}/*`,
+				],
 			},
+		],
+	};
+}
+
+/**
+ * What the s3_throughput fixture seeder Lambda (infra/runs/seed-s3-throughput-fixtures.ts)
+ * may do: read/write/assemble the large fixtures and 256-key pools in the
+ * primary fixtures bucket (plus scratch/seed/* staging) and, when present, open
+ * sessions on the S3 Express directory bucket.
+ */
+export function s3ThroughputSeederPolicy(fixturesBucketArn: string, expressBucketArn: string | null): PolicyDocument {
+	const fixtureObjects = [
+		`${fixturesBucketArn}/${(HTTP_GET_FIXTURES[0] as Fixture).key}`,
+		...S3_THROUGHPUT_LARGE_FIXTURES.map((fixture) => `${fixturesBucketArn}/${fixture.key}`),
+		`${fixturesBucketArn}/${S3_THROUGHPUT_POOL_PREFIX}/*`,
+		`${fixturesBucketArn}/??/${S3_THROUGHPUT_POOL_PREFIX}/*`,
+		`${fixturesBucketArn}/${SCRATCH_PREFIX}seed/*`,
+	];
+	return {
+		Version: "2012-10-17",
+		Statement: [
+			{
+				Effect: "Allow",
+				Action: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
+				Resource: fixtureObjects,
+			},
+			...(expressBucketArn === null
+				? []
+				: [
+						{
+							Effect: "Allow" as const,
+							Action: ["s3express:CreateSession"],
+							Resource: [expressBucketArn],
+						},
+					]),
 		],
 	};
 }
