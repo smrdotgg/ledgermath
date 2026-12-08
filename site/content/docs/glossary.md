@@ -42,7 +42,7 @@ A boot summary can be incomplete. A failed build creates one entry rather than o
 
 ## breakdown
 
-In Method `requests` v1, pooled latency statistics split by each value of a request fact (`by`). LedgerMath generates a breakdown for every fact that took more than one value among succeeded requests in the pool. Breakdowns exclude failed requests. Found in: each pool in [Series files](/docs/api/series).
+In Method `requests` v1, pooled latency statistics split by each value of a request fact (`by`). LedgerMath generates a breakdown for every fact with 2 to 64 distinct values among succeeded requests in the pool. Facts with more than 64 distinct values omit `by` and set `capped: true` in `facts`. Breakdowns exclude failed requests. Found in: each pool in [Series files](/docs/api/series).
 
 ## build
 
