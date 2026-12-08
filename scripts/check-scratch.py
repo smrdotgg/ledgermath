@@ -157,6 +157,12 @@ SERVICE_SETS = {
                  for condition, auth in (("none", "sigv4"), ("if_none_match", "sigv4"), ("if_match", "sigv4"), ("none", "s3express"))],
     "s3_throughput": [dict(object_bytes=16777216, key="http_get/v1/16777216", concurrency=concurrency, duration_ms=3000, auth=auth, **_TLS)
                       for concurrency, auth in ((1, "sigv4"), (4, "s3express"))],
+    "s3_put_throughput": [
+        dict(mode="put", object_bytes=65536, key_prefix="scratch/s3_put_throughput/v1", key_mode="spread_prefix",
+             concurrency=2, duration_ms=200, scheme="https", payload_hash="unsigned", auth="sigv4", **_TLS),
+        dict(mode="mpu", object_bytes=262144, part_bytes=262144, key_prefix="scratch/s3_put_throughput/v1",
+             key_mode="spread_prefix", concurrency=2, scheme="https", payload_hash="unsigned", auth="s3express", **_TLS),
+    ],
     "net_region_mesh": [dict(target_region="eu-west-1", gap_mean_ms=50, budget_seconds=120, **_TLS)],
     "ec2_launch_probe": [dict(mode="spot_price", target_instance_type="c8g.2xlarge", target_zone="us-east-2c", interval_ms=2000,
                               launch_timeout_seconds=300, budget_seconds=120, auth="sigv4", **_TLS)],
@@ -169,12 +175,15 @@ def standin_of(name, params):
         return "http_get" if params.get("auth") == "sigv4" and not params.get("key_pool_size") else "s3"
     if name in ("http_head", "http_put", "s3_throughput"):
         return "s3"
+    if name == "s3_put_throughput":
+        return "s3_put"
     if name in ("net_region_mesh", "ec2_launch_probe"):
         return "aws"
     return None
 
 
 STANDIN_SCRIPTS = {"http_get": ("tests", "http-get", "standin.py"), "s3": ("tests", "s3-benchmarks", "standin.py"),
+                   "s3_put": ("tests", "s3-put-throughput", "standin.py"),
                    "aws": ("tests", "net-and-ec2", "standin.py")}
 # Test credentials for the stand-in. Not real; each must still never reach a stream or stderr.
 TEST_KEY_ID = "ASIAQLEDGERMATHTEST1"
@@ -203,8 +212,12 @@ class Standin:
 
     def arguments(self, params, name="http_get"):
         """What `docker run` needs for a set: the network, the two files, the Service's variables."""
-        host = {"http_get": "ok.s3.lm.test", "s3": "ok.s3.lm.test", "aws": "ec2.lm.test" if name == "ec2_launch_probe" else "region.lm.test"}[self.kind]
-        service = {"LM_SERVICE_ENDPOINT": "https://%s:%d" % (host, self.ports["https_port"])}
+        host = {"http_get": "ok.s3.lm.test", "s3": "ok.s3.lm.test", "s3_put": "ok.s3.lm.test",
+                "aws": "ec2.lm.test" if name == "ec2_launch_probe" else "region.lm.test"}[self.kind]
+        if self.kind == "s3_put" and params.get("scheme") == "http":
+            service = {"LM_SERVICE_ENDPOINT": "http://%s:%d" % (host, self.ports["http_port"])}
+        else:
+            service = {"LM_SERVICE_ENDPOINT": "https://%s:%d" % (host, self.ports["https_port"])}
         if name != "net_region_mesh":
             service.update({
                 "LM_SERVICE_REGION": "us-east-2",
@@ -420,6 +433,24 @@ def benchmark_problem(name, ran, skipped):
     return "this machine can run none of its parameter sets, so nothing was shown"
 
 
+def scratch_params(name, params):
+    """Bound oversized scheduled parameters for the local --quick scratch stand-in.
+    Preserves every mode, auth, scheme, payload_hash, and key_mode path while
+    keeping the single-process Python stand-in fast and within CI runner limits."""
+    if name != "s3_put_throughput":
+        return params
+    out = dict(params)
+    if "concurrency" in out:
+        out["concurrency"] = min(int(out["concurrency"]), 4)
+    if out.get("mode") == "mpu":
+        size = min(int(out.get("object_bytes", 262144)), 262144)
+        out["object_bytes"] = size
+        out["part_bytes"] = size
+    elif "object_bytes" in out:
+        out["object_bytes"] = min(int(out["object_bytes"]), 262144)
+    return out
+
+
 def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arches=None, run=None):
     """`run` stands in for subprocess.run, in tests/check-scratch-cases.py."""
     failures = []
@@ -441,20 +472,27 @@ def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arch
             input=DOCKERFILE.format(name=name).encode(), stdout=subprocess.DEVNULL, check=True)
         ran = 0
         skipped = []
+        seen_bounded = set()
         for params in sets:
+            effective = scratch_params(name, params)
+            if effective is not params:
+                key = json.dumps(effective, sort_keys=True)
+                if key in seen_bounded:
+                    continue
+                seen_bounded.add(key)
             environment = []
-            for key, value in params.items():
+            for key, value in effective.items():
                 environment += ["-e", "LM_PARAM_%s=%s" % (key.upper(), param_text(value))]
-            label = "%s %s" % (name, json.dumps(params))
-            reason = unmet(name, params, topology)
+            label = "%s %s" % (name, json.dumps(effective))
+            reason = unmet(name, effective, topology)
             extra = []
-            if "dir" in params and disk is not None:
-                extra += ["-v", "%s:%s" % (disk, params["dir"])]
+            if "dir" in effective and disk is not None:
+                extra += ["-v", "%s:%s" % (disk, effective["dir"])]
             if name in IO_URING:
                 extra += ["--security-opt", "seccomp=unconfined"]
-            kind = standin_of(name, params)
+            kind = standin_of(name, effective)
             if kind is not None:
-                extra += standins[kind].arguments(params, name)
+                extra += standins[kind].arguments(effective, name)
             done = run(["docker", "run", "--rm", "--tmpfs", "/tmp"] + cpuset + extra + environment + [image, "--quick"],
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             stderr = done.stderr.decode("utf-8", "replace")

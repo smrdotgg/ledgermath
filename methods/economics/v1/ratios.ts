@@ -89,7 +89,7 @@ export interface Profile {
 }
 
 /** Benchmarks whose bytes per second is a sustained rate. */
-const BANDWIDTH: ReadonlySet<string> = new Set(["memory_read", "memory_write", "compressed_memory_read", "disk_read_sequential", "s3_throughput", "net_throughput"]);
+const BANDWIDTH: ReadonlySet<string> = new Set(["memory_read", "memory_write", "compressed_memory_read", "disk_read_sequential", "s3_throughput", "s3_put_throughput", "net_throughput"]);
 /** Benchmarks whose repetition is one I/O to a disk. */
 const IOPS: ReadonlySet<string> = new Set(["disk_read_random", "disk_read_latency", "disk_write", "disk_write_latency", "disk_read_io_uring", "disk_write_io_uring"]);
 /** Benchmarks whose repetition is a fixed number of operations of the box's own (the disk benchmarks are added by name below). */
@@ -102,7 +102,7 @@ const S3_REQUESTS: Readonly<Record<string, S3Request>> = Object.freeze({
 	http_head: { tier: "Tier2", verb: "HEAD" },
 	http_put: { tier: "Tier1", verb: "PUT" },
 });
-const NETWORK: ReadonlySet<string> = new Set(["net_rtt", "net_throughput", "net_region_mesh", "tcp_echo", "http_get", "http_head", "http_put", "s3_throughput"]);
+const NETWORK: ReadonlySet<string> = new Set(["net_rtt", "net_throughput", "net_region_mesh", "tcp_echo", "http_get", "http_head", "http_put", "s3_throughput", "s3_put_throughput"]);
 
 /** The name of the Service that is S3 Express One Zone. */
 export const S3_EXPRESS_SERVICE = "s3_express";
@@ -120,7 +120,7 @@ export function profileOf(benchmark: string, params: Readonly<Record<string, Par
 	let transfer: TransferKind | null = null;
 	if ((benchmark === "net_rtt" || benchmark === "net_throughput") && (params.scope === "cross_az" || params.scope === "same_az")) transfer = params.scope;
 	else if (service === S3_EXPRESS_SERVICE && (benchmark === "http_get" || benchmark === "s3_throughput")) transfer = "s3_express_retrieval";
-	else if (service === S3_EXPRESS_SERVICE && benchmark === "http_put") transfer = "s3_express_upload";
+	else if (service === S3_EXPRESS_SERVICE && (benchmark === "http_put" || benchmark === "s3_put_throughput")) transfer = "s3_express_upload";
 	return {
 		bandwidth,
 		iops,

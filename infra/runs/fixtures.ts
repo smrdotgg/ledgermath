@@ -291,14 +291,21 @@ export function agedSeederPolicy(bucketArns: readonly string[]): PolicyDocument 
 }
 
 /**
- * What the s3_scratch Service's role may do: write, read and delete objects
- * under scratch/ of the fixtures bucket, nothing else; never list, never touch
- * a Fixture. The bucket's lifecycle rule deletes what is there after a day.
+ * What the s3_scratch Service's role may do: write, read, delete and abort
+ * multipart uploads under scratch/ of the fixtures bucket, nothing else; never
+ * list, never touch a Fixture. The bucket's lifecycle rule deletes objects and
+ * aborts incomplete multipart uploads there after a day.
  */
 export function fixturesScratchPolicy(fixturesBucketArn: string): PolicyDocument {
 	return {
 		Version: "2012-10-17",
-		Statement: [{ Effect: "Allow", Action: ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"], Resource: [`${fixturesBucketArn}/${SCRATCH_PREFIX}*`] }],
+		Statement: [
+			{
+				Effect: "Allow",
+				Action: ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+				Resource: [`${fixturesBucketArn}/${SCRATCH_PREFIX}*`],
+			},
+		],
 	};
 }
 

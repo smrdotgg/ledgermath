@@ -1345,9 +1345,15 @@ def main():
                         continue
                     environment = {"LM_PARAM_" + key.upper(): param_text(value) for key, value in params.items()}
                     environment["LM_SAMPLES"] = str(benchmark["samples"])
+                    service = benchmark.get("service")
+                    # Tell the binary its Run deadline so long benchmarks (such as
+                    # s3_put_throughput MPU) can stop dispatching new work with a
+                    # reserved cleanup window before SIGKILL or an S3 Express
+                    # 5-minute session expiry.
+                    deadline_seconds = min(benchmark["timeout_seconds"], 270) if service == S3_EXPRESS else benchmark["timeout_seconds"]
+                    environment["LM_RUN_DEADLINE_MS"] = str(deadline_seconds * 1000)
                     if provider.get("region"):
                         environment["LM_SOURCE_REGION"] = provider["region"]
-                    service = benchmark.get("service")
                     if service is not None:
                         # This execution's environment alone gets the Service's
                         # inputs; the Run records the names of the secret ones.

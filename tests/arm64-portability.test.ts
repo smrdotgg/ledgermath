@@ -144,6 +144,7 @@ describe("ARM64 source guards", () => {
 			"net_region_mesh",
 			"net_rtt",
 			"net_throughput",
+			"s3_put_throughput",
 			"s3_throughput",
 			"sort",
 			"syscall",
