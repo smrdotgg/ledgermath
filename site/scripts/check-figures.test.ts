@@ -171,10 +171,11 @@ describe("the build", () => {
 		expect(checkFigures(requestsOnly.html, requestsOnly.tree).problems).toEqual([]);
 	});
 
-	test("a round with failed Runs says its pass rate, rounded down, and how many failed in its title; the others pass 100% because the tree says none failed", () => {
+	test("a round with failed Runs says its machine and Run counts, and how many passed and failed in its title", () => {
 		expect(failing.status).toBe(0);
-		expect(failing.html).toContain('<span title="184 of 187 Runs passed; 3 failed">5 machines · 187 Runs · 98.3% pass</span>');
-		expect(failing.html.match(/187 Runs · 100% pass/g)).toHaveLength(2);
+		expect(failing.html).toContain('<span title="184 of 187 Runs passed; 3 failed">5 machines · 187 Runs</span>');
+		expect(failing.html.match(/<span title="187 of 187 Runs passed; 0 failed">5 machines · 187 Runs<\/span>/g)).toHaveLength(2);
+		expect(failing.html).not.toContain("% pass");
 		expect(checkFigures(failing.html, failing.tree).problems).toEqual([]);
 	});
 
@@ -245,9 +246,9 @@ describe("checkFigures refuses", () => {
 		]);
 	});
 
-	test("a round's counts, pass rate or start changed, its exact moment unnamed, an age baked into the built page, or \"Latest runs\" missing while the tree gives rounds", () => {
-		expect(problems(fixture.html.replace("187 Runs · 100% pass", "187 Runs · 99.9% pass"))).toEqual([
-			'index.html: "Latest runs" item 1 says "5 machines · 187 Runs · 99.9% pass"; the tree gives "5 machines · 187 Runs · 100% pass"',
+	test("a round's counts or start changed, its exact moment unnamed, an age baked into the built page, or \"Latest runs\" missing while the tree gives rounds", () => {
+		expect(problems(fixture.html.replace("5 machines · 187 Runs", "5 machines · 186 Runs"))).toEqual([
+			'index.html: "Latest runs" item 1 says "5 machines · 186 Runs"; the tree gives "5 machines · 187 Runs"',
 		]);
 		expect(problems(fixture.html.replace('title="187 of 187 Runs passed; 0 failed"', 'title="186 of 187 Runs passed; 1 failed"'))).toEqual([
 			'index.html: "Latest runs" item 1\'s title is "186 of 187 Runs passed; 1 failed"; the tree gives "187 of 187 Runs passed; 0 failed"',
