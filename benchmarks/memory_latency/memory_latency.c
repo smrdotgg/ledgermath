@@ -143,43 +143,44 @@ static int pin_first_allowed_cpu(void) {
 
 /* ---- memory allocation and smaps inspection ---- */
 
-static void *alloc_region(size_t size_bytes, bool align_2m, size_t *out_map_bytes) {
+static void *alloc_region(size_t size_bytes, bool align_2m, size_t *out_map_bytes, size_t *out_guard_bytes) {
     long ps = sysconf(_SC_PAGESIZE);
     size_t page = ps > 0 ? (size_t)ps : 4096U;
     if (size_bytes > SIZE_MAX - page) lm_die("mapping size overflow");
     size_t map_bytes = ((size_bytes + page - 1U) / page) * page;
+    size_t align = (align_2m && map_bytes >= (size_t)HUGE_ALIGN_BYTES) ? (size_t)HUGE_ALIGN_BYTES : page;
 
-    if (!align_2m || map_bytes < (size_t)HUGE_ALIGN_BYTES) {
-        void *p = mmap(NULL, map_bytes, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (p == MAP_FAILED) lm_die("mmap(%zu): %s", map_bytes, strerror(errno));
-        *out_map_bytes = map_bytes;
-        return p;
-    }
-
-    const size_t huge = (size_t)HUGE_ALIGN_BYTES;
-    if (map_bytes > SIZE_MAX - huge) lm_die("aligned mapping size overflow");
-    size_t req = map_bytes + huge;
-    void *raw = mmap(NULL, req, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (map_bytes > SIZE_MAX - align - 2U * page) lm_die("aligned mapping size overflow");
+    /* Reserve a PROT_NONE guard page on both sides so Linux never merges this
+     * mapping with an adjacent VMA in /proc/self/smaps. */
+    size_t req = map_bytes + align + 2U * page;
+    void *raw = mmap(NULL, req, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (raw == MAP_FAILED) lm_die("mmap(%zu): %s", req, strerror(errno));
 
     uintptr_t start = (uintptr_t)raw;
-    uintptr_t aligned = (start + huge - 1U) & ~(uintptr_t)(huge - 1U);
-    size_t lead = (size_t)(aligned - start);
+    uintptr_t aligned = (start + page + align - 1U) & ~(uintptr_t)(align - 1U);
+    uintptr_t keep_lo = aligned - page;
+    uintptr_t keep_hi = aligned + map_bytes + page;
+
+    size_t lead = (size_t)(keep_lo - start);
     if (lead > 0 && munmap(raw, lead) != 0) {
         lm_die("munmap(lead=%zu): %s", lead, strerror(errno));
     }
-    size_t trail = req - lead - map_bytes;
-    if (trail > 0 && munmap((void *)(aligned + map_bytes), trail) != 0) {
+    size_t trail = (size_t)((start + req) - keep_hi);
+    if (trail > 0 && munmap((void *)keep_hi, trail) != 0) {
         lm_die("munmap(trail=%zu): %s", trail, strerror(errno));
     }
+    if (mprotect((void *)aligned, map_bytes, PROT_READ | PROT_WRITE) != 0) {
+        lm_die("mprotect(%zu): %s", map_bytes, strerror(errno));
+    }
     *out_map_bytes = map_bytes;
+    *out_guard_bytes = page;
     return (void *)aligned;
 }
 
 typedef struct {
     bool readable;
+    bool exact_bounds;
     uint64_t anon_huge_pages_bytes;
     bool has_hg;
     bool has_nh;
@@ -194,6 +195,7 @@ static smaps_info_t read_smaps_region(void *addr, size_t len) {
     uintptr_t target_hi = target_lo + len;
     bool in_target = false;
     bool matched_any = false;
+    bool exact_bounds = true;
     char line[512];
 
     while (fgets(line, sizeof(line), f) != NULL) {
@@ -201,7 +203,10 @@ static smaps_info_t read_smaps_region(void *addr, size_t len) {
         char perms[8];
         if (sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) == 3 && strchr(line, '-') != NULL) {
             in_target = ((uintptr_t)lo < target_hi && (uintptr_t)hi > target_lo);
-            if (in_target) matched_any = true;
+            if (in_target) {
+                matched_any = true;
+                if ((uintptr_t)lo < target_lo || (uintptr_t)hi > target_hi) exact_bounds = false;
+            }
             continue;
         }
         if (!in_target) continue;
@@ -222,6 +227,7 @@ static smaps_info_t read_smaps_region(void *addr, size_t len) {
     }
     fclose(f);
     info.readable = matched_any;
+    info.exact_bounds = matched_any && exact_bounds;
     return info;
 }
 
@@ -348,7 +354,8 @@ int main(int argc, char **argv) {
 
     size_t n_nodes = (size_t)(size_bytes / NODE_BYTES);
     size_t map_bytes = 0;
-    chase_node_t *nodes = (chase_node_t *)alloc_region((size_t)size_bytes, hp_mode == HP_ALWAYS, &map_bytes);
+    size_t guard_bytes = 0;
+    chase_node_t *nodes = (chase_node_t *)alloc_region((size_t)size_bytes, hp_mode == HP_ALWAYS, &map_bytes, &guard_bytes);
 
     const char *madvise_status = "skipped";
     if (hp_mode == HP_ALWAYS) {
@@ -393,7 +400,9 @@ int main(int argc, char **argv) {
     lm_event_str(&obs, "madvise_status", madvise_status);
     lm_event_bool(&obs, "smaps_readable", smaps.readable);
     if (smaps.readable) {
-        lm_event_u64(&obs, "anon_huge_pages_bytes", smaps.anon_huge_pages_bytes);
+        if (smaps.exact_bounds) {
+            lm_event_u64(&obs, "anon_huge_pages_bytes", smaps.anon_huge_pages_bytes);
+        }
         lm_event_str(&obs, "smaps_vm_flag", smaps.has_hg ? "hg" : smaps.has_nh ? "nh" : "none");
     }
     lm_event_u64(&obs, "cpu", (uint64_t)cpu);
@@ -431,7 +440,9 @@ int main(int argc, char **argv) {
     if (n < 0 || (size_t)n >= sizeof(line)) lm_die("event line too long");
     emit_raw(line, (size_t)n);
 
-    if (munmap(nodes, map_bytes) != 0) lm_die("munmap(%zu): %s", map_bytes, strerror(errno));
+    if (munmap((void *)((uintptr_t)nodes - guard_bytes), map_bytes + 2U * guard_bytes) != 0) {
+        lm_die("munmap(%zu): %s", map_bytes + 2U * guard_bytes, strerror(errno));
+    }
     lm_finish();
     return 0;
 }

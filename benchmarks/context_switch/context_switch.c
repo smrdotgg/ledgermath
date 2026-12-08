@@ -550,7 +550,7 @@ int main(int argc, char **argv) {
     lm_event_str(&obs, "core_ids", core_ids);
     lm_event_str(&obs, "package_ids", package_ids);
     lm_event_bool(&obs, "same_package", placed[0].package_id == placed[1].package_id);
-    lm_event_u64(&obs, "switches_per_round_trip", 2);
+    lm_event_u64(&obs, "handoffs_per_round_trip", 2);
     lm_event_u64(&obs, "round_trips_per_sample", round_trips);
     lm_event_u64(&obs, "repetitions_per_sample", reps);
     lm_event_emit(&obs);

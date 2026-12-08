@@ -86,7 +86,7 @@ export const OP_META: readonly OpMeta[] = [
 	{ benchmark: "compress", title: "Compress and decompress JSON", kind: "machine", cost: "usd_per_gb_s", per: "buffer" },
 	{ benchmark: "sort", title: "Sort 1 MiB", kind: "machine", cost: "compute_usd_per_1m_ops", per: "1 MiB sort" },
 	{ benchmark: "mutex", title: "Lock and unlock a mutex", kind: "machine", cost: "compute_usd_per_1m_ops", perCount: { count: 10000, of: "critical section" } },
-	{ benchmark: "context_switch", title: "Thread context switch", kind: "machine", cost: "compute_usd_per_1m_ops", per: "switch" },
+	{ benchmark: "context_switch", title: "Thread handoff and context switch", kind: "machine", cost: "compute_usd_per_1m_ops", per: "handoff" },
 	{ benchmark: "syscall", title: "System call", kind: "machine", cost: "compute_usd_per_1m_ops", per: "call" },
 	{ benchmark: "tcp_echo", title: "TCP echo over loopback", kind: "machine", cost: null, per: "round trip" },
 	{ benchmark: "disk_read_latency", title: "Random disk read, idle", kind: "machine", cost: "usd_per_10k_iops", metric: "read_latency" },

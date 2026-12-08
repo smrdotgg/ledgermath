@@ -1,10 +1,10 @@
 # context_switch
 
-One-way Linux thread context-switch and wakeup latency between two pinned threads using blocking pipes or private futexes.
+One-way Linux thread handoff and context-switch latency between two pinned threads using blocking pipes or private futexes.
 
 ## What a figure means
 
-Each figure measures the one-way latency in nanoseconds to wake a blocked peer thread and hand execution to it. Two threads pass a token back and forth with zero user-space busy spinning. Each round trip wakes thread 1, blocks thread 0, wakes thread 0, and blocks thread 1, performing two one-way switches.
+Each figure measures the one-way latency in nanoseconds to pass execution from one pinned thread to its peer. Two threads pass a token back and forth with zero user-space busy spinning. Each round trip passes the token from thread 0 to thread 1 and back, performing two one-way handoffs. On `same_cpu`, every handoff forces a kernel context switch because both threads share one logical CPU. On `distinct_cores`, a peer running on another core may observe the token before blocking, so the figure reflects cross-core handoff and wakeup latency. Actual voluntary scheduler switches are recorded separately in `context_switch_threads`.
 
 | `mechanism` | `placement` | What runs |
 |---|---|---|
@@ -13,7 +13,7 @@ Each figure measures the one-way latency in nanoseconds to wake a blocked peer t
 | `futex` | `same_cpu` | `FUTEX_WAKE_PRIVATE`/`FUTEX_WAIT_PRIVATE` turn handoff on one logical CPU |
 | `futex` | `distinct_cores` | `FUTEX_WAKE_PRIVATE`/`FUTEX_WAIT_PRIVATE` turn handoff across two physical cores on one socket |
 
-Each Run that Method `runs` v1 counts gives one figure: the one-way switch latency in nanoseconds (`time_per_repetition_ns`). Every sample sets `repetitions` to `2 * round_trips`, so sample duration divided by `repetitions` gives one-way latency directly. Before measuring, the binary calibrates `round_trips` so each sample lasts about 100 ms (20 ms under `--quick`). It runs one warmup sample and then `LM_SAMPLES` counted samples. The binary observes no `bytes_per_repetition`, so Method `runs` v1 derives no bytes per second. A Series reports the 5th, 50th, and 95th percentiles across its counted Runs ([Methods](https://ledgermath.com/docs/methods)).
+Each Run that Method `runs` v1 counts gives one figure: the one-way handoff latency in nanoseconds (`time_per_repetition_ns`). Every sample sets `repetitions` to `2 * round_trips`, so sample duration divided by `repetitions` gives one-way handoff latency directly. Before measuring, the binary calibrates `round_trips` so each sample lasts about 100 ms (20 ms under `--quick`). It runs one warmup sample and then `LM_SAMPLES` counted samples. The binary observes no `bytes_per_repetition`, so Method `runs` v1 derives no bytes per second. A Series reports the 5th, 50th, and 95th percentiles across its counted Runs ([Methods](https://ledgermath.com/docs/methods)).
 
 ## What a figure does not show
 
@@ -46,9 +46,9 @@ Under `--quick`, unset variables default to `pipe` and `same_cpu`. Invalid value
 | `core_ids` | The `topology/core_id` value from sysfs for each thread |
 | `package_ids` | The `topology/physical_package_id` value from sysfs for each thread |
 | `same_package` | `true` when both threads sit on the same physical socket |
-| `switches_per_round_trip` | One-way switches counted per round trip: `2` |
+| `handoffs_per_round_trip` | One-way thread handoffs counted per round trip: `2` |
 | `round_trips_per_sample` | Calibrated round trips timed in each sample |
-| `repetitions_per_sample` | One-way switches timed in each sample (`2 * round_trips_per_sample`) |
+| `repetitions_per_sample` | One-way handoffs timed in each sample (`2 * round_trips_per_sample`) |
 
 ## Findings
 

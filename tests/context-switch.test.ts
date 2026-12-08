@@ -136,7 +136,7 @@ describe("context_switch", () => {
 			expect(obs.mechanism).toBe(mechanism);
 			expect(obs.placement).toBe("same_cpu");
 			expect(obs.threads_used).toBe(2);
-			expect(obs.switches_per_round_trip).toBe(2);
+			expect(obs.handoffs_per_round_trip).toBe(2);
 			expect(obs.repetitions_per_sample).toBe(2 * obs.round_trips_per_sample);
 			expect(obs.same_package).toBe(true);
 			const [c0, c1] = String(obs.cpus).split(",");

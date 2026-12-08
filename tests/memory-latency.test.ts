@@ -147,6 +147,7 @@ describe("memory_latency", () => {
 		if (observedOf(bigAlways).smaps_readable) {
 			expect(observedOf(bigAlways).smaps_vm_flag).toBe("hg");
 			expect(typeof observedOf(bigAlways).anon_huge_pages_bytes).toBe("number");
+			expect(observedOf(bigAlways).anon_huge_pages_bytes as number).toBeLessThanOrEqual(observedOf(bigAlways).working_set_bytes as number);
 		}
 		if (observedOf(bigNever).smaps_readable) {
 			expect(observedOf(bigNever).smaps_vm_flag).toBe("nh");
