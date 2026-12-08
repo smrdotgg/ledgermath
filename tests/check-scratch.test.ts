@@ -14,9 +14,15 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const done = spawnSync("python3", [join(import.meta.dir, "check-scratch-cases.py"), join(scratch, "out")], { encoding: "utf8" });
 if (done.status !== 0) throw new Error(`check-scratch-cases.py failed:\n${done.stdout}${done.stderr}`);
 type CheckAll = { status: number; said: string[]; left: number };
+type MemoryBounds = {
+	max_effective: Record<string, number>;
+	preserved_non_size: boolean;
+	check_all: { status: number; runs: Array<{ image: string; env: Record<string, string> }> };
+};
 const cases = JSON.parse(done.stdout) as Record<string, string | null> & {
 	"sets for another architecture": Record<string, string[]>;
 	"tls without a stand-in": string[];
+	memory_bounds: MemoryBounds;
 	check_all: Record<string, CheckAll>;
 	benchmark_problem: Record<string, string | null>;
 };
@@ -71,7 +77,7 @@ describe("a set the schedule runs only on another architecture", () => {
 	test("is memory_read's neon sets on x86_64 and its avx2 sets on arm64, the two a binary refuses, and others that run on either and pass", () => {
 		expect(cases["sets for another architecture"]).toEqual({
 			x86_64: ["memory_read neon", "net_rtt ", "net_throughput ", "s3_put_throughput ", "s3_throughput "],
-			arm64: ["ec2_launch_probe ", "http_get ", "memory_read avx2", "mutex ", "s3_put_throughput ", "s3_throughput "],
+			arm64: ["ec2_launch_probe ", "http_get ", "memory_read avx2", "memory_stream ", "mutex ", "s3_put_throughput ", "s3_throughput "],
 		});
 	});
 });
@@ -123,5 +129,29 @@ describe("the TLS benchmarks", () => {
 		expect(script).toContain('os.environ.setdefault("AWS_LC_DIR", os.path.join(ROOT, "benchmarks", "http_get", "build", "aws-lc"))');
 		expect(script).toContain('IO_URING = ("disk_read_io_uring", "disk_write_io_uring")');
 		expect(script).toContain('if name in IO_URING:\n                extra += ["--security-opt", "seccomp=unconfined"]');
+	});
+});
+
+describe("bounded scratch working sets for memory and sort benchmarks", () => {
+	test("caps large scheduled memory and sort allocations at <= 64 MiB while preserving kernels, thread modes, and NUMA modes", () => {
+		const mib = 1024 * 1024;
+		expect(cases.memory_bounds.preserved_non_size).toBe(true);
+		expect(cases.memory_bounds.max_effective).toEqual({
+			memory_read: 64 * mib,
+			memory_write: 64 * mib,
+			memory_read_random: 64 * mib,
+			memory_stream: 16 * mib,
+			sort: 16 * mib,
+		});
+		expect(cases.memory_bounds.check_all.status).toBe(0);
+		expect(cases.memory_bounds.check_all.runs).toEqual([
+			{ image: "lm-scratch-memory-read", env: { LM_PARAM_SIZE_BYTES: String(64 * mib), LM_PARAM_THREADS: "all", LM_PARAM_PATH: "avx2" } },
+			{ image: "lm-scratch-memory-write", env: { LM_PARAM_SIZE_BYTES: String(64 * mib), LM_PARAM_THREADS: "all", LM_PARAM_ORDER: "sequential" } },
+			{ image: "lm-scratch-memory-read-random", env: { LM_PARAM_SIZE_BYTES: String(64 * mib), LM_PARAM_THREADS: "1" } },
+			{ image: "lm-scratch-memory-stream", env: { LM_PARAM_ARRAY_BYTES: String(16 * mib), LM_PARAM_KERNEL: "triad", LM_PARAM_THREADS: "all", LM_PARAM_NUMA: "local" } },
+			{ image: "lm-scratch-memory-stream", env: { LM_PARAM_ARRAY_BYTES: String(16 * mib), LM_PARAM_KERNEL: "copy", LM_PARAM_THREADS: "1", LM_PARAM_NUMA: "remote" } },
+			{ image: "lm-scratch-sort", env: { LM_PARAM_SIZE_BYTES: String(16 * mib), LM_PARAM_THREADS: "all" } },
+			{ image: "lm-scratch-sort", env: { LM_PARAM_SIZE_BYTES: String(mib) } },
+		]);
 	});
 });

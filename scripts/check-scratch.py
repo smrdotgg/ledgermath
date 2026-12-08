@@ -88,6 +88,16 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DOCKERFILE = "FROM scratch\nCOPY {name} /bench\nENTRYPOINT [\"/bench\"]\n"
 CPU = "/sys/devices/system/cpu"
 IO_URING = ("disk_read_io_uring", "disk_write_io_uring")
+# Cap memory and sort working sets in scratch mode so scheduled 16 GiB / 12 GiB /
+# 8 GiB / 512 MiB sets do not OOM a 16 GB CI runner under --quick while still
+# exercising every scheduled kernel, path, order, thread mode, and NUMA mode.
+SCRATCH_MEMORY_CAPS = {
+    "memory_read": ("size_bytes", 64 << 20),
+    "memory_write": ("size_bytes", 64 << 20),
+    "memory_read_random": ("size_bytes", 64 << 20),
+    "memory_stream": ("array_bytes", 16 << 20),
+    "sort": ("size_bytes", 16 << 20),
+}
 # schedule.json's arch, in the words platform.machine() uses.
 ARCH_OF_MACHINE = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "arm64", "arm64": "arm64"}
 
@@ -445,7 +455,19 @@ SCRATCH_S3T_MAX_CONCURRENCY = 8
 
 
 def scratch_params(name, params):
-    """Returns a scratch-bounded copy of `params` for `name`."""
+    """Returns a scratch-bounded copy of `params` for `name`: caps large
+    memory/sort working sets so CI runners do not OOM, and caps S3 throughput
+    sizes/concurrency against local Python stand-ins while preserving every
+    kernel, path, order, thread mode, NUMA mode, auth, scheme, and Range GET."""
+    spec = SCRATCH_MEMORY_CAPS.get(name)
+    if spec is not None:
+        key, limit = spec
+        value = params.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > limit:
+            bounded = dict(params)
+            bounded[key] = limit
+            return bounded
+        return params
     if name == "s3_put_throughput":
         out = dict(params)
         if "concurrency" in out:

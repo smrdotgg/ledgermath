@@ -1,94 +1,64 @@
 # sort
 
-How fast one thread sorts 64-bit integer keys: a copy of `size_bytes` of unsorted keys,
-sorted by an LSD radix sort.
+Measures how fast one thread or all allowed CPUs sort 64-bit integer keys. Each repetition copies `size_bytes` of unsorted keys and sorts the copy with an 8-pass LSD radix sort.
 
 ## What a figure means
 
-How fast one core sorts 64-bit integer keys. One repetition copies `size_bytes` of unsorted
-keys (1 MiB is 131,072 of them, 64 MiB 8,388,608) into a scratch buffer and sorts the copy
-with an LSD radix sort,
-eight passes of one byte each, with no comparison function. The copy is part of the
-measured work, so that every repetition sorts unsorted keys.
+Each repetition copies `size_bytes` of unsorted 64-bit keys into a scratch buffer and sorts the copy with an 8-pass LSD radix sort. The scheduled sizes are 1 MiB (131,072 keys), 64 MiB (8,388,608 keys), and 512 MiB (67,108,864 keys). The copy is part of the measured work so every repetition sorts unsorted keys.
 
-Each Run that Method `runs` v1 counts gives one figure, the time of one repetition in
-nanoseconds (`time_per_repetition_ns`): the median, over the Run's counted samples, of a
-sample's time divided by its repetitions. A Run it does not count gives none. The harness
-reads the clock once at each edge of a sample, around the whole loop of its repetitions,
-and never inside that loop. Before the counted samples it runs warmup samples, doubling the
-repetitions until a sample lasts at least a second; each of the 10 counted samples the
-schedule asks for then runs that many repetitions. Bytes per second (`bytes_per_second`) is `bytes_per_repetition` × 10^9 divided by the time
-per repetition, where `bytes_per_repetition` is the bytes of keys copied and sorted in one
-repetition. A Series gives the 5th, 50th and 95th percentiles of its counted Runs' figures
-([Methods](https://ledgermath.com/docs/methods)).
+With `threads` omitted or set to `1`, the main thread copies and sorts the keys unpinned. With `threads` set to `all`, one pinned worker thread per allowed CPU runs a parallel 8-pass LSD radix sort. Each pass computes per-thread histograms, derives exact global prefix offsets, and scatters keys in parallel. Before timing starts, each worker first-touches its slices of the scratch and temporary buffers on its local CPU.
 
-So a figure is the time one thread takes to copy and sort `size_bytes` of keys, on one
-instance type.
+Method `runs` v1 reports `time_per_repetition_ns` as the median across counted samples. The harness reads the clock at the edges of each sample, warms up until a sample lasts at least one second, and runs 10 counted samples. Method `runs` v1 derives `bytes_per_second` from `bytes_per_repetition` and publishes the 5th, 50th, and 95th percentiles per Series ([Methods](https://ledgermath.com/docs/methods)).
+
+So a figure is the time one thread or all allowed CPUs take to copy and sort `size_bytes` of keys on one instance type.
 
 ## What a figure does not show
 
-- The radix sort makes eight passes whatever the keys are. A sort that compares keys is
-  not measured.
-- The keys are bare 64-bit integers, with no records attached.
-- Each repetition also copies the input, and reads a sample of the sorted keys for its
-  checksum, so the figure is not the sort alone.
-- Every repetition sorts the same keys, the first outputs of one pseudo-random sequence
-  from a fixed seed. The input, its copy and the sort's second buffer take three times
-  `size_bytes`; whether they fit in a cache depends on the machine, whose cache sizes the
-  Run's dump sections `lscpu` and `sys_cpu` record.
-- 1 MiB and 64 MiB of keys are scheduled. A larger input divided by a Series' rate
-  (`bytes_per_second`) models many separate sorts of that size, which leave the keys sorted
-  in pieces of that size, not one sort of the whole input. One sort of an input larger than
-  64 MiB makes its passes over more memory still, and is not measured; 64 MiB is already
-  past every scheduled type's caches, so its rate is closer to a larger sort's than
-  1 MiB's is.
+- The radix sort makes eight passes regardless of key distribution. This benchmark does not measure comparison sorts.
+- The keys are bare 64-bit integers with no attached records.
+- Each repetition copies the input and reads a sample of sorted keys for its checksum, so the figure is not the sort alone.
+- Every repetition sorts the same pseudo-random keys from a fixed seed. Total memory across the input, scratch copy, and temporary buffer is `3 * size_bytes`. Check `lscpu` and `sys_cpu` in the Run record for cache sizes.
+- 1 MiB, 64 MiB, and 512 MiB of keys are scheduled. At 512 MiB (1.5 GiB total across input, scratch, and temporary buffers), the working set exceeds 384 MiB last-level caches so every pass streams through DRAM.
+- With `threads` set to `all`, barrier synchronization and prefix sums are included in each repetition's measured time.
 
 ## Parameters
 
-Each parameter set runs on every instance type in the schedule. Each parameter set and
-instance type is a Series of its own.
+Each parameter set runs on its scheduled instance types. Each parameter set and instance type forms a separate Series.
 
-The benchmark's Series and their figures are listed at
-[https://api.ledgermath.com/v1/benchmarks/sort.json](https://api.ledgermath.com/v1/benchmarks/sort.json),
-which says in `left_out` how many it leaves out.
+The benchmark's Series and figures are listed at [https://api.ledgermath.com/v1/benchmarks/sort.json](https://api.ledgermath.com/v1/benchmarks/sort.json), which says in `left_out` how many it leaves out.
 
 | Variable | Scheduled | Meaning |
 |---|---|---|
-| `LM_PARAM_SIZE_BYTES` | `1048576`, `67108864` | Bytes of keys copied and sorted per repetition; a positive multiple of 8 |
+| `LM_PARAM_SIZE_BYTES` | `1048576`, `67108864` (all), `536870912` (flagship targets) | Bytes of keys copied and sorted per repetition (positive multiple of 8) |
+| `LM_PARAM_THREADS` | omitted (1 MiB, 64 MiB), `1`, `all` (512 MiB) | Optional thread count: `1` (default when unset) runs on one thread, and `all` runs one pinned thread per allowed CPU |
 
-`--quick` uses 1 MiB when `LM_PARAM_SIZE_BYTES` is unset. The keys are the first
-*n* outputs of xorshift64* from a fixed seed, so every size is a prefix of the same
-sequence.
+`--quick` uses 1 MiB when `LM_PARAM_SIZE_BYTES` is unset. The keys are the first *n* outputs of `xorshift64*` from a fixed seed, so every size is a prefix of the same sequence.
 
-1 MiB of keys, with its copy and its radix buffer (3 MiB in all), fits the last-level cache
-of most scheduled types. 64 MiB (8,388,608 keys; 192 MiB with the copy and the buffer) fits
-none of them, so each of its eight passes reads and writes memory.
+1 MiB of keys (3 MiB total) fits the last-level cache of most scheduled targets. 64 MiB (192 MiB total) exceeds smaller caches, while 512 MiB (1.5 GiB total) exceeds 384 MiB L3 caches on 96-vCPU targets so every pass hits DRAM.
 
 ## Observed values
 
 | Key | What it is |
 |---|---|
 | `bytes_per_repetition` | Bytes of keys one repetition copies and sorts |
+| `threads_used` | Threads that sorted (`1`, or one per allowed CPU) |
 
-The program holds the input, the scratch copy and the radix sort's second buffer: three
-times `size_bytes`.
+The program holds the input, the scratch copy, and the radix sort's second buffer: three times `size_bytes`.
 
 ## Findings
 
-No finding of its own so far.
+No findings yet.
 
 ## How it works
 
 ### Elision guard
 
-One repetition returns a sum over the sorted copy: its first, middle and last keys,
-XORed, plus every 512th key. Before measuring, the program sorts once and checks that the
-result is in order and holds the same keys as the input (by their sum), and exits 1 if
-not.
+One repetition returns a sum over the sorted copy: its first, middle, and last keys XORed together, plus every 512th key. Outside the timed window, before measuring and after the final measured repetition, the program checks the output order. It also verifies the input's multiset fingerprint (wrapping sum, XOR, and mixed `mix64` sum across every key) and exits 1 on failure.
 
 ## Building and testing
 
 ```bash
 make -C benchmarks/sort                            # build/static/sort
 LM_PARAM_SIZE_BYTES=1048576 LM_SAMPLES=10 ./benchmarks/sort/build/static/sort
+LM_PARAM_SIZE_BYTES=536870912 LM_PARAM_THREADS=all LM_SAMPLES=10 ./benchmarks/sort/build/static/sort
 ```

@@ -526,6 +526,68 @@ const MEMORY_WRITE_ALL_NEON: Excerpt = {
 	],
 };
 
+/** memory_stream's single-thread repetition: McCalpin STREAM Triad on one pinned CPU. */
+const MEMORY_STREAM_SINGLE: Excerpt = {
+	path: "benchmarks/memory_stream/memory_stream.c",
+	from: 219,
+	to: 652,
+	lines: [
+		{ line: 219, text: "__attribute__((noinline))" },
+		{ line: 220, text: "static uint64_t stream_triad_slice(double * restrict a, const double * restrict b," },
+		{ line: 221, text: "                                   const double * restrict c, size_t n, double scalar) {" },
+		{ line: 222, text: "    for (size_t i = 0; i < n; i++) {" },
+		{ line: 223, text: "        a[i] = b[i] + scalar * c[i];" },
+		{ line: 224, text: "    }" },
+		{ line: 225, text: "    __asm__ volatile(\"\" : : \"r\"(a), \"r\"(b), \"r\"(c) : \"memory\");" },
+		{ line: 226, text: "    return probe_doubles(a, n);" },
+		{ line: 227, text: "}" },
+		GAP,
+		{ line: 324, text: "static uint64_t single_run(void *arg) {" },
+		{ line: 325, text: "    single_ctx_t *s = (single_ctx_t *)arg;" },
+		{ line: 326, text: "    if (s->kernel == KERNEL_COPY) return stream_copy_slice(s->a, s->c, s->elements);" },
+		{ line: 327, text: "    return stream_triad_slice(s->a, s->b, s->c, s->elements, STREAM_SCALAR);" },
+		{ line: 328, text: "}" },
+		GAP,
+		{ line: 652, text: "        lm_measure(single_run, &ctx);" },
+	],
+};
+
+/** memory_stream's repetition: McCalpin STREAM Triad across pinned per-CPU slices between two barriers. */
+const MEMORY_STREAM: Excerpt = {
+	path: "benchmarks/memory_stream/memory_stream.c",
+	from: 219,
+	to: 683,
+	lines: [
+		{ line: 219, text: "__attribute__((noinline))" },
+		{ line: 220, text: "static uint64_t stream_triad_slice(double * restrict a, const double * restrict b," },
+		{ line: 221, text: "                                   const double * restrict c, size_t n, double scalar) {" },
+		{ line: 222, text: "    for (size_t i = 0; i < n; i++) {" },
+		{ line: 223, text: "        a[i] = b[i] + scalar * c[i];" },
+		{ line: 224, text: "    }" },
+		{ line: 225, text: "    __asm__ volatile(\"\" : : \"r\"(a), \"r\"(b), \"r\"(c) : \"memory\");" },
+		{ line: 226, text: "    return probe_doubles(a, n);" },
+		{ line: 227, text: "}" },
+		GAP,
+		{ line: 408, text: "    for (;;) {" },
+		{ line: 409, text: "        pthread_barrier_wait(&pool->go);" },
+		{ line: 410, text: "        if (pool->stop) break;" },
+		{ line: 411, text: "        if (pool->kernel == KERNEL_COPY) {" },
+		{ line: 412, text: "            w->checksum = stream_copy_slice(w->a, w->c, w->elements);" },
+		{ line: 413, text: "        } else {" },
+		{ line: 414, text: "            w->checksum = stream_triad_slice(w->a, w->b, w->c, w->elements, STREAM_SCALAR);" },
+		{ line: 415, text: "        }" },
+		{ line: 416, text: "        pthread_barrier_wait(&pool->done);" },
+		{ line: 417, text: "    }" },
+		GAP,
+		{ line: 428, text: "static uint64_t pool_run(void *arg) {" },
+		{ line: 429, text: "    pool_t *pool = (pool_t *)arg;" },
+		{ line: 430, text: "    pthread_barrier_wait(&pool->go);" },
+		{ line: 431, text: "    pthread_barrier_wait(&pool->done);" },
+		GAP,
+		{ line: 683, text: "        lm_measure(pool_run, &pool);" },
+	],
+};
+
 /** compressed_memory_read's repetition: unpack the next 256-value block of 8-bit integers. */
 const COMPRESSED_MEMORY_READ: Excerpt = {
 	path: "benchmarks/compressed_memory_read/compressed_memory_read.c",
@@ -553,34 +615,72 @@ const COMPRESSED_MEMORY_READ: Excerpt = {
 	],
 };
 
-/** sort's repetition: copy the unsorted input, then an 8-pass LSD radix sort of 64-bit keys. */
+/** sort's single-thread repetition: copy the unsorted input, then an 8-pass LSD radix sort of 64-bit keys. */
 const SORT: Excerpt = {
 	path: "benchmarks/sort/sort.c",
-	from: 46,
-	to: 131,
+	from: 57,
+	to: 353,
 	lines: [
-		{ line: 46, text: "static void radix_sort_u64(uint64_t *values, uint64_t *tmp, size_t len) {" },
+		{ line: 57, text: "static void radix_sort_u64(uint64_t *values, uint64_t *tmp, size_t len) {" },
 		GAP,
-		{ line: 52, text: "    for (unsigned shift = 0; shift < 64; shift += 8) {" },
-		{ line: 53, text: "        memset(counts, 0, sizeof(counts));" },
-		{ line: 54, text: "        for (size_t i = 0; i < len; i++) {" },
-		{ line: 55, text: "            counts[(in[i] >> shift) & 0xffU]++;" },
-		{ line: 56, text: "        }" },
-		GAP,
-		{ line: 64, text: "        for (size_t i = 0; i < len; i++) {" },
-		{ line: 65, text: "            unsigned bucket = (unsigned)((in[i] >> shift) & 0xffU);" },
-		{ line: 66, text: "            out[offsets[bucket]++] = in[i];" },
+		{ line: 63, text: "    for (unsigned shift = 0; shift < 64; shift += 8) {" },
+		{ line: 64, text: "        memset(counts, 0, sizeof(counts));" },
+		{ line: 65, text: "        for (size_t i = 0; i < len; i++) {" },
+		{ line: 66, text: "            counts[(in[i] >> shift) & 0xffU]++;" },
 		{ line: 67, text: "        }" },
 		GAP,
-		{ line: 99, text: "__attribute__((noinline))" },
-		{ line: 100, text: "static uint64_t sort_run(void *arg) {" },
-		{ line: 101, text: "    sort_ctx_t *ctx = (sort_ctx_t *)arg;" },
-		{ line: 102, text: "    memcpy(ctx->scratch, ctx->input, ctx->len * sizeof(uint64_t));" },
-		{ line: 103, text: "    radix_sort_u64(ctx->scratch, ctx->tmp, ctx->len);" },
-		{ line: 104, text: "    return checksum_u64(ctx->scratch, ctx->len);" },
-		{ line: 105, text: "}" },
+		{ line: 75, text: "        for (size_t i = 0; i < len; i++) {" },
+		{ line: 76, text: "            unsigned bucket = (unsigned)((in[i] >> shift) & 0xffU);" },
+		{ line: 77, text: "            out[offsets[bucket]++] = in[i];" },
+		{ line: 78, text: "        }" },
 		GAP,
-		{ line: 131, text: "    lm_measure(sort_run, &ctx);" },
+		{ line: 138, text: "__attribute__((noinline))" },
+		{ line: 139, text: "static uint64_t sort_run(void *arg) {" },
+		{ line: 140, text: "    sort_ctx_t *ctx = (sort_ctx_t *)arg;" },
+		{ line: 141, text: "    memcpy(ctx->scratch, ctx->input, ctx->len * sizeof(uint64_t));" },
+		{ line: 142, text: "    radix_sort_u64(ctx->scratch, ctx->tmp, ctx->len);" },
+		{ line: 143, text: "    return checksum_u64(ctx->scratch, ctx->len);" },
+		{ line: 144, text: "}" },
+		GAP,
+		{ line: 353, text: "        lm_measure(sort_run, &ctx);" },
+	],
+};
+
+/** sort's all-thread repetition: parallel 8-pass LSD radix sort across pinned workers. */
+const SORT_ALL: Excerpt = {
+	path: "benchmarks/sort/sort.c",
+	from: 212,
+	to: 385,
+	lines: [
+		{ line: 212, text: "    for (;;) {" },
+		{ line: 213, text: "        pthread_barrier_wait(&pool->go);" },
+		{ line: 214, text: "        if (pool->stop) break;" },
+		GAP,
+		{ line: 216, text: "        memcpy(pool->scratch + w->start, pool->input + w->start, count * sizeof(uint64_t));" },
+		GAP,
+		{ line: 222, text: "        for (unsigned shift = 0; shift < 64; shift += 8) {" },
+		{ line: 223, text: "            memset(my_hist, 0, RADIX_BUCKETS * sizeof(size_t));" },
+		{ line: 224, text: "            for (size_t i = w->start; i < w->end; i++) {" },
+		{ line: 225, text: "                my_hist[(in[i] >> shift) & 0xffU]++;" },
+		{ line: 226, text: "            }" },
+		{ line: 227, text: "            pthread_barrier_wait(&pool->phase);" },
+		GAP,
+		{ line: 242, text: "            for (size_t i = w->start; i < w->end; i++) {" },
+		{ line: 243, text: "                uint64_t key = in[i];" },
+		{ line: 244, text: "                unsigned bucket = (unsigned)((key >> shift) & 0xffU);" },
+		{ line: 245, text: "                out[offsets[bucket]++] = key;" },
+		{ line: 246, text: "            }" },
+		{ line: 247, text: "            pthread_barrier_wait(&pool->phase);" },
+		GAP,
+		{ line: 261, text: "__attribute__((noinline))" },
+		{ line: 262, text: "static uint64_t sort_pool_run(void *arg) {" },
+		{ line: 263, text: "    sort_pool_t *pool = (sort_pool_t *)arg;" },
+		{ line: 264, text: "    pthread_barrier_wait(&pool->go);" },
+		{ line: 265, text: "    pthread_barrier_wait(&pool->done);" },
+		{ line: 266, text: "    return checksum_u64(pool->scratch, pool->len);" },
+		{ line: 267, text: "}" },
+		GAP,
+		{ line: 385, text: "        lm_measure(sort_pool_run, &pool);" },
 	],
 };
 
@@ -1045,8 +1145,11 @@ export const EXCERPTS: Readonly<Record<string, Excerpt>> = {
 	"memory-read-all-neon": MEMORY_READ_ALL_NEON,
 	"memory-write-all-avx2": MEMORY_WRITE_ALL_AVX2,
 	"memory-write-all-neon": MEMORY_WRITE_ALL_NEON,
+	"memory-stream": MEMORY_STREAM,
+	"memory-stream-1t": MEMORY_STREAM_SINGLE,
 	"compressed-memory-read": COMPRESSED_MEMORY_READ,
 	"sort": SORT,
+	"sort-all": SORT_ALL,
 	"mutex": MUTEX,
 	"syscall-getpid": SYSCALL_GETPID,
 	"tcp-echo": TCP_ECHO,
@@ -1110,6 +1213,10 @@ export function excerptId(benchmark: string, params: Readonly<Record<string, unk
 			const simd = typeof path === "string" ? ({ avx2: "avx2", neon: "neon" } as Record<string, string>)[path] : arm ? "neon" : "avx2";
 			return simd && (threads === "1" || threads === "all") ? `memory-read-${threads === "1" ? "1t" : "all"}-${simd}` : undefined;
 		}
+		case "memory_stream":
+			return String(p("threads")) === "1" ? "memory-stream-1t" : "memory-stream";
+		case "sort":
+			return String(p("threads")) === "all" ? "sort-all" : "sort";
 		case "syscall":
 			return p("call") === "getpid" ? "syscall-getpid" : undefined;
 		case "net_rtt":
