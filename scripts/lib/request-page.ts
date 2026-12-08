@@ -9,7 +9,7 @@
 
 import type { Stats } from "../../methods/requests/v1/numbers";
 import type { DerivationsFile, FailureCount, Point, Pool, SeriesDerivation } from "../../methods/requests/v1/output";
-import { CAPPED_FACT_VALUE, MAX_FACT_VALUES, PHASES, type Phase } from "../../methods/requests/v1/requests";
+import { MAX_FACT_VALUES, PHASES, type Phase } from "../../methods/requests/v1/requests";
 import { esc } from "./chart";
 import { type Curve, colourSwatch, PHASE_COLOURS, renderDistributionChart, renderTimeChart, shortTime, statColour, type TimeRun } from "./request-charts";
 
@@ -144,7 +144,7 @@ function distribution(file: DerivationsFile, derivation: SeriesDerivation, optio
 
 function breakdownTables(file: DerivationsFile, pool: Pool): string {
 	const capped = pool.facts
-		.filter((f) => f.values.length === 1 && f.values[0]?.value === CAPPED_FACT_VALUE)
+		.filter((f) => f.capped === true)
 		.map((f) => f.fact.replaceAll("_", " "));
 	const cappedNote =
 		capped.length === 0

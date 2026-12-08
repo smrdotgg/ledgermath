@@ -369,14 +369,14 @@ function factValues(records: readonly RequestsRecord[]): FactValues[] {
 	if (totalRequests === 0) return [];
 	return REQUEST_FACTS.flatMap((fact) => {
 		if (records.some((record) => record.by_capped.includes(fact))) {
-			return [{ fact, values: [{ value: CAPPED_FACT_VALUE, requests: totalRequests }] }];
+			return [{ fact, capped: true, values: [{ value: CAPPED_FACT_VALUE, requests: totalRequests }] }];
 		}
 		const counts = new Map<string, number>();
 		for (const record of records) {
 			for (const item of record.by[fact] ?? []) {
 				const prev = counts.get(item.value);
 				if (prev === undefined && counts.size >= MAX_FACT_VALUES) {
-					return [{ fact, values: [{ value: CAPPED_FACT_VALUE, requests: totalRequests }] }];
+					return [{ fact, capped: true, values: [{ value: CAPPED_FACT_VALUE, requests: totalRequests }] }];
 				}
 				counts.set(item.value, (prev ?? 0) + item.requests);
 			}

@@ -54,9 +54,10 @@ export interface Breakdown {
 	values: BreakdownValue[];
 }
 
-/** Every value a request fact took among a pool's succeeded requests (up to MAX_FACT_VALUES; capped facts carry a single summary entry), with how many had it. */
+/** Every value a request fact took among a pool's succeeded requests (up to MAX_FACT_VALUES; capped facts carry capped: true and a single summary entry), with how many had it. */
 export interface FactValues {
 	fact: RequestFact;
+	capped?: true;
 	values: Array<{ value: string; requests: number }>;
 }
 

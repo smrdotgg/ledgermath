@@ -1043,9 +1043,9 @@ describe("bounding high-cardinality request facts (MAX_FACT_VALUES)", () => {
 		expect(capped.pool.by.map((b) => b.fact)).toEqual(["address_block"]);
 		expect(capped.pool.by).toEqual(warm.pool.by);
 
-		// pool.facts reports the capped placeholder with exact total succeeded requests, preserving sum(requests) === pool.requests.
+		// pool.facts reports the capped placeholder with capped: true and exact total succeeded requests, preserving sum(requests) === pool.requests.
 		const targetFact = capped.pool.facts.find((f) => f.fact === "target");
-		expect(targetFact).toEqual({ fact: "target", values: [{ value: CAPPED_FACT_VALUE, requests: n }] });
+		expect(targetFact).toEqual({ fact: "target", capped: true, values: [{ value: CAPPED_FACT_VALUE, requests: n }] });
 		expect(CAPPED_FACT_VALUE).toBe("(more than 64 distinct values)");
 		for (const f of capped.pool.facts) {
 			expect(f.values.reduce((sum, v) => sum + v.requests, 0)).toBe(capped.pool.requests);
@@ -1083,6 +1083,7 @@ describe("bounding high-cardinality request facts (MAX_FACT_VALUES)", () => {
 		expect(s65.pool.by.some((b) => b.fact === "target")).toBe(false);
 		expect(s65.pool.facts.find((f) => f.fact === "target")).toEqual({
 			fact: "target",
+			capped: true,
 			values: [{ value: CAPPED_FACT_VALUE, requests: MAX_FACT_VALUES + 1 }],
 		});
 
@@ -1101,6 +1102,7 @@ describe("bounding high-cardinality request facts (MAX_FACT_VALUES)", () => {
 		expect(split65.pool.by.some((b) => b.fact === "target")).toBe(false);
 		expect(split65.pool.facts.find((f) => f.fact === "target")).toEqual({
 			fact: "target",
+			capped: true,
 			values: [{ value: CAPPED_FACT_VALUE, requests: 65 }],
 		});
 	});
@@ -1133,6 +1135,7 @@ describe("bounding high-cardinality request facts (MAX_FACT_VALUES)", () => {
 		expect(s.pool.by.some((b) => b.fact === "target")).toBe(false);
 		expect(s.pool.facts.find((f) => f.fact === "target")).toEqual({
 			fact: "target",
+			capped: true,
 			values: [{ value: CAPPED_FACT_VALUE, requests: 120 }],
 		});
 
@@ -1144,8 +1147,17 @@ describe("bounding high-cardinality request facts (MAX_FACT_VALUES)", () => {
 		expect(groupB?.pool.by.some((b) => b.fact === "target")).toBe(false);
 		expect(groupB?.pool.facts.find((f) => f.fact === "target")).toEqual({
 			fact: "target",
+			capped: true,
 			values: [{ value: CAPPED_FACT_VALUE, requests: 80 }],
 		});
+
+		// Literal fact value equal to CAPPED_FACT_VALUE must NOT set capped: true.
+		const madeLiteral = new HandMade();
+		requestRun(madeLiteral, { startedAt: "2026-12-02T01:00:00Z", stream: { connection: "new", requests: [{ target: CAPPED_FACT_VALUE }] } });
+		const literal = only(await derived(madeLiteral));
+		const literalFact = literal.pool.facts.find((f) => f.fact === "target");
+		expect(literalFact).toEqual({ fact: "target", values: [{ value: CAPPED_FACT_VALUE, requests: 1 }] });
+		expect("capped" in (literalFact ?? {})).toBe(false);
 	});
 
 	test("fromJson rejects malformed by_capped records", () => {
@@ -1172,12 +1184,24 @@ describe("bounding high-cardinality request facts (MAX_FACT_VALUES)", () => {
 				Object.assign(r, small);
 			}],
 			["by[fact] has more than MAX_FACT_VALUES entries", (r) => {
-				r.by_capped = [];
-				(r.by as Record<string, unknown>).target = Array.from({ length: MAX_FACT_VALUES + 1 }, (_, i) => ({
+				const oneReq = JSON.parse(JSON.stringify(REQUESTS_RECORD.toJson(reduceRequests(bytes(requestStream({ connection: "new", requests: [{}] })))))) as {
+					phases: Record<string, { tally: unknown }>;
+				};
+				const singlePhases = Object.fromEntries(Object.entries(oneReq.phases).map(([p, v]) => [p, v.tally]));
+				const base65 = JSON.parse(
+					JSON.stringify(
+						REQUESTS_RECORD.toJson(
+							reduceRequests(bytes(requestStream({ connection: "new", requests: Array.from({ length: MAX_FACT_VALUES + 1 }, (_, i) => ({ target: agedTarget(0, i) })) }))),
+						),
+					),
+				) as Record<string, unknown>;
+				base65.by_capped = [];
+				(base65.by as Record<string, unknown>).target = Array.from({ length: MAX_FACT_VALUES + 1 }, (_, i) => ({
 					value: agedTarget(0, i),
-					requests: i === 0 ? 6 : 1,
-					phases: Object.fromEntries(Object.entries(r.phases as Record<string, { tally: unknown }>).map(([p, v]) => [p, v.tally])),
+					requests: 1,
+					phases: singlePhases,
 				}));
+				Object.assign(r, base65);
 			}],
 		];
 		for (const [label, mutate] of badCases) {

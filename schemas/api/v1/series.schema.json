@@ -434,7 +434,7 @@
         "failures": { "description": "Its counted Runs' failed requests, by where and what kind of failure, with how many.", "$ref": "#/$defs/failures" },
         "setups_failed": { "description": "Setups of a kept connection that failed outside any sample.", "$ref": "#/$defs/failures" },
         "by": { "description": "The pooled figures again for the requests that had each value of a request fact, for each fact that took between 2 and 64 distinct values among the pool's requests; a fact with more than 64 distinct values is omitted.", "$ref": "#/$defs/request_breakdowns" },
-        "facts": { "description": "Every value each request fact took among the pool's succeeded requests, a single value included, with how many requests had it; a fact with more than 64 distinct values is reported as a single entry \"(more than 64 distinct values)\" with the pool's total succeeded requests.", "$ref": "#/$defs/request_fact_values" }
+        "facts": { "description": "Every value each request fact took among the pool's succeeded requests, a single value included, with how many requests had it; a fact with more than 64 distinct values carries capped true and a single summary entry \"(more than 64 distinct values)\" with the pool's total succeeded requests.", "$ref": "#/$defs/request_fact_values" }
       }
     },
     "requests_point": {
@@ -554,6 +554,7 @@
         "required": ["fact", "values"],
         "properties": {
           "fact": { "description": "The request fact's name, one that request_facts lists.", "type": "string" },
+          "capped": { "description": "Present and true when the fact exceeded the Method's distinct-value limit and values holds a single summary entry instead of every distinct value.", "const": true },
           "values": {
             "description": "Every value the fact took among the pool's succeeded requests, in order of the value, with how many had it; or a single summary entry when the fact exceeded the Method's distinct-value limit.",
             "type": "array",
@@ -795,8 +796,8 @@
         "statuses": { "description": "Its counted Runs' complete responses, by status, summed.", "$ref": "#/$defs/statuses" },
         "bytes_sent": { "description": "The bytes its succeeded requests sent, summed; null when none gives it.", "$ref": "#/$defs/number_or_null" },
         "setups_failed": { "description": "Setups of a kept connection that failed outside any sample.", "$ref": "#/$defs/requests_v2_failures" },
-        "by": { "description": "The pooled figures again for the requests that had each value of a request fact, for each fact that took between 2 and 64 distinct values among the pool's requests; a fact with more than 64 distinct values is omitted.", "$ref": "#/$defs/request_breakdowns" },
-        "facts": { "description": "Every value each request fact took among the pool's succeeded requests, a single value included, with how many requests had it; a fact with more than 64 distinct values is reported as a single entry \"(more than 64 distinct values)\" with the pool's total succeeded requests.", "$ref": "#/$defs/request_fact_values" }
+        "by": { "description": "The pooled figures again for the requests that had each value of a request fact, for each fact that took more than one value among the pool's requests.", "$ref": "#/$defs/request_breakdowns" },
+        "facts": { "description": "Every value each request fact took among the pool's succeeded requests, a single value included, with how many requests had it.", "$ref": "#/$defs/request_fact_values" }
       }
     },
     "requests_v2": {
