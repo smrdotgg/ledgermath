@@ -26,7 +26,7 @@ build: $(OUT)
 
 $(OUT): $(SOURCES) $(HARNESS)/lm.h $(HARNESS)/lm_event.h $(HARNESS)/lm_disk.h $(HARNESS)/lm_fixture.h $(HARNESS)/lm_hist.h $(HARNESS)/lm_deferred.h
 	mkdir -p $(@D)
-	$(CC) $(CFLAGS) $(LINK_$(BUILD)) -I$(HARNESS) -o $@ $(SOURCES)
+	$(CC) $(CFLAGS) $(LINK_$(BUILD)) -I$(HARNESS) -o $@ $(SOURCES) -pthread
 
 compiler:
 	@$(CC) --version | head -n 1

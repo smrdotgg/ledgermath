@@ -13,7 +13,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, formatCount, type PageData } from "../data";
 import { Flags, WindowSwitch } from "../windows";
-import { type About, dimValue, type OpData, type OpRow, speedOf } from "../data/ops";
+import { type About, dimValue, metricOf, type OpData, type OpRow, speedOf } from "../data/ops";
 import { createLoader, type Load } from "../home/Inspector";
 import { takeHistograms, withHistograms } from "../home/loader";
 import { barsOf } from "../home/histogram";
@@ -116,7 +116,7 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 	const raceTail = {
 		bins: (key: string) => {
 			const h = heldWhole().find((x) => x.row.id === key);
-			const t = h?.file ? tallyOf(h.row.method, op.metric, h.file) : null;
+			const t = h?.file ? tallyOf(h.row.method, metricOf(op, h.row), h.file) : null;
 			return t ? barsOf(t.histogram) : null;
 		},
 		ask: () => setAsked(true),

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { opData } from "../data/ops";
+import { metricOf, opData } from "../data/ops";
+import { historyOf, tallyOf } from "./files";
 import { readTree, type SeriesRow } from "../data/tree";
 import { grouped, isMissing, runsSortValue, sortRows } from "../tables/sort";
 import { badgeDims, differing, FIGURE_FIRST, figureSortValue, groupName, historyTitle, isFig, MAX_CURVES, OP_FIRST, omittedNote, opSortValue, perLabel, rowBadges, rowCells, seriesLabel, spreadTitle, sweepCurves, tailCell, valueLabel } from "./said";
@@ -232,5 +233,41 @@ describe("multi-AZ support on operation pages", () => {
 		const op = opData("http_get", rows, "us-east-2");
 		expect(op.dims.some((d) => d.key === "from")).toBe(true);
 		expect(op.dims.some((d) => d.key === "az")).toBe(false);
+	});
+});
+
+describe("a mixed 70/30 disk write row's histogram and history", () => {
+	// A mixed Run emits read_latency and write_latency, never the page's io_uring_write_latency.
+	const tallyFor = (p50: number) => ({ runs: 4, count: 1000, overflow: 0, p50_ns: p50, p90_ns: p50, p95_ns: p50, p99_ns: p50, p99_9_ns: p50, histogram: [[p50, 1000]] });
+	const metrics = { read_latency: tallyFor(111000), write_latency: tallyFor(222000) };
+	const mixed = (() => {
+		const out = copy(series.find((r) => r.benchmark === "disk_read_io_uring")!);
+		out.benchmark = "disk_write_io_uring";
+		(out.params as Record<string, unknown>).workload = "mixed_70_30";
+		(out.derivations as Record<string, unknown>).ops_v1 = { method: { name: "ops", version: 1 }, counted_runs: 4, failed_runs: 0, groups: 4, pool: { runs: 4, metrics } };
+		return out;
+	})();
+	const file = { derivations: { ops_v1: { pool: { runs: 4, metrics }, newest_points: [{ counted: true, started_at: "2026-12-01T00:00:00Z", metrics }] } } };
+	const op = opData("disk_write_io_uring", [mixed], "us-east-2");
+	const row = op.rows[0]!;
+
+	test("the row carries read_latency while the page's metric stays io_uring_write_latency", () => {
+		expect(op.metric).toBe("io_uring_write_latency");
+		expect(row.method).toBe("ops_v1");
+		expect(row.metric).toBe("read_latency");
+		expect(metricOf(op, row)).toBe("read_latency");
+		expect(row.q?.[0]).toBe(111000);
+	});
+
+	test("the histogram draws read_latency's tally", () => {
+		expect(tallyOf(op, row, file)?.p50_ns).toBe(111000);
+	});
+
+	test("the history draws each Run's read_latency P50", () => {
+		expect(historyOf(op, row, file).map((p) => p.v)).toEqual([111000]);
+	});
+
+	test("a row with no metric of its own falls back to the page's", () => {
+		expect(metricOf(op, { metric: null })).toBe("io_uring_write_latency");
 	});
 });

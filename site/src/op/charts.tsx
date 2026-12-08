@@ -7,7 +7,8 @@ import { formatCount, formatDuration, formatMoment } from "../data";
 import { type OpData, type OpRow } from "../data/ops";
 import { logShare, rate, said } from "../home/format";
 import { barsOf, clip, cutOf, decadeTicks, linearTicks, type Mark, RANGES, range, rangesOf, setRange } from "../home/histogram";
-import { colorOf, tallyOf as tally } from "../race/lanes";
+import { colorOf } from "../race/lanes";
+import { historyOf, tallyOf } from "./files";
 import { groupName, historyTitle, leadLabel, noP99Note, omittedNote, PERCENTILES, phaseTitle, SPREAD, spreadSubtitle, historySubtitle, spreadTitle, sweepCurves, sweepTitle, tailTitle } from "./said";
 
 type Scalar = string | number | boolean;
@@ -317,8 +318,6 @@ export function PhaseBars(props: { op: OpData; rows: () => OpRow[]; color: (row:
 
 // ---------------------------------------------------------------- what needs a Series' own file
 
-/** The tally a Series file pools for the row's figure, with a histogram: ops v1's metric, or requests' total. */
-const tallyOf = (op: OpData, row: OpRow, file: Loose): Loose | null => tally(row.method, op.metric, file);
 
 /** A tally's P99 and P99.9, those it publishes, as ops v1 (`p99_ns`) or requests (`p99`) name them. */
 const tailMarks = (t: Loose): Mark[] =>
@@ -447,29 +446,6 @@ export function LatencyHistogramOverlay(props: { op: OpData; held: () => Held[];
 			</Show>
 		</section>
 	);
-}
-
-type DayPoint = { at: number; started: string; v: number };
-
-/** A Series file's newest counted Runs: runs v1's time per repetition, or each Run's own P50 of the row's figure. */
-function historyOf(op: OpData, row: OpRow, file: Loose): DayPoint[] {
-	const d = file.derivations?.[row.method] as Loose | undefined;
-	const points = ((d?.newest_points ?? []) as Loose[]).filter((p) => p.counted);
-	const valueOf = (p: Loose): number | null => {
-		if (row.method === "runs_v1") return typeof p.time_per_repetition_ns === "number" ? p.time_per_repetition_ns : null;
-		if (row.method === "ops_v1") {
-			const metrics = (p.metrics ?? {}) as Record<string, Loose>;
-			const m = metrics[op.metric ?? Object.keys(metrics).sort()[0] ?? ""];
-			return typeof m?.p50_ns === "number" ? m.p50_ns : null;
-		}
-		return typeof p.phases?.total?.p50 === "number" ? p.phases.total.p50 : null;
-	};
-	return points
-		.flatMap((p) => {
-			const v = valueOf(p);
-			return v !== null && v > 0 ? [{ at: Date.parse(p.started_at), started: p.started_at as string, v }] : [];
-		})
-		.sort((a, b) => a.at - b.at);
 }
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

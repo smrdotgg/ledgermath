@@ -256,7 +256,7 @@ describe("the layout", () => {
 	});
 });
 
-const row = (over: Partial<OpRow>): OpRow => ({ id: "x", url: "u", type: "c8i.2xlarge", region: "us-east-2", az: null, service: null, build: "static", p: {}, method: "ops_v1", counted: 3, failed: 0, q: null, n: null, runs: null, rate: null, cost: null, phases: null, newest: null, ...over });
+const row = (over: Partial<OpRow>): OpRow => ({ id: "x", url: "u", type: "c8i.2xlarge", region: "us-east-2", az: null, service: null, build: "static", p: {}, method: "ops_v1", counted: 3, failed: 0, q: null, n: null, metric: null, runs: null, rate: null, cost: null, phases: null, newest: null, ...over });
 
 describe("lanes and races", () => {
 	const op = { benchmark: "http_get", kind: "service" as const, perCount: null };

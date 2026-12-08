@@ -100,6 +100,8 @@ export const SETUP_PARAMS: ReadonlySet<string> = new Set([
 	"dir",
 	"span_bytes",
 	"file_bytes",
+	"precondition_mib",
+	"warmup_ms",
 	"bytes_per_sample",
 	"max_total_bytes",
 	"chunk_bytes",
@@ -131,6 +133,8 @@ export type OpRow = {
 	q: [number | null, number | null, number | null, number | null, number | null] | null;
 	/** How many operations (or requests) the percentiles rest on. */
 	n: number | null;
+	/** The ops v1 metric its percentiles come from, which can differ from the page's (a mixed disk write Run emits read_latency and write_latency); null where its Method is not ops v1. */
+	metric: string | null;
 	/** Runs v1's time per repetition across counted Runs: P5, P50, P95 (nanoseconds), and how many Runs. */
 	runs: [number | null, number | null, number | null, number] | null;
 	/** The median bytes per second: ops v1's pooled rate where the row's Method is ops v1 and it publishes one, else runs v1's. */
@@ -181,6 +185,7 @@ const DIM_LABELS: Record<string, string> = {
 	object_bytes: "Object",
 	request_bytes: "Request",
 	threads: "Threads",
+	workload: "Workload",
 	path: "Path",
 	disk: "Disk",
 	call: "Call",
@@ -238,7 +243,7 @@ function rowOf(meta: OpMeta, row: SeriesRow): OpRow {
 	let phases: OpRow["phases"] = null;
 	const ops = d.ops_v1 as Loose | undefined;
 	const metrics = (ops?.pool?.metrics ?? {}) as Record<string, Loose>;
-	const metric = meta.metric ?? Object.keys(metrics).sort()[0];
+	const metric = (meta.metric && metrics[meta.metric] ? meta.metric : undefined) ?? (metrics.read_latency ? "read_latency" : undefined) ?? meta.metric ?? Object.keys(metrics).sort()[0];
 	const requests = d.requests_v2 ? "requests_v2" : d.requests_v1 ? "requests_v1" : null;
 	if (ops && metric) {
 		const m = metrics[metric];
@@ -284,6 +289,7 @@ function rowOf(meta: OpMeta, row: SeriesRow): OpRow {
 		failed,
 		q,
 		n,
+		metric: method === "ops_v1" ? (metric ?? null) : null,
 		runs: time ? [num(time.p5), num(time.p50), num(time.p95), time.count ?? 0] : null,
 		rate: rateFigure,
 		cost: meta.cost && figures ? num(figures[meta.cost]) : null,
@@ -304,6 +310,9 @@ const compareValues = (a: Scalar | null, b: Scalar | null) => {
 	if (typeof b === "number") return 1;
 	return String(sortValue(a)).localeCompare(String(sortValue(b)));
 };
+
+/** The ops v1 metric a row's histogram and history come from: its own, else the page's. */
+export const metricOf = (op: Pick<OpData, "metric">, row: Pick<OpRow, "metric">): string | null => row.metric ?? op.metric;
 
 /** The order a row's speed sorts it in: the fastest first (the highest rate, else the lowest P50); rows with no figure last. */
 export function speedOf(row: OpRow): { value: number; higher: boolean } | null {
