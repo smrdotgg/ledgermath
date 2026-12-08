@@ -1809,7 +1809,26 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 					if (pressed.join() !== want) seen.problems.push(`${where}: ${JSON.stringify(pressed)} pressed, not ${want}`);
 				};
 				await range.getByRole("button", { name: "P99", exact: true }).click();
-				const next = await openWith(at + 1, 2);
+				let next = -1;
+				let fallback = -1;
+				for (let i = 0; i < (await cells.count()); i++) {
+					if (i === at) continue;
+					await cells.nth(i).click();
+					await drawer.waitFor({ timeout: 10000 });
+					await histogramSettled(drawer);
+					const count = await range.locator("button").count();
+					if (count === 2) {
+						next = i;
+						break;
+					}
+					if (count === 3 && fallback < 0) fallback = i;
+				}
+				if (next < 0 && fallback >= 0) {
+					next = fallback;
+					await cells.nth(next).click();
+					await drawer.waitFor({ timeout: 10000 });
+					await histogramSettled(drawer);
+				}
 				if (next < 0) throw new Error("no second drawer on /regions offers P99 and Max");
 				await pressedIs("P99", `/regions, cell ${next + 1}, after P99 was chosen in cell ${at + 1}`);
 				await cells.nth(at).click();
