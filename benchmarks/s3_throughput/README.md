@@ -1,150 +1,88 @@
 # s3_throughput
 
-Sustained aggregate HTTPS `GET` streaming throughput from S3 across `concurrency` parallel
-worker threads (1 to 256), each holding a kept TLS 1.2/1.3 connection via statically linked
-AWS-LC and incrementally verifying every 2xx response body against the Fixture SHA-256 through
-a fixed 64 KiB buffer per thread.
+Sustained aggregate HTTPS and HTTP `GET` streaming throughput from S3 across `concurrency` parallel worker threads (1 to 512). Each thread holds a kept TLS 1.2/1.3 or plaintext TCP connection and spreads across resolved DNS A records. Each thread streams bodies through a fixed 64 KiB buffer, verifying every byte against the deterministic `mix64` Fixture pattern (`lm_fixture.h`) with SHA-256 or hardware CRC32C.
 
 ## What a figure means
 
-Each sample runs all `concurrency` worker threads in parallel for at least `duration_ms` (and
-until each worker has run at least one request, or the hard deadline below). Workers repeatedly issue signed (or unsigned)
-HTTP/1.1 `GET` requests for `key`, stream the body through a 64 KiB buffer into an incremental
-SHA-256 digest, and verify every 2xx body matches `object_bytes` of the Fixture pattern. No
-request starts after `duration_ms`; one in flight then has until the sample's hard deadline,
-`duration_ms` + `timeout_ms` (`drain_limit_ms`) after its start, to finish: every read of a
-response is bounded by it, and a response still arriving at the deadline is cut off, its
-connection closed, and counted as a failed request (failure `timeout`, `requests_cut` in its
-`throughput_sample`). A server trickling a response cannot stretch a sample past the deadline.
-Nor can a reconnect: once `duration_ms` has passed, a worker that has run a request opens no
-new connection, a connection opened later in the sample gets only the time left before the
-hard deadline for its DNS, connect and handshake, and at the deadline a per-worker timer
-interrupts whatever call the worker is still blocked in.
+`s3_throughput` runs in two measurement modes controlled by `range_bytes`.
 
-Because the opening `observed` event sets `bytes_per_repetition` to `object_bytes` and each
-`sample_started` sets `repetitions` to the number of verified requests completed in that
-sample, Method `runs` v1 directly derives aggregate throughput (`bytes_per_second`) across
-counted samples. Each sample also emits a `throughput_sample` event (`bytes`, `requests_ok`,
-`requests_failed`, `requests_cut`, `duration_ns`, `throughput_bps`), and the Run emits one `op_histogram`
-(`metric` `get_latency`, in methods/requests v1's bins, the harness's `lm_hist.h`) of every
-verified request completed in a counted sample, from just before its request is written to
-its body's last byte.
+In **whole-object timed loop mode** (`range_bytes` unset or `0`, the default), every sample runs all `concurrency` worker threads in parallel for at least `duration_ms` (sample 0 warmup uses `warmup_ms`, defaulting to `duration_ms`). Workers repeatedly issue `GET` requests and verify every 2xx body against `object_bytes` of the Fixture pattern. No worker starts a new request after the window ends. Any request still in flight has until the hard deadline (`window_ms` + `timeout_ms`) to finish before the per-worker timer interrupts it, closes its connection, and records a `timeout` failure (`requests_cut`). Because `observed.bytes_per_repetition` is `object_bytes` and `sample_started.repetitions` is the verified GET count, Method `runs` v1 derives aggregate throughput (`bytes_per_second`) directly.
+
+In **parallel full-object Range GET mode** (`range_bytes > 0`), each sample downloads the entire `object_bytes` object (up to 16 GiB) once by pulling disjoint `Range: bytes=<start>-<end>` slices from an atomic cursor across all `concurrency` workers. Each slice verifies `206 Partial Content`, exact `Content-Range`, slice length, and its deterministic Fixture checksum. `sample_started.repetitions` is `1` and `bytes_per_repetition` is `object_bytes`, so Method `runs` v1 derives end-to-end wall-clock full-object throughput (TTLB). Each `throughput_sample` reports `slowest_range_ns` (longest verified slice latency). When the full object completes and verifies (`bytes == object_bytes` with zero failed or mismatched slices), the sample also reports tail-straggler drag. `p95_bytes_done_ns` records wall time until cumulative live received payload bytes across all slices reach `ceil(0.95 * object_bytes)`. `tail_drag_ns` records `duration_ns - p95_bytes_done_ns`. Incomplete transfers omit `p95_bytes_done_ns` and `tail_drag_ns`.
+
+Every `throughput_sample` records `bytes`, `requests_ok`, `requests_failed`, `requests_cut`, `duration_ns`, `throughput_bps`, `cpu_user_ns`, and `cpu_sys_ns` (from `getrusage(RUSAGE_SELF)`). Samples lasting 2 seconds or longer also include `per_second_bps`, an array of 1-second byte rates capped at 400 entries. Once the run records 400 buckets, the main thread stops timed polling and waits until workers finish. The main thread samples `per_second_bps` from live received payload bytes on `2xx`/`206` responses as chunks arrive, tracking instantaneous wire rate even when requests span second boundaries. If at least 50 ms elapses after the last 1-second tick before sample completion, the run appends a final normalized partial interval (up to the 400-bucket cap). The Run emits one `op_histogram` (`metric` `get_latency` in whole-object mode, or `range_latency` in Range GET mode) covering every verified request in counted samples.
 
 ## What a figure does not show
 
-- Initial DNS/TCP/TLS setup happens before sample 0, so sustained figures reflect kept
-  connections rather than per-request handshakes (though connections closed by the server are
-  reopened inside the window).
-- Every byte is hashed with SHA-256 on the client CPU; on small instances, TLS decryption plus
-  SHA-256 verification can become CPU-bound before NIC saturation.
+- Initial DNS, TCP, and TLS setup completes before sample 0, so sustained figures reflect kept connections rather than per-request handshakes (server-closed connections reopen inside the window).
+- Client CPU work depends on `scheme` and `checksum`. Comparing `https` vs `http` and `sha256` vs `crc32c` alongside `cpu_user_ns` and `cpu_sys_ns` separates TLS and hashing overhead from network or S3 limits.
 - Single-request phase breakdowns (DNS, TCP, TLS, TTFB) are measured by `http_get`, not here.
 
 ## Parameters
 
-The benchmark's Series and their figures are listed at
-[https://api.ledgermath.com/v1/benchmarks/s3_throughput.json](https://api.ledgermath.com/v1/benchmarks/s3_throughput.json).
+The benchmark's Series and figures are listed at [https://api.ledgermath.com/v1/benchmarks/s3_throughput.json](https://api.ledgermath.com/v1/benchmarks/s3_throughput.json).
 
-In `us-east-2c`, the schedule runs 16 MiB throughput sweeps (`concurrency` `1`, `4`, `16`,
-`64`) against `s3_fixtures` (`c6i.8xlarge`, `i4i.2xlarge`, `c8g.2xlarge`, `c8i.2xlarge`)
-and `s3_express` (`c6i.8xlarge`, `c8g.2xlarge`, directory bucket in `us-east-2b`). Across
-all seven AWS Regions (`us-east-2c`, `us-east-1a`, `us-west-2a`, `eu-west-1a`,
-`eu-central-1a`, `ap-northeast-1a`, `ap-southeast-1a`), `c8i.2xlarge` boxes (plus
-`c6i.8xlarge` from `us-east-2c`) run a **7 × 7 S3 mesh** of 16 MiB sweeps against
-`s3_fixtures` (`us-east-2`) and the six remote-region fixture Services
-(`s3_fixtures_us_east_1`, `s3_fixtures_us_west_2`, `s3_fixtures_eu_west_1`,
-`s3_fixtures_eu_central_1`, `s3_fixtures_ap_northeast_1`, `s3_fixtures_ap_southeast_1`).
-Match `target.availability_zone_id` for the source Region and `service` for the
-destination S3 Region.
+In `us-east-2c`, `schedule.json` covers:
 
-| Variable | Quick default | Meaning |
+- Core 16 MiB sweeps (`concurrency` `1` to `512`) against `s3_fixtures` and `s3_express`.
+- Single-stream size curves (`c = 1`, `16 MiB`, `64 MiB`, `1 GiB`) on `c8i.24xlarge` and `c8i.2xlarge`.
+- Parallel full-object `Range:` GET sweeps (`1 GiB` and `10 GiB`, `range_bytes` `8 MiB`, `16 MiB`, `64 MiB`, `c = 64, 128, 256`) on `c8gn.24xlarge`, `c8i.24xlarge`, and `c6i.8xlarge` against `s3_fixtures` and `s3_express`.
+- Key-topology comparisons (`single` hot key vs `single_prefix` vs `spread_prefix`, 256-key `64 MiB` pools) and small-object RPS (`4 KiB`, `single_prefix` vs `spread_prefix`, `c = 64, 128, 256`).
+- Protocol and checksum factorials (`https` vs `http`, `crc32c` vs `sha256`) on `c8gn.24xlarge`, `c8i.24xlarge`, and `c8i.2xlarge`.
+- Sustained 10-second windows on flagship instances and a daily 6-minute (`360000 ms`, `warmup_ms: 3000`, 1 counted sample) burst-cliff soak on `m6id.2xlarge`.
+- A **7 x 7 cross-region S3 mesh** (`16 MiB`, `duration_ms: 2000`, `c = 1, 4, 16, 64`) across all seven AWS Regions.
+
+| Variable | Default | Meaning |
 |---|---|---|
-| `LM_PARAM_OBJECT_BYTES` | `65536` | Fixture object size in bytes (1 to 1,073,741,824) |
-| `LM_PARAM_KEY` | `http_get/v1/65536` | Object key (1 to 1024 bytes, no leading `/`) |
-| `LM_PARAM_CONCURRENCY` | `2` | Parallel worker threads and TLS connections (`1..256`) |
-| `LM_PARAM_DURATION_MS` | `200` | Minimum duration per sample window in ms (capped to `200` ms under `--quick`) |
-| `LM_PARAM_TIMEOUT_MS` | `5000` | Socket read/write/connect timeout in milliseconds |
-| `LM_PARAM_CA_FILE` | `/etc/pki/tls/certs/ca-bundle.crt` | PEM CA bundle for TLS certificate verification |
+| `LM_PARAM_OBJECT_BYTES` | `65536` | Fixture object size in bytes (`1` to `17,179,869,184`, 16 GiB) |
+| `LM_PARAM_KEY` | `http_get/v1/65536` | Object key or pool base key (`1` to `1024` bytes, no leading `/`) |
+| `LM_PARAM_CONCURRENCY` | `2` | Parallel worker threads and kept connections (`1` to `512`) |
+| `LM_PARAM_DURATION_MS` | `200` | Sample window in ms (`10` to `600000`, capped to `200` under `--quick`) |
+| `LM_PARAM_WARMUP_MS` | optional (`duration_ms`) | Warmup sample window in ms (`10` to `600000`) |
+| `LM_PARAM_TIMEOUT_MS` | `5000` | Socket read/write/connect timeout and drain limit in ms (`1` to `600000`) |
+| `LM_PARAM_CA_FILE` | `/etc/pki/tls/certs/ca-bundle.crt` | PEM CA bundle for TLS verification (optional when `scheme=http`) |
 | `LM_PARAM_RESOLV_CONF` | `/etc/resolv.conf` | Resolver file (first IPv4 `nameserver`, optional `:port`) |
-| `LM_PARAM_AUTH` | `sigv4` | `sigv4` (service `s3`), `s3express` (service `s3express`, `x-amz-s3session-token`), or `none` |
+| `LM_PARAM_AUTH` | `sigv4` | `sigv4` (service `s3`), `s3express` (`x-amz-s3session-token`), or `none` |
+| `LM_PARAM_RANGE_BYTES` | optional (`0`) | When `> 0`, download the full object via parallel `Range:` slices of this size (at most 65,536 slices) |
+| `LM_PARAM_KEY_MODE` | optional (`single`) | `single` (verbatim `key`), `single_prefix` (`<key>/%03llu`), or `spread_prefix` (`%02x/<key>` across `00..ff`) |
+| `LM_PARAM_KEY_POOL_SIZE` | optional (`0` or `256`) | Pool size for `single_prefix` (`1..4096`) or `spread_prefix` (`1..256`). Defaults to `256` when `key_mode != single`. |
+| `LM_PARAM_CHECKSUM` | optional (`sha256`) | `sha256` (AWS-LC incremental SHA-256) or `crc32c` (SSE4.2 / ARMv8 hardware Castagnoli CRC32C with table fallback) |
+| `LM_PARAM_SCHEME` | optional (`https`) | `https` (AWS-LC TLS 1.2/1.3) or `http` (plaintext TCP on port 80 or explicit endpoint port, still SigV4-signed) |
 
-Under `--quick`, `LM_SAMPLES` defaults to `2` counted samples (after 1 warmup sample) and
-`duration_ms` is capped at `200` ms. Service inputs are `LM_SERVICE_ENDPOINT`, and for signed
-modes `LM_SERVICE_REGION`, `LM_SERVICE_AWS_ACCESS_KEY_ID`, `LM_SERVICE_AWS_SECRET_ACCESS_KEY`,
-and optional `LM_SERVICE_AWS_SESSION_TOKEN`.
+Under `--quick`, `LM_SAMPLES` defaults to `2` counted samples (after 1 warmup sample) and `duration_ms` / `warmup_ms` are capped at `200` ms. Service inputs are `LM_SERVICE_ENDPOINT`, and for signed modes `LM_SERVICE_REGION`, `LM_SERVICE_AWS_ACCESS_KEY_ID`, `LM_SERVICE_AWS_SECRET_ACCESS_KEY`, and optional `LM_SERVICE_AWS_SESSION_TOKEN`.
+
+### Key-pool format
+
+- `single`: `/<key>` (for example `/http_get/v1/67108864`).
+- `single_prefix`: `/<key>/000` through `/<key>/255` (for example `/s3_throughput/v1/pool/single/67108864/000`).
+- `spread_prefix`: `/00/<key>` through `/ff/<key>` (for example `/00/s3_throughput/v1/pool/67108864`).
 
 ## Observed values
 
-Opening `observed`: `bytes_per_repetition`, `concurrency`, `duration_ms`, `drain_limit_ms`,
-`tls_library`, `tls_library_source_sha256`, `tls_offer`, `client_hello`, `ca_file_sha256`,
-`ca_certificates_loaded`, `ca_certificates_rejected`, `resolver`, `fixture_sha256`, and
-`stream_buffer_bytes`.
+Opening `observed`: `bytes_per_repetition`, `concurrency`, `duration_ms`, optional `warmup_ms`, `drain_limit_ms`, `scheme`, `checksum`, optional `crc32c_hardware`, `key_mode`, optional `key_pool_size`, optional `range_bytes` and `slices_total`, `resolver`, `fixture_sha256` (whole-object SHA-256) or `fixture_crc32c` (CRC32C mode), `stream_buffer_bytes`, and (for `scheme=https`) `tls_library`, `tls_library_source_sha256`, `tls_offer`, `client_hello`, `ca_file_sha256`, `ca_certificates_loaded`, and `ca_certificates_rejected`.
 
-Closing `observed`: `requests_ok`, `requests_failed`, `requests_cut_at_deadline`, `total_bytes`,
-`body_mismatch`, `connections_opened`, `statuses`, `failures`, `fields_withheld`, and
-`lines_withheld`.
+Per-sample `throughput_sample`: `sample`, `warmup`, `bytes`, `requests_ok`, `requests_failed`, `requests_cut`, `duration_ns`, `throughput_bps`, `cpu_user_ns`, `cpu_sys_ns`, optional `p95_bytes_done_ns`, `tail_drag_ns`, `slowest_range_ns` (Range GET mode), and optional `per_second_bps` (samples >= 2 s).
+
+Closing `observed`: `requests_ok`, `requests_failed`, `requests_cut_at_deadline`, `total_bytes`, `body_mismatch`, `connections_opened`, `distinct_peer_ips`, `statuses`, `failures`, `fields_withheld`, and `lines_withheld`.
 
 ## Findings
 
-Streaming directly into a 64 KiB buffer per thread keeps peak memory constant (~16 MiB at 256
-workers) regardless of `object_bytes`, allowing 16 MiB+ objects at high concurrency without
-allocating gigabytes of RAM while still cryptographically verifying every byte received.
+Streaming directly into a 64 KiB buffer per thread keeps peak buffer memory constant (~32 MiB at 512 workers) regardless of `object_bytes`. This supports 10 GiB parallel Range GET downloads while verifying every byte received.
 
-On high-RTT intercontinental links at `concurrency` `64`, individual 16 MiB streams can hit
-the sample's hard deadline (`duration_ms` + `drain_limit_ms`) or server EOF, causing the
-binary to exit `4`. Method `runs` v1 requires exit `0`, while Method `ops` v1 accepts exit
-`4` when the stream is valid and `get_latency` has at least one counted GET — tallying
-verified GETs in `get_latency` and taking `bytes_per_second` as the median rate across
-counted samples; check `derivations.ops_v1` alongside `derivations.runs_v1`.
+Switching `checksum` from `sha256` to hardware-accelerated `crc32c` removes client-side hashing bottlenecks at 50–200 Gbps, and `scheme=http` inside the AWS VPC S3 Gateway Endpoint isolates TLS 1.3 decryption cost directly.
+
+On high-RTT intercontinental links at high concurrency, individual streams can hit the sample's hard deadline or server EOF, causing the binary to exit `4`. Method `runs` v1 requires exit `0`, while Method `ops` v1 accepts exit `4` when the stream is valid and its `op_histogram` has at least one counted request, taking `bytes_per_second` as the median rate across counted samples.
 
 ## How it works
 
-1. Memory dumps are disabled and credentials are registered with `lm_lines` on the main thread
-   before spawning workers; all stdout event emission stays on the main thread.
-2. Workers pre-open kept TLS connections, then synchronize on start/end `pthread_barrier_t`
-   barriers for sample 0 (warmup) and samples `1..LM_SAMPLES`.
-3. Each worker signs requests locally, parses response headers with `lm_http_feed`, streams
-   `Content-Length`, `chunked`, or close-delimited bodies through its 64 KiB buffer with
-   incremental `SHA256_Update`, and verifies the digest against `fixture_sha256`.
-4. After all samples complete, per-worker histograms are merged into `op_histogram`, and
-   per-worker digest accumulators are hashed into `verified`.
-5. Exit codes: `0` all requests verified 2xx, `1` body mismatch or fatal setup error, `2` usage
-   error, `3` stdout error, `4` any failed request or empty sample.
-6. With `object_bytes` of 1 MiB or more, some requests of each sample are traced: each worker
-   among the first 16 traces its first 16 / min(`concurrency`, 16) requests of the sample
-   (rounded down) that reach their body, so at most 16 per sample (16 requests of one worker
-   at `concurrency` `1`, 4 of each of 4 workers, one each of workers 0 to 15 at `16` and
-   `64`). A request reaches its body when its header block announces one: a response that
-   ends at its headers (a `503` with `Content-Length: 0`, a `204`) or fails before them takes
-   no slot, so a burst of them does not use up the sample's traces. Past that the choice does
-   not depend on how a request goes: a body that stalls, is cut off or fails keeps its slot
-   and the points it reached. Each traced request is a
-   `transfer_progress` event inside its sample, after `sample_started`, in the order the
-   requests started:
-
-   ```json
-   {"event":"transfer_progress","t":…,"sample":1,"worker":3,"status":200,"outcome":"verified",
-    "bytes":16777216,"head_ns":…,"end_ns":…,"step_bytes":1048576,"anchor":"request_start",
-    "points":[[ns,1048576],[ns,2097152],…]}
-   ```
-
-   `t` is the request's start, the same clock read that starts its `get_latency` time, and
-   every `*_ns` counts from it (`anchor` `request_start`): `head_ns` when its header block
-   was parsed, `end_ns` the read that ends `get_latency` (its body complete, or its failure).
-   `points` (`benchmarks/harness/c/lm_progress.h`) are `[ns, bytes]`, one each time the body
-   read reached the next whole step (1 MiB below 65 MiB; past that the least power of two
-   times 1 MiB that keeps the points at 64 or fewer), `bytes` the count after that read, past
-   the step by less than one read (64 KiB). `bytes` is the body received; `outcome` is
-   `verified` or `mismatch` for a whole 2xx body, `complete` for a whole body of another
-   `status`, `cut` for one cut off at the hard deadline, otherwise the failure's name
-   (`eof`, `reset`, `protocol`, …). A failed or cut request keeps the points it reached. The
-   points show the shape inside one stream: the ramp of TCP's slow start, a stall partway.
-   Cost inside the sample: for a traced request one extra clock read at its header block and
-   one at each step, into a fixed array of 64 points in the worker's own struct (allocated
-   and touched before the first sample); for every other request one comparison per read;
-   under 1 MiB, nothing. Size: about 230 B plus about 21 B a point, about 570 B per 16 MiB
-   request, so at most about 9 KB per sample: about 55 KB for a scheduled Run of 5 counted
-   samples and the warmup, however high `concurrency` is. Methods `ops` v1 and `runs` v1
-   read nothing of it.
+1. Memory dumps are disabled (`RLIMIT_CORE = 0`, `PR_SET_DUMPABLE = 0`), `RLIMIT_NOFILE` is raised as needed for `concurrency`, and credentials are registered with `lm_lines` on the main thread before spawning workers.
+2. Expected Fixture checksums (full-object SHA-256 or CRC32C, or per-slice checksums in Range mode) are precomputed from `lm_fixture_word(o)` in parallel before sample 0.
+3. Each worker resolves DNS independently, collects all returned A records for the canonical name, and spreads connections across them (falling back to remaining A records on `ECONNREFUSED` or `EHOSTUNREACH`).
+4. Workers synchronize on start and end `pthread_barrier_t` barriers for sample 0 (warmup) and samples `1..LM_SAMPLES`. While workers run, the main thread wakes once per second on a `CLOCK_MONOTONIC` condition variable to sample `per_second_bps` with zero worker-side lock contention, and measures `cpu_user_ns` and `cpu_sys_ns` via `getrusage(RUSAGE_SELF)`.
+5. Each worker signs requests locally (including `range` in SigV4 when `range_bytes > 0`) and parses response headers with `lm_http_feed`. In Range mode it verifies `206` and `Content-Range`, streams bodies through its 64 KiB buffer into SHA-256 or CRC32C, and checks the expected digest.
+6. After all samples complete, per-worker histograms merge into `op_histogram` (`get_latency` or `range_latency`), and per-worker digest accumulators hash into `verified`.
+7. Exit codes: `0` all requests verified (and full `object_bytes` received per sample in Range mode), `1` body or `Content-Range` mismatch or fatal setup error, `2` usage error, `3` stdout error, `4` any failed request or incomplete sample.
+8. When the per-request transfer size (`range_bytes` in Range mode, else `object_bytes`) is 1 MiB or more, up to 16 requests per sample emit `transfer_progress` events (`lm_progress.h`) inside their sample in start order.
 
 ## Building and testing
 
@@ -152,9 +90,4 @@ counted samples; check `derivations.ops_v1` alongside `derivations.runs_v1`.
 make -C benchmarks/s3_throughput AWS_LC_ARCHIVE=/path/to/aws-lc.tar.gz
 ```
 
-Produces `benchmarks/s3_throughput/build/static/s3_throughput`. Verified end-to-end against the
-local HTTPS stand-in in `tests/s3-benchmarks.test.ts`, including the traced requests of 2 MiB
-objects at `concurrency` `1`, of 1 MiB objects at `concurrency` `20` (workers 0 to 15, one
-each), a traced request cut off at the hard deadline, a sample opened by 20 `503`s with
-`Content-Length: 0` whose verified GETs after them are still traced, and no
-`transfer_progress` under 1 MiB.
+Produces `benchmarks/s3_throughput/build/static/s3_throughput`. `tests/s3-benchmarks.test.ts` verifies the binary end-to-end against a local HTTPS, HTTP, and multi-VIP DNS stand-in. Tests cover whole-object and parallel `Range:` GET downloads (`206`, `Content-Range`, straggler metrics, mismatch detection), `single_prefix` and `spread_prefix` key pools, and hardware `crc32c`. They also cover plaintext `http` with SigV4, multi-VIP DNS fan-out, `per_second_bps`, CPU telemetry, hard-deadline cutoffs, and secret-guard checks.

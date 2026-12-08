@@ -2,7 +2,19 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { AGED_POOL_SIZE, AGED_PREFIX, HTTP_GET_FIXTURES, HTTP_GET_POOL_FIXTURES, REMOTE_S3_SERVICES, S3_EXPRESS_FIXTURES, SCRATCH_PREFIX } from "../infra/runs/fixtures";
+import {
+	AGED_POOL_SIZE,
+	AGED_PREFIX,
+	HTTP_GET_FIXTURES,
+	HTTP_GET_POOL_FIXTURES,
+	REMOTE_S3_SERVICES,
+	S3_EXPRESS_FIXTURES,
+	S3_THROUGHPUT_LARGE_FIXTURES,
+	S3_THROUGHPUT_POOLS,
+	s3ThroughputPoolKey,
+	s3ThroughputPoolKeys,
+	SCRATCH_PREFIX,
+} from "../infra/runs/fixtures";
 import { LATEST_START_MS } from "../infra/runs/launch-event";
 import { MAX_AGE_MS } from "../infra/runs/reap-boxes";
 import {
@@ -245,13 +257,24 @@ describe("schedule.json", () => {
 
 	test("asks the S3 benchmarks only for the Fixtures the stage makes, in the bucket their Service names", () => {
 		const fixtureKeys = new Map(HTTP_GET_FIXTURES.map((fixture) => [fixture.key, fixture.bytes]));
+		const throughputLargeKeys = new Map(S3_THROUGHPUT_LARGE_FIXTURES.map((fixture) => [fixture.key, fixture.bytes]));
+		const throughputPoolKeys = new Map<string, number>();
+		for (const pool of S3_THROUGHPUT_POOLS) {
+			for (const k of s3ThroughputPoolKeys(pool)) throughputPoolKeys.set(k, pool.bytes);
+		}
 		const poolKeys = new Map(HTTP_GET_POOL_FIXTURES.map((fixture) => [fixture.key, fixture.bytes]));
-		const expressKeys = new Map(S3_EXPRESS_FIXTURES.map((fixture) => [fixture.key, fixture.bytes]));
+		const expressKeys = new Map([
+			...S3_EXPRESS_FIXTURES.map((fixture) => [fixture.key, fixture.bytes] as const),
+			...throughputLargeKeys.entries(),
+			...throughputPoolKeys.entries(),
+		]);
+		const primaryStandardKeys = new Map([...fixtureKeys.entries(), ...throughputLargeKeys.entries(), ...throughputPoolKeys.entries()]);
 		for (const entry of FILE.benchmarks.filter((candidate) => ["http_get", "http_head", "s3_throughput"].includes(candidate.name))) {
 			for (const params of entry.params) {
 				const key = String(params.key);
 				const pool = Number(params.key_pool_size ?? 0);
 				const aged = Number(params.aged_days ?? 0);
+				const keyMode = typeof params.key_mode === "string" ? params.key_mode : "single";
 				if (aged > 0) {
 					expect(key).toBe(AGED_PREFIX);
 					expect(pool).toBe(AGED_POOL_SIZE);
@@ -259,8 +282,23 @@ describe("schedule.json", () => {
 					expect(params.object_bytes).toBe(4096);
 					continue;
 				}
-				const held = entry.service === "s3_express" ? expressKeys : pool > 0 ? poolKeys : fixtureKeys;
-				const wanted = pool > 0 ? Array.from({ length: pool }, (_, index) => `${key}/${String(index).padStart(4, "0")}`) : [key];
+				const isRemote = entry.service !== undefined && (REMOTE_S3_SERVICES as readonly string[]).includes(entry.service);
+				const held =
+					entry.service === "s3_express"
+						? expressKeys
+						: isRemote
+							? fixtureKeys
+							: entry.name === "s3_throughput"
+								? primaryStandardKeys
+								: pool > 0
+									? poolKeys
+									: fixtureKeys;
+				const wanted =
+					entry.name === "s3_throughput" && (keyMode === "single_prefix" || keyMode === "spread_prefix")
+						? Array.from({ length: pool }, (_, index) => s3ThroughputPoolKey(keyMode, key, index))
+						: pool > 0
+							? Array.from({ length: pool }, (_, index) => `${key}/${String(index).padStart(4, "0")}`)
+							: [key];
 				for (const one of wanted) {
 					expect({ entry: entry.name, service: entry.service, key: one, held: held.has(one) }).toEqual({ entry: entry.name, service: entry.service, key: one, held: true });
 					if (params.object_bytes !== undefined) expect(held.get(one)).toBe(Number(params.object_bytes));

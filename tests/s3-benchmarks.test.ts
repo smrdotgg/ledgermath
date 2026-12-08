@@ -21,7 +21,7 @@ const REQUIRED = process.env.LM_HTTP_GET_REQUIRED === "1";
 const HAS_CMAKE = spawnSync("cmake", ["--version"]).status === 0;
 const SHARED_AWS_LC_DIR = process.env.AWS_LC_DIR ?? join(BENCH("http_get"), "build", "aws-lc");
 const LIBRARY_BUILT = existsSync(join(SHARED_AWS_LC_DIR, "built"));
-const AVAILABLE = HAS_CMAKE && ((ARCHIVE !== "" && existsSync(ARCHIVE)) || LIBRARY_BUILT);
+const AVAILABLE = LIBRARY_BUILT || (HAS_CMAKE && ARCHIVE !== "" && existsSync(ARCHIVE));
 if (!AVAILABLE) {
 	const why = !HAS_CMAKE ? "cmake is not on PATH" : "AWS_LC_ARCHIVE does not name AWS-LC's source archive";
 	if (REQUIRED) throw new Error(`s3-benchmarks tests cannot run: ${why}`);
@@ -38,7 +38,7 @@ const TOKEN = "IQoJb3JpZ2luX2VjEPT//////////wEaCXVzLWVhc3QtMiJHMEUCIQS3EXPRESSTE
 const scratch = mkdtempSync(join(tmpdir(), "s3-bench-test-"));
 const validators = loadValidators();
 let standin: ChildProcess | null = null;
-let ports = { dns_port: 0, https_port: 0, ca_file: "", requests: "" };
+let ports = { dns_port: 0, https_port: 0, http_port: 0, ca_file: "", requests: "" };
 const resolvConf = join(scratch, "resolv.conf");
 const outputs: Array<{ label: string; text: string }> = [];
 
@@ -87,7 +87,7 @@ beforeAll(async () => {
 
 type Event = Record<string, unknown> & { event: string; t: number };
 type Run = { status: number | null; stdout: string; stderr: string; events: Event[]; label: string };
-type Logged = { method: string; target: string; headers: Array<[string, string]>; scenario: string; number: number; body_len: number; body_sha256?: string; body_md5?: string };
+type Logged = { method: string; target: string; headers: Array<[string, string]>; scenario: string; number: number; body_len: number; body_sha256?: string; body_md5?: string; server_ip?: string };
 
 /** A PUT of four bytes to the stand-in ("ok" scenario), with If-Match; its status. */
 function standinPut(target: string, ifMatch: string): Promise<number> {
@@ -1033,6 +1033,321 @@ describe.if(AVAILABLE)("s3_throughput", () => {
 		expect(r.status).toBe(0);
 		checkStream(r, 2, true);
 		expect(opening(r).duration_ms).toBe(200);
+	});
+
+	test("parallel full-object Range GET mode downloads disjoint slices with 206, Content-Range, CRC32C, range_latency, and straggler metrics", () => {
+		const before = standinLog().length;
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("ok", "sigv4"),
+			LM_SAMPLES: "2",
+			LM_PARAM_OBJECT_BYTES: String(2 * MiB),
+			LM_PARAM_KEY: `http_get/v1/${2 * MiB}`,
+			LM_PARAM_RANGE_BYTES: String(256 * 1024),
+			LM_PARAM_CHECKSUM: "crc32c",
+			LM_PARAM_CONCURRENCY: "4",
+			LM_PARAM_DURATION_MS: "1000",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(r.status).toBe(0);
+		checkStream(r, 2);
+		expect(opening(r)).toMatchObject({
+			bytes_per_repetition: 2 * MiB,
+			range_bytes: 256 * 1024,
+			slices_total: 8,
+			checksum: "crc32c",
+			scheme: "https",
+			key_mode: "single",
+		});
+		const started = of(r, "sample_started");
+		expect(started.map((e) => e.repetitions)).toEqual([1, 1, 1]);
+		const samples = of(r, "throughput_sample");
+		expect(samples.length).toBe(3);
+		for (const s of samples) {
+			expect(s.bytes).toBe(2 * MiB);
+			expect(s.requests_ok).toBe(8);
+			expect(s.requests_failed).toBe(0);
+			expect(typeof s.p95_bytes_done_ns).toBe("number");
+			expect(typeof s.tail_drag_ns).toBe("number");
+			expect(typeof s.slowest_range_ns).toBe("number");
+			expect(s.p95_bytes_done_ns as number).toBeLessThanOrEqual(s.duration_ns as number);
+			expect((s.p95_bytes_done_ns as number) + (s.tail_drag_ns as number)).toBe(s.duration_ns as number);
+			expect(typeof s.cpu_user_ns).toBe("number");
+			expect(typeof s.cpu_sys_ns).toBe("number");
+		}
+		const h = checkOpHistogram(of(r, "op_histogram")[0] as Record<string, unknown>);
+		expect(h.metric).toBe("range_latency");
+		expect(h.count).toBe(16); // 2 counted samples x 8 slices
+
+		const reqs = standinLog().slice(before);
+		expect(reqs.length).toBe(24); // 3 samples x 8 slices
+		const ranges = new Set(reqs.map((req) => header(req, "range")));
+		expect(ranges.size).toBe(8);
+		expect(ranges.has("bytes=0-262143")).toBe(true);
+		expect(ranges.has(`bytes=${2 * MiB - 262144}-${2 * MiB - 1}`)).toBe(true);
+		verifySigV4(reqs[0] as Logged, "s3");
+		verifySigV4(reqs[reqs.length - 1] as Logged, "s3");
+	});
+
+	test("Range GET mode measures tail-straggler drag when one slice stalls", () => {
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("slowslice", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: String(256 * 1024),
+			LM_PARAM_KEY: `http_get/v1/${256 * 1024}`,
+			LM_PARAM_RANGE_BYTES: String(16 * 1024), // 16 slices; slice 0 sleeps 60 ms -> last 6.25% drags wall clock
+			LM_PARAM_CHECKSUM: "crc32c",
+			LM_PARAM_CONCURRENCY: "4",
+			LM_PARAM_DURATION_MS: "500",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(r.status).toBe(0);
+		checkStream(r, 1);
+		for (const s of of(r, "throughput_sample")) {
+			expect(s.bytes).toBe(256 * 1024);
+			expect(s.requests_ok).toBe(16);
+			expect(s.slowest_range_ns as number).toBeGreaterThanOrEqual(45_000_000);
+			expect(s.tail_drag_ns as number).toBeGreaterThan(0);
+		}
+	});
+
+	test("Range GET p95_bytes_done_ns triggers on live received bytes BEFORE a final-KiB stall, and tail_drag_ns captures the stall", () => {
+		// 2 slices of 64 KiB each (128 KiB total). Both slices send 63 KiB immediately (98.4% of object_bytes)
+		// and stall 80 ms before sending their final 1 KiB. Byte-progress p95 MUST trigger before the 80 ms stall!
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("stalltail", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: String(128 * 1024),
+			LM_PARAM_KEY: `http_get/v1/${128 * 1024}`,
+			LM_PARAM_RANGE_BYTES: String(64 * 1024),
+			LM_PARAM_CHECKSUM: "crc32c",
+			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_DURATION_MS: "1000",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(r.status).toBe(0);
+		checkStream(r, 1);
+		for (const s of of(r, "throughput_sample")) {
+			expect(s.bytes).toBe(128 * 1024);
+			expect(s.requests_ok).toBe(2);
+			expect(s.duration_ns as number).toBeGreaterThanOrEqual(70_000_000);
+			// 95% of bytes arrived before the 80 ms final-KiB stall, so tail_drag_ns captures the stall
+			// and p95_bytes_done_ns precedes transfer completion by at least 50 ms even under host CPU load.
+			expect(s.tail_drag_ns as number).toBeGreaterThanOrEqual(50_000_000);
+			expect(s.p95_bytes_done_ns as number).toBeLessThan((s.duration_ns as number) - 50_000_000);
+			expect((s.p95_bytes_done_ns as number) + (s.tail_drag_ns as number)).toBe(s.duration_ns as number);
+		}
+	});
+
+	test("Range GET omits p95_bytes_done_ns and tail_drag_ns on incomplete transfers", () => {
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("failsecond", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: String(128 * 1024),
+			LM_PARAM_KEY: `http_get/v1/${128 * 1024}`,
+			LM_PARAM_RANGE_BYTES: String(64 * 1024),
+			LM_PARAM_CHECKSUM: "crc32c",
+			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_DURATION_MS: "500",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(r.status).toBe(4);
+		checkStream(r, 1);
+		for (const s of of(r, "throughput_sample")) {
+			expect(s.bytes).toBe(64 * 1024);
+			expect(s.requests_ok).toBe(1);
+			expect(s.requests_failed).toBe(1);
+			expect("p95_bytes_done_ns" in s).toBe(false);
+			expect("tail_drag_ns" in s).toBe(false);
+			expect(typeof s.slowest_range_ns).toBe("number");
+		}
+	});
+
+	test("Range GET rejects bad Content-Range, 200 OK instead of 206, and wrongbody checksum mismatch", () => {
+		for (const scenario of ["badcrange", "ignorerange", "wrongbody"]) {
+			const r = runBin("s3_throughput", {
+				...baseServiceEnv(scenario, "none"),
+				LM_SAMPLES: "1",
+				LM_PARAM_OBJECT_BYTES: "65536",
+				LM_PARAM_KEY: "http_get/v1/65536",
+				LM_PARAM_RANGE_BYTES: "16384",
+				LM_PARAM_CHECKSUM: "crc32c",
+				LM_PARAM_CONCURRENCY: "2",
+				LM_PARAM_DURATION_MS: "200",
+				LM_PARAM_TIMEOUT_MS: "5000",
+			});
+			expect(r.status).toBe(1);
+			checkStream(r, 1);
+			expect(closing(r).body_mismatch).toBe(true);
+		}
+	});
+
+	test("key_mode single_prefix and spread_prefix rotate across pool keys deterministically", () => {
+		const beforeSingle = standinLog().length;
+		const single = runBin("s3_throughput", {
+			...baseServiceEnv("ok", "sigv4"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: "4096",
+			LM_PARAM_KEY: "s3_throughput/v1/pool/single/4096",
+			LM_PARAM_KEY_MODE: "single_prefix",
+			LM_PARAM_KEY_POOL_SIZE: "8",
+			LM_PARAM_CHECKSUM: "crc32c",
+			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_DURATION_MS: "80",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(single.status).toBe(0);
+		checkStream(single, 1);
+		expect(opening(single)).toMatchObject({ key_mode: "single_prefix", key_pool_size: 8, checksum: "crc32c", fixture_crc32c: "4b209ed3" });
+		const singleTargets = new Set(standinLog().slice(beforeSingle).map((x) => x.target));
+		expect(singleTargets.size).toBe(8);
+		expect(singleTargets.has("/s3_throughput/v1/pool/single/4096/000")).toBe(true);
+		expect(singleTargets.has("/s3_throughput/v1/pool/single/4096/007")).toBe(true);
+
+		const beforeSpread = standinLog().length;
+		const spread = runBin("s3_throughput", {
+			...baseServiceEnv("ok", "sigv4"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: "4096",
+			LM_PARAM_KEY: "s3_throughput/v1/pool/4096",
+			LM_PARAM_KEY_MODE: "spread_prefix",
+			LM_PARAM_KEY_POOL_SIZE: "16",
+			LM_PARAM_CHECKSUM: "crc32c",
+			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_DURATION_MS: "80",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(spread.status).toBe(0);
+		checkStream(spread, 1);
+		expect(opening(spread)).toMatchObject({ key_mode: "spread_prefix", key_pool_size: 16 });
+		const spreadReqs = standinLog().slice(beforeSpread);
+		const spreadTargets = new Set(spreadReqs.map((x) => x.target));
+		expect(spreadTargets.size).toBe(16);
+		expect(spreadTargets.has("/00/s3_throughput/v1/pool/4096")).toBe(true);
+		expect(spreadTargets.has("/0f/s3_throughput/v1/pool/4096")).toBe(true);
+		verifySigV4(spreadReqs[0] as Logged, "s3");
+	});
+
+	test("checksum=crc32c verifies valid Fixture and detects wrongbody mismatch", () => {
+		const ok = runBin("s3_throughput", {
+			...baseServiceEnv("ok", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: "4096",
+			LM_PARAM_KEY: "http_get/v1/4096",
+			LM_PARAM_CHECKSUM: "crc32c",
+			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_DURATION_MS: "60",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(ok.status).toBe(0);
+		checkStream(ok, 1);
+		expect(opening(ok).fixture_crc32c).toBe("4b209ed3");
+		expect(typeof opening(ok).crc32c_hardware).toBe("boolean");
+
+		const bad = runBin("s3_throughput", {
+			...baseServiceEnv("wrongbody", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: "16384",
+			LM_PARAM_KEY: "http_get/v1/16384",
+			LM_PARAM_CHECKSUM: "crc32c",
+			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_DURATION_MS: "60",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(bad.status).toBe(1);
+		checkStream(bad, 1);
+		expect(closing(bad).body_mismatch).toBe(true);
+	});
+
+	test("scheme=http runs plaintext TCP with SigV4 authentication and omits TLS observed fields", () => {
+		const before = standinLog().length;
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("ok", "sigv4"),
+			LM_SERVICE_ENDPOINT: `http://ok.s3.lm.test:${ports.http_port}`,
+			LM_PARAM_SCHEME: "http",
+			LM_PARAM_CHECKSUM: "crc32c",
+			LM_SAMPLES: "2",
+			LM_PARAM_OBJECT_BYTES: "65536",
+			LM_PARAM_KEY: "http_get/v1/65536",
+			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_DURATION_MS: "100",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(r.status).toBe(0);
+		checkStream(r, 2);
+		expect(opening(r).scheme).toBe("http");
+		expect("tls_library" in opening(r)).toBe(false);
+		expect("tls_offer" in opening(r)).toBe(false);
+		const reqs = standinLog().slice(before);
+		expect(reqs.length).toBeGreaterThanOrEqual(4);
+		verifySigV4(reqs[0] as Logged, "s3");
+		verifySigV4(reqs[reqs.length - 1] as Logged, "s3");
+	});
+
+	test("workers fan out across multiple resolved DNS A records (multi-VIP spread)", () => {
+		const before = standinLog().length;
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("multivip", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: "4096",
+			LM_PARAM_KEY: "http_get/v1/4096",
+			LM_PARAM_CHECKSUM: "crc32c",
+			LM_PARAM_CONCURRENCY: "8",
+			LM_PARAM_DURATION_MS: "100",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(r.status).toBe(0);
+		checkStream(r, 1);
+		expect(closing(r).distinct_peer_ips).toBe(2);
+		const ips = new Set(standinLog().slice(before).map((x) => x.server_ip));
+		expect(ips).toEqual(new Set(["127.0.0.1", "127.0.0.2"]));
+	});
+
+	test("samples >= 2 s emit per_second_bps and warmup_ms decouples warmup duration from counted duration", () => {
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("ok", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: "65536",
+			LM_PARAM_KEY: "http_get/v1/65536",
+			LM_PARAM_CHECKSUM: "crc32c",
+			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_WARMUP_MS: "100",
+			LM_PARAM_DURATION_MS: "2100",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(r.status).toBe(0);
+		checkStream(r, 1);
+		expect(opening(r)).toMatchObject({ warmup_ms: 100, duration_ms: 2100 });
+		const [warmup, counted] = of(r, "throughput_sample") as [Event, Event];
+		expect(warmup.duration_ns as number).toBeLessThan(1_000_000_000);
+		expect("per_second_bps" in warmup).toBe(false);
+		expect(counted.duration_ns as number).toBeGreaterThanOrEqual(2_000_000_000);
+		const buckets = counted.per_second_bps as number[];
+		expect(Array.isArray(buckets)).toBe(true);
+		expect(buckets.length).toBeGreaterThanOrEqual(2);
+		expect(buckets.length).toBeLessThanOrEqual(400);
+		for (const rate of buckets) {
+			expect(Number.isInteger(rate)).toBe(true);
+			expect(rate).toBeGreaterThan(0);
+		}
+		expect(typeof counted.cpu_user_ns).toBe("number");
+		expect(typeof counted.cpu_sys_ns).toBe("number");
+	});
+
+	test("parameter validation rejects invalid range_bytes, key_mode, key_pool_size, checksum, scheme, and concurrency", () => {
+		const base = baseServiceEnv("ok", "none");
+		const invalidCases: Array<Record<string, string>> = [
+			{ LM_PARAM_RANGE_BYTES: "131072", LM_PARAM_OBJECT_BYTES: "65536" },
+			{ LM_PARAM_KEY_MODE: "bogus" },
+			{ LM_PARAM_KEY_MODE: "single", LM_PARAM_KEY_POOL_SIZE: "8" },
+			{ LM_PARAM_KEY_MODE: "spread_prefix", LM_PARAM_KEY_POOL_SIZE: "257" },
+			{ LM_PARAM_CHECKSUM: "md5" },
+			{ LM_PARAM_SCHEME: "ftp" },
+			{ LM_PARAM_CONCURRENCY: "513" },
+		];
+		for (const extra of invalidCases) {
+			const r = runBin("s3_throughput", { ...base, ...extra });
+			expect(r.status).toBe(2);
+		}
 	});
 });
 

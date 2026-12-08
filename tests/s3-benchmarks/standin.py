@@ -41,14 +41,27 @@ _fixtures = {}
 _fixtures_lock = threading.Lock()
 
 
+MAX_CACHED_FIXTURE_BYTES = 64 * 1024 * 1024
+
+
+def fixture_range(offset, size):
+    """Generates deterministic mix64 Fixture bytes for [offset, offset + size) on the fly."""
+    if size <= 0:
+        return b""
+    first_word = offset & ~7
+    lead = offset - first_word
+    total = lead + size
+    words = (total + 7) // 8
+    data = bytearray(words * 8)
+    for i in range(words):
+        struct.pack_into("<Q", data, i * 8, mix64((first_word + i * 8) ^ SEED))
+    return bytes(data[lead:lead + size])
+
+
 def fixture(size):
     with _fixtures_lock:
         if size not in _fixtures:
-            words = (size + 7) // 8
-            data = bytearray(words * 8)
-            for i in range(words):
-                struct.pack_into("<Q", data, i * 8, mix64((i * 8) ^ SEED))
-            body = bytes(data[:size])
+            body = fixture_range(0, size)
             digest = hashlib.sha256(body).digest()
             _fixtures[size] = (body, base64.b64encode(digest))
         return _fixtures[size]
@@ -114,7 +127,8 @@ def dns_reply(query, own_address):
     target = encode_name(CANONICAL)
     answers = b"\xc0\x0c" + struct.pack("!HHIH", 5, 1, 300, len(target)) + target
     target_offset = 12 + len(question) + 12
-    for address in (own_address, "127.0.0.3"):
+    second = "127.0.0.2" if scenario_of(qname) == "multivip" else "127.0.0.3"
+    for address in (own_address, second):
         answers += struct.pack("!HHHIH", 0xC000 | target_offset, 1, 1, 5, 4) + socket.inet_aton(address)
     hdr = struct.pack("!HHHHHH", ident, 0x8080 | rd, 1, 3, 0, 0)
     return hdr + question + answers
@@ -248,8 +262,8 @@ def infer_object_size(target):
     # (e.g. http_get/v1/aged/4096/2026-11-30/reused-r3/0000)
     if len(parts) >= 4 and parts[-1].isdigit() and len(parts[-1]) == 4 and parts[-4].isdigit():
         return int(parts[-4])
-    # Pooled key: <prefix>/<size>/<index> (e.g. http_get/v1/4096/0003)
-    if len(parts) >= 2 and parts[-1].isdigit() and len(parts[-1]) == 4 and parts[-2].isdigit():
+    # Pooled key: <prefix>/<size>/<index> (e.g. http_get/v1/4096/0003 or s3_throughput/v1/pool/single/65536/003)
+    if len(parts) >= 2 and parts[-1].isdigit() and len(parts[-1]) in (3, 4) and parts[-2].isdigit():
         return int(parts[-2])
     if parts[-1].isdigit():
         return int(parts[-1])
@@ -282,6 +296,7 @@ def handle_request(conn, req, log_path):
         "scenario": what,
         "number": num,
         "body_len": len(req_body),
+        "server_ip": conn.getsockname()[0],
     }
     if req_body:
         log_entry["body_sha256"] = hashlib.sha256(req_body).hexdigest()
@@ -350,19 +365,74 @@ def handle_request(conn, req, log_path):
 
     # GET or HEAD
     size = infer_object_size(target)
-    body, checksum = fixture(size)
-    if what == "wrongbody":
-        body = bytes(reversed(body))
-        checksum = base64.b64encode(hashlib.sha256(body).digest())
     etag = '"%s"' % hashlib.md5(target.encode("utf-8")).hexdigest()
     conn_hdr = b"Connection: close\r\n" if what == "close" else b""
 
+    if method == "GET":
+        range_hdr = header(req, "range")
+        if range_hdr and what not in ("ignorerange", "busy503", "slowreconnect", "trickle", "chunked"):
+            if not range_hdr.startswith("bytes=") or "-" not in range_hdr:
+                conn.sendall(xml_error(416, "Range Not Satisfiable", "InvalidRange", "Invalid Range", request_id))
+                return True
+            rs_str, re_str = range_hdr[6:].split("-", 1)
+            rs = int(rs_str)
+            re_end = int(re_str) if re_str else size - 1
+            if rs < 0 or re_end >= size or rs > re_end:
+                conn.sendall(xml_error(416, "Range Not Satisfiable", "InvalidRange", "Invalid Range", request_id))
+                return True
+            if what == "failsecond" and rs > 0:
+                conn.sendall(("HTTP/1.1 503 Slow Down\r\nx-amz-request-id: %s\r\nx-amz-id-2: c3RhbmQtaW4=\r\n"
+                              "Date: %s\r\nContent-Length: 0\r\nServer: ledgermath-s3-standin\r\n\r\n"
+                              % (request_id, http_date())).encode("ascii"))
+                return True
+            if what == "slowslice" and rs == 0:
+                time.sleep(0.06)
+            piece_len = re_end - rs + 1
+            cr = ("bytes 0-10/%d" % size) if what == "badcrange" else ("bytes %d-%d/%d" % (rs, re_end, size))
+            head = (b"HTTP/1.1 206 Partial Content\r\nx-amz-request-id: " + request_id.encode() +
+                    b"\r\nx-amz-id-2: c3RhbmQtaW4=\r\nDate: " + http_date().encode() +
+                    b"\r\nETag: " + etag.encode() +
+                    b"\r\nContent-Range: " + cr.encode() +
+                    b"\r\nContent-Type: application/octet-stream\r\n" +
+                    conn_hdr + b"Content-Length: %d\r\nServer: ledgermath-s3-standin\r\n\r\n" % piece_len)
+            conn.sendall(head)
+            if what == "stalltail" and piece_len > 1024:
+                # Send all but the final 1 KiB immediately, then stall 80 ms before the last KiB.
+                conn.sendall(fixture_range(rs, piece_len - 1024))
+                time.sleep(0.08)
+                conn.sendall(fixture_range(rs + piece_len - 1024, 1024))
+                return what != "close"
+            # Stream only the requested byte slice in bounded chunks (never materializes multi-GiB in RAM).
+            chunk_sz = 262144
+            off = rs
+            rem = piece_len
+            first = True
+            while rem > 0:
+                take = min(rem, chunk_sz)
+                chunk = fixture_range(off, take)
+                if first and what == "wrongbody" and chunk:
+                    chunk = bytes([chunk[0] ^ 0xFF]) + chunk[1:]
+                first = False
+                conn.sendall(chunk)
+                off += take
+                rem -= take
+            return what != "close"
+
+    if size <= MAX_CACHED_FIXTURE_BYTES:
+        body, checksum = fixture(size)
+        if what == "wrongbody":
+            body = bytes(reversed(body))
+            checksum = base64.b64encode(hashlib.sha256(body).digest())
+    else:
+        body = None
+        checksum = None
+
     if method == "HEAD":
         cl_line = b"" if what == "headnocl" else (b"Content-Length: %d\r\n" % size)
+        csum_line = (b"\r\nx-amz-checksum-sha256: " + checksum) if checksum is not None else b""
         head = (b"HTTP/1.1 200 OK\r\nx-amz-request-id: " + request_id.encode() +
                 b"\r\nx-amz-id-2: c3RhbmQtaW4=\r\nDate: " + http_date().encode() +
-                b"\r\nETag: " + etag.encode() +
-                b"\r\nx-amz-checksum-sha256: " + checksum +
+                b"\r\nETag: " + etag.encode() + csum_line +
                 b"\r\nContent-Type: application/octet-stream\r\n" +
                 conn_hdr + cl_line + b"Server: ledgermath-s3-standin\r\n\r\n")
         if what == "headsurplus":
@@ -371,7 +441,7 @@ def handle_request(conn, req, log_path):
         conn.sendall(head)
         return what != "close"
 
-    # GET
+    # GET (whole-object)
     if what == "busy503":
         with _state_lock:
             _busy_count[0] += 1
@@ -410,22 +480,33 @@ def handle_request(conn, req, log_path):
         conn.sendall(head + chunked(body))
         return what != "close"
 
+    csum_line = (b"\r\nx-amz-checksum-sha256: " + checksum) if checksum is not None else b""
     head = (b"HTTP/1.1 200 OK\r\nx-amz-request-id: " + request_id.encode() +
             b"\r\nx-amz-id-2: c3RhbmQtaW4=\r\nDate: " + http_date().encode() +
-            b"\r\nETag: " + etag.encode() +
-            b"\r\nx-amz-checksum-sha256: " + checksum +
+            b"\r\nETag: " + etag.encode() + csum_line +
             b"\r\nContent-Type: application/octet-stream\r\n" +
-            conn_hdr + b"Content-Length: %d\r\nServer: ledgermath-s3-standin\r\n\r\n" % len(body))
-    conn.sendall(head + body)
+            conn_hdr + b"Content-Length: %d\r\nServer: ledgermath-s3-standin\r\n\r\n" % size)
+    if body is not None:
+        conn.sendall(head + body)
+    else:
+        conn.sendall(head)
+        off = 0
+        while off < size:
+            take = min(size - off, 1048576)
+            conn.sendall(fixture_range(off, take))
+            off += take
     return what != "close"
 
 
 def serve_connection(raw, context, log_path):
-    try:
-        conn = context.wrap_socket(raw, server_side=True)
-    except (ssl.SSLError, OSError):
-        raw.close()
-        return
+    if context is not None:
+        try:
+            conn = context.wrap_socket(raw, server_side=True)
+        except (ssl.SSLError, OSError):
+            raw.close()
+            return
+    else:
+        conn = raw
     buffered = b""
     try:
         while True:
@@ -471,12 +552,37 @@ def main():
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind((address, 0))
     listener.listen(256)
+    https_port = listener.getsockname()[1]
+
+    # Second loopback VIP on the same port for multi-VIP DNS spread tests.
+    listener2 = None
+    if address == "127.0.0.1":
+        try:
+            listener2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            listener2.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener2.bind(("127.0.0.2", https_port))
+            listener2.listen(256)
+        except OSError:
+            if listener2 is not None:
+                listener2.close()
+            listener2 = None
+
+    # Plaintext HTTP listener for scheme=http tests.
+    http_listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    http_listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    http_listener.bind((address, 0))
+    http_listener.listen(256)
+
     threading.Thread(target=serve_dns, args=(dns, address), daemon=True).start()
     threading.Thread(target=serve_https, args=(listener, context, log_path), daemon=True).start()
+    if listener2 is not None:
+        threading.Thread(target=serve_https, args=(listener2, context, log_path), daemon=True).start()
+    threading.Thread(target=serve_https, args=(http_listener, None, log_path), daemon=True).start()
     print(json.dumps({
         "address": address,
         "dns_port": dns.getsockname()[1],
-        "https_port": listener.getsockname()[1],
+        "https_port": https_port,
+        "http_port": http_listener.getsockname()[1],
         "ca_file": ca_file,
         "requests": log_path,
         "domain": DOMAIN,

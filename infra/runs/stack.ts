@@ -69,6 +69,7 @@ import {
 	agedSeederPolicy,
 	directoryBucketName,
 	ec2ProbePolicy,
+	fixturesBucketPolicy,
 	fixturesReaderPolicy,
 	fixturesReaderTrustPolicy,
 	fixturesScratchPolicy,
@@ -79,6 +80,7 @@ import {
 	s3ExpressLifecyclePolicy,
 	s3ExpressPolicy,
 	s3ExpressZoneProblem,
+	s3ThroughputSeederPolicy,
 	SCRATCH_PREFIX,
 	writeFixtureFiles,
 } from "./fixtures";
@@ -226,16 +228,41 @@ export async function runsStack() {
 		{ retainOnDelete: true },
 	);
 
+	const vpc = aws.ec2.getVpcOutput({ default: true });
+	const vpcRouteTables = aws.ec2.getRouteTablesOutput({ vpcId: vpc.id });
+	// Free S3 VPC Gateway Endpoint ($0.00/hr, $0.00/GB) attached to the default
+	// VPC's route tables so EC2 boxes reach S3 over AWS's private network and
+	// FixturesBucket can scope plaintext HTTP strictly to fixture GETs via it.
+	const s3GatewayEndpoint = new aws.ec2.VpcEndpoint("S3GatewayEndpoint", {
+		vpcId: vpc.id,
+		serviceName: `com.amazonaws.${region}.s3`,
+		vpcEndpointType: "Gateway",
+		routeTableIds: vpcRouteTables.ids,
+	});
+
 	// The s3_fixtures and s3_scratch Services (infra/runs/fixtures.ts). Its
-	// bucket holds the Fixtures, the key pool, and scratch/, which http_put
+	// bucket holds the Fixtures, the key pools, and scratch/, which http_put
 	// writes and a lifecycle rule empties after a day: never versioned,
-	// private, SSE-S3 by default, no CORS, no logging. Each Fixture's bytes are
-	// a blob in the Runs bucket; S3 copies the blob into the fixtures bucket
-	// with a SHA-256 checksum over the whole object, as one part. The copy
-	// carries no tags, neither the blob's nor the provider's default ones
-	// (SST's sst:app and sst:stage), so that S3 Express, which takes no
-	// object tags at all, can copy it in turn (below).
-	const fixturesBucket = new sst.aws.Bucket("FixturesBucket", { cors: false });
+	// private, SSE-S3 by default, no CORS, no logging. enforceHttps is false
+	// only so SST does not emit its broad Deny; transform.policy replaces the
+	// bucket's single BucketPolicy with fixturesBucketPolicy, denying plaintext
+	// HTTP everywhere except s3:GetObject on http_get/* (non-aged) via
+	// s3GatewayEndpoint. Each Fixture's bytes are a blob in the Runs bucket; S3
+	// copies the blob into the fixtures bucket with a SHA-256 checksum over the
+	// whole object, as one part. The copy carries no tags, neither the blob's
+	// nor the provider's default ones (SST's sst:app and sst:stage), so that S3
+	// Express, which takes no object tags at all, can copy it in turn (below).
+	const fixturesBucket = new sst.aws.Bucket("FixturesBucket", {
+		cors: false,
+		enforceHttps: false,
+		transform: {
+			policy: (args) => {
+				args.policy = $resolve({ bucketName: $output(args.bucket), vpceId: s3GatewayEndpoint.id }).apply(
+					({ bucketName, vpceId }) => JSON.stringify(fixturesBucketPolicy(`arn:aws:s3:::${bucketName}`, vpceId)),
+				);
+			},
+		},
+	});
 	new aws.s3.BucketLifecycleConfiguration("FixturesScratchExpiry", {
 		bucket: fixturesBucket.name,
 		rules: [
@@ -422,7 +449,6 @@ export async function runsStack() {
 		}
 	}
 
-	const vpc = aws.ec2.getVpcOutput({ default: true });
 	const subnet = aws.ec2.getSubnetOutput({
 		filters: [
 			{ name: "vpc-id", values: [vpc.id] },
@@ -739,6 +765,31 @@ export async function runsStack() {
 		});
 	}
 
+	// On-demand idempotent seeder for large s3_throughput fixtures (64 MiB,
+	// 1 GiB, 10 GiB) and 256-key single-prefix / spread-prefix pools in
+	// us-east-2 (s3_fixtures and s3_express). Runs inside us-east-2 so 10 GiB
+	// is streamed directly to S3 and assembled server-side into S3 Express via
+	// Multipart UploadPartCopy without uploading from a developer machine.
+	const seedThroughputFixtures = new sst.aws.Function("SeedS3ThroughputFixturesHandler", {
+		handler: "infra/runs/seed-s3-throughput-fixtures.handler",
+		timeout: "900 seconds",
+		memory: "2048 MB",
+		retries: 0,
+		environment: {
+			LEDGERMATH_FIXTURES_REGION: RUNS_REGION,
+			LEDGERMATH_FIXTURES_BUCKET: fixturesBucket.name,
+			...(expressBucket === null || expressZoneId === null
+				? {}
+				: { LEDGERMATH_S3EXPRESS_BUCKET: expressBucket.bucket, LEDGERMATH_S3EXPRESS_ZONE_ID: expressZoneId }),
+		},
+		permissions: $resolve({
+			fixturesArn: fixturesBucket.arn,
+			expressArn: expressBucket === null ? null : expressBucket.arn,
+		}).apply(({ fixturesArn, expressArn }) =>
+			s3ThroughputSeederPolicy(fixturesArn, expressArn).Statement.map((s) => ({ actions: s.Action, resources: s.Resource ?? [] })),
+		),
+	});
+
 	// The workflow's way in: GitHub's OIDC provider (one per account; AWS checks
 	// GitHub's certificate against its own trusted CAs, so no thumbprint) and a
 	// role that only workflows of this repository on main can assume, which
@@ -815,6 +866,7 @@ export async function runsStack() {
 		tlsArchiveKey: tls.key,
 		fixturesBucket: fixturesBucket.name,
 		fixturesRole: fixturesRole.arn,
+		s3GatewayEndpoint: s3GatewayEndpoint.id,
 		remoteFixturesBuckets: Object.fromEntries([...remoteFixturesBuckets.entries()].map(([region, b]) => [region, b.bucket])),
 		remoteTargets: REMOTE_TARGETS.map((target) => ({
 			instanceType: target.instance_type,
@@ -823,6 +875,7 @@ export async function runsStack() {
 			benchmarks: target.benchmarks,
 		})),
 		seedAgedFunction: seedAged.name,
+		seedS3ThroughputFixturesFunction: seedThroughputFixtures.name,
 		// Absent while off.
 		...(publicApiOutputs === null ? {} : { publicApi: publicApiOutputs }),
 	};
