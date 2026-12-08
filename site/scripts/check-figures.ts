@@ -15,7 +15,7 @@
  *      exact reason in its title when absent).
  *    - "Latest runs": present iff the tree gives recent_rounds, each round with its exact start in
  *      its <time>'s datetime, title and aria-label and no words (the page says its age once it is running),
- *      its machine and Run counts and pass rate, and its passed and failed Runs in the title.
+ *      its machine and Run counts, and its passed and failed Runs in the title.
  *    - Timetable note: the price file's region, newest Run timestamp, and price date.
  *  - Between Regions (`regions/index.html`):
  *    - Header note: the matrix machine type and AWS.

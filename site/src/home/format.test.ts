@@ -1,22 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ago, passRate, roundCounts } from "./format";
-
-describe("passRate", () => {
-	test("a round with no failed Run passes 100%", () => {
-		expect(passRate(187, 0)).toBe("100%");
-		expect(passRate(1, 0)).toBe("100%");
-	});
-	test("one decimal, rounded down, so any failure is under 100%", () => {
-		expect(passRate(370, 7)).toBe("98.1%");
-		expect(passRate(187, 3)).toBe("98.3%");
-		expect(passRate(10_000, 1)).toBe("99.9%");
-		expect(passRate(4, 1)).toBe("75.0%");
-		expect(passRate(3, 3)).toBe("0.0%");
-	});
-	test("a round of no Runs has no rate", () => {
-		expect(passRate(0, 0)).toBeNull();
-	});
-});
+import { ago, roundCounts } from "./format";
 
 describe("ago", () => {
 	const now = Date.parse("2026-12-03T12:00:00Z");
@@ -50,16 +33,16 @@ describe("ago", () => {
 });
 
 describe("roundCounts", () => {
-	test("machines, Runs and the pass rate; the title gives the counts exactly", () => {
-		expect(roundCounts({ boots: 5, runs: 187, failedRuns: 3 })).toEqual({ text: "5 machines · 187 Runs · 98.3% pass", title: "184 of 187 Runs passed; 3 failed" });
-		expect(roundCounts({ boots: 12, runs: 1_234, failedRuns: 0 })).toEqual({ text: "12 machines · 1,234 Runs · 100% pass", title: "1,234 of 1,234 Runs passed; 0 failed" });
+	test("machines and Runs; the title gives passed and failed counts exactly", () => {
+		expect(roundCounts({ boots: 5, runs: 187, failedRuns: 3 })).toEqual({ text: "5 machines · 187 Runs", title: "184 of 187 Runs passed; 3 failed" });
+		expect(roundCounts({ boots: 12, runs: 1_234, failedRuns: 0 })).toEqual({ text: "12 machines · 1,234 Runs", title: "1,234 of 1,234 Runs passed; 0 failed" });
 	});
-	test("a round of no Runs says no rate", () => {
-		expect(roundCounts({ boots: 2, runs: 0, failedRuns: 0 }).text).toBe("2 machines · 0 Runs");
+	test("a round of no Runs says 0 Runs", () => {
+		expect(roundCounts({ boots: 2, runs: 0, failedRuns: 0 })).toEqual({ text: "2 machines · 0 Runs", title: "0 of 0 Runs passed; 0 failed" });
 	});
 	test("one machine and one Run are said in the singular", () => {
-		expect(roundCounts({ boots: 1, runs: 1, failedRuns: 0 })).toEqual({ text: "1 machine · 1 Run · 100% pass", title: "1 of 1 Run passed; 0 failed" });
-		expect(roundCounts({ boots: 1, runs: 1, failedRuns: 1 })).toEqual({ text: "1 machine · 1 Run · 0.0% pass", title: "0 of 1 Run passed; 1 failed" });
-		expect(roundCounts({ boots: 1, runs: 2, failedRuns: 1 })).toEqual({ text: "1 machine · 2 Runs · 50.0% pass", title: "1 of 2 Runs passed; 1 failed" });
+		expect(roundCounts({ boots: 1, runs: 1, failedRuns: 0 })).toEqual({ text: "1 machine · 1 Run", title: "1 of 1 Run passed; 0 failed" });
+		expect(roundCounts({ boots: 1, runs: 1, failedRuns: 1 })).toEqual({ text: "1 machine · 1 Run", title: "0 of 1 Run passed; 1 failed" });
+		expect(roundCounts({ boots: 1, runs: 2, failedRuns: 1 })).toEqual({ text: "1 machine · 2 Runs", title: "1 of 2 Runs passed; 1 failed" });
 	});
 });
