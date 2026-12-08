@@ -66,7 +66,7 @@ export const LIMITS = { index: 1_000_000, seriesList: 20_000_000, prices: 10_000
 /** The size limits a reader is given; a Series file's is LIMITS.series when it gives none, the list of findings' LIMITS.findings, a window catalog's LIMITS.window. */
 export type Limits = { index: number; seriesList: number; prices: number; series?: number; findings?: number; window?: number };
 /** How many of the drawers' Series files are fetched at a time over HTTPS. */
-export const DRAWER_CONCURRENCY = 4;
+export const DRAWER_CONCURRENCY = 12;
 /** How many times a file answered 403 or 429 is asked for again, and the first wait before it (doubled each time). */
 export const THROTTLE_RETRIES = 3;
 export const THROTTLE_WAIT_MS = 2_000;

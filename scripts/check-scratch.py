@@ -76,6 +76,7 @@ Exit status 0 when every execution ran and every stream is valid, 1 when not.
 """
 
 import collections
+import concurrent.futures
 import json
 import os
 import platform
@@ -345,10 +346,53 @@ def skip_problem(name, params, returncode, stdout, stderr):
     return "; ".join(problems) or None
 
 
+def parse_args(argv):
+    """Parses optional `--shard K/N` and benchmark names from argv."""
+    shard = None
+    only = set()
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--shard":
+            if i + 1 >= len(argv):
+                sys.exit("usage: --shard K/N")
+            shard = argv[i + 1]
+            i += 2
+        elif arg.startswith("--shard="):
+            shard = arg.split("=", 1)[1]
+            i += 1
+        else:
+            only.add(arg)
+            i += 1
+    if shard is not None:
+        parts = shard.split("/")
+        if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+            sys.exit("bad --shard %r: expected K/N (1-based)" % shard)
+        index, total = int(parts[0]), int(parts[1])
+        if total < 1 or index < 1 or index > total:
+            sys.exit("bad --shard %r: expected 1 <= K <= N" % shard)
+        shard = (index, total)
+    return shard, only
+
+
+def select_shard(benchmarks, shard_index, shard_total):
+    """Deterministic greedy bin-pack of benchmarks across `shard_total` shards
+    weighted by parameter-set count, returning shard `shard_index` (1-based)."""
+    loads = [0] * shard_total
+    buckets = [collections.OrderedDict() for _ in range(shard_total)]
+    for name, sets in sorted(benchmarks.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        target = min(range(shard_total), key=lambda idx: (loads[idx], idx))
+        buckets[target][name] = sets
+        loads[target] += max(1, len(sets))
+    return buckets[shard_index - 1]
+
+
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
     with open(os.path.join(ROOT, "schedule.json"), encoding="utf-8") as handle:
         schedule = json.load(handle)
-    only = set(sys.argv[1:])
+    shard, only = parse_args(sys.argv[1:])
     arch = machine_arch()
     targets = schedule.get("targets", [])
     # Each benchmark once, with the parameter sets of all its entries, in the schedule's order,
@@ -370,6 +414,9 @@ def main():
     if unknown:
         print("no static build of %s in schedule.json" % ", ".join(sorted(unknown)), file=sys.stderr)
         return 2
+    if shard is not None:
+        benchmarks = select_shard(benchmarks, shard[0], shard[1])
+        print("shard %d/%d: %s" % (shard[0], shard[1], ", ".join(benchmarks.keys()) or "(none)"))
 
     # The TLS benchmarks link AWS-LC, built once for them all (build-aws-lc.sh
     # keeps a build of the same pinned archive, tools and flags).
@@ -377,7 +424,7 @@ def main():
     topology = Topology()
     print("the CPUs this check may use, and gives the container: %s; this machine is %s" % (topology.describe(), arch))
     cpuset = ["--cpuset-cpus", cpu_list(topology.cpus)]
-    disk = make_fixture_directory() if any(name.startswith("disk_") for name in benchmarks) else None
+    disk = make_fixture_directory() if any(name.startswith("disk_read") for name in benchmarks) else None
     kinds = sorted({standin_of(name, params) for name, sets in benchmarks.items() for params in sets} - {None})
     standins = {}
     try:
@@ -494,6 +541,12 @@ def scratch_params(name, params):
         if "concurrency" in out:
             out["concurrency"] = min(int(out["concurrency"]), SCRATCH_S3T_MAX_CONCURRENCY)
         return out
+    if name == "ec2_launch_probe":
+        if "interval_ms" in params and int(params["interval_ms"]) > 0:
+            out = dict(params)
+            out["interval_ms"] = 0
+            return out
+        return params
     return params
 
 
@@ -503,10 +556,16 @@ def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arch
     standins = standins or {}
     arch = arch or machine_arch()
     arches = arches or {}
+    injected_run = run is not None
     run = run or subprocess.run
+    jobs = 1 if injected_run else max(1, min(int(os.environ.get("LM_SCRATCH_JOBS", str(min(4, os.cpu_count() or 1)))), 8))
+    disk_base = os.environ.get("LM_SCRATCH_DISK_DIR", "/tmp")
     for name, sets in benchmarks.items():
         directory = os.path.join(ROOT, "benchmarks", name)
-        built = run(["make", "--no-print-directory", "-C", directory, "-B", "BUILD=static"])
+        make_cmd = ["make", "--no-print-directory", "-C", directory, "-B", "BUILD=static"]
+        if jobs > 1:
+            make_cmd.insert(2, "-j%d" % jobs)
+        built = run(make_cmd)
         if built.returncode != 0:
             # make has said why above (for http_get, often that AWS_LC_ARCHIVE is not set); the others still run.
             failures.append(name)
@@ -519,6 +578,7 @@ def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arch
         ran = 0
         skipped = []
         seen_bounded = set()
+        work_items = []
         for params in sets:
             run_params = scratch_params(name, params)
             other_arch = arch_skip(name, params, arch, arches)
@@ -527,21 +587,34 @@ def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arch
                 if dedup_key in seen_bounded:
                     continue
                 seen_bounded.add(dedup_key)
+            work_items.append((run_params, other_arch))
+
+        def run_one(item):
+            run_params, other_arch = item
             environment = []
             for key, value in run_params.items():
                 environment += ["-e", "LM_PARAM_%s=%s" % (key.upper(), param_text(value))]
             label = "%s %s" % (name, json.dumps(run_params))
             reason = unmet(name, run_params, topology)
             extra = []
-            if "dir" in run_params and disk is not None:
-                extra += ["-v", "%s:%s" % (disk, run_params["dir"])]
+            own_disk = None
+            if "dir" in run_params:
+                if name.startswith("disk_write") and not injected_run:
+                    own_disk = tempfile.mkdtemp(prefix="lm-scratch-write-", dir=disk_base)
+                    extra += ["-v", "%s:%s" % (own_disk, run_params["dir"])]
+                elif disk is not None:
+                    extra += ["-v", "%s:%s" % (disk, run_params["dir"])]
             if name in IO_URING:
                 extra += ["--security-opt", "seccomp=unconfined"]
             kind = standin_of(name, run_params)
             if kind is not None:
                 extra += standins[kind].arguments(run_params, name)
-            done = run(["docker", "run", "--rm", "--tmpfs", "/tmp"] + cpuset + extra + environment + [image, "--quick"],
-                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                done = run(["docker", "run", "--rm", "--tmpfs", "/tmp"] + cpuset + extra + environment + [image, "--quick"],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            finally:
+                if own_disk is not None:
+                    shutil.rmtree(own_disk, ignore_errors=True)
             stderr = done.stderr.decode("utf-8", "replace")
             if reason is None and name in IO_URING and done.returncode == 2 \
                     and skip_problem(name, run_params, done.returncode, done.stdout, done.stderr) is None:
@@ -552,42 +625,48 @@ def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arch
             if reason is not None:
                 problem = skip_problem(name, run_params, done.returncode, done.stdout, done.stderr)
                 if problem is not None:
-                    failures.append(label)
-                    print("FAIL %s: this machine cannot provide it (%s), but the binary did not refuse it: %s\n%s"
-                          % (label, reason, problem, stderr))
-                    continue
+                    return ("fail", label, "FAIL %s: this machine cannot provide it (%s), but the binary did not refuse it: %s\n%s"
+                            % (label, reason, problem, stderr))
                 said = next(line for line in stderr.splitlines() if line.startswith(refusal(name, run_params)))
-                print("skip %s: %s; the binary agrees: exit 2 after `started` alone, %s" % (label, reason, said))
-                skipped.append(SKIP_IO_URING if name in IO_URING else SKIP_PLACEMENT)
-                continue
+                return ("skip", SKIP_IO_URING if name in IO_URING else SKIP_PLACEMENT,
+                        "skip %s: %s; the binary agrees: exit 2 after `started` alone, %s" % (label, reason, said))
             if other_arch is not None and done.returncode != 0:
                 problem = arch_refusal_problem(done.returncode, done.stdout, done.stderr)
                 if problem is not None:
-                    failures.append(label)
-                    print("FAIL %s: %s, and the binary did not refuse it in its own words: %s\n%s" % (label, other_arch, problem, stderr))
-                    continue
+                    return ("fail", label, "FAIL %s: %s, and the binary did not refuse it in its own words: %s\n%s" % (label, other_arch, problem, stderr))
                 said = next(line for line in stderr.splitlines() if line.startswith(ARCH_REFUSAL))
-                print("skip %s: %s; the binary refuses it here: exit 2 after `started` alone, %s" % (label, other_arch, said))
-                skipped.append(SKIP_ARCH)
-                continue
-            ran += 1
+                return ("skip", SKIP_ARCH, "skip %s: %s; the binary refuses it here: exit 2 after `started` alone, %s" % (label, other_arch, said))
             if kind is not None:
                 leaked = secrets_in(done.stdout.decode("utf-8", "replace") + stderr)
                 if leaked:
-                    failures.append(label)
-                    print("FAIL %s: its output holds %s" % (label, ", ".join(leaked)))
-                    continue
+                    return ("ran_fail", label, "FAIL %s: its output holds %s" % (label, ", ".join(leaked)))
             if done.returncode != 0:
-                failures.append(label)
-                print("FAIL %s: exit %d\n%s" % (label, done.returncode, stderr))
-                continue
+                return ("ran_fail", label, "FAIL %s: exit %d\n%s" % (label, done.returncode, stderr))
             check = run([sys.executable, os.path.join(ROOT, "scripts", "check-events.py"), "--quick"],
                         input=done.stdout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if check.returncode != 0:
-                failures.append(label)
-                print("FAIL %s: the stream is not valid\n%s" % (label, check.stdout.decode("utf-8", "replace")))
-                continue
-            print("ok   %s: %s" % (label, check.stdout.decode().strip()))
+                return ("ran_fail", label, "FAIL %s: the stream is not valid\n%s" % (label, check.stdout.decode("utf-8", "replace")))
+            return ("ok", None, "ok   %s: %s" % (label, check.stdout.decode().strip()))
+
+        uses_standin = any(standin_of(name, p) is not None for p, _ in work_items)
+        can_parallel = jobs > 1 and len(work_items) > 1 and name != "mutex" and not uses_standin
+        if can_parallel:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+                outcomes = list(pool.map(run_one, work_items))
+        else:
+            outcomes = [run_one(item) for item in work_items]
+
+        for status, payload, message in outcomes:
+            print(message)
+            if status == "fail":
+                failures.append(payload)
+            elif status == "skip":
+                skipped.append(payload)
+            elif status == "ran_fail":
+                ran += 1
+                failures.append(payload)
+            else:
+                ran += 1
         problem = benchmark_problem(name, ran, skipped)
         if problem is not None:
             failures.append(name)

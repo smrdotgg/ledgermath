@@ -99,6 +99,9 @@ jobs:
     name: type-check, build and check the site
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    concurrency:
+      group: site-build-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
     defaults:
       run:
         working-directory: site
@@ -138,8 +141,19 @@ jobs:
         env:
           LEDGERMATH_TREE: ${{ runner.temp }}/tree
           LEDGERMATH_SITE_ORIGIN: ${{ github.event_name == 'pull_request' && format('https://pr-{0}.preview.ledgermath.com', github.event.pull_request.number) || '' }}
+      - name: Cache Playwright's Chromium
+        id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('site/bun.lock') }}
       - name: Playwright's Chromium, at the version site/package.json pins, with the libraries it needs
-        run: bunx playwright install --with-deps chromium
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            bunx playwright install-deps chromium
+          else
+            bunx playwright install --with-deps chromium
+          fi
       - name: In a browser, /, /regions and /docs/ load cleanly and hydrate at desktop and phone size, without sideways scroll on a phone, and the header's links change the page in place
         run: bun run check:browser
       - name: The site carries the notices of the code it ships (THIRD-PARTY-NOTICES.md, section 3)

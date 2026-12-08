@@ -1077,12 +1077,12 @@ describe("the site job: the home page rebuilt and deployed after every publish (
 
 describe("the check workflow", () => {
 	const check = Bun.YAML.parse(readFileSync(join(ROOT, ".github", "workflows", "check.yml"), "utf8")) as Workflow;
-	const testJob = check.jobs.test as { steps: Step[] };
+	const testJob = (check.jobs["test-shard"] ?? check.jobs.test) as { steps: Step[] };
 
 	test("installs SST's platform, type-checks the -runs stage's wiring against it, and requires the public API's resource graph in bun test", () => {
 		const install = testJob.steps.findIndex((step) => step.run === "bunx sst install");
 		const types = testJob.steps.findIndex((step) => step.run === "bun scripts/check-stack-types.ts");
-		const tests = testJob.steps.findIndex((step) => step.run === "bun test");
+		const tests = testJob.steps.findIndex((step) => step.run?.startsWith("bun test"));
 		expect(install).toBeGreaterThan(testJob.steps.findIndex((step) => step.run === "bun install --frozen-lockfile"));
 		expect(types).toBeGreaterThan(install);
 		expect(tests).toBeGreaterThan(install);

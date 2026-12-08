@@ -9,33 +9,113 @@ name: check
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
-  scratch:
-    name: every static build runs alone in a FROM scratch container
+  changes:
+    name: detect whether C/Docker scratch checks are needed
     runs-on: ubuntu-24.04
+    outputs:
+      need_scratch: ${{ steps.filter.outputs.need_scratch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - id: filter
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "need_scratch=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base="${{ github.event.pull_request.base.sha }}"
+          changed=$(git diff --name-only "$base" HEAD || true)
+          if [ -z "$changed" ]; then
+            echo "need_scratch=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          need=false
+          while IFS= read -r path; do
+            case "$path" in
+              site/*|docs/*|*.md|.vale*|.github/workflows/site.yml|.github/workflows/docs-drift.yml|.github/workflows/prices.yml)
+                ;;
+              *)
+                need=true
+                break
+                ;;
+            esac
+          done <<< "$changed"
+          echo "need_scratch=$need" >> "$GITHUB_OUTPUT"
+          echo "need_scratch=$need"
+
+  scratch-shard:
+    name: scratch shard ${{ matrix.shard }}/3
+    needs: changes
+    if: needs.changes.outputs.need_scratch == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: AWS-LC's source archive, as benchmarks/harness/c/vendor/aws-lc.lock pins it (http_get links it statically)
-        run: benchmarks/harness/c/vendor/fetch-aws-lc.sh "$RUNNER_TEMP/aws-lc.tar.gz"
+      - name: Restore cached AWS-LC archive and static build
+        id: aws-lc-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/aws-lc.tar.gz
+            benchmarks/http_get/build/aws-lc
+          key: aws-lc-${{ runner.os }}-${{ hashFiles('benchmarks/harness/c/vendor/aws-lc.lock', 'benchmarks/harness/c/vendor/build-aws-lc.sh') }}
 
-      - name: Every static build in schedule.json, and http_get against a local stand-in for S3, runs as the only file in a scratch container, once per parameter set, and its stream is valid
+      - name: AWS-LC's source archive, as benchmarks/harness/c/vendor/aws-lc.lock pins it (http_get links it statically)
+        if: steps.aws-lc-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .cache
+          benchmarks/harness/c/vendor/fetch-aws-lc.sh .cache/aws-lc.tar.gz
+
+      - name: Every static build in schedule.json (shard ${{ matrix.shard }}/3), and TLS stand-ins, runs alone in a scratch container and its stream is valid
         env:
-          AWS_LC_ARCHIVE: ${{ runner.temp }}/aws-lc.tar.gz
+          AWS_LC_ARCHIVE: ${{ github.workspace }}/.cache/aws-lc.tar.gz
           AWS_LC_JOBS: "4"
-        run: python3 scripts/check-scratch.py
+        run: python3 scripts/check-scratch.py --shard ${{ matrix.shard }}/3
+
+      - name: Check whether AWS-LC was built by this shard
+        id: aws-lc-built
+        if: steps.aws-lc-cache.outputs.cache-hit != 'true'
+        run: |
+          if [ -f .cache/aws-lc.tar.gz ] && [ -f benchmarks/http_get/build/aws-lc/built ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save built AWS-LC cache
+        if: steps.aws-lc-cache.outputs.cache-hit != 'true' && steps.aws-lc-built.outputs.ready == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/aws-lc.tar.gz
+            benchmarks/http_get/build/aws-lc
+          key: ${{ steps.aws-lc-cache.outputs.cache-primary-key }}
 
       - name: Build memory_read dynamic
+        if: matrix.shard == 1
         run: |
           make -C benchmarks/memory_read BUILD=dynamic
           file benchmarks/memory_read/build/*/memory_read
 
       - name: The same container refuses the dynamic build, so the check has teeth
+        if: matrix.shard == 1
         run: |
           docker build -q -t lm-memory-read-dynamic -f - benchmarks/memory_read/build/dynamic <<'EOF'
           FROM scratch
@@ -47,9 +127,34 @@ jobs:
             exit 1
           fi
 
-  test:
-    name: bun test
+  scratch:
+    name: every static build runs alone in a FROM scratch container
+    needs: [changes, scratch-shard]
+    if: always()
     runs-on: ubuntu-24.04
+    steps:
+      - name: Confirm scratch shards passed (or were skipped on site/docs-only PR)
+        run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "changes job did not succeed (${{ needs.changes.result }})"
+            exit 1
+          fi
+          if [ "${{ needs.changes.outputs.need_scratch }}" != "true" ]; then
+            echo "Skipped scratch builds: PR touches only site/docs files."
+            exit 0
+          fi
+          if [ "${{ needs.scratch-shard.result }}" != "success" ]; then
+            echo "scratch-shard did not succeed (${{ needs.scratch-shard.result }})"
+            exit 1
+          fi
+
+  test-shard:
+    name: bun test shard ${{ matrix.shard }}/4
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       # Every branch's history, origin/main among them: tests/arm64-portability.test.ts
       # compares the preserved benchmarks' x86_64 bytes with origin/main's, and fails
@@ -61,15 +166,34 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
+      - name: Restore cached AWS-LC archive and static build
+        id: aws-lc-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/aws-lc.tar.gz
+            benchmarks/http_get/build/aws-lc
+          key: aws-lc-${{ runner.os }}-${{ hashFiles('benchmarks/harness/c/vendor/aws-lc.lock', 'benchmarks/harness/c/vendor/build-aws-lc.sh') }}
       - name: AWS-LC's source archive, for http_get's tests
-        run: benchmarks/harness/c/vendor/fetch-aws-lc.sh "$RUNNER_TEMP/aws-lc.tar.gz"
+        if: steps.aws-lc-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .cache
+          benchmarks/harness/c/vendor/fetch-aws-lc.sh .cache/aws-lc.tar.gz
       # SST's platform, in .sst/platform: the types the -runs stage's wiring is
       # checked against, and the Pulumi with which tests/public-api-graph.test.ts
       # builds the public API's resources for each state, under mocks. Installing
       # it fetches SST's providers and asks AWS nothing.
+      - name: Cache SST's platform
+        id: sst-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .sst/platform
+          key: sst-platform-${{ runner.os }}-${{ hashFiles('sst.config.ts', 'bun.lock') }}
       - name: SST's platform, for the stack's type check and resource graph
+        if: steps.sst-cache.outputs.cache-hit != 'true'
         run: bunx sst install
       - name: The -runs stage's wiring type-checks against SST's platform types
+        if: matrix.shard == 1
         run: bun scripts/check-stack-types.ts
       # The arm64 code paths, run rather than only parsed: tests/hash.test.ts runs
       # hash's aarch64 build under qemu-user (whose "max" CPU has the CRC32 and SHA2
@@ -77,13 +201,43 @@ jobs:
       # cross-compiles every ported benchmark.
       - name: An aarch64 cross-compiler and qemu-user, for the arm64 builds' tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static
-      - run: bun test
+      - run: bun test --shard=${{ matrix.shard }}/4
         env:
-          AWS_LC_ARCHIVE: ${{ runner.temp }}/aws-lc.tar.gz
+          AWS_LC_ARCHIVE: ${{ github.workspace }}/.cache/aws-lc.tar.gz
           AWS_LC_JOBS: "4"
           LM_AARCH64_REQUIRED: "1"
           LM_HTTP_GET_REQUIRED: "1"
           LM_STACK_REQUIRED: "1"
+      - name: Check whether AWS-LC was built by this shard
+        id: aws-lc-built
+        if: steps.aws-lc-cache.outputs.cache-hit != 'true'
+        run: |
+          if [ -f .cache/aws-lc.tar.gz ] && [ -f benchmarks/http_get/build/aws-lc/built ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save built AWS-LC cache
+        if: steps.aws-lc-cache.outputs.cache-hit != 'true' && steps.aws-lc-built.outputs.ready == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/aws-lc.tar.gz
+            benchmarks/http_get/build/aws-lc
+          key: ${{ steps.aws-lc-cache.outputs.cache-primary-key }}
+
+  test:
+    name: bun test
+    needs: [test-shard]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Confirm all bun test shards passed
+        run: |
+          if [ "${{ needs.test-shard.result }}" != "success" ]; then
+            echo "test-shard did not succeed (${{ needs.test-shard.result }})"
+            exit 1
+          fi
 
   docs-lint:
     name: vale public docs lint

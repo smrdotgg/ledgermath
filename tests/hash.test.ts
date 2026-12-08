@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { arch, tmpdir } from "node:os";
+import { arch, availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 
 // hash hashes an input of size_bytes, byte i holding i mod 256, and its `verified`
@@ -203,6 +203,40 @@ const XXH3_PATTERN_GOLDEN: ReadonlyArray<{ size: number; checksum: string }> = [
 
 type Ran = { status: number | null; stdout: string; stderr: string; events: Array<Record<string, any>> };
 
+const PARALLEL = Math.max(1, Math.min(4, availableParallelism()));
+
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+	const out = new Array<R>(items.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < items.length) {
+			const i = next++;
+			out[i] = await fn(items[i]!);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
+	return out;
+}
+
+async function runAsync(command: string[], params: Record<string, string>, samples = "1"): Promise<Ran> {
+	const proc = Bun.spawn([...command, "--quick"], {
+		stdout: "pipe",
+		stderr: "pipe",
+		env: { ...process.env, LM_SAMPLES: samples, ...Object.fromEntries(Object.entries(params).map(([key, value]) => [`LM_PARAM_${key.toUpperCase()}`, value])) },
+	});
+	const timer = setTimeout(() => proc.kill(), RUN_TIMEOUT_MS);
+	try {
+		const [stdout, stderr, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+		const events = stdout
+			.split("\n")
+			.filter((line) => line.startsWith("{"))
+			.map((line) => JSON.parse(line) as Record<string, any>);
+		return { status, stdout, stderr, events };
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 function run(command: string[], params: Record<string, string>, samples = "1"): Ran {
 	const [file, ...prefix] = command as [string, ...string[]];
 	const done = spawnSync(file, [...prefix, "--quick"], {
@@ -233,50 +267,59 @@ type ModernPaths = {
 function answers(label: string, command: () => string[], paths: Record<LegacyAlgorithm, string>, crc32cPath: string, modernPaths: ModernPaths) {
 	describe(`${label}: every length gives the reference's hash`, () => {
 		for (const algorithm of LEGACY_ALGORITHMS) {
-			test(`${algorithm} at ${LENGTHS.length} lengths from 1 to ${LENGTHS[LENGTHS.length - 1]} bytes`, () => {
-				const wrong: string[] = [];
-				for (const size of LENGTHS) {
-					const ran = run(command(), { algorithm, size_bytes: String(size) });
-					const observed = observedOf(ran);
-					const want = { status: 0, checksum: expected(algorithm, size), bytes: size, handling: size === 64 ? "fixed_64" : "streaming", path: paths[algorithm] };
-					const got = { status: ran.status, checksum: checksumOf(ran), bytes: observed.bytes_per_repetition, handling: observed.input_handling, path: observed.path_taken };
-					if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${size} bytes: ${JSON.stringify(got)}, not ${JSON.stringify(want)}\n${ran.stderr}`);
-				}
+			test(`${algorithm} at ${LENGTHS.length} lengths from 1 to ${LENGTHS[LENGTHS.length - 1]} bytes`, async () => {
+				const cmd = command();
+				const wrong = (
+					await mapLimit(LENGTHS, PARALLEL, async (size) => {
+						const ran = await runAsync(cmd, { algorithm, size_bytes: String(size) });
+						const observed = observedOf(ran);
+						const want = { status: 0, checksum: expected(algorithm, size), bytes: size, handling: size === 64 ? "fixed_64" : "streaming", path: paths[algorithm] };
+						const got = { status: ran.status, checksum: checksumOf(ran), bytes: observed.bytes_per_repetition, handling: observed.input_handling, path: observed.path_taken };
+						return JSON.stringify(got) !== JSON.stringify(want) ? `${size} bytes: ${JSON.stringify(got)}, not ${JSON.stringify(want)}\n${ran.stderr}` : null;
+					})
+				).filter((x): x is string => x !== null);
 				expect(wrong).toEqual([]);
 			}, LENGTHS.length * RUN_TIMEOUT_MS);
 		}
 
 		for (const algorithm of ["crc32c", "xxh64"] as const) {
-			test(`${algorithm} at ${LENGTHS.length} boundary lengths matches pure-TS reference`, () => {
-				const wrong: string[] = [];
-				for (const size of LENGTHS) {
-					const ran = run(command(), { algorithm, size_bytes: String(size) });
-					const observed = observedOf(ran);
-					const want = {
-						status: 0,
-						checksum: expected(algorithm, size),
-						bytes: size,
-						handling: "streaming",
-						algorithm_run: algorithm === "crc32c" ? "crc32c-iscsi" : "xxh64",
-						path: algorithm === "crc32c" ? crc32cPath : "scalar",
-					};
-					const got = {
-						status: ran.status,
-						checksum: checksumOf(ran),
-						bytes: observed.bytes_per_repetition,
-						handling: observed.input_handling,
-						algorithm_run: observed.algorithm_run,
-						path: observed.path_taken,
-					};
-					if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${size} bytes: ${JSON.stringify(got)}, not ${JSON.stringify(want)}\n${ran.stderr}`);
-				}
+			test(`${algorithm} at ${LENGTHS.length} boundary lengths matches pure-TS reference`, async () => {
+				const cmd = command();
+				const wrong = (
+					await mapLimit(LENGTHS, PARALLEL, async (size) => {
+						const ran = await runAsync(cmd, { algorithm, size_bytes: String(size) });
+						const observed = observedOf(ran);
+						const want = {
+							status: 0,
+							checksum: expected(algorithm, size),
+							bytes: size,
+							handling: "streaming",
+							algorithm_run: algorithm === "crc32c" ? "crc32c-iscsi" : "xxh64",
+							path: algorithm === "crc32c" ? crc32cPath : "scalar",
+						};
+						const got = {
+							status: ran.status,
+							checksum: checksumOf(ran),
+							bytes: observed.bytes_per_repetition,
+							handling: observed.input_handling,
+							algorithm_run: observed.algorithm_run,
+							path: observed.path_taken,
+						};
+						return JSON.stringify(got) !== JSON.stringify(want) ? `${size} bytes: ${JSON.stringify(got)}, not ${JSON.stringify(want)}\n${ran.stderr}` : null;
+					})
+				).filter((x): x is string => x !== null);
 				expect(wrong).toEqual([]);
 			}, LENGTHS.length * RUN_TIMEOUT_MS);
 		}
 
-		test("blake3 matches official golden vectors across small, chunk-boundary, and streaming sizes", () => {
-			for (const { size, checksum } of BLAKE3_PATTERN_GOLDEN) {
-				const ran = run(command(), { algorithm: "blake3", size_bytes: String(size) });
+		test("blake3 matches official golden vectors across small, chunk-boundary, and streaming sizes", async () => {
+			const cmd = command();
+			const runs = await mapLimit(BLAKE3_PATTERN_GOLDEN, PARALLEL, async ({ size, checksum }) => ({
+				size,
+				checksum,
+				ran: await runAsync(cmd, { algorithm: "blake3", size_bytes: String(size) }),
+			}));
+			for (const { size, checksum, ran } of runs) {
 				expect(ran.status, ran.stderr).toBe(0);
 				expect(checksumOf(ran)).toBe(checksum);
 				const obs = observedOf(ran);
@@ -288,9 +331,14 @@ function answers(label: string, command: () => string[], paths: Record<LegacyAlg
 			}
 		}, RUN_TIMEOUT_MS);
 
-		test("xxh3_64 matches golden vectors across small, page, and streaming sizes", () => {
-			for (const { size, checksum } of XXH3_PATTERN_GOLDEN) {
-				const ran = run(command(), { algorithm: "xxh3_64", size_bytes: String(size) });
+		test("xxh3_64 matches golden vectors across small, page, and streaming sizes", async () => {
+			const cmd = command();
+			const runs = await mapLimit(XXH3_PATTERN_GOLDEN, PARALLEL, async ({ size, checksum }) => ({
+				size,
+				checksum,
+				ran: await runAsync(cmd, { algorithm: "xxh3_64", size_bytes: String(size) }),
+			}));
+			for (const { size, checksum, ran } of runs) {
 				expect(ran.status, ran.stderr).toBe(0);
 				expect(checksumOf(ran)).toBe(checksum);
 				const obs = observedOf(ran);
@@ -301,14 +349,14 @@ function answers(label: string, command: () => string[], paths: Record<LegacyAlg
 			}
 		}, RUN_TIMEOUT_MS);
 
-		test("path_taken distinguishes short vs long inputs for xxh3_64 (<= 240 B scalar vs > 240 B SIMD) and blake3", () => {
-			for (const [size, want] of [[64, "scalar"], [240, "scalar"], [241, modernPaths.xxh3Long], [4096, modernPaths.xxh3Long]] as const) {
-				const ran = run(command(), { algorithm: "xxh3_64", size_bytes: String(size) });
-				expect(ran.status, ran.stderr).toBe(0);
-				expect(observedOf(ran).path_taken).toBe(want);
-			}
-			for (const [size, want] of [[64, modernPaths.blake3Short], [1024, modernPaths.blake3Short], [4096, modernPaths.blake3Mid], [8192, modernPaths.blake3Long]] as const) {
-				const ran = run(command(), { algorithm: "blake3", size_bytes: String(size) });
+		test("path_taken distinguishes short vs long inputs for xxh3_64 (<= 240 B scalar vs > 240 B SIMD) and blake3", async () => {
+			const cmd = command();
+			const cases = [
+				...([[64, "scalar"], [240, "scalar"], [241, modernPaths.xxh3Long], [4096, modernPaths.xxh3Long]] as const).map(([size, want]) => ({ algorithm: "xxh3_64", size, want })),
+				...([[64, modernPaths.blake3Short], [1024, modernPaths.blake3Short], [4096, modernPaths.blake3Mid], [8192, modernPaths.blake3Long]] as const).map(([size, want]) => ({ algorithm: "blake3", size, want })),
+			];
+			const runs = await mapLimit(cases, PARALLEL, async (c) => ({ ...c, ran: await runAsync(cmd, { algorithm: c.algorithm, size_bytes: String(c.size) }) }));
+			for (const { want, ran } of runs) {
 				expect(ran.status, ran.stderr).toBe(0);
 				expect(observedOf(ran).path_taken).toBe(want);
 			}
@@ -347,7 +395,7 @@ function answers(label: string, command: () => string[], paths: Record<LegacyAlg
 
 describe("hash on this machine", () => {
 	beforeAll(() => {
-		const built = spawnSync("make", ["--no-print-directory", "-s", "-C", DIR, "-B", "BUILD=static"], { encoding: "utf8" });
+		const built = spawnSync("make", ["--no-print-directory", `-j${PARALLEL}`, "-s", "-C", DIR, "-B", "BUILD=static"], { encoding: "utf8" });
 		if (built.status !== 0) throw new Error(`hash did not build:\n${built.stdout}${built.stderr}`);
 	}, RUN_TIMEOUT_MS);
 
