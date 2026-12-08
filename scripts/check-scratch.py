@@ -96,6 +96,7 @@ SCRATCH_MEMORY_CAPS = {
     "memory_read": ("size_bytes", 64 << 20),
     "memory_write": ("size_bytes", 64 << 20),
     "memory_read_random": ("size_bytes", 64 << 20),
+    "memory_latency": ("size_bytes", 64 << 20),
     "memory_stream": ("array_bytes", 16 << 20),
     "sort": ("size_bytes", 16 << 20),
 }
@@ -297,9 +298,9 @@ def unmet(name, params, topology):
     """Why this machine cannot provide what the parameter set asks for, or None."""
     if name in IO_URING:
         return io_uring_refused()
-    if name != "mutex":
+    if name not in ("mutex", "context_switch"):
         return None
-    threads = int(params.get("threads", 1))
+    threads = 2 if name == "context_switch" else int(params.get("threads", 1))
     placement = params.get("placement")
     cores = len(topology.per_core)
     if placement == "distinct_cores" and cores < threads:
@@ -315,7 +316,7 @@ def unmet(name, params, topology):
 def refusal(name, params):
     """The start of the stderr line with which the binary refuses a parameter set
     this machine cannot provide, or None for a benchmark that never does."""
-    if name == "mutex":
+    if name in ("mutex", "context_switch"):
         return "error: placement %s is impossible here: " % params.get("placement")
     if name in IO_URING:
         return "error: io_uring is not available here: "
@@ -649,7 +650,7 @@ def check_all(benchmarks, topology, cpuset, disk, standins=None, arch=None, arch
             return ("ok", None, "ok   %s: %s" % (label, check.stdout.decode().strip()))
 
         uses_standin = any(standin_of(name, p) is not None for p, _ in work_items)
-        can_parallel = jobs > 1 and len(work_items) > 1 and name != "mutex" and not uses_standin
+        can_parallel = jobs > 1 and len(work_items) > 1 and name not in ("mutex", "context_switch") and not uses_standin
         if can_parallel:
             with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
                 outcomes = list(pool.map(run_one, work_items))

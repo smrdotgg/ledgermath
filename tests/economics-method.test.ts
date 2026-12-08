@@ -1551,8 +1551,9 @@ describe("core-aware single-threaded CPU economics (per_physical_core & per_vcpu
 		const sort1t = makeSeries({ benchmark: "sort", params: { count: 131072, threads: 1 }, instanceType: "c8i.24xlarge", runs: steady(2_000_000) });
 		const mutex1t = makeSeries({ benchmark: "mutex", params: { threads: 1 }, instanceType: "c8i.24xlarge", runs: steady(150_000) });
 		const memRandom1t = makeSeries({ benchmark: "memory_read_random", params: { threads: 1 }, instanceType: "c8i.24xlarge", runs: steady(80) });
+		const memLatency1t = makeSeries({ benchmark: "memory_latency", params: { size_bytes: 1073741824, hugepage: "always" }, instanceType: "c8i.24xlarge", runs: steady(85) });
 
-		const all = [hashSmt, hashNonSmt, memRead1t, memStream1t, compressSmt, sortDefault, sort1t, mutex1t, memRandom1t];
+		const all = [hashSmt, hashNonSmt, memRead1t, memStream1t, compressSmt, sortDefault, sort1t, mutex1t, memRandom1t, memLatency1t];
 		const cpu: Record<string, RunCpu> = {};
 		for (const s of all) {
 			Object.assign(cpu, cpuEvidenceFor(s, s.series.target.provider === "aws" && s.series.target.instance_type === "c8gn.24xlarge" ? nonSmtTopo : smtTopo));
@@ -1624,6 +1625,12 @@ describe("core-aware single-threaded CPU economics (per_physical_core & per_vcpu
 		expect(covered(dMemRand.per_physical_core!.usd_per_hour).value).toBe(4.08 / 48);
 		expect(dMemRand.per_physical_core!.usd_per_gb_s).toBeNull();
 		expect(dMemRand.per_physical_core!.compute_usd_per_1m_ops).toBeNull();
+
+		const dMemLatency = byId.get(memLatency1t.series.id)!;
+		expect(dMemLatency.profile.single_threaded_cpu).toBe(true);
+		expect(dMemLatency.profile.per_operation).toBe(true);
+		expect(covered(dMemLatency.per_physical_core!.compute_usd_per_1m_ops).value).toBeCloseTo(((4.08 / 48) / 3600) * (85 / 1 / 1e9) * 1e6, 15);
+		expect(covered(dMemLatency.per_vcpu!.compute_usd_per_1m_ops).value).toBeCloseTo(covered(dMemLatency.per_physical_core!.compute_usd_per_1m_ops).value / 2, 15);
 	});
 
 	test("single_threaded_cpu is false (and per_physical_core / per_vcpu are null) for multi-threaded, contended mutex, disk, S3, network, and probe benchmarks", () => {
@@ -1637,6 +1644,8 @@ describe("core-aware single-threaded CPU economics (per_physical_core & per_vcpu
 			makeSeries({ benchmark: "compress", params: { threads: "all" }, instanceType: "c8i.24xlarge", runs: steady(500_000, 3, 10e9) }),
 			makeSeries({ benchmark: "mutex", params: { threads: 2 }, instanceType: "c8i.24xlarge", runs: steady(500_000) }),
 			makeSeries({ benchmark: "mutex", params: {}, instanceType: "c8i.24xlarge", runs: steady(500_000) }),
+			makeSeries({ benchmark: "context_switch", params: { mechanism: "pipe", placement: "same_cpu" }, instanceType: "c8i.24xlarge", runs: steady(2_000) }),
+			makeSeries({ benchmark: "context_switch", params: { mechanism: "futex", placement: "distinct_cores" }, instanceType: "c8i.24xlarge", runs: steady(5_000) }),
 			makeSeries({ benchmark: "disk_read_random", params: { disk: "instance_store" }, instanceType: "c8i.24xlarge", runs: steady(50_000) }),
 			makeSeries({ benchmark: "disk_read_sequential", params: { disk: "instance_store" }, instanceType: "c8i.24xlarge", runs: steady(10_000, 3, 1e9) }),
 			makeSeries({ benchmark: "disk_read_io_uring", params: { disk: "instance_store", access: "random" }, instanceType: "c8i.24xlarge", runs: steady(20_000) }),

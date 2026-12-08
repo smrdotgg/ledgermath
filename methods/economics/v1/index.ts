@@ -128,7 +128,7 @@ export const DEFINITIONS: Record<string, string> = {
 		"Computes total_usd_per_hour divided by (IOPS / 10,000).",
 	usd_per_10k_iops_month: "The same, per month: the total price per hour × 730 / (IOPS / 10,000).",
 	compute_usd_per_1m_ops:
-		"Applies to fixed-operation benchmarks (syscall, hash, sort, mutex at 10,000 critical sections, disk I/O) and S3 request benchmarks. " +
+		"Applies to fixed-operation benchmarks (syscall, hash, sort, mutex at 10,000 critical sections, memory_latency, context_switch, disk I/O) and S3 request benchmarks. " +
 		"Computes machine cost per million operations: (total_usd_per_hour / 3,600) × (time_per_repetition_ns / operations_per_repetition / 10^9) × 10^6.",
 	usd_per_1m_ops:
 		"For S3 request benchmarks, gives AWS's price per million requests: GET and HEAD at Tier2, PUT at Tier1, on S3 Express One Zone or S3 Standard. " +

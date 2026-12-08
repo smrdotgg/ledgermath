@@ -128,6 +128,7 @@ describe("ARM64 source guards", () => {
 		expect(benchmarks).toEqual([
 			"compress",
 			"compressed_memory_read",
+			"context_switch",
 			"disk_read_latency",
 			"disk_read_random",
 			"disk_read_sequential",
@@ -138,6 +139,7 @@ describe("ARM64 source guards", () => {
 			"hash",
 			"http_head",
 			"http_put",
+			"memory_latency",
 			"memory_read",
 			"memory_read_random",
 			"memory_stream",

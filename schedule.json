@@ -273,6 +273,20 @@
       ]
     },
     {
+      "name": "memory_latency",
+      "builds": ["static"],
+      "samples": 5,
+      "timeout_seconds": 120,
+      "instance_types": ["c8i.24xlarge", "c8a.24xlarge", "c8gn.24xlarge", "c8i.2xlarge", "c8g.2xlarge", "m5.large"],
+      "params": [
+        { "size_bytes": 16384, "hugepage": "default" },
+        { "size_bytes": 524288, "hugepage": "default" },
+        { "size_bytes": 16777216, "hugepage": "default" },
+        { "size_bytes": 1073741824, "hugepage": "always" },
+        { "size_bytes": 1073741824, "hugepage": "never" }
+      ]
+    },
+    {
       "name": "syscall",
       "builds": ["static"],
       "samples": 10,
@@ -390,6 +404,28 @@
       "instance_types": ["m5.large", "c6i.8xlarge", "c8i.2xlarge", "i4i.2xlarge", "m6id.2xlarge", "c8i.24xlarge", "i7i.4xlarge"],
       "params": [
         { "threads": 2, "placement": "smt_siblings", "critical_section_lines": 1, "lock": "pthread_mutex_default", "idle_threads": 0 }
+      ]
+    },
+    {
+      "name": "context_switch",
+      "builds": ["static"],
+      "samples": 5,
+      "timeout_seconds": 120,
+      "instance_types": ["c8i.24xlarge", "c8a.24xlarge", "c8gn.24xlarge", "c8i.2xlarge", "c8g.2xlarge", "m5.large"],
+      "params": [
+        { "mechanism": "pipe", "placement": "same_cpu" },
+        { "mechanism": "futex", "placement": "same_cpu" }
+      ]
+    },
+    {
+      "name": "context_switch",
+      "builds": ["static"],
+      "samples": 5,
+      "timeout_seconds": 120,
+      "instance_types": ["c8i.24xlarge", "c8a.24xlarge", "c8gn.24xlarge", "c8i.2xlarge", "c8g.2xlarge"],
+      "params": [
+        { "mechanism": "pipe", "placement": "distinct_cores" },
+        { "mechanism": "futex", "placement": "distinct_cores" }
       ]
     },
     {
