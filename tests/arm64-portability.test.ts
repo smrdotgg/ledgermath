@@ -192,7 +192,7 @@ describe("the baseline the preserved benchmarks are compared with", () => {
 		const workflow = Bun.YAML.parse(readFileSync(join(ROOT, ".github", "workflows", "check.yml"), "utf8")) as {
 			jobs: Record<string, { steps: Array<{ uses?: string; with?: Record<string, unknown> }> }>;
 		};
-		const testJob = workflow.jobs["test-shard"] ?? workflow.jobs.test;
+		const testJob = workflow.jobs["test-arm64"] ?? workflow.jobs["test-shard"] ?? workflow.jobs.test;
 		const checkout = testJob?.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
 		expect(checkout?.with?.["fetch-depth"]).toBe(0);
 	});
