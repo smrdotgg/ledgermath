@@ -62,7 +62,7 @@ export const TIMEOUT_MS = 30_000;
  * own check holds its files to (scripts/lib/api-check.ts), so the API's check, not this, is
  * what a growing file meets first.
  */
-export const LIMITS = { index: 1_000_000, seriesList: 10_000_000, prices: 10_000_000, series: 15_000_000, findings: 10_000_000, window: 10_000_000 } as const;
+export const LIMITS = { index: 1_000_000, seriesList: 20_000_000, prices: 10_000_000, series: 15_000_000, findings: 10_000_000, window: 20_000_000 } as const;
 /** The size limits a reader is given; a Series file's is LIMITS.series when it gives none, the list of findings' LIMITS.findings, a window catalog's LIMITS.window. */
 export type Limits = { index: number; seriesList: number; prices: number; series?: number; findings?: number; window?: number };
 /** How many of the drawers' Series files are fetched at a time over HTTPS. */
