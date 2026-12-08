@@ -47,7 +47,7 @@
  *   llms.txt                      the index of the documentation for agents, the blog's posts last
  *   sitemap.xml                   every page above by its canonical address, with the newest Run's day (scripts/sitemap.ts)
  *   assets/…                      the application's script, the documentation's chunks, the stylesheet and the two fonts, their names hashed
- *   assets/drawers-<hash>.json    the drawers pack: the Series files the drawers of / and /regions open, trimmed (scripts/drawers-pack.ts); none when the tree holds none
+ *   assets/drawers-<hash>.json    the drawers pack: the Series files the drawers of / and /regions open, trimmed, with the pooled histograms of /math's operations alone (scripts/drawers-pack.ts); none when the tree holds none
  *   assets/window-<w>-<page>-<hash>.json  a page's figures in window <w>, each window the tree gives (v1/windows/<w>.json) but the one the pages are rendered in (scripts/window-packs.ts), fetched when the reader picks it; none when the tree gives no window
  *   assets/og-<hash>.png          public/og.png's copy named for its content, the social-share image every page names (scripts/share.ts)
  *   robots.txt, favicon.* …       public/, copied as it is (third-party-notices.txt, og.png, the icons of src/seo.ts)
@@ -88,6 +88,7 @@ import { assetVersion, ogImagePath, ogImageUrl, servedOrigin, SITE_ORIGIN_ENV } 
 import { lastmodOf, SITEMAP_FILE, sitemapUrls, sitemapXml } from "./sitemap";
 import { type WindowPack, type WindowViews, windowedModule, windowViews } from "./window-packs";
 import { drawerData } from "../src/data/drawers";
+import { mathCatalog } from "../src/math/catalog";
 
 // Real paths: Vite loads modules by their real path.
 export const SITE = realpathSync(resolve(import.meta.dir, ".."));
@@ -286,7 +287,8 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 	const views = windowViews(tree);
 	const data = views.data("all");
 	// The drawers pack, from the tree's Series files: a static file of its own, its address all the pages hold of it.
-	const drawers = drawersPack(tree, drawerData(tree));
+	// It keeps the pooled histograms of the scratchpad's operations (/math reads them from it, and nothing from the API); every other drawer fetches its Series' own file for one.
+	const drawers = drawersPack(tree, drawerData(tree), new Set(mathCatalog(data).flatMap((op) => (op.seriesId ? [op.seriesId] : []))));
 	mkdirSync(dirname(out), { recursive: true });
 	mkdirSync(BUILD_AREA, { recursive: true });
 	// The build's own directories, new and named uniquely: the two bundles and the documentation's

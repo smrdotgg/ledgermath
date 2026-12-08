@@ -53,7 +53,7 @@ function FigureLine(props: { figures: Figures; row: TimetableRow; cell: Timetabl
 }
 
 /**
- * The Groups of the window: one quiet line when there is one; else a pill for every Run in the
+ * The Groups of the window: one quiet line when there is one, and its figures; else a pill for every Run in the
  * window and one per Group, each saying its span, its Runs and what changed from the Group before
  * it, and under them the figures of the one picked. Picking a Group filters the drawer to its Runs.
  */
@@ -66,11 +66,19 @@ export function GroupStrip(props: { view: () => WindowView; row: TimetableRow; c
 			<Show
 				when={v().groups.length > 1}
 				fallback={
-					<p class="gs-one muted">
-						<Show when={v().groups.length === 1} fallback={<>No Run {where()}.</>}>
-							1 group {where()}: the binary, kernel, image, CPU and runner did not change.
+					<>
+						<p class="gs-one muted">
+							<Show when={v().groups.length === 1} fallback={<>No Run {where()}.</>}>
+								1 group {where()}: the binary, kernel, image, CPU and runner did not change.
+							</Show>
+						</p>
+						<Show when={v().groups.length === 1}>
+							<p class="gs-line">
+								<span class="gs-who">Group {v().groups[0]!.id}</span>
+								<FigureLine figures={v().groups[0]!.figures} row={props.row} cell={props.cell()} />
+							</p>
 						</Show>
-					</p>
+					</>
 				}
 			>
 				<div class="ins-title">

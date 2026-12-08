@@ -14,7 +14,10 @@
  *     request to another origin, the data API's included (each is refused, and counted): a page
  *     fetches a Series file only when the reader points at or opens a row. When DIR has a drawers
  *     pack (assets/drawers-<hash>.json, scripts/drawers-pack.ts), /, /regions and /math fetch it
- *     once, same-origin, after they load, and no other page does.
+ *     once, same-origin, after they load, and no other page does; and what an open drawer asks of
+ *     the data API beside it (a month of a Series' Runs, a Series' own file for the pooled
+ *     histograms the pack leaves out) is played: a month without points, the pack's entry with a
+ *     histogram made up from each tally's own figures.
  *  2. The application takes the page over: the performance mark "hydrated" (src/app.tsx).
  *  3. At 390 px wide, no horizontal scroll of the page (a wide table may scroll in its own box),
  *     and no two tick labels of a chart's x axis overlapping.
@@ -33,7 +36,7 @@
  *     pack, the drawer has its file from it, and a request to the data API before the operation
  *     page counts (the operation page may fetch a variant the pack does not hold).
  *  6. With a drawers pack, at both sizes: drawers open from it at once, asking the data API for
- *     nothing. On /, every row's drawer opens with its figures (no "Loading…"), on another machine
+ *     nothing it holds. On /, every row's drawer opens with its figures (no "Loading…"), on another machine
  *     too, and a cross-region row's drawer on each destination; then /regions, in place, without
  *     fetching the pack again, its first cells' drawers likewise; and at 390 px no sideways scroll.
  *  7. At both sizes, on /regions: each measure (src/regions/said.ts's MEASURES) and each of its
@@ -66,7 +69,8 @@
  *     draw no race. On /regions' Race view, at both sizes, from each Region at TCP RTT: a lane a
  *     destination, each named from its Region, a click and Enter opening its pair's drawer, Close
  *     giving the focus back to the lane, and to it still when P99 is chosen with its drawer open;
- *     one slow motion for P50, P99 and P99.9 of each latency matrix; a throughput race offers no
+ *     one slow motion for P50, P99 and P99.9 of each latency matrix, its Live tail taking the lanes'
+ *     own Series files (played, as in 1) and none before it is pressed; a throughput race offers no
  *     Live tail and runs in real time. With motion allowed, /compare/s3#small starts paused, plays
  *     once Play is pressed, runs no frames off screen and runs them again back on it; paused,
  *     scrolling starts nothing. A live tail whose histograms arrive late and one at a time sends no
@@ -110,7 +114,8 @@
  *     the data API before the click; /runs/index.html, the page's own file, is the lookup too (no
  *     data-run, no Run named "index.html"), asking nothing of the data API; and leaving a Run whose
  *     stream is still loading gives the request up.
- * 13. With a drawers pack, at desktop size, on /regions: the first drawer whose histogram has a
+ * 13. With a drawers pack, at desktop size, on /regions: the first drawer whose histogram (from its
+ *     Series' own file, played as in 1) has a
  *     tail past P99 (its Range control offering P99, P99.9 and Max): in Log and in Linear, Max →
  *     P99 → P99.9 → Max, each pressed when chosen, P99.9's mark on the plot but at P99, the legend
  *     saying P99.9 throughout, a note of the ops left off at P99 and P99.9 when bins are and none
@@ -120,7 +125,7 @@
  *     two tick labels, none clipped by the axis's edges and no two overlapping.
  * 14. With a drawers pack, at desktop size: P99 chosen in a drawer on /regions holds on its
  *     operation page, reached in place by "Explore all variants →": the overlay of the checked
- *     rows' histograms (their files from the pack the tab holds) shows P99 pressed.
+ *     rows' histograms (their Series' own files, played as in 1) shows P99 pressed.
  * 15. At both sizes, on /machines (when DIR has it): it loads sorted by $/hr, ascending, and only
  *     that head says so (aria-sort); then for each sortable column (src/machines/said.ts's
  *     DIRECTORY_SORTS), two clicks at one point of its head: the first sorts by it in its first
@@ -252,6 +257,46 @@ const PACK_PAGES = ["/", "/regions", MATH_PATH];
 /** Whether ROOT has a drawers pack. */
 const hasPack = (root: string) => existsSync(join(root, "assets")) && readdirSync(join(root, "assets")).some((name) => PACK.test(`/assets/${name}`));
 
+type Loose = Record<string, any>;
+
+/** The files of ROOT's drawers pack, by each one's address in the API; none without one. */
+function packFiles(root: string): Map<string, Loose> {
+	const dir = join(root, "assets");
+	const name = existsSync(dir) ? readdirSync(dir).find((n) => PACK.test(`/assets/${n}`)) : undefined;
+	if (!name) return new Map();
+	const json = JSON.parse(readFileSync(join(dir, name), "utf8")) as Record<string, Loose>;
+	return new Map(Object.values(json).map((f) => [f.url as string, f]));
+}
+/** The drawers pack of the site being checked (checkBrowser sets it). */
+let PACK_FILES = new Map<string, Loose>();
+/** A month of a Series' Runs in the data API, which an open drawer fetches when its window reaches back past the newest points (src/home/runpoints.ts). */
+const MONTH_FILE = /^https:\/\/api\.ledgermath\.com\/v1\/series\/[0-9a-f]+\/\d{4}-\d{2}\.json$/;
+/**
+ * Whether URL is what an open drawer asks of the data API beside the drawers pack
+ * (src/home/loader.ts, take): a month of a Series' Runs, which no pack holds, or a Series' own file
+ * whose pack entry leaves its pooled histograms out (deferred).
+ */
+const isDrawerRead = (url: string) => MONTH_FILE.test(url) || !!PACK_FILES.get(url)?.deferred;
+
+/** A histogram made up for tally T from its own figures (its bins at its min, percentiles and max), so that a drawer has one to draw. */
+function madeUpHistogram(t: Loose): [number, number][] | undefined {
+	const at = ["min", "p50", "p90", "p95", "p99", "p99.9", "max"].map((k) => t[k] ?? t[`${k.replace(".", "_")}_ns`]).filter((v): v is number => typeof v === "number" && v > 0);
+	if (at.length === 0) return undefined;
+	const counts = [5, 50, 20, 10, 8, 4, 1];
+	const bins = new Map<number, number>();
+	at.map((v) => Math.round(v)).forEach((v, i) => bins.set(binOf(v), (bins.get(binOf(v)) ?? 0) + counts[i]!));
+	return [...bins].sort((a, b) => a[0] - b[0]);
+}
+
+/** A Series' own file as the data API is played to answer it: its pack entry, every pooled tally with a made-up histogram. */
+function wholeOf(entry: Loose): Loose {
+	const file = structuredClone(entry);
+	delete file.deferred;
+	for (const d of Object.values((file.derivations ?? {}) as Loose))
+		for (const tallies of [d?.pool?.metrics, d?.pool?.phases]) for (const t of Object.values((tallies ?? {}) as Loose)) if (t && typeof t === "object" && !t.histogram) t.histogram = madeUpHistogram(t);
+	return file;
+}
+
 /** The operation pages of ROOT to load: those OP_PATHS names that it has, else the first it has. */
 function opPaths(root: string): string[] {
 	const dir = join(root, "op");
@@ -307,9 +352,13 @@ function serve(root: string) {
 	return { origin: server.url.href.replace(/\/$/, ""), stop: () => server.stop(true) };
 }
 
-/** Records on PAGE console errors, uncaught errors, failed requests, and requests to another origin (refused), and counts documents. */
+/**
+ * Records on PAGE console errors, uncaught errors, failed requests, and requests to another origin
+ * (refused), and counts documents; with a drawers pack, plays what an open drawer asks of the data
+ * API beside it (isDrawerRead), and counts those.
+ */
 async function watch(page: Page, origin: string, quiet?: string) {
-	const seen = { problems: [] as string[], documents: 0, packs: 0, packsDone: 0 };
+	const seen = { problems: [] as string[], documents: 0, packs: 0, packsDone: 0, drawerReads: 0 };
 	const isQuiet = (url: string) => !!quiet && url.startsWith(`${quiet}/`);
 	await page.route("**/*", (route) => {
 		const url = route.request().url();
@@ -317,6 +366,23 @@ async function watch(page: Page, origin: string, quiet?: string) {
 		if (!isQuiet(url)) seen.problems.push(`request to another origin: ${url}`);
 		return route.abort("blockedbyclient");
 	});
+	// What an open drawer asks of the data API beside the pack, played (and counted, not a problem): a
+	// month as one without points, a Series' own file as its pack entry with made-up histograms.
+	if (PACK_FILES.size > 0)
+		await page.route(`${API}/v1/series/**`, (route) => {
+			const url = route.request().url();
+			const cors = { "access-control-allow-origin": "*" };
+			if (MONTH_FILE.test(url)) {
+				seen.drawerReads++;
+				return route.fulfill({ status: 200, contentType: "application/json", headers: cors, body: JSON.stringify({ schema: "ledgermath.api.series-month/1", url, derivations: {} }) });
+			}
+			const entry = PACK_FILES.get(url);
+			if (entry?.deferred) {
+				seen.drawerReads++;
+				return route.fulfill({ status: 200, contentType: "application/json", headers: cors, body: JSON.stringify(wholeOf(entry)) });
+			}
+			return route.fallback();
+		});
 	page.on("console", (m) => m.type() === "error" && !isQuiet(m.location().url) && seen.problems.push(`console error: ${m.text()}`));
 	page.on("pageerror", (e) => seen.problems.push(`uncaught error: ${e.message}`));
 	page.on("requestfailed", (r) => new URL(r.url()).origin === origin && seen.problems.push(`request failed: ${r.url()} (${r.failure()?.errorText})`));
@@ -327,6 +393,9 @@ async function watch(page: Page, origin: string, quiet?: string) {
 	page.on("requestfinished", (r) => isPack(r.url()) && seen.packsDone++);
 	return seen;
 }
+
+/** Waits until DRAWER has its file, and its histogram (the Series' own file, when the pack leaves it out) is drawn or said to be none. */
+const histogramSettled = (drawer: Locator) => drawer.locator('.ins-dist:not([data-hist="loading"]), .ins-main > .ins-title').first().waitFor({ timeout: 10000 }).then(() => drawer.locator('.ins-dist[data-hist="loading"]').waitFor({ state: "detached", timeout: 10000 }));
 
 /** Waits until the page has fetched the drawers pack, or says it did not within 10 s. */
 async function packIn(page: Page, seen: Awaited<ReturnType<typeof watch>>) {
@@ -1086,6 +1155,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 	const browser = await chromium.launch(executablePath ? { executablePath } : undefined);
 	const results: { name: string; problems: string[] }[] = [];
 	const pack = hasPack(root);
+	PACK_FILES = packFiles(root);
 	try {
 		const hasFindings = existsSync(join(root, FINDINGS_PATH.slice(1), "index.html"));
 		const hasMath = existsSync(join(root, MATH_PATH.slice(1), "index.html"));
@@ -1561,9 +1631,9 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			const page = await context.newPage();
 			const seen = await watch(page, origin, API);
-			// With a drawers pack the drawer's file comes from it: a request to the data API from / counts.
+			// With a drawers pack the drawer's file comes from it: a request to the data API from / counts, but for what the pack leaves out (isDrawerRead).
 			const fromHome: string[] = [];
-			const onHome = (r: { url(): string }) => r.url().startsWith(`${API}/`) && new URL(page.url()).pathname === "/" && fromHome.push(r.url());
+			const onHome = (r: { url(): string }) => r.url().startsWith(`${API}/`) && !isDrawerRead(r.url()) && new URL(page.url()).pathname === "/" && fromHome.push(r.url());
 			if (pack) page.on("request", onHome);
 			try {
 				await page.goto(`${origin}/`);
@@ -1705,7 +1775,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 					for (let i = from; i < (await cells.count()); i++) {
 						await cells.nth(i).click();
 						await drawer.waitFor({ timeout: 10000 });
-						await drawer.locator(".hist-plot, .muted").first().waitFor({ timeout: 10000 });
+						await histogramSettled(drawer);
 						if ((await range.locator("button").count()) === length) return i;
 					}
 					return -1;
@@ -1788,7 +1858,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				let chosen = false;
 				for (let i = 0; i < (await cells.count()) && !chosen; i++) {
 					await cells.nth(i).click();
-					await drawer.locator(".hist-plot, .muted").first().waitFor({ timeout: 10000 });
+					await histogramSettled(drawer);
 					const p99 = drawer.locator('.seg[aria-label="Range"]').getByRole("button", { name: "P99", exact: true });
 					if ((await p99.count()) === 0) continue;
 					await p99.click();
@@ -2056,7 +2126,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			results.push({ name: `the race charts of the showdowns and operation pages: freeze-frame, layout, axe-core${full ? ", every control, Live tail only once asked" : ""}, at ${size.name} size`, problems: seen.problems });
 			await context.close();
 		}
-		// /regions' Race view, at both sizes: from each Region, for TCP RTT, a lane a destination, each opening its pair's drawer and Close giving the focus back to it; Live tail from the drawers pack.
+		// /regions' Race view, at both sizes: from each Region, for TCP RTT, a lane a destination, each opening its pair's drawer and Close giving the focus back to it; Live tail from the lanes' own Series files.
 		for (const size of SIZES) {
 			const full = size.name === "desktop";
 			const context = await browser.newContext({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor, isMobile: size.isMobile, reducedMotion: "reduce", colorScheme: full ? "light" : "dark" });
@@ -2111,7 +2181,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				}
 				// Back to us-east-2: the controls, and a live tail from the pack.
 				await from.first().click();
-				if (full && pack && (await chart.count()) > 0) seen.problems.push(...(await raceProblems(page, chart, `/regions, Race, TCP RTT from us-east-2, at ${size.name} size`, true, () => api, !pack)));
+				// The drawers opened above asked the data API for what the pack leaves out: not the race's.
+				api = 0;
+				// Live tail takes each lane's own Series file for its histogram, which the pack leaves out.
+				if (full && pack && (await chart.count()) > 0) seen.problems.push(...(await raceProblems(page, chart, `/regions, Race, TCP RTT from us-east-2, at ${size.name} size`, true, () => api, true)));
 				// The percentile changed while a lane's drawer is open: the lane keeps its element, and Close still gives the focus back to it.
 				if ((await chart.count()) > 0) {
 					const where = `/regions, Race, TCP RTT from us-east-2, at ${size.name} size`;

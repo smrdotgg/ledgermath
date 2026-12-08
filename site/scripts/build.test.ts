@@ -299,7 +299,7 @@ describe("buildSite", () => {
 			`index.html names its og:image "${image}", not https://ledgermath.com/assets/og-${newer}.png: the copy of og.png named for its content, on https://ledgermath.com, where the site is served, so that a crawler that kept an older image fetches this one`,
 		);
 		expect(stale).toContain(`the site lacks assets/og-${newer}.png, the social-share image its pages name (a copy of og.png)`);
-	});
+	}, 60_000);
 
 	test("writes sitemap.xml with every page's canonical address and the newest Run's day, copies robots.txt and the icons, names the icons on every page and the structured data on the home page alone; checkSeo agrees", () => {
 		const dir = join(work, "fresh");

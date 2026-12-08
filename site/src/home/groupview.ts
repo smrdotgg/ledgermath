@@ -54,6 +54,26 @@ export function figuresOf(entry: Loose | undefined, cell: Pick<TimetableCell, "m
 	return { p50: p?.time_per_repetition_ns?.p50 ?? null, p99: null, p999: null, rate: p?.bytes_per_second?.p50 ?? null, cost, runs };
 }
 
+/**
+ * The unit cost of Group ID over every Run (ENTRY, its figures in D's Groups), as economics v1 gives
+ * it: its ratio, when economics v1 derived it from that Group (group_id) over the same Runs; else the
+ * figures of the Group in the longest window that holds every one of its Runs (its counted Runs there
+ * the same as over every Run: the same Runs, so the same figure). Null when neither gives it.
+ */
+export function allTimeGroupCost(d: Loose, econ: Loose | undefined, id: string, entry: Loose | undefined, costKey: CostKey): number | null {
+	if (!econ || !entry) return null;
+	const runs = entry.counted_runs ?? entry.pool?.runs;
+	const ratio = econ.ratios?.[costKey];
+	if (econ.group_id === id && ratio?.covered && typeof ratio.value === "number" && (econ.group_run_count === undefined || econ.group_run_count === runs)) return ratio.value;
+	if (typeof runs !== "number") return null;
+	for (const w of ["365d", "30d", "7d", "1d"]) {
+		const inWindow = d.windows?.[w]?.by_group?.[id] as Loose | undefined;
+		const figure = econ.windows?.[w]?.by_group?.[id]?.figures?.[costKey];
+		if (inWindow && (inWindow.counted_runs ?? inWindow.pool?.runs) === runs && typeof figure === "number") return figure;
+	}
+	return null;
+}
+
 /** One Group as the strip shows it. */
 export type GroupView = { id: string; first: string | null; newest: string | null; changed: string[] | null; figures: Figures };
 
@@ -73,7 +93,7 @@ export function windowView(f: Loose, cell: TimetableCell, row: Pick<TimetableRow
 	const ids: string[] = wd ? ((wd.groups ?? []) as string[]) : all.map((g) => g.id as string);
 	const groups = ids.map((id, i): GroupView => {
 		const entry = wd ? (wd.by_group?.[id] as Loose | undefined) : all.find((g) => g.id === id);
-		const gCost = costKey && ew ? (ew.by_group?.[id]?.figures?.[costKey] ?? null) : null;
+		const gCost = costKey ? (ew ? (ew.by_group?.[id]?.figures?.[costKey] ?? null) : allTimeGroupCost(d, econ, id, entry, costKey)) : null;
 		return {
 			id,
 			first: entry?.first_run_started_at ?? entry?.oldest_run_started_at ?? null,

@@ -1,7 +1,9 @@
 /**
  * The site's drawers pack: every Series file a drawer of `/` or `/regions` opens, trimmed to what
  * the drawers read (trimSeries in src/data/drawers.ts), in one static file, assets/drawers-<hash>.json,
- * keyed by Series id. The pages fetch it once, same-origin, after they load (src/home/loader.ts), so
+ * keyed by Series id. Of the pooled histograms, it keeps those of the Series HISTOGRAMS names alone
+ * (the scratchpad's operations, which /math reads from it and never from the API): any other
+ * drawer that draws one fetches its Series' own file from the API when it does. The pages fetch it once, same-origin, after they load (src/home/loader.ts), so
  * a drawer opens at once and asks the data API for nothing. It is not in any page's HTML or
  * script, and nothing preloads it: a page's first load weighs what it did without it.
  *
@@ -30,7 +32,7 @@ export type DrawersPack = {
 };
 
 /** The drawers pack of TREE, with what the build says of it; pack null when the tree holds none of the files. */
-export function drawersPack(tree: Tree, data: Pick<SiteData, "series" | "timetable" | "regions">): { pack: DrawersPack | null; notes: string[] } {
+export function drawersPack(tree: Tree, data: Pick<SiteData, "series" | "timetable" | "regions">, histograms: ReadonlySet<string> = new Set()): { pack: DrawersPack | null; notes: string[] } {
 	const wanted = drawerFiles(tree, data);
 	const notes: string[] = [];
 	const pack: Record<string, unknown> = {};
@@ -51,7 +53,7 @@ export function drawersPack(tree: Tree, data: Pick<SiteData, "series" | "timetab
 			notes.push(`${path}: ${problem}: Series ${row.id} is left out of the drawers pack, and its drawer fetches it from the API`);
 			continue;
 		}
-		pack[row.id] = trimSeries(json as Record<string, unknown>);
+		pack[row.id] = trimSeries(json as Record<string, unknown>, { histograms: histograms.has(row.id) });
 	}
 	if (present === 0) {
 		if (wanted.length > 0) notes.push(`the tree holds none of the ${wanted.length} Series files the drawers open (v1/series/): the site has no drawers pack, and every drawer fetches its file from the API`);

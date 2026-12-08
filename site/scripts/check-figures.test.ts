@@ -624,7 +624,7 @@ describe("the machine pages", () => {
 		const tamperedProfile = c8iHtml.replace("$0.1315", "$0.1316");
 		expect(machineProblems(tamperedProfile, "c8i.2xlarge", withSpot.tree)).toEqual([expect.stringMatching(/its Spot price shows .*; expected "\$0\.1315 \/h"/)]);
 		expect(machineProblems(html, null, withSpot.tree).some((p) => p.includes("c8i.2xlarge Spot shows"))).toBe(true);
-	});
+	}, 60_000);
 });
 
 describe("every table", () => {

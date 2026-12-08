@@ -2,7 +2,7 @@
 // else from the data API, each once. Against a stand-in fetch; no network. Run with `bun test` in site/.
 
 import { beforeEach, describe, expect, test } from "bun:test";
-import { createLoader, forgetPacks, loadPack, packEntryOk } from "./loader";
+import { createLoader, forgetPacks, histogramsDeferred, loadPack, packEntryOk, wholeFile } from "./loader";
 
 const PACK = "/assets/drawers-0123456789ab.json";
 const API = "https://api.ledgermath.com/v1/series/";
@@ -205,5 +205,79 @@ describe("without a pack (a build from a tree without Series files)", () => {
 		await settle();
 		await settle();
 		expect(loader.files()[url]).toMatchObject({ state: "ok", file: { whole: true } });
+	});
+});
+
+describe("files taken beside the pack (take): a Series' own file, a month of its Runs", () => {
+	test("each is fetched from the API once however many take it, and held", async () => {
+		const s = standin();
+		const loader = createLoader(null, s.get as never);
+		const url = `${API}aaa.json`;
+		const one = loader.take(url);
+		const two = loader.take(url);
+		await settle();
+		expect(s.api()).toEqual([url]);
+		expect(loader.extras()[url]).toMatchObject({ state: "ok", file: { whole: true } });
+		one();
+		two();
+		loader.take(url)();
+		await settle();
+		expect(s.api()).toEqual([url]);
+	});
+
+	test("one no taker wants any more is stopped on its way and forgotten; taken again, it is fetched again", async () => {
+		const signals: AbortSignal[] = [];
+		const s = standin({ hold: true });
+		const get = (url: string, init?: RequestInit) => {
+			if (init?.signal) signals.push(init.signal);
+			return s.get(url);
+		};
+		const loader = createLoader(null, get as never);
+		const url = `${API}2026-11.json`;
+		const release = loader.take(url);
+		expect(loader.extras()[url]).toEqual({ state: "loading" });
+		release();
+		expect(signals[0]!.aborted).toBe(true);
+		expect(loader.extras()[url]).toBeUndefined();
+		s.release();
+		await settle();
+		expect(loader.extras()[url]).toBeUndefined();
+		loader.take(url);
+		s.release();
+		await settle();
+		expect(s.api()).toEqual([url, url]);
+		expect(loader.extras()[url]?.state).toBe("ok");
+	});
+
+	test("a failure is said, and taking it again asks again", async () => {
+		let fail = true;
+		const asked: string[] = [];
+		const get = (url: string) => {
+			asked.push(url);
+			return Promise.resolve(fail ? new Response("no", { status: 503 }) : Response.json({ url, derivations: {} }));
+		};
+		const loader = createLoader(null, get as never);
+		const url = `${API}bbb.json`;
+		loader.take(url);
+		await settle();
+		expect(loader.extras()[url]?.state).toBe("error");
+		fail = false;
+		loader.take(url);
+		await settle();
+		expect(loader.extras()[url]?.state).toBe("ok");
+		expect(asked).toEqual([url, url]);
+	});
+
+	test("wholeFile is the Series' own file once taken, else the file held when it leaves no histogram out", async () => {
+		const s = standin();
+		const loader = createLoader(PACK, s.get as never);
+		await loader.warm();
+		const url = `${API}aaa.json`;
+		expect(wholeFile(loader, url)).toMatchObject({ id: "aaa" });
+		expect(histogramsDeferred({ deferred: ["histograms"] })).toBe(true);
+		expect(histogramsDeferred({})).toBe(false);
+		loader.take(url);
+		await settle();
+		expect(wholeFile(loader, url)).toMatchObject({ whole: true });
 	});
 });

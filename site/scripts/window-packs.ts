@@ -22,8 +22,14 @@ import { type SiteWindow, type WindowInfo, windowedTree, windowInfo } from "../s
 /** A window pack: its place in the site ("assets/window-…json"), its address ("/" and the file), and its text. */
 export type WindowPack = { file: string; url: string; json: string; window: SiteWindow; chunk: string };
 
-/** The packs' place in the site, as the scripts that fetch them name them. */
+/**
+ * The packs' place in the site, as the scripts that fetch them name them (windowPackFile's names):
+ * what `bun run check` finds them by (scripts/check-output.ts).
+ */
 export const WINDOW_PACK = /\/(assets\/window-(?:1d|7d|30d|365d|all)-[\w-]+-[0-9a-f]{12}\.json)\b/g;
+
+/** The place in the site of CHUNK's pack of window W whose text is JSON: named for its content. */
+export const windowPackFile = (w: SiteWindow, chunk: string, json: string) => `assets/window-${w}-${chunk}-${createHash("sha256").update(json).digest("hex").slice(0, 12)}.json`;
 
 export type WindowViews = {
 	info: WindowInfo;
@@ -71,7 +77,7 @@ export function windowViews(tree: Tree): WindowViews {
 			for (const w of info.available) {
 				if (w === info.default) continue;
 				const json = JSON.stringify(make(dataOf(w), w));
-				const file = `assets/window-${w}-${chunk}-${createHash("sha256").update(json).digest("hex").slice(0, 12)}.json`;
+				const file = windowPackFile(w, chunk, json);
 				written.push({ file, url: `/${file}`, json, window: w, chunk });
 				out[w] = `/${file}`;
 			}

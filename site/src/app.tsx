@@ -210,12 +210,12 @@ function Layout(props: { children?: JSX.Element }) {
 		performance.mark("hydrated");
 		document.documentElement.dataset.hydrated = "";
 		// The window the address names, if any, once the page the build rendered (in the default window) is the application's.
-		syncWindow(window.location.search, data.windows);
+		syncWindow(window.location.search, data.windows, !!untrack(page)?.windowed);
 	});
 	// After a page change: the tab's window goes with the reader, and an address that names one picks it (src/windows.tsx).
 	createEffect(
 		() => location.pathname + location.search,
-		() => syncWindow(window.location.search, data.windows),
+		() => syncWindow(window.location.search, data.windows, !!untrack(page)?.windowed),
 		{ defer: true },
 	);
 

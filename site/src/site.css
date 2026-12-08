@@ -236,6 +236,10 @@ tbody:first-of-type .section th { padding-top: 0; }
 .ins-side { border-left: 1px solid var(--off); padding-left: 1.5rem; }
 .ins-title { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 1rem; margin-bottom: .5rem; }
 .ins-title h3 { margin: 0; }
+/* What a panel of the drawer is of, beside its name: every Run, a window, a Group. */
+.ins-scope { font-size: .75rem; font-weight: normal; }
+/* The Runs over time, under a pooled histogram. */
+.ins-dist + .ins-title { margin-top: 1.25rem; }
 .ins-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .ins-facts, .hist-legend { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; margin-top: .5rem; color: var(--muted); font-size: .75rem; }
 .hist-legend { color: var(--fg); font-size: .8125rem; }
@@ -1143,7 +1147,6 @@ button.trend-group:hover, button.trend-group:focus-visible { border-left-color: 
 button.trend-group:hover span, button.trend-group:focus-visible span { color: var(--fg); border-color: var(--fg); }
 button.trend-group[aria-pressed="true"] { border-left: 1px solid var(--flag); }
 button.trend-group[aria-pressed="true"] span { color: var(--bg); background: var(--flag); }
-.trend-dot.off { opacity: .18; }
 .fd-when { font-size: .6875rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .fd-card:target { outline: 1px solid var(--flag); outline-offset: 2px; }
 @media (max-width: 44rem) {

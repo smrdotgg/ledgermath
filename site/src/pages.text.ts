@@ -40,6 +40,11 @@ export type SitePage = {
 	flags?: readonly string[];
 	/** A documentation page's Markdown, which the host serves at this address. */
 	markdown?: string;
+	/**
+	 * Whether the page shows its figures in the reader's sliding window (src/windows.tsx): only such
+	 * a page carries ?window= in its address, and the window switch.
+	 */
+	windowed?: true;
 };
 
 /**
@@ -131,6 +136,7 @@ export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "C
 
 export const HOME: SitePage = {
 	path: "/",
+	windowed: true,
 	file: "index.html",
 	title: "LedgerMath: Daily Cloud Benchmarks",
 	ogTitle: "LedgerMath: Daily Cloud Benchmarks",
@@ -159,6 +165,7 @@ export const HOME: SitePage = {
 
 export const REGIONS: SitePage = {
 	path: "/regions",
+	windowed: true,
 	file: "regions/index.html",
 	title: "Between Regions: LedgerMath",
 	description: "S3 throughput, S3 latency and TCP round trips from each of seven AWS Regions to each of the seven.",
@@ -180,6 +187,7 @@ export function opPage(benchmark: string): SitePage {
 	const meta = opMeta(benchmark);
 	return {
 		path: opPath(benchmark),
+		windowed: true,
 		file: `op/${benchmark}/index.html`,
 		title: `${meta.title} (${benchmark}): LedgerMath`,
 		description: `Every Series of ${benchmark} side by side, across machine types and settings: percentiles, rates and unit costs, with the measured code.`,
@@ -190,6 +198,7 @@ export function opPage(benchmark: string): SitePage {
 /** The showdowns' index (src/compare/Index.tsx): one card per showdown (src/data/showdowns.ts, src/data/compare.ts). */
 export const COMPARE: SitePage = {
 	path: COMPARE_PATH,
+	windowed: true,
 	file: "compare/index.html",
 	title: "Compare: LedgerMath",
 	description: "Showdowns: local NVMe against EBS, S3 requests side by side, loopback to cross-Region, and x86 against Graviton, every figure from the data.",
@@ -202,6 +211,7 @@ export const SHOWDOWN_TEXT: readonly string[] = ["← All showdowns", "Setup", "
 /** Each showdown's page (src/compare/Page.tsx), in SHOWDOWN_META's order. */
 export const SHOWDOWN_PAGES: readonly SitePage[] = SHOWDOWN_META.map((show) => ({
 	path: comparePath(show.slug),
+	windowed: true,
 	file: `compare/${show.slug}/index.html`,
 	title: `${show.title}: LedgerMath`,
 	description: show.lede,
@@ -214,6 +224,7 @@ export const COMPARE_PAGES: readonly SitePage[] = [COMPARE, ...SHOWDOWN_PAGES];
 /** The machine directory (src/machines/Index.tsx): one row per machine type the newest price file names (src/data/machines.ts). */
 export const MACHINES: SitePage = {
 	path: MACHINES_PATH,
+	windowed: true,
 	file: "machines/index.html",
 	title: "Machines: LedgerMath",
 	description: "Every machine type LedgerMath runs on: AWS's facts and On-Demand price, and its memory, local NVMe and S3 figures, every one from the data.",
@@ -244,6 +255,7 @@ export const MACHINE_TEXT: readonly string[] = ["← All machines", "Architectur
 export function machinePage(type: string): SitePage {
 	return {
 		path: machinePath(type),
+		windowed: true,
 		file: `machines/${type}/index.html`,
 		title: `${type}: LedgerMath`,
 		description: `${type} on AWS: its facts and price, and every operation of the timetable measured on it, by subsystem, every figure from the data.`,
@@ -258,6 +270,7 @@ export function machinePage(type: string): SitePage {
  */
 export const FINDINGS: SitePage = {
 	path: FINDINGS_PATH,
+	windowed: true,
 	file: "findings/index.html",
 	title: "Findings: LedgerMath",
 	description: "Cloud drift, code and kernel shifts, multimodal hosts and best value: every finding Method findings v1 reads from the data, each by a fixed rule, with its figures and its Series.",

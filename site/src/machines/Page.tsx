@@ -189,7 +189,7 @@ function ProfileTable(props: { rows: readonly ProfileRow[] }) {
 									</span>
 								</td>
 								<td class="num">
-									{isMachineCell(row.cell) && <Flags flags={row.cell.flags} sid={row.cell.id} />}
+									{isMachineCell(row.cell) && <Flags flags={row.cell.flags} sid={row.cell.id} context={row.label} />}
 									<Figure cell={cells.p50} />
 								</td>
 								<td class={{ num: true, wide: "short" in p99 && !!p99.wide }}>

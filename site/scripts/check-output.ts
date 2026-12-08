@@ -95,6 +95,7 @@ import { authorshipOf, BLOG_SECTION, pageFile, readLlmsTxt, SITE_ORIGIN } from "
 import { assetVersion, ogImagePath, ogImageUrl, servedOrigin } from "./share";
 import { readSitemap, ROBOTS_FILE, SITEMAP_FILE, SITEMAP_LIMIT, SITEMAP_URL } from "./sitemap";
 import { blogPages, docsPages, LLMS_TXT, machinePages, opPages } from "./site-pages";
+import { WINDOW_PACK } from "./window-packs";
 
 export { API_ORIGIN };
 
@@ -181,8 +182,6 @@ export const AHEAD_BUDGET_BYTES = 1_500_000;
 export const DRAWERS_BUDGET_BYTES = 1_500_000;
 /** The most one window pack may weigh, compressed: what a page fetches when the reader picks another window. */
 export const WINDOW_PACK_BUDGET_BYTES = 100_000;
-/** A window pack's place, as the scripts that fetch it name it. */
-const WINDOW_PACK = /\/(assets\/window-(?:1d|7d|30d|365d|all)-[\w-]+-[0-9a-f]{12}\.json)\b/g;
 /** The drawers pack's place, as the scripts that fetch it name it. */
 const DRAWERS_PACK = /\/(assets\/drawers-[0-9a-f]{12}\.json)\b/g;
 
