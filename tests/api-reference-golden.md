@@ -6,7 +6,7 @@
 
 - Address: `https://api.ledgermath.com/v1/small/<id>.json`.
 - Reached from: nowhere; it is a test's.
-- Schema: [A small file](https://github.com/smrdotgg/ledgermath/blob/main/schemas/small.schema.json), kept with LedgerMath's source; the API does not serve it.
+- Schema: [A small file](https://github.com/smrdotgg/ledgermath/blob/main/schemas/small.schema.json), kept in LedgerMath's source repository. The API does not serve it.
 
 ## What its schema says
 
@@ -19,7 +19,7 @@ Its description is long enough to fold, so a reader sees its first sentence and 
 
 ## Example
 
-An excerpt, made by the generator, of the file at [https://api.ledgermath.com/v1/small/abc.json](https://api.ledgermath.com/v1/small/abc.json) (700 bytes) as LedgerMath's fixed sample took it on 2026-11-26; that address serves the file as it is now.
+An excerpt of [https://api.ledgermath.com/v1/small/abc.json](https://api.ledgermath.com/v1/small/abc.json) (700 bytes) from LedgerMath's fixed sample on 2026-11-26. That address serves the current version of the file.
 
 ```json
 {
@@ -43,7 +43,7 @@ An excerpt, made by the generator, of the file at [https://api.ledgermath.com/v1
 <details>
 <summary>What the excerpt leaves out, in 2 places</summary>
 
-The excerpt is made by one rule, applied at every depth, and changes nothing else. A list of more than one element keeps its first, unless every element is a string, a number, true, false or null and the list takes at most 120 characters as JSON: then it is kept whole. An object keeps every member its schema names, but of members whose schemas are each nothing but a reference to one and the same definition (such as a request's eight phases), it keeps the first. Of an object's members whose names its schema does not fix, it keeps the first, then each next one while the values kept, as excerpted, take at most 300 bytes as JSON, and none after the first that does not fit. A string longer than 160 characters keeps its first 160 and ends with …
+The excerpt follows one rule at every depth and changes nothing else. A multi-element list keeps only its first element, unless every item is a primitive value and the JSON fits within 120 characters. An object keeps every member named by its schema. When multiple named members share the same `$ref` shape with no own description, it keeps only the first. For unlisted member names, it keeps the first and adds more while the excerpted values stay within 300 bytes of JSON. Strings longer than 160 characters keep their first 160 characters and end with …
 
 - `items`: its first element of 3
 - `tags.note`: its first 160 of 400 characters
@@ -52,7 +52,7 @@ The excerpt is made by one rule, applied at every depth, and changes nothing els
 
 ## Fields
 
-Each field is named by its path from the top of the file: `a.b` is the member `b` of the object `a`, `[]` stands for each element of a list, `*` for a member whose name is not fixed (its object's type says when the names must match a pattern), and a name with a dot in it is written `["p99.9"]`. Under each path are its type and whether it is required (present wherever the object holding it is) or optional (it may be absent). An object said to have no other members holds none but those listed for it; any other object may hold members this page does not list. A shape used in more than one place is described once, under [Shared shapes](#shared-shapes), and each place links to it. Version 1 only ever gains fields, so a file may hold a field this page does not list yet: a reader ignores it.
+Each field is named by its path from the top of the file. `a.b` is member `b` of object `a`, `[]` is each list element, and `*` is any dynamic member name. Names containing a dot are written `["p99.9"]`. Each heading lists its type and whether it is required or optional. Objects with no other members allow only the fields listed. Any other object may include unlisted members. Shapes used in more than one place are described once under [Shared shapes](#shared-shapes), and each use links there. Version 1 only ever gains fields, so a file may include unlisted fields that readers ignore.
 
 ### `kind`
 
@@ -153,7 +153,7 @@ Whether it holds more than it says.
 
 ## Shared shapes
 
-`…` stands for the path at which the shape is used; each shape gives every place it is used.
+`…` stands for the path where the shape is used. Each shape lists every place that uses it.
 
 ### Shape `item`
 
@@ -161,7 +161,7 @@ object
 
 One item.
 
-Used at `items[]` and `first`.
+Used at: `items[]` and `first`.
 
 #### `….name`
 

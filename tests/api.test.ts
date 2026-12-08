@@ -408,16 +408,16 @@ describe("a benchmark's list of Series", () => {
 		const flat = (value: string): string => value.replace(/\s+/g, " ");
 		const rule = flat(LIST_UPDATES);
 		// Each file is whole; fetched together they can be of different updates, for the causes the month files' rule gives; and what a reader does.
-		expect(rule).toContain("The table of contents, a benchmark's list, the list of every Series and a Series' file are each whole, but fetched together they can be of different updates of the files:");
-		expect(rule).toContain("a cache may hold one of them from before another changed, and an update that stopped part way leaves them so until the next one.");
+		expect(rule).toContain("The table of contents, benchmark lists, the full Series list, and Series files are each written whole. Fetched together, however, they can come from different updates.");
+		expect(rule).toContain("a cache may hold an older copy, and an interrupted update leaves files from different updates.");
 		expect(rule).toContain("Their counts and rows can then differ");
-		expect(rule).toContain("where two of them differ, it fetches them again later");
+		expect(rule).toContain("When two files disagree, fetch them again later until both come from the same update.");
 		// Where a reader of benchmarks meets it: right after the promise of the same rows, which says when it holds.
 		const index = json(tree, "v1/index.json");
-		expect(index.benchmarks.about).toContain(`in files of one update, each row is the same, byte for byte, in the same order. ${LIST_UPDATES} `);
-		expect(index.benchmarks.about.indexOf(LIST_UPDATES)).toBeLessThan(index.benchmarks.about.indexOf("Every benchmark whose name"));
+		expect(index.benchmarks.about).toContain(`In files from one update, each row matches v1/series.json byte for byte in the same order. ${LIST_UPDATES} `);
+		expect(index.benchmarks.about.indexOf(LIST_UPDATES)).toBeLessThan(index.benchmarks.about.indexOf("Every benchmark name"));
 		const schema = (name: string): Json => JSON.parse(readFileSync(join(ROOT, "schemas", "api", "v1", `${name}.schema.json`), "utf8"));
-		expect(schema("benchmark").description).toContain(`and in files of one update the same, value for value and byte for byte, in the same order;`);
+		expect(schema("benchmark").description).toContain("value for value and byte for byte in the same order within one update.");
 		expect(schema("benchmark").description).toContain(LIST_UPDATES);
 		expect(schema("series-list").description).toContain("byte for byte as they are here when both files are of one update");
 		// No published words promise the same rows without saying when.

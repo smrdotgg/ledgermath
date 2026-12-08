@@ -590,7 +590,7 @@ function walkObject(m: Model, v: View, path: readonly Step[], level: number): vo
 		const requiring = field.shapes.filter((i) => shapeViews[i]?.required.has(field.name));
 		const optional = field.shapes.filter((i) => !requiring.includes(i));
 		const words = [requiring.length > 0 ? `required in ${shapeList(requiring)}` : "", optional.length > 0 ? `optional in ${shapeList(optional)}` : ""].filter((part) => part !== "");
-		emitField(m, { name: field.name }, field.schema, path, level, words.join("; "));
+		emitField(m, { name: field.name }, field.schema, path, level, words.join(", "));
 	}
 	for (const conditional of v.conditionals) emitConditional(m, conditional, path, level);
 }
@@ -620,7 +620,7 @@ function requiredWords(name: string, v: View, shapes: readonly View[]): string {
 	const absent = shapes.flatMap((shape, i) => (shape.properties.some(([known, schema]) => known === name && schema === false) ? [i] : []));
 	const words = [requiring.length > 0 ? `required in ${shapeList(requiring)}` : "optional"];
 	if (absent.length > 0) words.push(`absent in ${shapeList(absent)}`);
-	return words.join("; ");
+	return words.join(", ");
 }
 
 /** What a value of one shape, or under one condition, has: "has `a`, may have `b`, and has no other member". */
@@ -632,7 +632,7 @@ function membersSentence(v: View, others: readonly string[] = []): string {
 	if (required.length > 0) parts.push(`has ${orList(required, "and")}`);
 	if (optional.length > 0) parts.push(`may have ${orList(optional, "and")}`);
 	if (never.length > 0) parts.push(`never has ${orList(never)}`);
-	if (v.additional === false) parts.push(others.length > 0 ? `has no other member but ${orList(others.map(code), "and")}` : "has no other member");
+	if (v.additional === false) parts.push(others.length > 0 ? `has no other member except ${orList(others.map(code), "and")}` : "has no other member");
 	if (parts.length === 0) return "";
 	return parts.length === 1 ? parts[0] as string : `${parts.slice(0, -1).join(", ")}, and ${parts.at(-1)}`;
 }
@@ -709,7 +709,7 @@ function shapeSections(m: Model): string[] {
 			groups.push(`${orList(uses.filter((one) => one.shape === holder).map((one) => code(one.path)), "and")} in ${shapeLink(holder)}`);
 		}
 		const filled = [...blocks];
-		filled[usesAt] = `Used at ${groups.join("; ")}.`;
+		filled[usesAt] = `Used at: ${groups.join(", ")}.`;
 		return filled;
 	});
 }
@@ -873,10 +873,12 @@ const link = (url: string): string => `[${url}](${url})`;
 
 /** The rule excerpt() follows, in words: what the page prints with every list of what an example left out. */
 export const EXCERPT_RULE =
-	`The excerpt is made by one rule, applied at every depth, and changes nothing else. A list of more than one element keeps its first, unless every element is a string, a number, true, false or null and the list takes at most ${SHORT_LIST} characters as JSON: then it is kept whole. ` +
-	"An object keeps every member its schema names, but of members whose schemas are each nothing but a reference to one and the same definition (such as a request's eight phases), it keeps the first. " +
-	`Of an object's members whose names its schema does not fix, it keeps the first, then each next one while the values kept, as excerpted, take at most ${MEMBERS_BUDGET} bytes as JSON, and none after the first that does not fit. ` +
-	`A string longer than ${STRING_CUT} characters keeps its first ${STRING_CUT} and ends with …`;
+	"The excerpt follows one rule at every depth and changes nothing else. " +
+	`A multi-element list keeps only its first element, unless every item is a primitive value and the JSON fits within ${SHORT_LIST} characters. ` +
+	"An object keeps every member named by its schema. " +
+	"When multiple named members share the same `$ref` shape with no own description, it keeps only the first. " +
+	`For unlisted member names, it keeps the first and adds more while the excerpted values stay within ${MEMBERS_BUDGET} bytes of JSON. ` +
+	`Strings longer than ${STRING_CUT} characters keep their first ${STRING_CUT} characters and end with …`;
 
 function leftOut(cuts: readonly Cut[]): string {
 	if (cuts.length === 0) return "The example is the whole file.";
@@ -934,14 +936,15 @@ function exampleBlocks(root: Json, page: FilePage, source: ExampleSource): strin
 		const shown = chosen.map((at) => JSON.stringify(excerpt(root, events[at], root, `line ${at + 1}`, cuts)));
 		const ownWords = own === -1 ? "" : `, and the first of the benchmark's own events (${code(String(events[own]?.event))})`;
 		return [
-			`${plural(chosen.length, "line")} of the ${count(lines.length)} of the stream at ${link(source.url)} (${count(source.bytes.length)} bytes), the stdout of the Run at ${source.runUrl === undefined ? "its Run file" : link(source.runUrl)}, as LedgerMath's fixed sample took it on ${source.takenOn}: the first line of each of the six universal events the stream holds${ownWords}, each an excerpt the generator made.`,
+			`${plural(chosen.length, "line")} of the ${count(lines.length)} in ${link(source.url)} (${count(source.bytes.length)} bytes), from ${source.runUrl === undefined ? "its Run file" : link(source.runUrl)} on ${source.takenOn}. ` +
+				`Shows the first line of each universal event present${ownWords}, excerpted by the generator.`,
 			exampleCode(shown.join("\n"), "jsonl", "JSON, one event a line"),
 			leftOut(cuts),
 		];
 	}
 	const shown = excerpt(root, JSON.parse(text), root, "", cuts);
 	return [
-		`An excerpt, made by the generator, of the file at ${link(source.url)} (${count(source.bytes.length)} bytes) as LedgerMath's fixed sample took it on ${source.takenOn}; ${page.writtenOnce ? "the file is never edited, so that address serves the same bytes." : "that address serves the file as it is now."}`,
+		`An excerpt of ${link(source.url)} (${count(source.bytes.length)} bytes) from LedgerMath's fixed sample on ${source.takenOn}. ${page.writtenOnce ? "This file is never edited, so that address serves the same bytes." : "That address serves the current version of the file."}`,
 		exampleCode(formatJson(shown), "json", "JSON"),
 		leftOut(cuts),
 	];
@@ -954,7 +957,7 @@ function schemaLink(page: FilePage, schema: Json): string {
 	const title = markdownText(String(schema.title ?? page.schema));
 	const served = API_SCHEMAS.find((one) => one.source === page.schema);
 	if (served !== undefined) return `Schema: [${title}](${DEFAULT_BASE}/v1/schemas/${served.name}.schema.json), served by the API.`;
-	return `Schema: [${title}](${REPOSITORY}/blob/main/${page.schema}), kept with LedgerMath's source; the API does not serve it.`;
+	return `Schema: [${title}](${REPOSITORY}/blob/main/${page.schema}), kept in LedgerMath's source repository. The API does not serve it.`;
 }
 
 /** A file page: its title and first paragraph, where the file is, the schema's own description, an example, every field, and the shared shapes. */
@@ -965,13 +968,15 @@ export function schemaPage(page: FilePage, schema: Json, source: ExampleSource):
 	const fields = m.blocks;
 	const shapes = shapeSections(m);
 	const legend = [
-		`Each field is named by its path from the top of the ${page.sample === "events" ? "line" : "file"}: ` +
-			"`a.b` is the member `b` of the object `a`, `[]` stands for each element of a list, `*` for a member whose name is not fixed (its object's type says when the names must match a pattern), and a name with a dot in it is written `[\"p99.9\"]`. Under each path are its type and whether it is required (present wherever the object holding it is) or optional (it may be absent).",
-		"An object said to have no other members holds none but those listed for it; any other object may hold members this page does not list.",
+		`Each field is named by its path from the top of the ${page.sample === "events" ? "line" : "file"}. ` +
+			"`a.b` is member `b` of object `a`, `[]` is each list element, and `*` is any dynamic member name. " +
+			'Names containing a dot are written `["p99.9"]`. ' +
+			"Each heading lists its type and whether it is required or optional.",
+		"Objects with no other members allow only the fields listed. Any other object may include unlisted members.",
 	];
-	if (schema.additionalProperties === false) legend.push("The file holds no top-level member but those below.");
-	if (shapes.length > 0) legend.push("A shape used in more than one place is described once, under [Shared shapes](#shared-shapes), and each place links to it.");
-	if (page.v1) legend.push("Version 1 only ever gains fields, so a file may hold a field this page does not list yet: a reader ignores it.");
+	if (schema.additionalProperties === false) legend.push("The file allows only the top-level members listed below.");
+	if (shapes.length > 0) legend.push("Shapes used in more than one place are described once under [Shared shapes](#shared-shapes), and each use links there.");
+	if (page.v1) legend.push("Version 1 only ever gains fields, so a file may include unlisted fields that readers ignore.");
 	if (page.fieldsNote !== undefined) legend.push(page.fieldsNote);
 	const blocks = [
 		`# ${page.title}`,
@@ -987,7 +992,7 @@ export function schemaPage(page: FilePage, schema: Json, source: ExampleSource):
 		...fields,
 	];
 	if (shapes.length > 0) {
-		blocks.push("## Shared shapes", "`…` stands for the path at which the shape is used; each shape gives every place it is used.", ...shapes);
+		blocks.push("## Shared shapes", "`…` stands for the path where the shape is used. Each shape lists every place that uses it.", ...shapes);
 	}
 	return `${blocks.join("\n\n")}\n`;
 }

@@ -33,6 +33,7 @@ import { eachAtMost, type RecordStore, type ReduceCounts, reduceStreams, type St
 import { compareText, type FetchBlob, parseDumpIndex, type Run, type RunExit, type RunFile } from "../../run";
 import { leastCount, PERCENTILES, SUB_BINS, TALLY_PRECISION, percentileOfSorted } from "../../requests/v1/numbers";
 import { type BlobMap, type Facts, failureText, LEFT_OUT, type LeftOut, SPLIT_FACTS, type SplitFact, splitFacts } from "../../runs/v1/facts";
+import { PUBLISHED_LEFT_OUT } from "../../runs/v1/words";
 import { groupLetter } from "../../runs/v1/index";
 import { countProblem } from "../../runs/v1/stream";
 import { type CitedRun, compareSeries, readRuns, type SeriesIdentity, seriesIdentity, seriesKey, seriesKeyText, type UnreadableRun } from "../../series";
@@ -52,75 +53,64 @@ const pct = (perMille: number): string => `${perMille / 10}th`;
 
 export const DEFINITIONS: Record<string, string> = {
 	applies_to:
-		"The Series, as LedgerMath defines it (not this Method), any of whose Runs' streams holds an op_histogram event " +
-		"carrying a string metric; every Run of such a Series is then shown, counted or not. No benchmark is named: a " +
-		"stream holds operations when it holds an op_histogram, whatever wrote it.",
+		"Every Series (as LedgerMath defines it, not this Method) where any Run stream holds an op_histogram event with a string metric. " +
+		"Every Run of such a Series appears here, counted or not. " +
+		"No benchmark is named explicitly: any stream holding an op_histogram is included.",
 	op_histogram:
-		"One event of a stream: a benchmark's tally of the times of one kind of operation (its metric, such as a read, a " +
-		"round trip or a request), in nanoseconds of the Run's clock. Its members: metric, a word of a-z, 0-9 and _ " +
-		"starting with a letter; unit \"ns\"; sub_bins 64; interval (optional), what the times cover, in the benchmark's " +
-		"words; count, every time tallied; min_ns, max_ns and sum_ns, the least, greatest and sum of them, exactly; " +
-		"overflow, the times past the last bin; overflow_from_ns (optional), the least time counted in overflow; and " +
-		"bins, each [lower_ns, upper_ns, count] for a bin of the histogram (see histogram) that holds a time, " +
-		"upper_ns exclusive, in rising order. Other members are not read.",
+		"One stream event tallying operation times for a metric (such as a read, round trip, or request) in nanoseconds of the Run's clock. " +
+		"Fields: metric (a-z, 0-9, and _ starting with a letter), unit \"ns\", sub_bins 64, and optional interval text. " +
+		"It also reports exact count, min_ns, max_ns, sum_ns, overflow count, optional overflow_from_ns, and non-empty bins. " +
+		"Each bin is [lower_ns, upper_ns, count] with exclusive upper_ns in rising order (see histogram). " +
+		"Other members are ignored.",
 	metric:
-		"A Run's figures are given per metric. A Run may give several (one op_histogram each); two op_histograms of one " +
-		"Run naming one metric break the contract.",
+		"A Run's figures are given per metric. " +
+		"A Run may report several metrics (one op_histogram each), while duplicate metric names in one Run break the contract.",
 	per_run:
-		"For each metric of a counted Run, read from its own op_histogram: count, the times tallied, overflow included; " +
-		"overflow; min_ns, max_ns and mean_ns (sum_ns / count), exactly, or null when the count is 0; and each " +
-		"percentile the count supports (see support) by linear interpolation between closest ranks (R type 7): with n " +
-		"times ranked and h = (n − 1) × q / 1000 for the q-th per mille, x[⌊h⌋] + (h − ⌊h⌋) × (x[⌊h⌋+1] − x[⌊h⌋]), " +
-		"each ranked time but the least and greatest read as the middle of its bin (the time itself in a bin of width 1), " +
-		"held between the least and greatest, so each percentile is within " +
-		`${(TALLY_PRECISION * 100).toFixed(2)}% of the exact percentile of the same times. The times past the bins ` +
-		"(overflow) rank above every binned time: the greatest of them is max_ns, and a percentile that needs another of " +
-		"them is null. No figure is read from anything but the op_histogram.",
+		"For each metric of a counted Run, reports exact count (including overflow), overflow, min_ns, max_ns, and mean_ns (sum_ns / count, or null if count is 0). " +
+		"Each supported percentile (see support) uses R type 7 linear interpolation: with n ranked times and h = (n − 1) × q / 1000, x[⌊h⌋] + (h − ⌊h⌋) × (x[⌊h⌋+1] − x[⌊h⌋]). " +
+		"Each ranked time except the minimum and maximum uses its bin midpoint (or exact value for width-1 bins), clamped between min_ns and max_ns. " +
+		`Each percentile stays within ${(TALLY_PRECISION * 100).toFixed(2)}% of the exact percentile of the same times. ` +
+		"Overflow times rank above every binned time: the largest is max_ns, and any percentile needing another overflow time is null. " +
+		"No figure comes from anything except the op_histogram.",
 	support:
-		"The q-th per-mille percentile of n times is reported only when n × (1000 − q) ≥ 1000: at least one time is " +
-		`expected above it. So the ${PERCENTILES.map(({ perMille }) => `${pct(perMille)} needs ${leastCount(perMille)}`).join(", ")} ` +
-		"times; null otherwise. n − ⌈h⌉ times are ranked at or above a percentile reported (ties counted by rank).",
+		"The q-th per-mille percentile of n times is reported only when n × (1000 − q) ≥ 1000, so at least one time is expected above it. " +
+		`Thus the ${PERCENTILES.map(({ perMille }) => `${pct(perMille)} needs ${leastCount(perMille)}`).join(", ")} times, and is null otherwise. ` +
+		"Exactly n − ⌈h⌉ times rank at or above a reported percentile (ties counted by rank).",
 	histogram:
-		`The bins of every op_histogram, the same for every Run, so histograms add: below ${2 * SUB_BINS} ns every ` +
-		`nanosecond is a bin of its own; from ${2 * SUB_BINS} ns each doubling [2^e, 2^(e+1)) is cut into ${SUB_BINS} bins of ` +
-		`width 2^(e−6): bin = ${SUB_BINS} × (e − 5) + ⌊ns / 2^(e−6)⌋ − ${SUB_BINS}, with e = ⌊log2 ns⌋. A bin is at most 1/${SUB_BINS} ` +
-		"as wide as the least time in it. A pooled histogram is written as [bin, count] pairs in bin order, no empty bin.",
+		`Every op_histogram shares the same fixed bins across all Runs so histograms add cleanly. ` +
+		`Below ${2 * SUB_BINS} ns, every nanosecond has a separate bin. ` +
+		`From ${2 * SUB_BINS} ns, each doubling [2^e, 2^(e+1)) splits into ${SUB_BINS} bins of width 2^(e−6), where e = ⌊log2 ns⌋. ` +
+		`The bin index is ${SUB_BINS} × (e − 5) + ⌊ns / 2^(e−6)⌋ − ${SUB_BINS}, and each bin is at most 1/${SUB_BINS} as wide as its minimum time. ` +
+		"A pooled histogram stores [bin, count] pairs in bin order with no empty bins.",
 	pooled:
-		"Across the counted Runs of a Series, and of each group, per metric: the Runs' histograms summed, bin by bin, " +
-		"their overflows and sums added. When the Runs' overflows start at different times, the sum is coarsened at the " +
-		"lowest start among the Runs that overflowed (overflow_from_ns, else the end of the last bin, never below min_ns): " +
-		"every time in a bin reaching past it is counted in overflow instead, so that no binned time ranks above an " +
-		"overflowed time it may be below. count, overflow, min_ns, max_ns and mean_ns are exact; each percentile is read " +
-		"from the sum by the same rule as per Run. runs is how many counted Runs gave the metric. Only a pool carries a " +
-		"histogram; a Run's own figures do not.",
+		"Across the counted Runs of a Series and each group, per metric, the Runs' histograms, overflows, and sums are added bin by bin. " +
+		"If Runs start overflowing at different times, the sum coarsens at the lowest overflow start among overflowing Runs (overflow_from_ns or last bin end, at least min_ns). " +
+		"Any bin extending past that threshold moves into overflow so no binned time ranks above an overflowed time. " +
+		"count, overflow, min_ns, max_ns, and mean_ns are exact, and percentiles use the per-Run rule on the summed histogram. " +
+		"runs counts how many counted Runs reported the metric. " +
+		"Only pools carry a histogram, not individual Runs.",
 	bytes_per_second:
-		"Per counted Run whose stream holds a throughput_sample event: the median, over its counted samples (warmup false), " +
-		"of each one's throughput_sample.throughput_bps (the mean of the two middle values when there is an even number), " +
-		"0 for a sample in which nothing completed; null when a counted sample holds no throughput_sample, more than one, " +
-		"or one whose throughput_bps is not a finite number of at least 0. Per other counted Run whose stream observed " +
-		"bytes_per_repetition: bytes_per_repetition × 10^9 / the median, over its counted samples, of (sample_ended.t − " +
-		"sample_started.t) / repetitions, as Method runs v1 gives it; null otherwise, or when that is not a finite number " +
-		"above 0. Per pool: the least, the median (as per Run) and the greatest of its Runs' figures, with how many Runs " +
-		"gave one; null when none did. Context beside the times, not a time.",
+		"For a counted Run with throughput_sample events, takes the median throughput_bps across counted samples (warmup false), averaging the two middle values when even. " +
+		"Uses 0 for a sample where nothing completed, or null if a counted sample has zero or multiple throughput_sample events or an invalid throughput_bps. " +
+		"For any other counted Run with observed bytes_per_repetition, computes bytes_per_repetition × 10^9 divided by the median sample duration per repetition, matching Method runs v1. " +
+		"Returns null otherwise or when the result is not finite and positive. " +
+		"For each pool, reports runs, min, p50, and max across Run figures, or null when none exists. " +
+		"This metric provides context beside latency figures.",
 	groups:
-		"Method runs v1's groups: within a Series, the Runs whose split facts are all equal, lettered in the order each " +
-		"first appears; the same letters runs v1 gives the same Runs.",
+		"Uses Method runs v1's groups: Runs within a Series whose split facts are all equal, lettered in order of first appearance. " +
+		"Every Run gets the same group letter as in runs v1.",
 	counted:
-		"A Run counts when its binary exited 0 or 4, every stdout line is an event that matches the events schema (which " +
-		"the data API serves at v1/schemas/events.schema.json), the stream obeys every order rule Method runs v1's " +
-		"definition counted lists (among them that its started does not say quick: true), the stream has as many counted samples as the Run asked " +
-		"for (fewer: the Run was cut short), every timestamp is a whole number a JavaScript number holds exactly (at most " +
-		"2^53 − 1), the stream holds an op_histogram carrying a string metric, and every op_histogram in it reads as the " +
-		"definition op_histogram says, its figures whole numbers a JavaScript number holds exactly, each bin's lower_ns " +
-		"the least time of a bin and upper_ns that plus the bin's width, its bins' counts (each at least 1, in strictly " +
-		"rising order, none reaching past overflow_from_ns) plus overflow equal to count, an empty one all zeros, " +
-		"otherwise min_ns ≤ max_ns, min_ns in the first bin when any time is binned, max_ns in the last bin when none " +
-		"overflowed and at or past the overflow's start when some did, and sum_ns between count × min_ns and count × " +
-		"max_ns; no two naming one metric. An exit 4 (the binary saw an operation fail, or ended early) counts only " +
-		"when at least one of its op_histograms has a count above 0. The Method counts no failed operation: it reads " +
-		"only what was timed, each metric's count beside the Run's counted samples. Any other Run is failed: shown, " +
-		"with its reasons (the first 10, each cut to its first 500 characters, then how many more there are), and in no " +
-		"figure.",
+		"A Run counts when its binary exited 0 or 4, every stdout line matches the events schema (v1/schemas/events.schema.json), and the stream obeys runs v1 order rules. " +
+		"The stream must exclude quick: true, include every requested counted sample, and use exact JavaScript integer timestamps (at most 2^53 − 1). " +
+		"It must hold at least one op_histogram with a string metric, with no duplicate metric names. " +
+		"Every op_histogram must match the op_histogram definition with exact JavaScript integer fields and valid bin boundaries matching bin width. " +
+		"Bins must be in strictly rising order with positive counts staying below overflow_from_ns, and binned counts plus overflow must equal count. " +
+		"An empty histogram must be all zeros. " +
+		"Otherwise min_ns ≤ max_ns, min_ns lies in the first bin if any time is binned, and sum_ns lies between count × min_ns and count × max_ns. " +
+		"Also max_ns lies in the last bin when overflow is 0, or at or above the overflow start when overflow is positive. " +
+		"An exit-4 Run (an operation failed or stopped early) counts only when at least one op_histogram has count above 0. " +
+		"This Method does not count failed operations: it reads timed operations alongside counted samples. " +
+		"Any other Run is failed: shown with its first 10 reasons (truncated to 500 characters each, plus the remaining count) and excluded from every figure.",
 };
 
 // ---------------------------------------------------------------- what it writes
@@ -401,7 +391,7 @@ export function derive(files: readonly RunFile[], gathered: Gathered): Derivatio
 		percentiles: PERCENTILE_FIGURES.map(({ name, perMille }) => ({ name, per_mille: perMille, least_count: leastCount(perMille) })),
 		histogram: { bins_per_doubling: SUB_BINS, exact_below_ns: 2 * SUB_BINS, precision: TALLY_PRECISION, definition: DEFINITIONS.histogram as string },
 		split_on: SPLIT_FACTS,
-		left_out: LEFT_OUT,
+		left_out: PUBLISHED_LEFT_OUT,
 		runs_read: files.length,
 		unreadable,
 		derivations: [...bySeries.values()].map(deriveSeries).sort((a, b) => compareSeries(a.series, b.series)),

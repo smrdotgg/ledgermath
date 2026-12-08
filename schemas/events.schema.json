@@ -2,11 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:ledgermath:events:1",
   "title": "Event",
-  "description": "One line of a benchmark's stdout. A benchmark prints a stream of these, one JSON object per line, and nothing else on stdout. The six universal events below have exactly the fields listed. A benchmark may also emit events of its own, under any other name, with any fields beside `event` and `t`. A schema of one line cannot hold the stream's order, which is a rule of its own: started first and once, and in a stream that is recorded without quick: true; finished last and once; samples numbered from 0 in order, each starting only when none is open and at a t no earlier than the previous sample's sample_ended; every sample_ended closing the open sample, of the same number, at a t no earlier than its start, and every sample closed; each observed key once; exactly one verified; and at least one sample whose warmup is false.",
+  "description": "One line of a benchmark's stdout. A benchmark prints a JSONL stream of these objects and nothing else on stdout. The six universal events below have fixed fields, while a benchmark may also emit custom events under any other name with extra fields beside `event` and `t`. Stream ordering is enforced separately across lines. The stream must start once with `started` (without `quick: true` in recorded runs) and end once with `finished`. Samples start at 0 in order, with each starting only when no sample is open and at or after the previous `sample_ended`. Every `sample_ended` closes the open sample of the same number at or after its start, and all samples must close. Each `observed` key may appear once, `verified` must appear once, and at least one sample must have `warmup` set to false.",
   "type": "object",
   "required": ["event", "t"],
   "properties": {
-    "event": { "description": "The event's name: one of the six universal events, started, observed, sample_started, sample_ended, verified and finished, whose fields are fixed; or a benchmark's own, under any other name.", "type": "string", "minLength": 1 },
+    "event": { "description": "The event name: one of the six fixed universal events (`started`, `observed`, `sample_started`, `sample_ended`, `verified`, `finished`), or any custom benchmark event name.", "type": "string", "minLength": 1 },
     "t": {
       "description": "Whole nanoseconds on the clock that `started` names.",
       "type": "integer",
@@ -35,7 +35,7 @@
             "minimum": 0
           },
           "quick": {
-            "description": "True for a developer's trial stream, from the binary's quick mode. The scheduled box never asks for quick mode; a runner told to run quick passes it on and still writes the Run, but no Method counts a Run whose stream says quick: true.",
+            "description": "True for a developer's trial stream from quick mode. Scheduled runs never enable quick mode. A runner invoked in quick mode still writes the Run, but no Method counts a Run with `quick: true`.",
             "type": "boolean"
           }
         },
@@ -45,12 +45,12 @@
     {
       "if": { "properties": { "event": { "const": "observed" } } },
       "then": {
-        "description": "What the program observed about its own work. May appear more than once; each key appears once across all of them.",
+        "description": "What the program observed about its own work. This event may appear more than once, and each key may appear only once across all of them.",
         "required": ["values"],
         "properties": {
           "event": true,
           "t": true,
-          "values": { "description": "What the benchmark observed of its own run, by key, as the benchmark documents them: the counterparts of its parameters, and whatever else it records of the run (http_get's include the cost of a clock read, how many responses had each status, how many lines it withheld, and why it ended early). Never a value merely read back from its environment. bytes_per_repetition, when present, is what bytes per second are derived from.", "type": "object" }
+          "values": { "description": "Benchmark-documented observations by key, such as parameter counterparts and run details (for example, http_get records clock read cost, status counts, withheld lines, and why it stopped early). Values are measured during the run, never echoed from the environment. When present, `bytes_per_repetition` is used to derive bytes per second.", "type": "object" }
         },
         "additionalProperties": false
       }
@@ -64,7 +64,7 @@
           "event": true,
           "t": true,
           "sample": { "description": "The sample's number: from 0, in stream order.", "type": "integer", "minimum": 0 },
-          "warmup": { "description": "True for a warmup sample: printed and tagged, never dropped, and not a counted sample, so neither one of the LM_SAMPLES samples the stream must hold nor among the samples a Method takes times from. A benchmark's own counts in its observed values may include it: http_get's requests_made does.", "type": "boolean" },
+          "warmup": { "description": "True for a warmup sample, which is printed and tagged rather than dropped. Warmup samples are excluded from `LM_SAMPLES` and from Method timing figures. Benchmark-specific `observed` counters may still include them (for example, `requests_made` in http_get).", "type": "boolean" },
           "repetitions": { "description": "How many repetitions of the measured work lie between the sample's two edges, 1 or more.", "type": "integer", "minimum": 1 }
         },
         "additionalProperties": false

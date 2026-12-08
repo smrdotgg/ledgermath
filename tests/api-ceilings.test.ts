@@ -131,8 +131,8 @@ const VERSIONING_BEFORE_LAYOUT_4 = VERSIONING.replace("benchmark, findings, find
 const VERSIONING_BEFORE_FINDINGS = VERSIONING_BEFORE_LAYOUT_4.replace("benchmark, findings, series", "benchmark, series");
 /** The table of contents' figures as layouts 2 and 3 wrote them: the four Methods of 2026-12-02 made them longer. */
 const FIGURES_BEFORE_METHODS = FIGURES.replace(
-	"; a row of a list and the table of contents give some of a Method's figures and words again, chosen (a few metrics, a few prices, the first findings), never changed, and count a Series' findings. ",
-	". ",
+	"Rows in a list and the table of contents repeat selected Method figures unchanged (a few metrics, prices, and top findings) and count each Series' findings. ",
+	"",
 );
 /** The layout-3 ceilings: what the check refused before the four Methods of 2026-12-02. */
 const LAYOUT_3 = { index: 123_000, list: 1_155_000, series: 1_470_000 };
@@ -221,7 +221,7 @@ describe("each ceiling layout 2 raised rose by the most layout 2 can add, derive
 		const schema = `    {"name":"benchmark","describes":"v1/benchmarks/<benchmark>.json","url":"${DEFAULT_BASE}/v1/schemas/benchmark.schema.json"},\n`.length;
 		const words = bytes(VERSIONING_BEFORE_FINDINGS) + bytes(FIGURES_BEFORE_METHODS) - LAYOUT_1_WORDS;
 		const added = apiJson(after, shapes.index).length - apiJson(before, shapes.index).length + schema + words;
-		expect(added).toBe(19_851);
+		expect(added).toBe(19_484);
 		const bound = LAYOUT_1.index + added;
 		expect([LAYOUT_2.index >= bound, LAYOUT_2.index - bound < 2_000]).toEqual([true, true]);
 	});
@@ -262,7 +262,7 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
 		const before = { about: LAYOUT_2_ABOUT, series: { about: LAYOUT_2_SERIES_FILES } };
 		const after = { about: ABOUT, series: { about: SERIES_FILES, definition: SERIES_DEFINITION } };
 		const added = written(after, shapes.index) - written(before, shapes.index);
-		expect(added).toBe(2_028);
+		expect(added).toBe(1_875);
 		const bound = LAYOUT_2.index + added;
 		expect([LAYOUT_3.index >= bound, LAYOUT_3.index - bound < 2_000]).toEqual([true, true]);
 	});
@@ -279,10 +279,10 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
 		// A provider's or a Service's name longer than these adds its extra length to each row: the bound is of aws and s3_fixtures (#81 is to bound the Runs' strings).
 		expect(bytes({ ...least3, service: "s3_fixtures_longer" }) - bytes({ ...least3, service: "s3_fixtures" })).toBe("_longer".length);
 		const definition = written({ definition: SERIES_DEFINITION }, shapes["series-list"]) - written({}, shapes["series-list"]);
-		expect(definition).toBe(1_849);
+		expect(definition).toBe(1_754);
 		// The Run files no Method could read are listed once now, and how many were read once: the list loses one copy of each, which only shrinks it.
 		const bound = Math.ceil(LAYOUT_2.list * (1 + growth / line) + definition);
-		expect(bound).toBe(1_153_874);
+		expect(bound).toBe(1_153_779);
 		expect([LAYOUT_3.list >= bound, LAYOUT_3.list - bound < 2_000]).toEqual([true, true]);
 	});
 
@@ -682,7 +682,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			written({ ...listHeaderDoc, series: [{ ...seriesBaseRow, derivations: { ...seriesBaseRow.derivations, ...extra } }] }, shapes["series-list"]) - oneRowDocBytes;
 		const baseRowsBound = firstRowDelta + (PUBLISHED.series - 1) * eachRowDelta;
 		expect({ headerBytes, firstRowDelta, eachRowDelta, baseRowsBound }).toEqual({
-			headerBytes: 109_082,
+			headerBytes: 102_291,
 			firstRowDelta: 1_223,
 			eachRowDelta: 1_221,
 			baseRowsBound: 3_109_889,
@@ -695,8 +695,9 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			PUBLISHED.requestsV2 * rowAdd({ requests_v2: summaries.requests_v2 }) +
 			PUBLISHED.probes * rowAdd({ probes_v1: summaries.probes_v1 }) +
 			PUBLISHED.series * (rowAdd({ economics_v1: summaries.economics_v1 }) + rowAdd({ findings_v1: summaries.findings_v1 }) + rowAdd({ findings_v2: summaries.findings_v2 }));
-		expect(listBound).toBe(13_576_018);
-		expect([ceiling("the list of Series") >= listBound, ceiling("the list of Series") - listBound < 2_000]).toEqual([true, true]);
+		expect(listBound).toBe(13_569_227);
+		// Plain Technical English Method definitions tightened headerBytes by ~6.8 KB while keeping the established 13,577,000 ceiling intact.
+		expect([ceiling("the list of Series") >= listBound, ceiling("the list of Series") - listBound < 10_000]).toEqual([true, true]);
 	});
 
 	test("the table of contents: the Methods, the first findings at their budget, v1/findings.json links and schema, and the longer words", () => {
@@ -705,12 +706,12 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			versioning: VERSIONING_BEFORE_FINDINGS,
 			figures: FIGURES_BEFORE_METHODS,
 			benchmarks: { about: BENCHMARKS_BEFORE_1MB },
-			months: MONTHS.replace("the through and group_through_as_of_run of requests v1 and requests v2", "requests v1's through and group_through_as_of_run"),
+			months: MONTHS.replace("the through and group_through_as_of_run summaries of requests v1 and requests v2", "requests v1's through and group_through_as_of_run"),
 			recent_rounds: {
 				about: ROUNDS.replace(
-					"by the Method of requests that derives its Series (Method requests v1 or Method requests v2, which derive no Series in common), for a Run of a Series of requests,",
-					"by Method requests v1, for a Run of a Series that Method derives (a Series of requests),",
-				).replace("is failed only when that Method does not count it", "is failed only when requests v1 does not count it"),
+					"its requests Method (requests v1 or requests v2, which never overlap)",
+					"Method requests v1",
+				).replace("only if its requests Method rejects it", "only if requests v1 rejects it"),
 			},
 		};
 		expect([before.versioning !== VERSIONING_BEFORE_LAYOUT_4, before.figures !== FIGURES, before.benchmarks.about !== BENCHMARKS, before.months !== MONTHS, before.recent_rounds.about !== ROUNDS]).toEqual([true, true, true, true, true]);

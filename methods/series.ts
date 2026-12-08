@@ -194,29 +194,32 @@ export interface SeriesKeyField {
  */
 export const SERIES_DEFINITION: { about: string; key: readonly SeriesKeyField[]; id: string } = {
 	about:
-		"A Series is the Runs that share a key: benchmark, params, build, target and service, each read from the Run file alone. " +
-		"It is LedgerMath's own definition, the same for every Method: no version of a Method redefines it. Nothing is written into a Run for it, " +
-		"so every Run ever recorded falls into a Series by the same rule. Only a Run file that validates against the Run schema has a Series. " +
-		"What a Series' Runs make of it (which Runs count, what splits it into groups, every number) is each Method's own, and versioned with it.",
+		"A Series groups the Runs that share a key: benchmark, params, build, target, and service, each read from the Run file alone. " +
+		"This definition is LedgerMath's own and is the same for every Method: no Method version redefines it. " +
+		"Nothing is written into a Run for its Series, so every Run ever recorded falls into a Series by the same rule. " +
+		"Only a Run file that validates against the Run schema belongs to a Series. " +
+		"Each Method decides which Runs count, how groups split, and what numbers to compute, versioned with that Method.",
 	key: [
 		{ field: "benchmark", what: "The benchmark's name, as the Run gives it (benchmark)." },
-		{ field: "params", what: "The parameter set, as the Run was given it (params): every parameter by name, whatever order the Run wrote them in." },
+		{ field: "params", what: "The parameter set given to the Run (params): every parameter by name, regardless of key order." },
 		{ field: "build", what: "The named build of the benchmark (binary.build), such as static or dynamic." },
 		{
 			field: "target",
 			what:
-				"What the Run ran on, in the provider's own words: provider, the provider's name (provider.name); for aws, instance_type and availability_zone_id too, " +
-				"each the Run's value, or null when the box could not read it. For any other provider, unknown included (a box that could not read its instance ID), " +
-				"provider alone: no field of one provider is in another's key.",
+				"What the Run ran on, in the provider's own words. " +
+				"It always includes provider (provider.name). " +
+				"For `aws`, it also includes instance_type and availability_zone_id (or null if the box could not read them). " +
+				"For any other provider, including unknown (when the instance ID could not be read), it contains provider alone.",
 		},
 		{
 			field: "service",
 			what:
-				"The name of the Service the Run measured (service.name), or null when it measured none. The Service's inputs are not in the key: " +
-				"an input such as an endpoint changes when the Service is set up anew, and the Runs that measured that one Service stay one Series.",
+				"The name of the Service the Run measured (service.name), or null when none applies. " +
+				"Service inputs are excluded from the key. " +
+				"Inputs such as endpoints can change when a Service is recreated, while Runs measuring that Service stay in one Series.",
 		},
 	],
 	id:
-		"12 lower-case hex digits: the first of the SHA-256 of the UTF-8 bytes of the key as canonical JSON, an object of those five members, " +
-		"every object's members sorted by name in byte order, with no white space.",
+		"The first 12 lowercase hex digits of the SHA-256 of the key's canonical JSON (UTF-8). " +
+		"Canonical JSON puts the five key fields in one object with members sorted by byte order and no whitespace.",
 };

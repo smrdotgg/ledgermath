@@ -43,16 +43,17 @@ We intentionally do **not** run Flesch-Kincaid or syllable-count readability lin
 
 ## 6. Scope and verbatim quotes
 
-- **In scope:** `site/content/docs/` and `README.md`.
-- **Out of scope:** Historical records (`docs/adr/`, `docs/dev-log.md`) and the blog's posts (`site/content/blog/`, such as `site/content/blog/what-is-ledgermath.md`), each of which says who wrote it (`site/src/blog/posts.ts`); a post written by a person is preserved verbatim as they wrote it.
+- **In scope:** `site/content/docs/`, `README.md`, JSON Schemas (`schemas/**/*.schema.json`), and human-readable prose published in Data API JSON (`v1/*.json`, generated from `scripts/lib/api.ts`, `methods/series.ts`, and `methods/*/v*/`).
+- **Out of scope:** Historical records (`docs/adr/`, `docs/dev-log.md`), immutable historical price cuts and frozen versioned price rule sets (`scripts/lib/price-rules.ts`), and the blog's posts (`site/content/blog/`, such as `site/content/blog/what-is-ledgermath.md`), each of which says who wrote it (`site/src/blog/posts.ts`); a post written by a person is preserved verbatim as they wrote it.
 - **Verbatim API quotes:** Put exact quotes of published API text (such as `definitions.*` strings or AWS Price List descriptions) inside Markdown blockquotes (`> ...`). Vale skips blockquotes so immutable quotes are never altered.
 
-## 7. Required check
+## 7. Required checks
 
-Every pull request touching `site/content/docs/` or `README.md` must pass Vale with **zero errors**:
+Every pull request touching `site/content/docs/`, `README.md`, `schemas/`, or Data API prose must pass Vale with **zero errors**:
 
 ```bash
 vale site/content/docs/ README.md
+bun scripts/lint-api-prose.ts
 ```
 
-CI runs this exact check in `.github/workflows/check.yml` using the vendored rules in `.vale/styles/` and configuration in `.vale.ini`.
+CI runs both checks in `.github/workflows/check.yml` using the vendored rules in `.vale/styles/` and configuration in `.vale.ini`.

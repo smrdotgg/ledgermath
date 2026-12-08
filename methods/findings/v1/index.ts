@@ -51,38 +51,39 @@ const SEVERITY_ORDER: Readonly<Record<Severity, number>> = { high: 0, medium: 1,
 
 export const DEFINITIONS: Record<string, string> = {
 	applies_to:
-		"Every Series of Method runs, version 1, as LedgerMath defines it (not this Method), read from its counted Runs' times per repetition in time order and its " +
-		"split-fact groups; and, for best_value, every Series Method economics, version 1, prices. A finding is made by a fixed rule from those figures alone, " +
-		"with nothing random, so anyone can make it again from them and check it.",
+		"Every Series of Method runs v1, read from its counted Runs' times per repetition in time order and its split-fact groups. " +
+		"For best_value, also reads every Series priced by Method economics v1. " +
+		"Every finding follows a fixed deterministic rule from those figures alone, so anyone can reproduce and verify it.",
 	code_or_kernel_shift:
-		"For each group of a Series but the first, against the group of the counted Run just before the group's first counted Run: found when the binary, the kernel " +
-		"or both differ between the two, and none of cpuid, lscpu, sys_cpu or the sample count does (a change of hardware or of the measurement); both groups have at " +
-		"least 3 counted Runs; the median time per repetition moved by at least 5%, and by more than twice the larger of the two groups' median absolute deviations. " +
-		"pct_change is (after − before) / before × 100: below 0 is faster.",
+		"Compares each group after the first against the group of the counted Run immediately before it. " +
+		"Fires when binary, kernel, or both changed while cpuid, lscpu, sys_cpu, and sample count stayed equal, and both groups have at least 3 counted Runs. " +
+		"The median time per repetition must shift by at least 5% and by more than twice the larger group's median absolute deviation. " +
+		"pct_change is (after − before) / before × 100, where negative values are faster.",
 	cloud_drift:
-		"Within one group, every split fact unchanged, with n ≥ 6 counted Runs: the tail is the newest min(4, ⌊n / 3⌋) Runs and the baseline the Runs before them. " +
-		"Found when the tail's median moved from the baseline's by at least 5%, by more than 2 baseline standard deviations (z_score) and by more than 2 of the " +
-		"baseline's median absolute deviations × 1.4826 (robust_z_score; its standard deviation when that is 0), every tail Run on the same side of the baseline's " +
-		"median. When the tail does not, the newest Run alone against every Run before it, at z-scores of at least 4 and beyond the least or greatest of them. Not " +
-		"when the baseline itself sits at several levels (as multimodal_levels finds them): Runs landing on one of them are no drift. Not when a baseline's standard deviation is 0.",
+		"Within one group with unchanged split facts and n ≥ 6 counted Runs, the tail is the newest min(4, ⌊n / 3⌋) Runs and the baseline precedes them. " +
+		"Fires when the tail median shifts by at least 5%, exceeds 2 baseline standard deviations (z_score), and exceeds 2 robust standard deviations (MAD × 1.4826). " +
+		"When MAD is 0, robust_z_score uses baseline standard deviation, and every tail Run must fall on the same side of the baseline median. " +
+		"Otherwise, checks the newest Run alone against all prior Runs at z-scores of at least 4 and outside the prior min or max. " +
+		"Suppressed when the baseline itself is multimodal or has zero standard deviation.",
 	multimodal_levels:
-		"Within one group with at least 6 counted Runs, not one where cloud_drift is found: the partition of the Runs' times into k = 2 or 3 levels of at least 2 Runs " +
-		"each with the least sum of squared deviations from each level's mean, found exactly over the sorted times. It qualifies when adjacent levels' medians " +
-		"differ by at least 10% of the lower, the gap between adjacent levels (the least of the upper less the greatest of the lower) exceeds twice the larger of " +
-		"their median absolute deviations, and the levels explain at least 80% of the variance (1 − their sum of squares / the group's). Three levels are chosen " +
-		"only when they qualify and explain at least 12% more of it than two do; otherwise two, when they qualify. interleaved is true when the levels alternate in time.",
+		"Within one group with at least 6 counted Runs and no cloud_drift, partitions sorted Run times into k = 2 or 3 levels of at least 2 Runs each. " +
+		"Chooses the exact partition minimizing the sum of squared deviations from each level's mean. " +
+		"Qualifies when adjacent medians differ by at least 10% of the lower, the gap between levels exceeds twice the larger MAD, and levels explain at least 80% of variance. " +
+		"Three levels are chosen only when they qualify and explain at least 12% more variance than two. " +
+		"interleaved is true when the levels alternate in time.",
 	best_value:
-		"Of the Series Method economics, version 1, prices that share a benchmark, params, build, Service and provider: the first of usd_per_gb_s, usd_per_10k_iops " +
-		"and compute_usd_per_1m_ops covered on at least 2 instance types, its lowest value (the leader) and the lowest on another instance type (the runner-up), " +
-		"with their price citations; advantage is the runner-up's value / the leader's.",
+		"Compares priced economics v1 Series sharing a benchmark, params, build, Service, and provider. " +
+		"Picks the first of usd_per_gb_s, usd_per_10k_iops, or compute_usd_per_1m_ops covered on at least 2 instance types. " +
+		"Reports the lowest value (leader), the next lowest instance type (runner_up), their price citations, and advantage (runner_up / leader).",
 	severity:
-		"code_or_kernel_shift and cloud_drift: high at a change of 20% or more, medium at 10% or more, info below; the newest Run alone is info. multimodal_levels: " +
-		"high when the levels alternate and the highest is at least 25% above the lowest, medium when they alternate, info when they follow one another in time. " +
-		"best_value: high at an advantage of 2 or more, medium at 1.25 or more, info below.",
+		"code_or_kernel_shift and cloud_drift are high at 20% or more, medium at 10% or more, and info below (single newest Run is always info). " +
+		"multimodal_levels is high when levels alternate with at least 25% spread, medium when alternating below 25%, and info when sequential. " +
+		"best_value is high at advantage 2 or more, medium at 1.25 or more, and info below.",
 	order:
 		"By severity (high, medium, info), then kind (code_or_kernel_shift, cloud_drift, multimodal_levels, best_value), then size (the change's magnitude, the " +
 		"highest level's ratio to the lowest, the advantage), largest first, then id.",
-	id: "The first 12 lower-case hex digits of the SHA-256 of canonical JSON (members sorted by name, no white space) of the finding's kind, its Series' id, and what tells it from another finding of that kind on that Series.",
+	id:
+		"The first 12 lowercase hex digits of the SHA-256 of canonical JSON (sorted keys, no whitespace) for the finding's kind, Series ID, and distinguishing fields.",
 };
 
 interface FindingBase {
@@ -206,7 +207,7 @@ function paramsText(params: Readonly<Record<string, ParamValue>>): string {
 	return Object.keys(params)
 		.sort(compareText)
 		.filter((name) => /^[a-z][a-z0-9_]*$/.test(name) && !/_(ms|seconds)$/.test(name) && wordable(params[name] as ParamValue) && followable(`${name} ${String(params[name])}`))
-		.map((name) => `${name} ${String(params[name])}`)
+		.map((name) => `${name}=${String(params[name])}`)
 		.join(", ");
 }
 
@@ -261,7 +262,7 @@ function base(series: SeriesIdentity): Omit<FindingBase, "id" | "kind" | "severi
 
 function shiftFinding(series: SeriesIdentity, shift: Shift): ShiftFinding {
 	const summary =
-		`${seriesText(series)}: ${pctText(shift.pct_change)} ${shift.direction} after its ${CAUSE_WORDS[shift.cause]} changed, from group ${shift.before.group} to group ` +
+		`${seriesText(series)}. ${pctText(shift.pct_change)} ${shift.direction} after its ${CAUSE_WORDS[shift.cause]} changed, from group ${shift.before.group} to group ` +
 		`${shift.after.group}. The median time per repetition went from ${timeText(shift.before.median_ns)} across ${runsText(shift.before.runs)} to ` +
 		`${timeText(shift.after.median_ns)} across ${runsText(shift.after.runs)}.`;
 	return {
@@ -275,11 +276,11 @@ function shiftFinding(series: SeriesIdentity, shift: Shift): ShiftFinding {
 }
 
 function driftFinding(series: SeriesIdentity, group: string, drift: Drift): DriftFinding {
-	const recent = drift.window === "tail" ? `the newest ${runsText(drift.recent.runs)} of group ${group} are` : `the newest Run of group ${group} is`;
+	const recent = drift.window === "tail" ? `The newest ${runsText(drift.recent.runs)} of group ${group} are` : `The newest Run of group ${group} is`;
 	const before = drift.window === "tail" ? `the ${runsText(drift.baseline.runs)} before them` : `the ${runsText(drift.baseline.runs)} before it`;
 	const summary =
-		`${seriesText(series)}: ${recent} ${pctText(drift.pct_change)} ${drift.direction} than ${before}, with no recorded fact changing. Median time per ` +
-		`repetition ${timeText(drift.recent.median_ns)} against ${timeText(drift.baseline.median_ns)} (z ${drift.z_score.toFixed(1)}, robust z ${drift.robust_z_score.toFixed(1)}).`;
+		`${seriesText(series)}. ${recent} ${pctText(drift.pct_change)} ${drift.direction} than ${before}, with no recorded fact changing. Median time per ` +
+		`repetition is ${timeText(drift.recent.median_ns)} against ${timeText(drift.baseline.median_ns)} (z ${drift.z_score.toFixed(1)}, robust z ${drift.robust_z_score.toFixed(1)}).`;
 	return {
 		id: findingId({ kind: "cloud_drift", series_id: series.id, group, window: drift.window, newest: drift.recent.run_ids[drift.recent.run_ids.length - 1] }),
 		kind: "cloud_drift",
@@ -300,11 +301,12 @@ function levelsSpread(levels: Levels): number {
 
 function levelsFinding(series: SeriesIdentity, group: string, runs: number, levels: Levels): LevelsFinding {
 	const spread = levelsSpread(levels);
-	const list = levels.levels.map((level) => `${timeText(level.median_ns)} (${runsText(level.runs)})`).join(", ");
+	const items = levels.levels.map((level) => `${timeText(level.median_ns)} (${runsText(level.runs)})`);
+	const list = items.length <= 2 ? items.join(" and ") : `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
 	const how = levels.interleaved
 		? "The levels alternate from Run to Run, so the group's percentiles mix them."
 		: "The levels follow one another in time.";
-	const summary = `${seriesText(series)}: the ${runsText(runs)} of group ${group} sit at ${levels.k} levels of time per repetition, ${list}, which no recorded fact tells apart. ${how}`;
+	const summary = `${seriesText(series)}. The ${runsText(runs)} of group ${group} sit at ${levels.k} levels of time per repetition, with no recorded fact separating them. The levels are ${list}. ${how}`;
 	return {
 		id: findingId({ kind: "multimodal_levels", series_id: series.id, group }),
 		kind: "multimodal_levels",
@@ -339,8 +341,8 @@ function valueFinding(best: BestValue): ValueFinding {
 	const service = series.service !== null && wordable(series.service) ? `, against ${series.service}` : "";
 	const benchmark = wordable(series.benchmark) ? series.benchmark : "a benchmark";
 	const summary =
-		`${benchmark}${params === "" ? "" : ` (${params})`}${build}${service}: of ${best.instance_types.length} instance types priced, ${instanceTypeText(best.leader.instance_type)} has the ` +
-		`lowest ${METRIC_WORDS[best.metric]}, ${usdText(best.leader.value)}, ${best.advantage.toFixed(2)} times less than ${instanceTypeText(best.runner_up.instance_type)} at ${usdText(best.runner_up.value)}.`;
+		`${benchmark}${params === "" ? "" : ` (${params})`}${build}${service}. Of ${best.instance_types.length} priced instance types, ${instanceTypeText(best.leader.instance_type)} has the ` +
+		`lowest ${METRIC_WORDS[best.metric]} at ${usdText(best.leader.value)}. That is ${best.advantage.toFixed(2)} times less than ${instanceTypeText(best.runner_up.instance_type)} at ${usdText(best.runner_up.value)}.`;
 	return {
 		id: findingId({ kind: "best_value", series_id: series.id, benchmark: series.benchmark, params: series.params, build: series.build, service: series.service, metric: best.metric }),
 		kind: "best_value",

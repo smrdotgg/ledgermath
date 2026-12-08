@@ -1073,7 +1073,7 @@ describe("a Series' volume: what every counted Run of its newest group recorded"
 		expect(one.volume).toBeNull();
 		expect(one.covered).toBe(true);
 		expect(covered(one.ratios.usd_per_hour).value).toBe(0.096);
-		const reason = "the counted Runs of the newest group recorded volume gp3_16k provisioned differently: gp3, 32 GiB, 16000 IOPS, 1000 MiB/s (2 Runs); gp3, 64 GiB, 16000 IOPS, 1000 MiB/s (1 Run)";
+		const reason = "the counted Runs of the newest group recorded volume gp3_16k provisioned differently. Observed: gp3, 32 GiB, 16000 IOPS, 1000 MiB/s (2 Runs). gp3, 64 GiB, 16000 IOPS, 1000 MiB/s (1 Run)";
 		for (const name of VOLUME_FIGURES) expect({ name, reason: notCovered(one.ratios[name]) }).toEqual({ name, reason });
 	});
 
@@ -1097,7 +1097,7 @@ describe("a Series' volume: what every counted Run of its newest group recorded"
 		const reason = notCovered(unread.ratios.volume_usd_per_month);
 		const [a, b, c] = series.points.map((point) => point.run);
 		expect(reason).toBe(
-			`3 of the 3 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k (Runs ${a}, ${b}, ${c}: the dump names no section provision; the provision record is not JSON); every counted Run must, and no other source is read`,
+			`3 of the 3 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k. Affected Runs: ${a}, ${b}, ${c}. Reason: the dump names no section provision. the provision record is not JSON. Every counted Run must record it, and no other source is read`,
 		);
 		expect(notCovered(unread.ratios.total_usd_per_hour)).toBe(reason);
 		expect(notCovered(unread.ratios.usd_per_10k_iops)).toBe(reason);
@@ -1114,14 +1114,14 @@ describe("a Series' volume: what every counted Run of its newest group recorded"
 		const one = priced(series, evidenceOf(series, [gp3(32), "the dump names no section provision"]));
 		expect(one.volume).toBeNull();
 		expect(covered(one.ratios.usd_per_hour).value).toBe(0.096);
-		const reason = `1 of the 2 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k (Run ${missing}: the dump names no section provision); every counted Run must, and no other source is read`;
+		const reason = `1 of the 2 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k. Affected Run: ${missing}. Reason: the dump names no section provision. Every counted Run must record it, and no other source is read`;
 		for (const name of VOLUME_FIGURES) expect({ name, reason: notCovered(one.ratios[name]) }).toEqual({ name, reason });
 		// More than five Runs without: five named, and how many more.
 		const many = disk(steady(62500, 8));
 		const ids = many.points.map((point) => point.run);
 		const manyReason = notCovered(priced(many, evidenceOf(many, [gp3(32), ...Array.from({ length: 7 }, (_, i) => `reason ${i % 4}`)])).ratios.volume_usd_per_month);
 		expect(manyReason).toBe(
-			`7 of the 8 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k (Runs ${ids.slice(1, 6).join(", ")}, and 2 more: reason 0; reason 1; reason 2; and 1 more); every counted Run must, and no other source is read`,
+			`7 of the 8 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k. Affected Runs: ${ids.slice(1, 6).join(", ")}, and 2 more. Reason: reason 0. reason 1. reason 2. Plus 1 more. Every counted Run must record it, and no other source is read`,
 		);
 	});
 
@@ -1310,7 +1310,7 @@ describe("gather: the dumps of the newest group's Runs of each Series on an EBS 
 		const one = file.derivations[0] as SeriesEconomics;
 		expect(one.volume).toBeNull();
 		expect(notCovered(one.ratios.total_usd_per_hour)).toBe(
-			"the counted Runs of the newest group recorded volume gp3_16k provisioned differently: gp3, 32 GiB, 16000 IOPS, 1000 MiB/s (1 Run); gp3, 64 GiB, 16000 IOPS, 1000 MiB/s (1 Run)",
+			"the counted Runs of the newest group recorded volume gp3_16k provisioned differently. Observed: gp3, 32 GiB, 16000 IOPS, 1000 MiB/s (1 Run). gp3, 64 GiB, 16000 IOPS, 1000 MiB/s (1 Run)",
 		);
 	});
 
@@ -1327,7 +1327,7 @@ describe("gather: the dumps of the newest group's Runs of each Series on an EBS 
 		const priced = derive({ runs, prices: [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], evidence }).derivations.find((d) => d.series.id === gp3.series.id) as SeriesEconomics;
 		expect(priced.volume).toBeNull();
 		const reason = notCovered(priced.ratios.volume_usd_per_month);
-		expect(reason).toStartWith("2 of the 3 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k (Runs ");
+		expect(reason).toStartWith("2 of the 3 counted Runs of the newest group recorded no complete provisioning of volume gp3_16k. Affected Runs: ");
 		for (const id of [first.id, second.id]) expect(reason).toContain(id);
 		const sections = (decode(made.blobs.get((files.find((file) => file.path === first.path)?.record as Run).environment.before)) as DumpIndex).sections;
 		await expect(gather(files, runs, async (hash) => (hash === sections.provision ? null : made.fetch(hash)))).rejects.toThrow(`blob ${sections.provision} cannot be fetched`);

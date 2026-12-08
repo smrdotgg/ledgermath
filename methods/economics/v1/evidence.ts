@@ -122,7 +122,7 @@ function answer(section: unknown, name: string, prefix: string): Json | string {
 		.sort(compareText);
 	if (keys.length === 0) {
 		const notTaken = section["not taken"];
-		return typeof notTaken === "string" ? `the section ${name} was not taken: ${notTaken}` : `the section ${name} holds no ${prefix.slice(2)}`;
+		return typeof notTaken === "string" ? `the section ${name} was not taken: ${notTaken}` : `the section ${name} has no ${prefix.slice(2)}`;
 	}
 	const command = section[keys[0] as string];
 	if (!isObject(command) || command.exit !== 0 || typeof command.stdout !== "string") return `${prefix.slice(2)} in the section ${name} did not exit 0`;
@@ -207,7 +207,7 @@ function rootVolume(sections: VolumeSections): RunVolume {
 	if (typeof instance === "string") return { volume: null, reason: instance };
 	const reservations = Array.isArray(instance.Reservations) ? instance.Reservations : [];
 	const first = isObject(reservations[0]) && Array.isArray(reservations[0].Instances) ? reservations[0].Instances[0] : undefined;
-	if (!isObject(first)) return { volume: null, reason: "describe-instances in the section ec2_instance holds no instance" };
+	if (!isObject(first)) return { volume: null, reason: "describe-instances in the section ec2_instance returned no instance" };
 	const root = first.RootDeviceName;
 	if (typeof root !== "string") return { volume: null, reason: "describe-instances in the section ec2_instance gives no RootDeviceName" };
 	const mappings = Array.isArray(first.BlockDeviceMappings) ? first.BlockDeviceMappings.filter(isObject) : [];
@@ -235,7 +235,7 @@ function provisionRecord(section: unknown): Json | string {
 		.sort(compareText)
 		.map((key) => section[key]);
 	const text = texts[0];
-	if (texts.length !== 1 || typeof text !== "string") return "the section provision holds no one provision record";
+	if (texts.length !== 1 || typeof text !== "string") return "the section provision does not contain a single provision record";
 	let record: unknown;
 	try {
 		record = JSON.parse(text);
@@ -315,6 +315,11 @@ function isPositiveSafeInt(value: unknown): value is number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 
+/** Strip backticks and trailing periods from raw `lscpu` field values before interpolating into plain-text UI reasons. */
+function plainReasonValue(raw: string): string {
+	return raw.replace(/`/g, "").replace(/\.+$/, "");
+}
+
 /** Collects lscpu -J topology fields recursively across flat and nested (`children`) entries. Returns a conflict reason if any topology field disagrees with itself. */
 function collectLscpuFields(items: readonly unknown[], out: Map<string, string>): string | null {
 	for (const item of items) {
@@ -325,7 +330,7 @@ function collectLscpuFields(items: readonly unknown[], out: Map<string, string>)
 				const value = item.data.trim();
 				const existing = out.get(name);
 				if (existing !== undefined && existing !== value) {
-					return `lscpu -J in the section lscpu gives conflicting values for ${name}: ${existing} and ${value}`;
+					return `lscpu -J in the section lscpu gives conflicting values for ${name}: ${plainReasonValue(existing)} and ${plainReasonValue(value)}`;
 				}
 				out.set(name, value);
 			}
@@ -403,7 +408,7 @@ function ec2AgreesWithPartialLscpu(cpu: ObservedCpu, p: PartialLscpu): string | 
 function lscpuTopology(section: unknown): LscpuRead {
 	const found = answer(section, "lscpu", "$ lscpu -J");
 	if (typeof found === "string") return { cpu: null, reason: found, fallback: true, partial: EMPTY_PARTIAL_LSCPU };
-	if (!Array.isArray(found.lscpu)) return { cpu: null, reason: "lscpu -J in the section lscpu holds no lscpu array", fallback: true, partial: EMPTY_PARTIAL_LSCPU };
+	if (!Array.isArray(found.lscpu)) return { cpu: null, reason: "lscpu -J in the section lscpu returned no lscpu array", fallback: true, partial: EMPTY_PARTIAL_LSCPU };
 	const fields = new Map<string, string>();
 	const conflict = collectLscpuFields(found.lscpu, fields);
 	if (conflict !== null) return { cpu: null, reason: conflict, fallback: false, partial: null };
@@ -412,7 +417,7 @@ function lscpuTopology(section: unknown): LscpuRead {
 		const raw = fields.get(name);
 		if (raw === undefined || raw === "-") return { value: null, error: null };
 		const parsed = parsePositiveIntText(raw);
-		if (parsed === null) return { value: null, error: `lscpu -J in the section lscpu gives invalid ${name} ${JSON.stringify(raw)}` };
+		if (parsed === null) return { value: null, error: `lscpu -J in the section lscpu gives invalid ${name} ${JSON.stringify(raw.replace(/`/g, ""))}` };
 		return { value: parsed, error: null };
 	};
 
@@ -513,7 +518,7 @@ function ec2InstanceTopology(section: unknown): RunCpu {
 	if (typeof instance === "string") return { cpu: null, reason: instance };
 	const reservations = Array.isArray(instance.Reservations) ? instance.Reservations : [];
 	const first = isObject(reservations[0]) && Array.isArray(reservations[0].Instances) ? reservations[0].Instances[0] : undefined;
-	if (!isObject(first)) return { cpu: null, reason: "describe-instances in the section ec2_instance holds no instance" };
+	if (!isObject(first)) return { cpu: null, reason: "describe-instances in the section ec2_instance returned no instance" };
 	const cpuOptions = first.CpuOptions;
 	if (!isObject(cpuOptions)) return { cpu: null, reason: "describe-instances in the section ec2_instance gives no CpuOptions" };
 	const coreCount = cpuOptions.CoreCount;
@@ -536,7 +541,7 @@ export function cpuOfRun(sections: CpuSections): RunCpu {
 		if (disagreement !== null) return { cpu: null, reason: disagreement };
 		return fromEc2;
 	}
-	return { cpu: null, reason: `${fromLscpu.reason}, and ${fromEc2.reason}` };
+	return { cpu: null, reason: `${fromLscpu.reason}. ${fromEc2.reason}` };
 }
 
 /** The sections a disk's volume is read from. */
@@ -671,7 +676,7 @@ export async function gather(files: readonly RunFile[], runs: RunsFile, fetchBlo
 				const disagreement = ec2AgreesWithPartialLscpu(fromEc2.cpu, partial);
 				cpuEvidence[id] = disagreement !== null ? { cpu: null, reason: disagreement } : fromEc2;
 			} else {
-				cpuEvidence[id] = { cpu: null, reason: `${lscpuReason}, and ${fromEc2.reason}` };
+				cpuEvidence[id] = { cpu: null, reason: `${lscpuReason.replace(/\.+$/, "")}. ${fromEc2.reason.replace(/\.+$/, "")}` };
 			}
 		}
 	}
@@ -690,7 +695,8 @@ export function specText(spec: BaseSpec & { throughput_mib_s?: number }): string
 
 /** At most `most` items, joined, and how many more there are. */
 function listed(items: readonly string[], most: number, separator: string): string {
-	return items.slice(0, most).join(separator) + (items.length > most ? `${separator}and ${items.length - most} more` : "");
+	const more = separator === ". " ? `${separator}Plus ${items.length - most} more` : `${separator}and ${items.length - most} more`;
+	return items.slice(0, most).join(separator) + (items.length > most ? more : "");
 }
 
 /**
@@ -706,10 +712,10 @@ export function volumeOfGroup(disk: string, runIds: readonly string[], evidence:
 	const missing = recorded.flatMap(([id, one]) => (one.volume === null ? [{ id, reason: one.reason }] : []));
 	if (missing.length > 0) {
 		const ids = listed(missing.map(({ id }) => id).sort(compareText), 5, ", ");
-		const reasons = listed([...new Set(missing.map(({ reason }) => reason))].sort(compareText), 3, "; ");
+		const reasons = listed([...new Set(missing.map(({ reason }) => reason.replace(/\.+$/, "")))].sort(compareText), 3, ". ");
 		return {
 			volume: null,
-			reason: `${missing.length} of the ${runIds.length} counted Runs of the newest group recorded no complete provisioning of volume ${disk} (Run${missing.length === 1 ? "" : "s"} ${ids}: ${reasons}); every counted Run must, and no other source is read`,
+			reason: `${missing.length} of the ${runIds.length} counted Runs of the newest group recorded no complete provisioning of volume ${disk}. Affected Run${missing.length === 1 ? "" : "s"}: ${ids}. Reason: ${reasons}. Every counted Run must record it, and no other source is read`,
 		};
 	}
 	const specs = new Map<string, { spec: VolumeSpec; runs: number }>();
@@ -732,8 +738,8 @@ export function volumeOfGroup(disk: string, runIds: readonly string[], evidence:
 		const seen = [...specs.values()]
 			.map(({ spec, runs }) => `${specText(spec)} (${runs} Run${runs === 1 ? "" : "s"})`)
 			.sort(compareText)
-			.join("; ");
-		return { volume: null, reason: `the counted Runs of the newest group recorded volume ${disk} provisioned differently: ${seen}` };
+			.join(". ");
+		return { volume: null, reason: `the counted Runs of the newest group recorded volume ${disk} provisioned differently. Observed: ${seen}` };
 	}
 	const [{ spec }] = [...specs.values()] as [{ spec: VolumeSpec; runs: number }];
 	return { volume: { ...spec, source: ec2 ? "ec2_volumes" : "provision" }, reason: null };
@@ -760,10 +766,10 @@ export function cpuOfGroup(runIds: readonly string[], evidence: VolumeEvidence |
 	const missing = recorded.flatMap(([id, one]) => (one.cpu === null ? [{ id, reason: one.reason }] : []));
 	if (missing.length > 0) {
 		const ids = listed(missing.map(({ id }) => id).sort(compareText), 5, ", ");
-		const reasons = listed([...new Set(missing.map(({ reason }) => reason))].sort(compareText), 3, "; ");
+		const reasons = listed([...new Set(missing.map(({ reason }) => reason.replace(/\.+$/, "")))].sort(compareText), 3, ". ");
 		return {
 			cpu: null,
-			reason: `${missing.length} of the ${runIds.length} counted Runs of ${groupLabel} recorded no complete CPU topology (Run${missing.length === 1 ? "" : "s"} ${ids}: ${reasons}); every counted Run must, and no other source is read`,
+			reason: `${missing.length} of the ${runIds.length} counted Runs of ${groupLabel} recorded no complete CPU topology. Affected Run${missing.length === 1 ? "" : "s"}: ${ids}. Reason: ${reasons}. Every counted Run must record it, and no other source is read`,
 		};
 	}
 	const seen = new Map<string, { topology: CpuTopology; runs: number }>();
@@ -781,8 +787,8 @@ export function cpuOfGroup(runIds: readonly string[], evidence: VolumeEvidence |
 		const summary = [...seen.values()]
 			.map(({ topology, runs }) => `${cpuText(topology)} (${runs} Run${runs === 1 ? "" : "s"})`)
 			.sort(compareText)
-			.join("; ");
-		return { cpu: null, reason: `the counted Runs of ${groupLabel} recorded CPU topology differently: ${summary}` };
+			.join(". ");
+		return { cpu: null, reason: `the counted Runs of ${groupLabel} recorded CPU topology differently. Observed: ${summary}` };
 	}
 	const [{ topology }] = [...seen.values()] as [{ topology: CpuTopology; runs: number }];
 	return { cpu: { ...topology, source: allLscpu ? "lscpu" : "ec2_instance" }, reason: null };

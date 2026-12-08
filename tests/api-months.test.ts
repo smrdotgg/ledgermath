@@ -189,12 +189,12 @@ describe("a month file's bytes change only for the four causes", () => {
 	test("the contract is published word for word in the table of contents, both Series schemas, ADR-0030 and the README", () => {
 		const flat = (value: string): string => value.replace(/\s+/g, " ");
 		const contract = flat(MONTH_CONTRACT);
-		expect(contract).toContain("For a given layout (the layout of v1/index.json), a month file's bytes change only when (a) a Run that started in that month is added, (b) a boot summary that was missing arrives, (c) a Run arrives late");
-		expect(contract).toContain("or (d) a Method first applies to the Series; otherwise they do not change.");
-		expect(contract).toContain("These four are the only causes for a given layout: layout increases when LedgerMath changes how the files are written, and only then may a file's bytes change without one of them.");
+		expect(contract).toContain("For a given layout (the layout of v1/index.json), a month file's bytes change only for four causes. (a) A Run that started in that month is added. (b) A missing boot summary arrives. (c) A Run arrives late");
+		expect(contract).toContain("(d) A Method first applies to the Series. Otherwise the bytes do not change.");
+		expect(contract).toContain("These four are the only causes for a given layout. The layout number increases when LedgerMath changes how it writes files, and only then may bytes change without one of these causes.");
 		// The reader's rule for a month file that does not match its Series file (ADR-0031, decision 8), in the tree's own words.
 		expect(contract).toContain(
-			"So a reader checks the sha256 of every month file it fetches against the one its Series file lists; on a mismatch, it fetches the Series file again, then the month file, and compares again; while they still differ, it uses neither, and tries again later.",
+			"Check the sha256 of every fetched month file against the value in its Series file. On a mismatch, fetch the Series file again, then fetch the month file, and compare again. While they still differ, use neither file and try again later.",
 		);
 		const index = json(tree, "v1/index.json");
 		expect(index.months).toBe(MONTHS);
@@ -395,10 +395,10 @@ describe("requests v1's group_through_as_of_run", () => {
 			expect(point.required).toContain("group_through_as_of_run");
 			expect(point.required).not.toContain("group_through");
 			const words = point.properties.group_through_as_of_run.description as string;
-			expect(words).toContain("the Series had had Runs of one group only, up to and including this Run");
-			expect(words).toContain("its group had had no counted Run by this Run");
-			expect(words).toContain("take through for exactly those points: the points before the first point whose group differs from the first point's, in a Series whose requests_v1 groups number more than one");
-			expect(words).toContain("Never substitute through for a null otherwise");
+			expect(words).toContain("the Series had only one group through this Run");
+			expect(words).toContain("when this group has no counted Run yet");
+			expect(words).toContain("In a multi-group Series, `group_through` in Method requests v1 equals `through` on points before the first Run of a second group");
+			expect(words).toContain("never substitute `through` for a null");
 		}
 	});
 });

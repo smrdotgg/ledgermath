@@ -34,7 +34,8 @@
 import { eachAtMost, type RecordStore, type ReduceCounts, reduceStreams, type StreamReducer } from "../../records";
 import { compareText, type FetchBlob, parseDumpIndex, type Run, type RunFile } from "../../run";
 import { compareSeries, partition, type ReadRun, readRuns, seriesIdentity, seriesKey } from "../../series";
-import { type BlobMap, changedKeys, type Facts, failureText, LEFT_OUT, NOT_SPLIT_ON, outcome, SPLIT_FACTS, type StreamSummary, splitFacts, UNREAD_SECTIONS } from "./facts";
+import { type BlobMap, changedKeys, type Facts, failureText, LEFT_OUT, outcome, SPLIT_FACTS, type StreamSummary, splitFacts, UNREAD_SECTIONS } from "./facts";
+import { PUBLISHED_LEFT_OUT, PUBLISHED_NOT_SPLIT_ON } from "./words";
 import { median, percentile } from "./numbers";
 import { RUNS_RECORD } from "./record";
 import type {
@@ -57,35 +58,30 @@ export const METHOD: MethodName = { name: "runs", version: 1 };
 export const DEFINITIONS: Record<string, string> = {
 	applies_to: "Every Series, as LedgerMath defines it (not this Method): every Run of it is shown, counted or not.",
 	time_per_repetition:
-		"Per Run: for each counted sample (warmup samples left out), sample_ended.t minus sample_started.t, divided by " +
-		"the sample's repetitions; the Run's number is the median of those (the mean of the two middle values when " +
-		"there is an even number of samples).",
+		"Per Run, for each counted sample (excluding warmup samples), compute (sample_ended.t − sample_started.t) / repetitions. " +
+		"The Run's figure is the median of those values, or the mean of the two middle values when the count is even.",
 	bytes_per_second:
 		"Per Run, where the benchmark observed bytes_per_repetition: bytes_per_repetition × 10^9 / the Run's time per " +
 		"repetition in nanoseconds.",
 	percentiles:
-		"5th, 50th and 95th percentiles across the counted Runs of a Series, and of each group, by linear interpolation " +
-		"between closest ranks (R type 7): with n values sorted, h = (n − 1) × p / 100 and the percentile is " +
-		"x[⌊h⌋] + (h − ⌊h⌋) × (x[⌊h⌋+1] − x[⌊h⌋]). Each number's percentiles are taken over that number's values, " +
-		"so the bytes-per-second percentiles are not the time percentiles inverted.",
+		"5th, 50th, and 95th percentiles across the counted Runs of a Series and each group, using R type 7 linear interpolation. " +
+		"With n sorted values and h = (n − 1) × p / 100, the percentile is x[⌊h⌋] + (h − ⌊h⌋) × (x[⌊h⌋+1] − x[⌊h⌋]). " +
+		"Each metric's percentiles come from its own values, so bytes-per-second percentiles are not inverted time percentiles.",
 	counted:
-		"A Run counts when its binary exited 0, every stdout line is an event that matches the events schema (which " +
-		"the data API serves at v1/schemas/events.schema.json), and the stream obeys every one of these order rules: " +
-		"started first and once (and without quick: true, which marks a developer's trial stream); finished last and " +
-		"once; samples numbered from 0 in order, each starting only when none is open and at a t no earlier than the " +
-		"previous sample's sample_ended; every sample_ended closing the open sample, of the same number, at a t no " +
-		"earlier than its start, and every sample closed; each observed key once; exactly one verified; and as many " +
-		"counted samples as the Run asked for. Any other Run is failed: shown, with its reasons (the first 10, each cut " +
-		"to its first 500 characters, then how many more there are), and in no percentile.",
+		"A Run counts when its binary exited 0, every stdout line matches the events schema (v1/schemas/events.schema.json), and the stream obeys all order rules. " +
+		"The stream must begin once with started (without quick: true, which marks trial streams) and end once with finished. " +
+		"Samples must be numbered from 0 in order, each starting only when no sample is open and at or after the previous sample_ended timestamp. " +
+		"Every sample_ended must close the open sample of the same number at or after its start, and every sample must close. " +
+		"Each observed key may appear only once, verified must appear exactly once, and counted samples must match the Run's requested count. " +
+		"Any other Run is failed: shown with its first 10 reasons (each truncated to 500 characters, plus the remaining count) and excluded from every percentile.",
 	groups:
-		"Within a Series, the Runs whose split facts are all equal make one group. Groups are lettered in the order " +
-		"each first appears, and may interleave in time. A dump section is compared whole, apart from the per-boot " +
-		"values listed as left out; a fact read from such a section is canonical-json-sha256:<hex>, the sha256 of " +
-		"what remains as JSON with keys sorted and no whitespace (lscpu's output is re-written that way too).",
+		"Within a Series, Runs with identical split facts form one group, lettered in order of first appearance and allowed to interleave in time. " +
+		"Each dump section is compared whole except for the per-boot values listed in left_out. " +
+		"Facts read from dump sections use canonical-json-sha256:<hex>, the sha256 of the filtered JSON with sorted keys and no whitespace (including lscpu).",
 	differed:
-		"For each pair of consecutive Runs in a Series, every split fact and every dump section of the before-dump " +
-		"whose hash changed, split on or not, with the top-level keys that changed for the sections that are read. " +
-		"Each changed section is marked: it splits, its change lies only in what is left out, or it is not split on.",
+		"For each pair of consecutive Runs in a Series, lists every changed split fact and every before-dump section whose hash changed. " +
+		"For sections that are read, it also lists the changed top-level keys. " +
+		"Each changed section is marked as splitting, changed only in left-out fields, or not split on.",
 };
 
 /** What derive() reads: the dump blobs by hash, and each stdout blob's summary by its hash. */
@@ -377,8 +373,8 @@ export function derive(files: readonly RunFile[], gathered: Gathered): Derivatio
 		method: METHOD,
 		definitions: DEFINITIONS,
 		split_on: SPLIT_FACTS,
-		left_out: LEFT_OUT,
-		not_split_on: NOT_SPLIT_ON,
+		left_out: PUBLISHED_LEFT_OUT,
+		not_split_on: PUBLISHED_NOT_SPLIT_ON,
 		runs_read: files.length,
 		unreadable,
 		sections: sectionEvidence(analysed, derivations),
