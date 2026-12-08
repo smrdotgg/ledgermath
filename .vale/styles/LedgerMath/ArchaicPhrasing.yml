@@ -23,7 +23,6 @@ tokens:
   - '\bhas none\b'
   - '\bhave none\b'
   - '\bneeds none\b'
-  - '\bby itself\b'
   - '\bof its own\b'
   - '\bof their own\b'
   - '\bContinuous NapkinMath\b'

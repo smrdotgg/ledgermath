@@ -27,8 +27,8 @@ Avoid archaic, compressed, or overly literary phrasing:
 | `is in no Series` / `in no figure` | `does not belong to any Series` / `excluded from every figure` |
 | `not to be filled` | `do not fill` |
 | `Met in:` | `Found in:` or `Where it appears:` |
-| `the table of contents' \`url\`` | `the \`url\` field in the table of contents` |
-| `a Series' \`percentiles\`` | `the \`percentiles\` field of a Series` |
+| ``the table of contents' `url` `` | ``the `url` field in the table of contents`` |
+| ``a Series' `percentiles` `` | ``the `percentiles` field of a Series`` |
 | `what it holds` / `as it was` | `its contents` / `originally` |
 
 ## 4. Lead with a summary and example

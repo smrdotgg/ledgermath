@@ -12,7 +12,7 @@ Each section below explains one Method. The [glossary](/docs/glossary) defines a
 
 ## Each Method's own words
 
-Every Method publishes its own authoritative definitions in the API. You can read them in `https://api.ledgermath.com/v1/series.json` under `methods.runs_v1` and `methods.requests_v1`. Each Series file repeats the definitions of every Method that derives it under `derivations.runs_v1` (in all Series files). It also includes `derivations.requests_v1` when `requests` v1 derives that Series (25 of 187 Series files on 2026-11-26).
+Every Method publishes its own authoritative definitions in the API. You can read them in `https://api.ledgermath.com/v1/series.json` under `methods.runs_v1` and `methods.requests_v1`. Each Series file repeats every deriving Method's definitions under its own key (`derivations.<method>_v<version>`). That includes `derivations.runs_v1` in every Series file and `derivations.requests_v1` when `requests` v1 derives that Series (25 of 187 Series files on 2026-11-26).
 
 | Field | Contents |
 |---|---|
@@ -133,13 +133,13 @@ Any other Run fails. The API shows it with its failure reasons and excludes it f
 
 Because `http_get` exits 4 only after writing its complete stream, `requests` v1 accepts both 0 and 4 when all other rules pass. From `definitions.counted`:
 
-> the Method reads nothing into a 4 that it does not read into a 0, but for the last rule here, which holds an exit 0 alone.
+> the Method reads nothing into a 4 that it does not read into a 0, but for the last rule here, which holds an exit 0 alone
 
 ### A request and its phases
 
 From `definitions.request`:
 
-> One counted sample of the stream (warmup false).
+> One counted sample of the stream (warmup false)
 
 Each phase measures the difference between two event timestamps in nanoseconds of the Run clock (published under `phases`):
 
@@ -183,7 +183,7 @@ Here `n` is the phase's own `count` (succeeded requests that recorded that phase
 | `p99` | 100 |
 | `p99.9` | 1000 |
 
-Beside each reported percentile, `at_or_above` states how many requests rank at or above that percentile (for a 99th percentile over 200 requests, `at_or_above` is 2). On 2026-11-26, each `http_get` Run requested 200 samples, or 40 for the 16 MiB object (`https://api.ledgermath.com/v1/series.json`). Consequently, `p99.9` on a single Run was always null, and `p99` on a 40-request Run was null. Pooled statistics across multiple Runs report both.
+Beside each reported percentile, `at_or_above` states how many requests rank at or above that percentile (for a 99th percentile over 200 requests, `at_or_above` is 2). On 2026-11-26, each `http_get` Run requested 200 samples, or 40 for the 16 MiB object (`https://api.ledgermath.com/v1/series.json`). Consequently, `p99.9` on a single Run was always null, and `p99` on a 40-request Run was null. Pooling enough Runs reports both once the summed request count crosses each threshold.
 
 ### Failures
 

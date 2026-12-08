@@ -94,7 +94,7 @@ In Method `requests` v1, a counted request that did not succeed (`definitions.fa
 
 ## failed Run
 
-A Run that a Method excludes from its statistics. The API still publishes a point for it with `counted: false` and a `failure` summary. That summary lists up to 10 reasons (each truncated to 500 characters) plus the remaining count. Failed Runs increment `failed_runs` and stay excluded from all percentiles. Found in: [month files](/docs/api/series-month).
+A Run that a Method excludes from its statistics. The API still publishes a point for it with `counted: false` and a `failure` summary. That summary lists up to 10 reasons (each truncated to 500 characters), joined by `"; "`, plus the remaining count. Failed Runs increment `failed_runs` and stay excluded from all percentiles. Found in: [month files](/docs/api/series-month).
 
 ## Fixture
 
@@ -229,7 +229,7 @@ A single execution of one benchmark binary with one parameter set on one machine
 
 The monotonic clock named in `clock` on the `started` event of a Run. Every event timestamp `t` counts whole nanoseconds on this clock. From `figures` in the table of contents:
 
-> A duration is in nanoseconds of the Run's clock unless its field's name says otherwise.
+> A duration is in nanoseconds of the Run's clock unless its field's name says otherwise
 
 Found in: every duration across the API.
 
@@ -257,7 +257,7 @@ The file `v1/series/<id>.json`, containing one Series identity, summaries and de
 
 ## Service
 
-An external managed service or peer measured by a benchmark. The schedule names each Service, and each Run records it in `service` alongside non-secret inputs (secret values never appear anywhere). Currently scheduled Services include:
+An external managed service or peer measured by a benchmark. The schedule names each Service, and each Run records it in `service` with its non-secret inputs and secret input names (never secret values). Currently scheduled Services include:
 
 - `s3_fixtures` (primary private S3 Fixture bucket in `us-east-2`) and six remote-region Fixture buckets (`s3_fixtures_us_east_1`, `s3_fixtures_us_west_2`, `s3_fixtures_eu_west_1`, `s3_fixtures_eu_central_1`, `s3_fixtures_ap_northeast_1`, `s3_fixtures_ap_southeast_1`).
 - `s3_scratch` (for `http_put`) and `s3_express` (S3 Express One Zone directory bucket in `us-east-2b`).
@@ -277,7 +277,7 @@ The ordered sequence of event lines stored in a Run's stdout blob. Found in: the
 
 In Method `requests` v1 (`definitions.succeeded`):
 
-> A request whose response status (response_headers.status) is 2xx and whose body matched the Fixture and S3's checksum.
+> A request whose response status (response_headers.status) is 2xx and whose body matched the Fixture and S3's checksum
 
 Method `requests` v1 times succeeded requests only. Found in: [Methods](/docs/methods).
 
