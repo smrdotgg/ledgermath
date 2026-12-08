@@ -471,7 +471,7 @@ describe("where the races are", () => {
 		const raced = Object.fromEntries(SHOWDOWNS.map((s) => [s.slug, s.sections.filter((x) => x.race).map((x) => `${x.key}:${x.race}`)]));
 		expect(raced).toEqual({
 			"nvme-vs-ebs": ["read-idle:latency", "read-qd64:throughput", "write-idle:latency", "write-qd64:throughput"],
-			s3: ["small:latency", "connection:latency", "throughput:throughput"],
+			s3: ["small:latency", "connection:latency", "throughput:throughput", "get-put:throughput", "large-object:throughput", "key-pool:throughput", "small-rps:throughput"],
 			network: ["throughput:throughput"],
 			"x86-vs-arm": [],
 			"flagship-96-vcpu": [],

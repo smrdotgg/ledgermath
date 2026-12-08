@@ -2,7 +2,7 @@
 // (a change of unit at most, with every digit in the title), each param's value in a few words.
 // scripts/check-figures.ts says the same things the same way and holds the page to them.
 import { COST_UNITS, formatBytes, formatCount, formatDuration, formatUsd, type Shown } from "../data";
-import { dimValue, type OpData, type OpRow } from "../data/ops";
+import { dimValue, millis, type OpData, type OpRow } from "../data/ops";
 import { costSaid, duration, exactly, rate, said, tail } from "../home/format";
 import { type Direction, grouped, runsSortValue, type SortValue } from "../tables/sort";
 
@@ -138,6 +138,15 @@ export function serviceLabel(service: string | null): string {
 	return service.replace(/_/g, " ");
 }
 
+/** The words for a param's named values, where its own name does not read (s3_throughput's key_mode "spread_prefix"). */
+const WORDS: Record<string, Record<string, string>> = {
+	key_mode: { single: "single key", single_prefix: "one prefix", spread_prefix: "spread prefixes" },
+	scheme: { https: "HTTPS", http: "HTTP" },
+	checksum: { sha256: "SHA-256", crc32c: "CRC32C" },
+	payload_hash: { unsigned: "unsigned payload", sha256: "SHA-256 payload", crc32c: "CRC32C payload" },
+	mode: { put: "PUT", mpu: "multipart upload" },
+};
+
 const BYTES = new Set(["size_bytes", "object_bytes", "request_bytes", "file_bytes", "span_bytes", "bytes_per_sample", "max_total_bytes", "chunk_bytes"]);
 
 /** A dim's value in a few words, as its pill and its badge say it. */
@@ -148,8 +157,20 @@ export function valueLabel(key: string, value: Scalar | null): string {
 		if (key === "key_pool_size") return "one key";
 		if (key === "from") return "unknown Region";
 		if (key === "az") return "unknown AZ";
+		if (key === "part_bytes") return "one PUT";
 		return "none";
 	}
+	if (key === "range_bytes" && typeof value === "number") {
+		if (value === 0) return "whole object";
+		const b = formatBytes(value);
+		return `${b.full} ${b.unit} ranges`;
+	}
+	if (key === "part_bytes" && typeof value === "number") {
+		const b = formatBytes(value);
+		return `${b.full} ${b.unit} parts`;
+	}
+	if (key === "duration_ms" && typeof value === "number") return `${millis(value)} window`;
+	if (WORDS[key]?.[String(value)]) return WORDS[key]![String(value)]!;
 	if (BYTES.has(key) && typeof value === "number") {
 		const b = formatBytes(value);
 		return `${b.full} ${b.unit}`;

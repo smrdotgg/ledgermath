@@ -91,6 +91,13 @@ export type RowDef = {
 	destinations?: boolean;
 };
 
+/**
+ * The params of s3_throughput's variants (Range GETs, key pools, plaintext HTTP, CRC32C, a
+ * warmup of its own): a row of its plain whole-object GETs names none of them, so that it never
+ * takes a variant measured on the same machine type with the same object and connections.
+ */
+export const S3_THROUGHPUT_VARIANTS: readonly string[] = ["range_bytes", "key_mode", "key_pool_size", "scheme", "checksum", "warmup_ms"];
+
 // The Reference stack prefers the 2026-12 fleet (24xlarge compute, 4xlarge NVMe, c8gn network)
 // and keeps the earlier machine types after it, so that a row still has a figure where the newer
 // fleet has not measured it.
@@ -644,6 +651,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		benchmark: "s3_throughput",
 		service: "s3_fixtures",
 		params: { auth: "sigv4", concurrency: 64, object_bytes: 16777216 },
+		without: S3_THROUGHPUT_VARIANTS,
 		metric: "get_latency",
 		rate: true,
 		cost: "usd_per_gb_s",
@@ -657,6 +665,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		benchmark: "s3_throughput",
 		service: "s3_express",
 		params: { auth: "s3express", concurrency: 64, object_bytes: 16777216 },
+		without: S3_THROUGHPUT_VARIANTS,
 		metric: "get_latency",
 		rate: true,
 		cost: "usd_per_gb_s",
@@ -670,6 +679,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		benchmark: "s3_throughput",
 		service: "s3_fixtures_eu_west_1",
 		params: { auth: "sigv4", concurrency: 16, object_bytes: 16777216 },
+		without: S3_THROUGHPUT_VARIANTS,
 		metric: "get_latency",
 		rate: true,
 		cost: "usd_per_gb_s",

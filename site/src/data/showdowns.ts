@@ -14,7 +14,7 @@ export const SHOWDOWN_META: readonly ShowdownMeta[] = [
 	{
 		slug: "s3",
 		title: "S3 requests, side by side",
-		lede: "S3 Standard HEAD, repeated-key GET, aged read-once GET and conditional PUT against S3 Express One Zone (same AZ and cross AZ), over reused and new connections, and GET throughput from 1 to 256 connections.",
+		lede: "S3 Standard HEAD, repeated-key GET, aged read-once GET and conditional PUT against S3 Express One Zone (same AZ and cross AZ), over reused and new connections; GET and PUT throughput from 1 to 256 connections, 1 GiB and 10 GiB Range GETs against Multipart Uploads, one hot key against prefix pools, HTTPS against HTTP, 4 KiB objects, and a 6-minute read soak.",
 	},
 	{
 		slug: "network",
