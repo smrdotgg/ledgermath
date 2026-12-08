@@ -26,6 +26,8 @@ export interface Request {
 	/** The server's address, for a new connection (a reused one takes its connection's). */
 	address?: string;
 	cipher?: string;
+	/** The request's target path (request_sent.target); defaults to "/http_get/v1/4096". */
+	target?: string;
 	/** A status that is not 2xx: a complete response, then the request has failed. */
 	status?: number;
 	/** The request fails, after the phases before `phase`, with request_failed. */
@@ -148,7 +150,7 @@ export function requestStream(spec: Stream): string {
 		}
 		t += phases.send;
 		const signing = (spec.auth ?? "sigv4") === "sigv4" ? { signing: { algorithm: "AWS4-HMAC-SHA256", credential_scope: "20261111/us-east-2/s3/aws4_request", signed_headers: ["host", "x-amz-date"] } } : {};
-		push("request_sent", { request: sample, connection, method: "GET", target: "/http_get/v1/4096", request_bytes: 1386, ...signing });
+		push("request_sent", { request: sample, connection, method: "GET", target: request.target ?? "/http_get/v1/4096", request_bytes: 1386, ...signing });
 		used++;
 		if (fail?.phase === "first_byte") {
 			t += phases.first_byte;

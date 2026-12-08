@@ -22,7 +22,9 @@ import {
 } from "../methods/requests/v1/numbers";
 import type { DerivationsFile, SeriesDerivation } from "../methods/requests/v1/output";
 import { REQUESTS_RECORD, REQUESTS_RECORD_KEY, type RequestsRecord, type RunPhase, reduceRequests } from "../methods/requests/v1/record";
-import { addressBlock, readRequests } from "../methods/requests/v1/requests";
+import { addressBlock, CAPPED_FACT_VALUE, MAX_FACT_VALUES, readRequests } from "../methods/requests/v1/requests";
+import { buildApi, DEFAULT_BASE, DEFAULT_DOCS, readApiSchemas, seriesPath } from "../scripts/lib/api";
+import { CEILINGS } from "../scripts/lib/api-check";
 import { readStream, type RunEvent, type RunFile, schemaValidators } from "../methods/run";
 import * as runsMethod from "../methods/runs/v1";
 import { failureText, outcome, REASON_CHARACTERS, SHOWN_REASONS } from "../methods/runs/v1/facts";
@@ -993,6 +995,256 @@ describe("the reduced record of a Run, kept between runs", () => {
 		const size = (record: unknown): number => JSON.stringify(REQUESTS_RECORD.toJson(record as never)).length;
 		expect(many.succeeded).toBe(2000);
 		expect(size(many)).toBeLessThan(size(few) * 1.2);
+	});
+});
+
+describe("bounding high-cardinality request facts (MAX_FACT_VALUES)", () => {
+	const agedTarget = (runIndex: number, reqIndex: number): string =>
+		`/http_get/v1/aged/4096/2026-12-02/us-east-2-new-r${runIndex}/${String(reqIndex + 1).padStart(4, "0")}`;
+
+	test("single Run with > 64 distinct targets caps target in record and pool without changing latency percentiles", async () => {
+		const n = 100;
+		const fixedPhases = (i: number) => ({ first_byte: 20_000_000 + i * 100_000 });
+		const uniqueReqs = Array.from({ length: n }, (_, i) => ({
+			phases: fixedPhases(i),
+			target: agedTarget(0, i),
+			address: i % 2 === 0 ? "3.5.133.225" : "52.219.176.66",
+		}));
+		const singleTargetReqs = Array.from({ length: n }, (_, i) => ({
+			phases: fixedPhases(i),
+			address: i % 2 === 0 ? "3.5.133.225" : "52.219.176.66",
+		}));
+
+		const record = reduceRequests(bytes(requestStream({ connection: "new", requests: uniqueReqs })));
+		expect(record.succeeded).toBe(n);
+		expect(record.by_capped).toEqual(["target"]);
+		expect("target" in record.by).toBe(false);
+		expect(record.by.address_block?.map((v) => [v.value, v.requests])).toEqual([
+			["3.5.0.0/16", 50],
+			["52.219.0.0/16", 50],
+		]);
+		// Round-trips cleanly through toJson / fromJson.
+		const roundTripped = REQUESTS_RECORD.fromJson(JSON.parse(JSON.stringify(REQUESTS_RECORD.toJson(record))));
+		expect(roundTripped).toEqual(record);
+
+		const madeCapped = new HandMade();
+		requestRun(madeCapped, { startedAt: "2026-12-02T01:00:00Z", stream: { connection: "new", requests: uniqueReqs } });
+		const capped = only(await derived(madeCapped));
+
+		const madeWarm = new HandMade();
+		requestRun(madeWarm, { startedAt: "2026-12-02T01:00:00Z", stream: { connection: "new", requests: singleTargetReqs } });
+		const warm = only(await derived(madeWarm));
+
+		// Latency percentiles, counts, and histograms are 100% identical.
+		expect(capped.pool.phases).toEqual(warm.pool.phases);
+		expect(capped.points[0]?.phases).toEqual(warm.points[0]?.phases);
+
+		// pool.by omits target, while low-cardinality address_block is preserved verbatim.
+		expect(capped.pool.by.map((b) => b.fact)).toEqual(["address_block"]);
+		expect(capped.pool.by).toEqual(warm.pool.by);
+
+		// pool.facts reports the capped placeholder with capped: true and exact total succeeded requests, preserving sum(requests) === pool.requests.
+		const targetFact = capped.pool.facts.find((f) => f.fact === "target");
+		expect(targetFact).toEqual({ fact: "target", capped: true, values: [{ value: CAPPED_FACT_VALUE, requests: n }] });
+		expect(CAPPED_FACT_VALUE).toBe("(more than 64 distinct values)");
+		for (const f of capped.pool.facts) {
+			expect(f.values.reduce((sum, v) => sum + v.requests, 0)).toBe(capped.pool.requests);
+		}
+
+		// Warm single-target Series keeps its exact target value and low-cardinality facts unchanged.
+		expect(warm.pool.facts.find((f) => f.fact === "target")).toEqual({ fact: "target", values: [{ value: "/http_get/v1/4096", requests: n }] });
+		expect(capped.pool.facts.filter((f) => f.fact !== "target")).toEqual(warm.pool.facts.filter((f) => f.fact !== "target"));
+	});
+
+	test("exact boundary: 64 distinct values is not capped, 65 distinct values is capped (single Run and across Runs)", async () => {
+		expect(MAX_FACT_VALUES).toBe(64);
+		// Single Run: 64 distinct values (with duplicates so total > 64) -> NOT capped.
+		const reqs64 = Array.from({ length: 80 }, (_, i) => ({ target: agedTarget(0, i % MAX_FACT_VALUES) }));
+		const rec64 = reduceRequests(bytes(requestStream({ connection: "new", requests: reqs64 })));
+		expect(rec64.by_capped).toEqual([]);
+		expect(rec64.by.target?.length).toBe(MAX_FACT_VALUES);
+		expect(REQUESTS_RECORD.fromJson(JSON.parse(JSON.stringify(REQUESTS_RECORD.toJson(rec64))))).toEqual(rec64);
+
+		const made64 = new HandMade();
+		requestRun(made64, { startedAt: "2026-12-02T01:00:00Z", stream: { connection: "new", requests: reqs64 } });
+		const s64 = only(await derived(made64));
+		expect(s64.pool.by.find((b) => b.fact === "target")?.values.length).toBe(MAX_FACT_VALUES);
+		expect(s64.pool.facts.find((f) => f.fact === "target")?.values.length).toBe(MAX_FACT_VALUES);
+
+		// Single Run: 65 distinct values -> CAPPED.
+		const reqs65 = Array.from({ length: MAX_FACT_VALUES + 1 }, (_, i) => ({ target: agedTarget(0, i) }));
+		const rec65 = reduceRequests(bytes(requestStream({ connection: "new", requests: reqs65 })));
+		expect(rec65.by_capped).toEqual(["target"]);
+		expect("target" in rec65.by).toBe(false);
+
+		const made65 = new HandMade();
+		requestRun(made65, { startedAt: "2026-12-02T01:00:00Z", stream: { connection: "new", requests: reqs65 } });
+		const s65 = only(await derived(made65));
+		expect(s65.pool.by.some((b) => b.fact === "target")).toBe(false);
+		expect(s65.pool.facts.find((f) => f.fact === "target")).toEqual({
+			fact: "target",
+			capped: true,
+			values: [{ value: CAPPED_FACT_VALUE, requests: MAX_FACT_VALUES + 1 }],
+		});
+
+		// Across two Runs: 32 + 32 = 64 distinct values -> NOT capped; 32 + 33 = 65 distinct values -> CAPPED.
+		const madeSplit64 = new HandMade();
+		requestRun(madeSplit64, { startedAt: "2026-12-02T01:00:00Z", stream: { connection: "new", requests: Array.from({ length: 32 }, (_, i) => ({ target: agedTarget(0, i) })) } });
+		requestRun(madeSplit64, { startedAt: "2026-12-02T02:00:00Z", stream: { connection: "new", requests: Array.from({ length: 32 }, (_, i) => ({ target: agedTarget(1, i) })) } });
+		const split64 = only(await derived(madeSplit64));
+		expect(split64.pool.by.find((b) => b.fact === "target")?.values.length).toBe(64);
+		expect(split64.pool.facts.find((f) => f.fact === "target")?.values.length).toBe(64);
+
+		const madeSplit65 = new HandMade();
+		requestRun(madeSplit65, { startedAt: "2026-12-02T01:00:00Z", stream: { connection: "new", requests: Array.from({ length: 32 }, (_, i) => ({ target: agedTarget(0, i) })) } });
+		requestRun(madeSplit65, { startedAt: "2026-12-02T02:00:00Z", stream: { connection: "new", requests: Array.from({ length: 33 }, (_, i) => ({ target: agedTarget(1, i) })) } });
+		const split65 = only(await derived(madeSplit65));
+		expect(split65.pool.by.some((b) => b.fact === "target")).toBe(false);
+		expect(split65.pool.facts.find((f) => f.fact === "target")).toEqual({
+			fact: "target",
+			capped: true,
+			values: [{ value: CAPPED_FACT_VALUE, requests: 65 }],
+		});
+	});
+
+	test("multi-Run Series where each Run has <= 64 distinct targets: Series pool caps target, Group <= 64 keeps values, Group > 64 caps target", async () => {
+		const made = new HandMade();
+		// Group A (Xeon 8259CL): 1 Run with 40 unique targets (<= 64).
+		requestRun(made, {
+			startedAt: "2026-12-02T01:00:00Z",
+			processor: "Xeon 8259CL",
+			stream: { connection: "new", requests: Array.from({ length: 40 }, (_, i) => ({ target: agedTarget(0, i) })) },
+		});
+		// Group B (Xeon 8375C): 2 Runs with 40 unique targets each (80 distinct total in Group B, > 64).
+		requestRun(made, {
+			startedAt: "2026-12-02T02:00:00Z",
+			processor: "Xeon 8375C",
+			stream: { connection: "new", requests: Array.from({ length: 40 }, (_, i) => ({ target: agedTarget(1, i) })) },
+		});
+		requestRun(made, {
+			startedAt: "2026-12-02T03:00:00Z",
+			processor: "Xeon 8375C",
+			stream: { connection: "new", requests: Array.from({ length: 40 }, (_, i) => ({ target: agedTarget(2, i) })) },
+		});
+
+		const s = only(await derived(made));
+		expect(s.groups.map((g) => g.id)).toEqual(["A", "B"]);
+		const [groupA, groupB] = s.groups;
+
+		// Series pool has 120 distinct targets (> 64): capped.
+		expect(s.pool.by.some((b) => b.fact === "target")).toBe(false);
+		expect(s.pool.facts.find((f) => f.fact === "target")).toEqual({
+			fact: "target",
+			capped: true,
+			values: [{ value: CAPPED_FACT_VALUE, requests: 120 }],
+		});
+
+		// Group A has 40 distinct targets (<= 64): keeps exact breakdown and fact values.
+		expect(groupA?.pool.by.find((b) => b.fact === "target")?.values.length).toBe(40);
+		expect(groupA?.pool.facts.find((f) => f.fact === "target")?.values.length).toBe(40);
+
+		// Group B has 80 distinct targets (> 64): capped.
+		expect(groupB?.pool.by.some((b) => b.fact === "target")).toBe(false);
+		expect(groupB?.pool.facts.find((f) => f.fact === "target")).toEqual({
+			fact: "target",
+			capped: true,
+			values: [{ value: CAPPED_FACT_VALUE, requests: 80 }],
+		});
+
+		// Literal fact value equal to CAPPED_FACT_VALUE must NOT set capped: true.
+		const madeLiteral = new HandMade();
+		requestRun(madeLiteral, { startedAt: "2026-12-02T01:00:00Z", stream: { connection: "new", requests: [{ target: CAPPED_FACT_VALUE }] } });
+		const literal = only(await derived(madeLiteral));
+		const literalFact = literal.pool.facts.find((f) => f.fact === "target");
+		expect(literalFact).toEqual({ fact: "target", values: [{ value: CAPPED_FACT_VALUE, requests: 1 }] });
+		expect("capped" in (literalFact ?? {})).toBe(false);
+	});
+
+	test("fromJson rejects malformed by_capped records", () => {
+		const valid = reduceRequests(bytes(requestStream({ connection: "new", requests: Array.from({ length: 70 }, (_, i) => ({ target: agedTarget(0, i) })) })));
+		const base = JSON.parse(JSON.stringify(REQUESTS_RECORD.toJson(valid))) as Record<string, unknown>;
+		expect(REQUESTS_RECORD.fromJson(base)).not.toBeNull();
+
+		const badCases: Array<[string, (r: Record<string, unknown>) => void]> = [
+			["missing by_capped", (r) => { delete r.by_capped; }],
+			["unknown fact in by_capped", (r) => { r.by_capped = ["target", "bogus"]; }],
+			["duplicate fact in by_capped", (r) => { r.by_capped = ["target", "target"]; }],
+			["unsorted by_capped", (r) => {
+				delete (r.by as Record<string, unknown>).method;
+				r.by_capped = ["target", "method"];
+			}],
+			["fact present in both by and by_capped", (r) => {
+				(r.by as Record<string, unknown>).target = [{ value: "/a", requests: 70, phases: null }];
+			}],
+			["fact missing from both by and by_capped", (r) => { r.by_capped = []; }],
+			["by_capped non-empty when succeeded <= MAX_FACT_VALUES", (r) => {
+				const small = JSON.parse(JSON.stringify(REQUESTS_RECORD.toJson(reduceRequests(bytes(requestStream({ connection: "new", requests: [{}, {}] })))))) as Record<string, unknown>;
+				delete (small.by as Record<string, unknown>).target;
+				small.by_capped = ["target"];
+				Object.assign(r, small);
+			}],
+			["by[fact] has more than MAX_FACT_VALUES entries", (r) => {
+				const oneReq = JSON.parse(JSON.stringify(REQUESTS_RECORD.toJson(reduceRequests(bytes(requestStream({ connection: "new", requests: [{}] })))))) as {
+					phases: Record<string, { tally: unknown }>;
+				};
+				const singlePhases = Object.fromEntries(Object.entries(oneReq.phases).map(([p, v]) => [p, v.tally]));
+				const base65 = JSON.parse(
+					JSON.stringify(
+						REQUESTS_RECORD.toJson(
+							reduceRequests(bytes(requestStream({ connection: "new", requests: Array.from({ length: MAX_FACT_VALUES + 1 }, (_, i) => ({ target: agedTarget(0, i) })) }))),
+						),
+					),
+				) as Record<string, unknown>;
+				base65.by_capped = [];
+				(base65.by as Record<string, unknown>).target = Array.from({ length: MAX_FACT_VALUES + 1 }, (_, i) => ({
+					value: agedTarget(0, i),
+					requests: 1,
+					phases: singlePhases,
+				}));
+				Object.assign(r, base65);
+			}],
+		];
+		for (const [label, mutate] of badCases) {
+			const copy = structuredClone(base);
+			mutate(copy);
+			expect([label, REQUESTS_RECORD.fromJson(copy)]).toEqual([label, null]);
+		}
+	});
+
+	test("realistic 12-Run aged read-once http_get Series file stays well below the 1,470,000-byte ceiling", async () => {
+		const made = new HandMade();
+		for (let r = 0; r < 12; r++) {
+			const reqs = Array.from({ length: 100 }, (_, i) => ({
+				phases: { first_byte: 18_000_000 + ((r * 13 + i * 7) % 50) * 200_000 },
+				target: agedTarget(r, i),
+				address: i % 3 === 0 ? "3.5.133.225" : i % 3 === 1 ? "52.219.176.66" : "16.12.64.242",
+			}));
+			requestRun(made, {
+				startedAt: `2026-12-${String(r + 1).padStart(2, "0")}T00:35:00Z`,
+				params: { ...requestRunParams(), key_prefix: "http_get/v1/aged/4096" },
+				stream: { connection: "new", requests: reqs },
+			});
+		}
+		const runsV1 = runsMethod.derive(made.files, await runsMethod.gather(made.files, made.fetch));
+		const reqsV1 = requests.derive(made.files, await requests.gather(made.files, made.fetch));
+		const tree = buildApi({
+			base: DEFAULT_BASE,
+			docs: DEFAULT_DOCS,
+			runsV1,
+			requests: reqsV1,
+			prices: [],
+			boots: new Map(),
+			bootFiles: [],
+			schemas: readApiSchemas(),
+		});
+		const seriesId = reqsV1.derivations[0]?.series.id as string;
+		const seriesBytes = tree.get(seriesPath(seriesId));
+		expect(seriesBytes).toBeDefined();
+		const seriesCeiling = CEILINGS.find((c) => c.kind === "a Series file")?.bytes as number;
+		expect(seriesCeiling).toBe(1_470_000);
+		// Previously 12 aged Runs with 1,200 unique targets blew past 2.2 MB; with the 64-value cap it stays far under 1.47 MB.
+		expect(seriesBytes!.length).toBeLessThan(350_000);
+		expect(seriesBytes!.length).toBeLessThan(seriesCeiling);
 	});
 });
 

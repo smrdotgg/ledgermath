@@ -9,7 +9,7 @@
 
 import type { Stats } from "../../methods/requests/v1/numbers";
 import type { DerivationsFile, FailureCount, Point, Pool, SeriesDerivation } from "../../methods/requests/v1/output";
-import { PHASES, type Phase } from "../../methods/requests/v1/requests";
+import { MAX_FACT_VALUES, PHASES, type Phase } from "../../methods/requests/v1/requests";
 import { esc } from "./chart";
 import { type Curve, colourSwatch, PHASE_COLOURS, renderDistributionChart, renderTimeChart, shortTime, statColour, type TimeRun } from "./request-charts";
 
@@ -143,7 +143,17 @@ function distribution(file: DerivationsFile, derivation: SeriesDerivation, optio
 }
 
 function breakdownTables(file: DerivationsFile, pool: Pool): string {
-	if (pool.by.length === 0) return "<p>Every succeeded request had the same address block, cipher, TLS version and group.</p>";
+	const capped = pool.facts
+		.filter((f) => f.capped === true)
+		.map((f) => f.fact.replaceAll("_", " "));
+	const cappedNote =
+		capped.length === 0
+			? ""
+			: `<p class="meta">Omitted from breakdowns (more than ${MAX_FACT_VALUES} distinct values): ${esc(capped.join(", "))}.</p>`;
+	if (pool.by.length === 0) {
+		if (capped.length === 0) return "<p>Every succeeded request had the same values for every request fact.</p>";
+		return `<p>No request fact took between 2 and ${MAX_FACT_VALUES} distinct values.</p>\n${cappedNote}`;
+	}
 	const shown: Phase[] = ["total", "first_byte", "connect", "tls"];
 	return pool.by
 		.map((breakdown) => {
@@ -156,7 +166,7 @@ function breakdownTables(file: DerivationsFile, pool: Pool): string {
 			});
 			return `<h4 title="${esc(what)}">By ${esc(breakdown.fact.replaceAll("_", " "))}</h4><table class="stats"><thead><tr><th>${esc(breakdown.fact)}</th><th>Runs</th><th>requests</th>${head}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
 		})
-		.concat([TAIL_NOTE])
+		.concat([TAIL_NOTE], cappedNote === "" ? [] : [cappedNote])
 		.join("\n");
 }
 
