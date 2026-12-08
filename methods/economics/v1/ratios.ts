@@ -111,7 +111,7 @@ const BANDWIDTH: ReadonlySet<string> = new Set(["memory_read", "memory_write", "
 /** Benchmarks whose repetition is one I/O to a disk. */
 const IOPS: ReadonlySet<string> = new Set(["disk_read_random", "disk_read_latency", "disk_write", "disk_write_latency", "disk_read_io_uring", "disk_write_io_uring"]);
 /** Benchmarks whose repetition is a fixed number of operations of the box's own (the disk benchmarks are added by name below). */
-const PER_OPERATION: ReadonlySet<string> = new Set(["syscall", "hash", "sort", "mutex"]);
+const PER_OPERATION: ReadonlySet<string> = new Set(["syscall", "hash", "sort", "mutex", "memory_latency", "context_switch"]);
 /** Operations per repetition where it is not one: a mutex repetition is 10,000 critical sections. */
 export const OPERATIONS_PER_REPETITION: Readonly<Record<string, number>> = Object.freeze({ mutex: 10000 });
 /** The S3 request benchmarks, by the request each repetition makes. */
@@ -132,6 +132,7 @@ const SINGLE_THREADED_CPU: ReadonlySet<string> = new Set([
 	"memory_write",
 	"memory_stream",
 	"memory_read_random",
+	"memory_latency",
 ]);
 
 /** The name of the Service that is S3 Express One Zone. */
