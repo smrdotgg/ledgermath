@@ -1,100 +1,76 @@
 # net_throughput
 
-TCP throughput from this box to a peer box: a fixed number of bytes per sample, over one
-or more parallel connections, checked by the peer, under a hard cap on the bytes a Run may
-send.
+TCP throughput between this box and a peer over up to 64 parallel connections. Supports sustained timed windows, full-duplex bidirectional streaming, and TLS 1.3 via AWS-LC.
 
 ## What a figure means
 
-Each sample (`repetitions` 1) opens `streams` new connections beforehand, then, inside the
-sample, every stream writes its share of `bytes_per_sample` and waits for the peer's reply.
-The sample ends when the last reply arrives. Method `runs` v1's bytes per second
-(`bytes_per_second`) is `bytes_per_repetition` × 10^9 divided by the median sample time:
-the box-to-box throughput of `streams` connections, slow start included.
+In sustained mode (`duration_ms > 0`), all `streams` connect and warm up for `warmup_ms` to clear TCP slow start before timing starts. Each sample streams continuously for `duration_ms` and records exact payload bytes over exact wall time.
+
+In `send` mode, the figure is client-to-peer bytes per second. In `bidi` mode, every stream sends and receives simultaneously, reporting aggregate bidirectional throughput plus `send_bps` and `recv_bps`.
+
+In legacy fixed-byte mode (`duration_ms` `0`), each sample sends `bytes_per_sample` per direction across `streams` new connections, slow start included. Method `runs` v1 derives `bytes_per_second` from `bytes_per_repetition` and `repetitions` divided by elapsed nanoseconds.
 
 ## What a figure does not show
 
 - Latency: see `net_rtt`.
-- Connection setup: connections are opened before each sample.
-- More than the bytes asked for: a short transfer is dominated by slow start, a long one by
-  the instance's network allowance, and AWS lets a burst exceed the sustained baseline.
+- Setup cost: sockets connect and finish TLS 1.3 handshakes before each sample starts.
+- Cluster Placement Group single-flow rates: `net_peer_same_az` uses standard same-AZ placement without a Cluster Placement Group. AWS ENA caps standard same-AZ and cross-AZ single flows at 5 Gbps instead of 10 Gbps in a Cluster Placement Group. Use `4`, `16`, `32`, or `64` streams to saturate instance bandwidth.
+- Sustained baseline on short windows: a 5-second window on burstable instances like `c8g.2xlarge` reflects burst credits. AWS documents typical burst periods of 5 to 60 minutes. The daily 6-minute (`duration_ms: 360000`) soak checks for a burst-credit drop in `per_second_bps`.
 
 ## Parameters
 
-The benchmark's Series and their figures are listed at
+Find the Series and figures for this benchmark at
 [https://api.ledgermath.com/v1/benchmarks/net_throughput.json](https://api.ledgermath.com/v1/benchmarks/net_throughput.json).
 
 | Variable | `--quick` default | Meaning |
 |---|---|---|
-| `LM_PARAM_SCOPE` | `loopback` | Where the peer is (`same_az`, `cross_az`, ...); part of the Series |
-| `LM_PARAM_STREAMS` | `1` | Parallel connections per sample, 1 to 32 |
-| `LM_PARAM_BYTES_PER_SAMPLE` | `4194304` | Bytes one sample sends (capped at 4 MiB under `--quick`) |
-| `LM_PARAM_MAX_TOTAL_BYTES` | `268435456` | The most the whole Run may send, warmup included |
-| `LM_PARAM_CHUNK_BYTES` | `131072` | Bytes per `send()`, 4096 to 1048576 |
-| `LM_PARAM_TIMEOUT_MS` | `10000` | Socket timeout of every connect, send and read |
+| `LM_PARAM_SCOPE` | `loopback` | Peer scope (`same_az`, `cross_az`, `loopback`) |
+| `LM_PARAM_STREAMS` | `1` | Parallel connections per sample (`1` to `64`) |
+| `LM_PARAM_DURATION_MS` | `0` (optional) | `0` for fixed-byte mode, or `100` to `400000` ms timed window (capped at `200` under `--quick`) |
+| `LM_PARAM_WARMUP_MS` | `500` (optional) | Slow-start ramp before timed samples, `0` to `10000` ms (capped at `50` under `--quick`) |
+| `LM_PARAM_DIRECTION` | `send` (optional) | `send` (client to peer) or `bidi` (full-duplex on every stream) |
+| `LM_PARAM_TLS` | `off` (optional) | `off` (plaintext TCP) or `on` (TLS 1.3 via AWS-LC) |
+| `LM_PARAM_BYTES_PER_SAMPLE` | `4194304` | Legacy mode bytes per direction (capped at 4 MiB under `--quick`) |
+| `LM_PARAM_MAX_TOTAL_BYTES` | `268435456` | Hard cap on Run bytes, warmup included (`16 GiB` under `--quick` when `duration_ms > 0`) |
+| `LM_PARAM_CHUNK_BYTES` | `131072` | Payload bytes per send or frame (`4096` to `1048576`) |
+| `LM_PARAM_TIMEOUT_MS` | `10000` | Socket timeout for connect, TLS handshake, send, and read |
 
-The cap is checked before any connection: one warmup sample plus `LM_SAMPLES` counted ones,
-times `bytes_per_sample`, must fit under `max_total_bytes`, or the Run exits 2 having sent
-nothing. Cross-AZ traffic is billed per gigabyte, so its parameter set keeps this small.
+In legacy mode, a plan over `max_total_bytes` exits `2` before connecting. In sustained mode, `max_total_bytes` enforces a live cap so cross-AZ transfer ($0.02/GB) stays bounded.
 
-Service inputs: `LM_SERVICE_PEER_HOST` and `LM_SERVICE_PEER_PORT`. The peer runs
-`net_throughput --serve <port> [<bind address>]`. Under `--quick` with no peer, the binary
-sinks to itself on `127.0.0.1`.
+Service inputs are `LM_SERVICE_PEER_HOST` and `LM_SERVICE_PEER_PORT`. The peer runs `net_throughput --serve <port> [<bind address>]` and serves both plaintext and TLS 1.3 on one port. Under `--quick` with no peer, it serves itself on `127.0.0.1`.
 
 ## Observed values
 
 | Key | What it is |
 |---|---|
-| `bytes_per_repetition` | Bytes one sample sends, all streams together |
-| `streams`, `chunk_bytes`, `warmup_samples` | The shape of a sample |
-| `max_total_bytes`, `planned_total_bytes` | The cap, and what the Run planned under it |
-| `peer_address`, `peer_port`, `local_address` | The addresses connected |
+| `bytes_per_repetition` | `1` in sustained mode (`repetitions` holds sample bytes), or `bytes_per_sample` (doubled for `bidi`) in legacy mode |
+| `streams`, `direction`, `tls` | Stream count, direction, and TLS 1.3 flag |
+| `duration_ms`, `warmup_ms`, `warmup_samples` | Timed window, slow-start ramp, and warmup sample count |
+| `max_total_bytes`, `chunk_bytes`, `planned_total_bytes` | Byte cap, chunk size, and legacy planned bytes |
+| `peer_address`, `peer_port`, `local_address` | Connected addresses |
+| `tls_library`, `tls_library_source_sha256` | Linked AWS-LC version and archive SHA-256 (`tls: on`) |
+| `tls_version`, `tls_cipher`, `peer_cert_sha256` | Negotiated TLS 1.3 suite and peer cert fingerprint (`tls: on`) |
 
-A `tcp_info` event after each sample holds every stream's retransmissions, congestion
-window, path MTU and RTT; `work` holds `total_bytes_sent` and `streams_completed`. A stream
-whose share is 1 MiB or more also has a `transfer_progress` event after each sample (see
-"How it works").
+Each sample emits `throughput_sample` with `duration_ns`, `bytes`, `send_bytes`, `recv_bytes`, `throughput_bps`, `send_bps`, `recv_bps`, `cpu_user_ns`, and `cpu_sys_ns` from `getrusage(RUSAGE_SELF)`. Sustained samples also emit `per_second_bps` (1-second buckets, at most 400 entries).
+
+A `tcp_info` event records per-stream retransmissions, congestion window, path MTU, and RTT. The `work` event reports `total_bytes_sent`, `total_bytes_received`, and `streams_completed`. Legacy unidirectional streams of 1 MiB or more also emit `transfer_progress`.
 
 ## Findings
 
-No finding of its own so far.
+No findings yet.
 
 ## How it works
 
-A stream writes `[u64 magic][u64 bytes]`, then its bytes: the Fixture pattern at an offset
-of the stream's own. The sink hashes what it reads as it reads it (a four-lane word hash,
-fast enough not to be the bottleneck) and replies `[u64 bytes received][u64 hash]`. Every
-reply is compared with the hash computed before the first sample; a mismatch exits 1, and
-the replies are folded into `verified`.
+Each stream runs on its own thread on both client and peer. On accept, the peer peeks one byte to multiplex plaintext (`0x00`) and TLS 1.3 (`0x16`) on one port. On the first TLS connection, the peer generates an ephemeral self-signed ECDSA P-256 certificate in memory. The client checks TLS 1.3, the `ledgermath-peer` subject, and one consistent certificate SHA-256 across all streams.
 
-Each stream is a new connection, so its sample holds its TCP slow start. A stream whose
-share of the sample is 1 MiB or more records progress points as it sends
-(`benchmarks/harness/c/lm_progress.h`): after each `chunk_bytes` send, when its bytes
-(after the 16-byte header) reach the next whole step, one read of the clock
-(`CLOCK_MONOTONIC_RAW`). The step is 1 MiB below 65 MiB, then the least power of two times
-1 MiB that keeps the points at 64 or fewer: the scheduled 256 MiB on one stream has a step of
-4 MiB, 64 MiB on each of four streams 1 MiB, 64 points each. After the sample's `tcp_info`,
-one event per stream:
+Legacy unidirectional plaintext runs use protocol v1 (`[u64 magic][u64 bytes]`). Sustained and bidirectional runs use protocol v2 with 4-byte length-prefixed frames and a zero-length EOF marker so TCP and TLS 1.3 close cleanly.
 
-```json
-{"event":"transfer_progress","t":…,"sample":2,"stream":0,"bytes":268435456,
- "step_bytes":4194304,"anchor":"sample_started","points":[[ns,4194304],[ns,8388608],…]}
-```
-
-`bytes` is the stream's share; each point is `[ns, bytes]`, `ns` from the sample's
-`sample_started` (`anchor`), so no point is past its `sample_ended`. A point is when `send`
-returned, its bytes in the kernel's send buffer: the points lead the sink's reading by at
-most the send buffer, and the sample's end, the sink's reply, comes after the last. The cost
-inside the sample is one comparison per send and one clock read at each step, into a fixed
-array of 64 points in the stream's own struct, touched before the first sample; nothing is
-allocated. A failed stream ends the Run (exit 1), so no failed transfer is written. Size:
-about 130 B plus about 23 B a point, at most about 1.6 KB per stream per sample, about 40 KB
-for the scheduled four streams over five counted samples and the warmup.
+In `bidi` mode, each stream thread uses non-blocking `poll()` over `POLLIN` and `POLLOUT` so neither direction stalls or shares an `SSL` object across threads. Both sides hash every received byte with `lm_net_shash` and verify receipts before folding into `verified`.
 
 ## Building and testing
 
 ```sh
-make BUILD=static
+make BUILD=static AWS_LC_ARCHIVE=/path/to/aws-lc.tar.gz
 ./build/static/net_throughput --quick | python3 ../../scripts/check-events.py --quick
 bun test tests/net-and-ec2-benchmarks.test.ts
 ```

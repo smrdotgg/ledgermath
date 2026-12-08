@@ -174,6 +174,15 @@ if [ "$RUNNING" != "$COMMITTED" ]; then
   exit 1
 fi
 
+# cmake and g++ build AWS-LC, which the TLS benchmarks (including net_throughput
+# on both client and peer boxes) link: without them only those fail to build.
+# One build of it serves them all (build-aws-lc.sh keeps a build of the same
+# pinned archive, tools and flags).
+dnf install -y cmake gcc-c++ || say "cmake and gcc-c++ did not install; TLS benchmarks will not build"
+if AWS_LC_ARCHIVE="$(sh "$SRC/runner/aws-lc-archive.sh" "$SRC" "$WORK")"; then export AWS_LC_ARCHIVE; fi
+export AWS_LC_JOBS="$(nproc)"
+export AWS_LC_DIR="$WORK/aws-lc"
+
 if [ "${LEDGERMATH_BOX_ROLE:-box}" = peer ]; then
   # Until it has been idle 10 minutes after serving, or 63 minutes from the start
   # (2 minutes before the 65-minute shutdown).
@@ -184,15 +193,7 @@ if [ "${LEDGERMATH_BOX_ROLE:-box}" = peer ]; then
   exit "$STATUS"
 fi
 
-# cmake and g++ build AWS-LC, which the TLS benchmarks link: without them only
-# those fail to build. One build of it serves them all (build-aws-lc.sh keeps a
-# build of the same pinned archive, tools and flags).
-dnf install -y cmake gcc-c++ || say "cmake and gcc-c++ did not install; http_get will not build"
-
 cc -O2 -o "$WORK/cpuid" "$SRC/runner/cpuid.c"
-if AWS_LC_ARCHIVE="$(sh "$SRC/runner/aws-lc-archive.sh" "$SRC" "$WORK")"; then export AWS_LC_ARCHIVE; fi
-export AWS_LC_JOBS="$(nproc)"
-export AWS_LC_DIR="$WORK/aws-lc"
 
 # The disks, before the schedule. provision.py stops itself at 300 seconds,
 # its supervisor at 330 (writing the worker's session to $PROVISION_SESSION at

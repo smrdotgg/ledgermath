@@ -5,12 +5,25 @@
 #   make -s resolved    prints what the compiler resolved for this machine
 #
 # BUILD is `static` (the default, the kind that is recorded) or `dynamic`.
+#
+# This benchmark also builds AWS-LC, the TLS library, from its source archive,
+# which is not in git: give its path as AWS_LC_ARCHIVE (in the environment or on
+# the command line). ../harness/c/vendor/aws-lc.lock pins the archive's hash and
+# the build; the library is built once into AWS_LC_DIR and linked statically.
+# AWS_LC_DIR may name another benchmark's build of it: the lock is the same.
 
 NAME    := net_throughput
 CC      ?= cc
+CXX     ?= c++
 CFLAGS  ?= -O3 -march=native -std=c11 -Wall -Wextra -D_GNU_SOURCE
 HARNESS := ../harness/c
 BUILD   ?= static
+
+include $(HARNESS)/vendor/aws-lc.lock
+
+AWS_LC_ARCHIVE ?=
+AWS_LC_DIR     ?= build/aws-lc
+AWS_LC_JOBS    ?= 2
 
 ifeq ($(filter $(BUILD),static dynamic),)
 $(error BUILD must be static or dynamic, got "$(BUILD)")
@@ -21,14 +34,25 @@ LINK_dynamic :=
 
 OUT := build/$(BUILD)/$(NAME)
 
+AWS_LC_BUILT   := $(AWS_LC_DIR)/built
+AWS_LC_INCLUDE := $(AWS_LC_DIR)/src/include
+AWS_LC_LIBS    := $(AWS_LC_DIR)/build/ssl/libssl.a $(AWS_LC_DIR)/build/crypto/libcrypto.a
+AWS_LC_DEFINES := -DLM_AWS_LC_VERSION='"$(AWS_LC_VERSION)"' -DLM_AWS_LC_SHA256='"$(AWS_LC_SHA256)"'
+
 SOURCES := $(NAME).c $(HARNESS)/lm.c $(HARNESS)/lm_event.c $(HARNESS)/lm_dns.c $(HARNESS)/lm_net.c
 HEADERS := $(HARNESS)/lm.h $(HARNESS)/lm_event.h $(HARNESS)/lm_dns.h $(HARNESS)/lm_net.h $(HARNESS)/lm_fixture.h $(HARNESS)/lm_progress.h
 
 build: $(OUT)
 
-$(OUT): $(SOURCES) $(HEADERS)
+$(AWS_LC_BUILT): $(HARNESS)/vendor/aws-lc.lock $(HARNESS)/vendor/build-aws-lc.sh
+	@AWS_LC_VERSION='$(AWS_LC_VERSION)' AWS_LC_SHA256='$(AWS_LC_SHA256)' AWS_LC_ARCHIVE_ROOT='$(AWS_LC_ARCHIVE_ROOT)' \
+	  AWS_LC_CMAKE_FLAGS='$(AWS_LC_CMAKE_FLAGS)' AWS_LC_TARGETS='$(AWS_LC_TARGETS)' AWS_LC_URL='$(AWS_LC_URL)' \
+	  AWS_LC_JOBS='$(AWS_LC_JOBS)' CC='$(CC)' CXX='$(CXX)' \
+	  sh $(HARNESS)/vendor/build-aws-lc.sh '$(AWS_LC_ARCHIVE)' '$(AWS_LC_DIR)'
+
+$(OUT): $(SOURCES) $(HEADERS) $(AWS_LC_BUILT)
 	mkdir -p $(@D)
-	$(CC) $(CFLAGS) $(LINK_$(BUILD)) -I$(HARNESS) -o $@ $(SOURCES) -pthread
+	$(CC) $(CFLAGS) $(LINK_$(BUILD)) -I$(HARNESS) -I$(AWS_LC_INCLUDE) $(AWS_LC_DEFINES) -o $@ $(SOURCES) $(AWS_LC_LIBS) -lm -pthread
 
 compiler:
 	@$(CC) --version | head -n 1
@@ -37,6 +61,6 @@ resolved:
 	@$(CC) $(CFLAGS) -Q --help=target
 
 clean:
-	rm -rf build
+	rm -rf build/static build/dynamic
 
 .PHONY: build compiler resolved clean

@@ -168,9 +168,13 @@ def main():
                     found.add("%s %s" % (entry["name"], params.get("path", "")))
         other[machine] = sorted(found)
     results["sets for another architecture"] = other
-    # Every scheduled benchmark that links AWS-LC talks to a stand-in in the check, and has sets of its own there.
+    # Every scheduled benchmark that links AWS-LC and reaches an external service talks to a stand-in
+    # in the check, and has sets of its own there. net_throughput links AWS-LC for optional peer-to-peer
+    # TLS 1.3 and serves itself on loopback under --quick, so it needs no external stand-in.
     tls = []
     for entry in schedule["benchmarks"]:
+        if entry["name"] == "net_throughput":
+            continue
         with open(os.path.join(ROOT, "benchmarks", entry["name"], "Makefile"), encoding="utf-8") as handle:
             links = "AWS_LC_LIBS" in handle.read()
         for params in entry["params"]:

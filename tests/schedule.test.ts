@@ -187,14 +187,67 @@ describe("schedule.json", () => {
 		for (const type of smt?.instance_types ?? []) expect(targetArch(FILE.targets.find((target) => target.instance_type === type) ?? {})).toBe("x86_64");
 	});
 
-	test("caps the bytes a cross-AZ Run may send at 1 GiB, and every net_throughput set's planned bytes fit its cap", () => {
-		for (const entry of FILE.benchmarks.filter((candidate) => candidate.name === "net_throughput")) {
+	test("keeps net_throughput sustained, caps cross-AZ transfer and cadence, and runs the 6-minute soak once per day after cross-AZ throughput", () => {
+		const entries = FILE.benchmarks.filter((candidate) => candidate.name === "net_throughput");
+		expect(entries.length).toBeGreaterThan(0);
+		const soakEntries = entries.filter((entry) => entry.params.some((params) => Number(params.duration_ms) >= 300_000));
+		expect(soakEntries).toHaveLength(1);
+		expect(soakEntries[0]?.instance_types).toEqual(["c8g.2xlarge"]);
+		expect(soakEntries[0]?.samples).toBe(1);
+		expect(soakEntries[0]?.utc_hours).toEqual([2, 3]);
+		const c8g = FILE.targets.find((t) => t.instance_type === "c8g.2xlarge")!;
+		const soakMatchingBoots = c8g.boots_utc.filter((time) => soakEntries[0]!.utc_hours!.includes(Number(time.slice(0, 2))));
+		expect(soakMatchingBoots).toHaveLength(1);
+
+		// The 6-minute same-AZ soak must run after cross-AZ throughput so the cross-AZ peer's idle timer never expires waiting for it.
+		const soakIndex = FILE.benchmarks.indexOf(soakEntries[0]!);
+		const lastCrossAzIndex = FILE.benchmarks.reduce(
+			(last, entry, idx) => (entry.name === "net_throughput" && entry.service === "net_peer_cross_az" ? idx : last),
+			-1,
+		);
+		expect(lastCrossAzIndex).toBeGreaterThan(-1);
+		expect(soakIndex).toBeGreaterThan(lastCrossAzIndex);
+
+		let dailyCrossAzCapBytes = 0;
+		for (const entry of entries) {
 			for (const params of entry.params) {
-				expect(Number(params.bytes_per_sample) * (entry.samples + 1)).toBeLessThanOrEqual(Number(params.max_total_bytes));
-				if (entry.service === "net_peer_cross_az") expect(params.max_total_bytes).toBeLessThanOrEqual(2 ** 30);
 				expect(params.scope).toBe(entry.service === "net_peer_cross_az" ? "cross_az" : "same_az");
+				const durationMs = Number(params.duration_ms ?? 0);
+				if (durationMs === 0) {
+					expect(Number(params.bytes_per_sample) * (entry.samples + 1)).toBeLessThanOrEqual(Number(params.max_total_bytes));
+				} else {
+					expect(durationMs).toBeGreaterThanOrEqual(1000);
+					expect(Number(params.max_total_bytes)).toBeGreaterThan(0);
+				}
+				if (entry.service === "net_peer_cross_az") {
+					expect(durationMs).toBe(3000);
+					expect(entry.samples).toBe(3);
+					expect(entry.utc_hours).toBeDefined();
+					expect(Number(params.max_total_bytes)).toBeLessThanOrEqual(128 * 2 ** 30);
+					if (entry.instance_types?.includes("c8gn.16xlarge")) {
+						const c8gn = FILE.targets.find((t) => t.instance_type === "c8gn.16xlarge")!;
+						const matching = c8gn.boots_utc.filter((time) => entry.utc_hours!.includes(Number(time.slice(0, 2))));
+						expect(matching).toHaveLength(1);
+					}
+				}
+			}
+			if (entry.service === "net_peer_cross_az") {
+				const entryCapBytes = entry.params.reduce((sum, params) => sum + Number(params.max_total_bytes), 0);
+				for (const t of FILE.targets) {
+					if (!appliesTo(entry, t.instance_type)) continue;
+					const eligibleBoots = t.boots_utc.filter((time) => {
+						if (entry.utc_hours === undefined) return true;
+						const hour = Number(time.slice(0, 2));
+						const minute = Number(time.slice(3, 5));
+						return entry.utc_hours.includes(hour) || (minute + MAX_LATENESS_MINUTES >= 60 && entry.utc_hours.includes((hour + 1) % 24));
+					});
+					dailyCrossAzCapBytes += eligibleBoots.length * entry.builds.length * entryCapBytes;
+				}
 			}
 		}
+		// Aggregate worst-case daily cross-AZ payload cap across all eligible boots and builds stays <= 500 GiB/day (< ~$10/day ceiling).
+		expect(dailyCrossAzCapBytes).toBe(488 * 2 ** 30);
+		expect(dailyCrossAzCapBytes).toBeLessThanOrEqual(500 * 2 ** 30);
 	});
 
 	test("names only benchmarks that have a directory with a Makefile", () => {
@@ -722,6 +775,21 @@ describe("the schedule's check", () => {
 			]);
 			expect(problemsAfter((s) => (entry(s, 0).service = ["s3_fixtures"] as never))[0]).toStartWith("benchmarks[0]: service must be one of");
 			expect(problemsAfter((s) => (entry(s, 0).services = "s3_fixtures"))).toEqual(['benchmarks[0]: unknown key "services"']);
+		});
+
+		test("may name utc_hours (0 to 23), each once, matching at least one boot of every target it applies to", () => {
+			expect(problemsAfter((s) => (entry(s, 0).utc_hours = [4]))).toEqual([]);
+			expect(problemsAfter((s) => (entry(s, 0).utc_hours = [4, 5]))).toEqual([]);
+			expect(problemsAfter((s) => (entry(s, 0).utc_hours = []))).toEqual([
+				"benchmarks[0]: utc_hours, when given, must be a non-empty list of UTC hours (0 to 23)",
+			]);
+			expect(problemsAfter((s) => (entry(s, 0).utc_hours = [24]))).toEqual([
+				"benchmarks[0]: utc_hours holds 24, which is not a whole UTC hour from 0 to 23",
+			]);
+			expect(problemsAfter((s) => (entry(s, 0).utc_hours = [4, 4]))).toEqual(["benchmarks[0]: utc_hours lists 4 twice"]);
+			expect(problemsAfter((s) => (entry(s, 1).utc_hours = [12]))).toEqual([
+				"benchmarks[1]: utc_hours [12] matches none of m5.large's boots_utc (04:20)",
+			]);
 		});
 	});
 

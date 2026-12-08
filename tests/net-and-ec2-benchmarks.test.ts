@@ -7,8 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { binLower, binOf, binWidth } from "../methods/requests/v1/numbers";
+import { derive, gather } from "../methods/runs/v1";
 import { streamProblems } from "../methods/runs/v1/stream";
 import { describeErrors, loadValidators } from "../scripts/check-runs";
+import { HandMade } from "./hand-made-runs";
 import { checkOpHistogram } from "./op-histogram";
 
 // The four network benchmarks end to end, offline: net_rtt and net_throughput
@@ -93,8 +95,8 @@ function firstLine(child: ChildProcess): Promise<string> {
 
 beforeAll(async () => {
 	make("net_rtt", "BUILD=static");
-	make("net_throughput", "BUILD=static");
 	if (!TLS_AVAILABLE) return;
+	make("net_throughput", "BUILD=static");
 	make("net_region_mesh", "BUILD=static");
 	make("ec2_launch_probe", "BUILD=static");
 	standin = spawn("python3", ["-I", join(import.meta.dir, "net-and-ec2", "standin.py"), join(scratch, "standin")], { stdio: ["pipe", "pipe", "pipe"] });
@@ -280,7 +282,7 @@ describe("net_rtt", () => {
 		await stop(peer.child);
 	});
 
-	test("a peer that is not a net_rtt server is refused before any sample", async () => {
+	test.skipIf(!TLS_AVAILABLE)("a peer that is not a net_rtt server is refused before any sample", async () => {
 		const peer = await servePeer("net_throughput");
 		const r = run("net_rtt", rttEnv(peer.port, { LM_PARAM_TIMEOUT_MS: "500" }));
 		expectExit(r, 1);
@@ -321,13 +323,28 @@ function countingListener(onData?: (socket: Socket, data: Buffer) => void): Prom
 	});
 }
 
-describe("net_throughput", () => {
+describe.skipIf(!TLS_AVAILABLE)("net_throughput", () => {
 	const tpEnv = (port: string | number, extra: Record<string, string> = {}) => ({
 		LM_SAMPLES: "3",
 		LM_PARAM_SCOPE: "loopback",
 		LM_PARAM_STREAMS: "1",
 		LM_PARAM_BYTES_PER_SAMPLE: String(8 * 1024 * 1024),
 		LM_PARAM_MAX_TOTAL_BYTES: String(64 * 1024 * 1024),
+		LM_PARAM_CHUNK_BYTES: "131072",
+		LM_PARAM_TIMEOUT_MS: "10000",
+		LM_SERVICE_PEER_HOST: "127.0.0.1",
+		LM_SERVICE_PEER_PORT: String(port),
+		...extra,
+	});
+	const timedEnv = (port: string | number, extra: Record<string, string> = {}) => ({
+		LM_SAMPLES: "2",
+		LM_PARAM_SCOPE: "loopback",
+		LM_PARAM_STREAMS: "4",
+		LM_PARAM_DURATION_MS: "500",
+		LM_PARAM_WARMUP_MS: "50",
+		LM_PARAM_DIRECTION: "send",
+		LM_PARAM_TLS: "off",
+		LM_PARAM_MAX_TOTAL_BYTES: String(64 * 1024 * 1024 * 1024),
 		LM_PARAM_CHUNK_BYTES: "131072",
 		LM_PARAM_TIMEOUT_MS: "10000",
 		LM_SERVICE_PEER_HOST: "127.0.0.1",
@@ -396,7 +413,35 @@ describe("net_throughput", () => {
 		// The same under AddressSanitizer: a write past the 4097-byte chunk is an error there, not luck.
 		const asan = join(scratch, "net_throughput-asan");
 		const harness = join(ROOT, "benchmarks", "harness", "c");
-		const built = spawnSync("cc", ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-std=c11", "-D_GNU_SOURCE", "-I", harness, "-o", asan, join(bench("net_throughput"), "net_throughput.c"), ...harnessSources("net_throughput").map((file) => join(harness, file)), "-pthread"], { encoding: "utf8" });
+		const awsLcLock = readFileSync(join(harness, "vendor", "aws-lc.lock"), "utf8");
+		const awsLcVersion = /^AWS_LC_VERSION := (\S+)$/m.exec(awsLcLock)?.[1] ?? "5.14.0";
+		const awsLcSha = /^AWS_LC_SHA256 := (\S+)$/m.exec(awsLcLock)?.[1] ?? "0";
+		const built = spawnSync(
+			"cc",
+			[
+				"-O1",
+				"-g",
+				"-fsanitize=address,undefined",
+				"-fno-sanitize-recover=all",
+				"-std=c11",
+				"-D_GNU_SOURCE",
+				"-I",
+				harness,
+				"-I",
+				join(AWS_LC_DIR, "src", "include"),
+				`-DLM_AWS_LC_VERSION="${awsLcVersion}"`,
+				`-DLM_AWS_LC_SHA256="${awsLcSha}"`,
+				"-o",
+				asan,
+				join(bench("net_throughput"), "net_throughput.c"),
+				...harnessSources("net_throughput").map((file) => join(harness, file)),
+				join(AWS_LC_DIR, "build", "ssl", "libssl.a"),
+				join(AWS_LC_DIR, "build", "crypto", "libcrypto.a"),
+				"-lm",
+				"-pthread",
+			],
+			{ encoding: "utf8" },
+		);
 		if (built.status !== 0) {
 			if (REQUIRED) throw new Error(`net_throughput did not build with -fsanitize=address,undefined:\n${built.stderr}`);
 			console.warn(`net_throughput under ASan not checked: this compiler cannot build it:\n${built.stderr}`);
@@ -456,6 +501,244 @@ describe("net_throughput", () => {
 		expect(r.stderr).toContain("hashing to");
 		expect(named(r, "sample_started")).toHaveLength(0); // the warmup sample's lines are never written
 		listener.server.close();
+	});
+
+	test("sustained duration_ms mode: streams continuously across 1-second buckets with CPU telemetry and exact runs_v1 derivation", async () => {
+		const peer = await servePeer("net_throughput");
+		const r = run("net_throughput", timedEnv(peer.port, { LM_SAMPLES: "2", LM_PARAM_STREAMS: "4", LM_PARAM_DURATION_MS: "2100", LM_PARAM_WARMUP_MS: "100" }));
+		expectExit(r, 0);
+		checkStream(r, 2);
+		expect(observed(r)).toMatchObject({
+			bytes_per_repetition: 1,
+			streams: 4,
+			direction: "send",
+			tls: false,
+			duration_ms: 2100,
+			warmup_ms: 100,
+			warmup_samples: 0,
+			peer_address: "127.0.0.1",
+			local_address: "127.0.0.1",
+		});
+		const samples = named(r, "throughput_sample");
+		const starts = named(r, "sample_started");
+		expect(samples).toHaveLength(2);
+		expect(starts).toHaveLength(2);
+		for (let i = 0; i < 2; i++) {
+			const s = samples[i]!;
+			expect(s.warmup).toBe(false);
+			expect(s.direction).toBe("send");
+			expect(s.tls).toBe(false);
+			expect(s.bytes as number).toBeGreaterThan(0);
+			expect(s.send_bytes).toBe(s.bytes);
+			expect(s.recv_bytes).toBe(0);
+			expect(s.send_bps).toBe(s.throughput_bps);
+			expect(s.recv_bps).toBe(0);
+			expect(s.duration_ns as number).toBeGreaterThanOrEqual(2_000_000_000);
+			expect(starts[i]!.repetitions).toBe(s.bytes);
+			expect(s.cpu_user_ns as number).toBeGreaterThanOrEqual(0);
+			expect(s.cpu_sys_ns as number).toBeGreaterThan(0);
+			const buckets = s.per_second_bps as number[];
+			expect(buckets.length).toBe(3); // 1s + 1s + 0.1s
+			expect(buckets.length).toBeLessThanOrEqual(400);
+			for (const bps of buckets) expect(bps).toBeGreaterThan(0);
+		}
+		expect(named(r, "work")[0]).toMatchObject({ streams_completed: 8, total_bytes_received: 0 });
+		expect((named(r, "work")[0]!.total_bytes_sent as number)).toBeGreaterThanOrEqual((samples[0]!.bytes as number) + (samples[1]!.bytes as number));
+
+		// Feed the real sustained stream into Method runs v1 and verify exact bytes_per_second derivation.
+		const made = new HandMade();
+		made.run({
+			benchmark: "net_throughput",
+			params: { scope: "loopback", streams: 4, duration_ms: 2100, direction: "send", tls: "off" },
+			samples: 2,
+			startedAt: "2026-12-08T04:00:00Z",
+			stdout: r.stdout,
+		});
+		const derived = derive(made.files, await gather(made.files, made.fetch));
+		const point = derived.derivations[0]?.points[0];
+		expect(point?.counted).toBe(true);
+		expect(point?.failure).toBeNull();
+		expect(point?.bytes_per_repetition).toBe(1);
+		const perSampleNsPerByte = samples.map((s) => (s.duration_ns as number) / (s.bytes as number));
+		const expectedMedianNsPerByte = (perSampleNsPerByte[0]! + perSampleNsPerByte[1]!) / 2;
+		expect(point?.bytes_per_second).toBeCloseTo(1e9 / expectedMedianNsPerByte, -1);
+		expect(await stop(peer.child)).toBe(0);
+	});
+
+	test("direction=bidi: full-duplex send and receive simultaneously in both sustained and fixed-byte modes", async () => {
+		const peer = await servePeer("net_throughput");
+		const timed = run("net_throughput", timedEnv(peer.port, { LM_PARAM_DIRECTION: "bidi", LM_PARAM_STREAMS: "4", LM_PARAM_DURATION_MS: "500", LM_PARAM_WARMUP_MS: "50" }));
+		expectExit(timed, 0);
+		checkStream(timed, 2);
+		expect(observed(timed)).toMatchObject({ direction: "bidi", tls: false, bytes_per_repetition: 1 });
+		for (const s of named(timed, "throughput_sample")) {
+			expect(s.direction).toBe("bidi");
+			expect(s.send_bytes as number).toBeGreaterThan(0);
+			expect(s.recv_bytes as number).toBeGreaterThan(0);
+			expect(s.bytes).toBe((s.send_bytes as number) + (s.recv_bytes as number));
+			expect(s.send_bps as number).toBeGreaterThan(0);
+			expect(s.recv_bps as number).toBeGreaterThan(0);
+			expect(Math.abs((s.throughput_bps as number) - ((s.send_bps as number) + (s.recv_bps as number)))).toBeLessThanOrEqual(2);
+			expect((s.per_second_bps as number[]).length).toBeGreaterThanOrEqual(1);
+		}
+		const timedWork = named(timed, "work")[0]!;
+		expect(timedWork.total_bytes_sent as number).toBeGreaterThan(0);
+		expect(timedWork.total_bytes_received as number).toBeGreaterThan(0);
+
+		// Fixed-byte bidi mode: sends bytes_per_sample in each direction (2x aggregate).
+		const fixedBytes = 2 * 1024 * 1024;
+		const fixed = run(
+			"net_throughput",
+			tpEnv(peer.port, { LM_SAMPLES: "2", LM_PARAM_STREAMS: "2", LM_PARAM_DIRECTION: "bidi", LM_PARAM_BYTES_PER_SAMPLE: String(fixedBytes), LM_PARAM_MAX_TOTAL_BYTES: String(6 * 2 * fixedBytes) }),
+		);
+		expectExit(fixed, 0);
+		checkStream(fixed, 2);
+		expect(observed(fixed)).toMatchObject({ direction: "bidi", bytes_per_repetition: 2 * fixedBytes });
+		expect(named(fixed, "work")[0]).toMatchObject({ total_bytes_sent: 3 * fixedBytes, total_bytes_received: 3 * fixedBytes, streams_completed: 6 });
+		expect(await stop(peer.child)).toBe(0);
+	});
+
+	test("tls=on: TLS 1.3 via AWS-LC works in send and bidi modes and multiplexes with plaintext on one peer port", async () => {
+		const peer = await servePeer("net_throughput");
+		const tlsSend = run("net_throughput", timedEnv(peer.port, { LM_PARAM_TLS: "on", LM_PARAM_DIRECTION: "send", LM_PARAM_STREAMS: "4", LM_PARAM_DURATION_MS: "400" }));
+		expectExit(tlsSend, 0);
+		checkStream(tlsSend, 2);
+		const obsSend = observed(tlsSend);
+		expect(obsSend).toMatchObject({ tls: true, direction: "send", tls_version: "TLSv1.3" });
+		expect(String(obsSend.tls_library)).toContain("AWS-LC");
+		expect(String(obsSend.tls_cipher)).toMatch(/^TLS_/);
+		expect(String(obsSend.peer_cert_sha256)).toMatch(/^[0-9a-f]{64}$/);
+		for (const s of named(tlsSend, "throughput_sample")) {
+			expect(s.tls).toBe(true);
+			expect(s.bytes as number).toBeGreaterThan(0);
+			expect((s.cpu_user_ns as number) + (s.cpu_sys_ns as number)).toBeGreaterThan(0);
+		}
+
+		// TLS 1.3 full-duplex bidi against the very same peer: sees the exact same ephemeral peer cert.
+		const tlsBidi = run("net_throughput", timedEnv(peer.port, { LM_PARAM_TLS: "on", LM_PARAM_DIRECTION: "bidi", LM_PARAM_STREAMS: "4", LM_PARAM_DURATION_MS: "400" }));
+		expectExit(tlsBidi, 0);
+		checkStream(tlsBidi, 2);
+		expect(observed(tlsBidi)).toMatchObject({ tls: true, direction: "bidi", tls_version: "TLSv1.3", peer_cert_sha256: obsSend.peer_cert_sha256 });
+		for (const s of named(tlsBidi, "throughput_sample")) {
+			expect(s.send_bytes as number).toBeGreaterThan(0);
+			expect(s.recv_bytes as number).toBeGreaterThan(0);
+		}
+
+		// Plaintext client right after TLS on the same peer port.
+		const plain = run("net_throughput", timedEnv(peer.port, { LM_PARAM_TLS: "off", LM_PARAM_STREAMS: "2", LM_PARAM_DURATION_MS: "200", LM_SAMPLES: "1" }));
+		expectExit(plain, 0);
+		checkStream(plain, 1);
+		expect(observed(plain).tls).toBe(false);
+		expect(await stop(peer.child)).toBe(0);
+	});
+
+	test("supports up to 64 concurrent streams cleanly", async () => {
+		const peer = await servePeer("net_throughput");
+		const r = run("net_throughput", timedEnv(peer.port, { LM_SAMPLES: "1", LM_PARAM_STREAMS: "64", LM_PARAM_DURATION_MS: "300", LM_PARAM_WARMUP_MS: "50" }));
+		expectExit(r, 0);
+		checkStream(r, 1);
+		expect(observed(r).streams).toBe(64);
+		expect((named(r, "tcp_info")[0]?.streams as unknown[]).length).toBe(64);
+		expect(named(r, "work")[0]?.streams_completed).toBe(64);
+		expect(await stop(peer.child)).toBe(0);
+	});
+
+	test("enforces exact max_total_bytes in timed bidi TLS mode and across multi-sample send mode without over-accounting", async () => {
+		const peer = await servePeer("net_throughput");
+
+		// Case 1: 4-stream TLS 1.3 bidi with a 1 MiB cap: aggregate send + recv must never exceed 1,048,576 bytes.
+		for (const samples of [1, 2]) {
+			const cap = 1024 * 1024;
+			const bidi = run(
+				"net_throughput",
+				timedEnv(peer.port, {
+					LM_SAMPLES: String(samples),
+					LM_PARAM_STREAMS: "4",
+					LM_PARAM_DIRECTION: "bidi",
+					LM_PARAM_TLS: "on",
+					LM_PARAM_DURATION_MS: "500",
+					LM_PARAM_WARMUP_MS: "50",
+					LM_PARAM_MAX_TOTAL_BYTES: String(cap),
+					LM_PARAM_CHUNK_BYTES: "131072",
+				}),
+			);
+			expectExit(bidi, 0);
+			checkStream(bidi, samples);
+			const work = named(bidi, "work")[0]!;
+			const sent = work.total_bytes_sent as number;
+			const recv = work.total_bytes_received as number;
+			expect(sent).toBeGreaterThan(0);
+			expect(recv).toBeGreaterThan(0);
+			expect(sent + recv).toBeLessThanOrEqual(cap);
+			const tpSamples = named(bidi, "throughput_sample");
+			expect(tpSamples).toHaveLength(samples);
+			for (const s of tpSamples) {
+				expect(s.send_bytes as number).toBeGreaterThan(0);
+				expect(s.recv_bytes as number).toBeGreaterThan(0);
+				expect(s.bytes as number).toBeLessThanOrEqual(cap);
+			}
+		}
+
+		// Case 2: 2-sample send with 8,192 B cap and 4,096 B chunks: rejected reservations must not exhaust budget before sample 2.
+		const sendExact = run(
+			"net_throughput",
+			timedEnv(peer.port, {
+				LM_SAMPLES: "2",
+				LM_PARAM_STREAMS: "2",
+				LM_PARAM_DIRECTION: "send",
+				LM_PARAM_TLS: "off",
+				LM_PARAM_DURATION_MS: "500",
+				LM_PARAM_WARMUP_MS: "50",
+				LM_PARAM_MAX_TOTAL_BYTES: "8192",
+				LM_PARAM_CHUNK_BYTES: "4096",
+			}),
+		);
+		expectExit(sendExact, 0);
+		checkStream(sendExact, 2);
+		const exactSamples = named(sendExact, "throughput_sample");
+		expect(exactSamples).toHaveLength(2);
+		expect(exactSamples[0]?.send_bytes).toBe(4096);
+		expect(exactSamples[1]?.send_bytes).toBe(4096);
+		expect(named(sendExact, "work")[0]).toMatchObject({ total_bytes_sent: 8192, total_bytes_received: 0, streams_completed: 4 });
+
+		// Case 3: non-chunk-multiple cap (10,000 B across 2 samples with 4,096 B chunks) exercises partial final frames cleanly.
+		const sendPartial = run(
+			"net_throughput",
+			timedEnv(peer.port, {
+				LM_SAMPLES: "2",
+				LM_PARAM_STREAMS: "2",
+				LM_PARAM_DIRECTION: "send",
+				LM_PARAM_TLS: "off",
+				LM_PARAM_DURATION_MS: "500",
+				LM_PARAM_WARMUP_MS: "0",
+				LM_PARAM_MAX_TOTAL_BYTES: "10000",
+				LM_PARAM_CHUNK_BYTES: "4096",
+			}),
+		);
+		expectExit(sendPartial, 0);
+		checkStream(sendPartial, 2);
+		expect(named(sendPartial, "work")[0]?.total_bytes_sent).toBe(10000);
+		const partialSamples = named(sendPartial, "throughput_sample");
+		expect(partialSamples).toHaveLength(2);
+		expect(partialSamples[0]?.send_bytes).toBe(5000);
+		expect(partialSamples[1]?.send_bytes).toBe(5000);
+
+		expect(await stop(peer.child)).toBe(0);
+	});
+
+	test("bad new parameters are usage errors after `started` alone", () => {
+		for (const env of [
+			timedEnv("1", { LM_PARAM_DIRECTION: "duplex" }),
+			timedEnv("1", { LM_PARAM_TLS: "yes" }),
+			timedEnv("1", { LM_PARAM_DURATION_MS: "50" }),
+			timedEnv("1", { LM_PARAM_DURATION_MS: "500000" }),
+			timedEnv("1", { LM_PARAM_WARMUP_MS: "20000" }),
+			timedEnv("1", { LM_PARAM_STREAMS: "65" }),
+		]) {
+			const r = run("net_throughput", env);
+			expectExit(r, 2);
+			expect(r.events.map((event) => event.event)).toEqual(["started"]);
+		}
 	});
 });
 

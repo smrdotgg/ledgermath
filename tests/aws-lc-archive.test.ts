@@ -105,7 +105,11 @@ describe("AWS-LC's source archive on the box", () => {
 		expect(everyone.split(" ")).not.toContain("cmake");
 		expect(everyone.split(" ")).not.toContain("gcc-c++");
 		// Under set -e, the || is what keeps a failure of this one from ending the boot.
-		expect(httpGet).toBe('cmake gcc-c++ || say "cmake and gcc-c++ did not install; http_get will not build"');
-		expect(BOX_SH.indexOf(`dnf install -y ${httpGet}`)).toBeLessThan(BOX_SH.indexOf('python3 "$SRC/runner/run.py"'));
+		expect(httpGet).toBe('cmake gcc-c++ || say "cmake and gcc-c++ did not install; TLS benchmarks will not build"');
+		const installAt = BOX_SH.indexOf(`dnf install -y ${httpGet}`);
+		const peerAt = BOX_SH.indexOf('run.py" --serve-peers');
+		expect(peerAt).toBeGreaterThan(0);
+		expect(installAt).toBeLessThan(peerAt);
+		expect(installAt).toBeLessThan(BOX_SH.indexOf('python3 "$SRC/runner/run.py"'));
 	});
 });
