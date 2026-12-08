@@ -284,12 +284,12 @@ describe("the rules", () => {
 		expect(measured.instance_types).toEqual([...new Set(schedule.targets.map((target) => target.instance_type))].sort());
 		expect(measured.region).toBe(regionOfZone(schedule.targets[0]?.zone as string));
 		expect(measured.remote_regions).toEqual([
-			{ region: "ap-northeast-1", instance_types: ["c8i.2xlarge"] },
-			{ region: "ap-southeast-1", instance_types: ["c8i.2xlarge"] },
-			{ region: "eu-central-1", instance_types: ["c8i.2xlarge"] },
-			{ region: "eu-west-1", instance_types: ["c8i.2xlarge"] },
-			{ region: "us-east-1", instance_types: ["c8i.2xlarge"] },
-			{ region: "us-west-2", instance_types: ["c8i.2xlarge"] },
+			{ region: "ap-northeast-1", instance_types: ["c8gn.8xlarge"] },
+			{ region: "ap-southeast-1", instance_types: ["c8gn.8xlarge"] },
+			{ region: "eu-central-1", instance_types: ["c8gn.8xlarge"] },
+			{ region: "eu-west-1", instance_types: ["c8gn.8xlarge"] },
+			{ region: "us-east-1", instance_types: ["c8gn.8xlarge"] },
+			{ region: "us-west-2", instance_types: ["c8gn.8xlarge"] },
 		]);
 		expect(regionOfZone("us-east-2c")).toBe("us-east-2");
 		expect(() => regionOfZone("us-east-2")).toThrow();

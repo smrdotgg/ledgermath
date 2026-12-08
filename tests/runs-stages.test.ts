@@ -170,17 +170,18 @@ describe("the one scheduled stage", () => {
 			["BoxLaunchC8i24xlargeAt30", "cron(30 2,8,14,20 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.24xlarge" }],
 			["BoxLaunchC8a24xlargeAt35", "cron(35 2,8,14,20 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8a.24xlarge" }],
 			["BoxLaunchC8gn16xlargeAt30", "cron(30 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.16xlarge" }],
+			["BoxLaunchC8gn8xlargeAt55", "cron(55 0,12 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.8xlarge" }],
 			["BoxLaunchAzUsEast2aC8i2xlargeAt35", "cron(35 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "us-east-2a" }],
 			["BoxLaunchAzUsEast2bC8i2xlargeAt40", "cron(40 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "us-east-2b" }],
-			["BoxLaunchRemoteUsEast1aC8i2xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "us-east-1a" }],
-			["BoxLaunchRemoteUsWest2aC8i2xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "us-west-2a" }],
-			["BoxLaunchRemoteEuWest1aC8i2xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "eu-west-1a" }],
-			["BoxLaunchRemoteEuCentral1aC8i2xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "eu-central-1a" }],
-			["BoxLaunchRemoteApNortheast1aC8i2xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "ap-northeast-1a" }],
-			["BoxLaunchRemoteApSoutheast1aC8i2xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge", zone: "ap-southeast-1a" }],
+			["BoxLaunchRemoteUsEast1aC8gn8xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.8xlarge", zone: "us-east-1a" }],
+			["BoxLaunchRemoteUsWest2aC8gn8xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.8xlarge", zone: "us-west-2a" }],
+			["BoxLaunchRemoteEuWest1aC8gn8xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.8xlarge", zone: "eu-west-1a" }],
+			["BoxLaunchRemoteEuCentral1aC8gn8xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.8xlarge", zone: "eu-central-1a" }],
+			["BoxLaunchRemoteApNortheast1aC8gn8xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.8xlarge", zone: "ap-northeast-1a" }],
+			["BoxLaunchRemoteApSoutheast1aC8gn8xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.8xlarge", zone: "ap-southeast-1a" }],
 		]);
 		expect(scheduledTargetTypes(SCHEDULED_STAGE)).toBe(
-			"c6i.8xlarge,m5.large,c8i.2xlarge,c8a.2xlarge,i4i.2xlarge,c8g.2xlarge,i4g.2xlarge,m6id.2xlarge,c8gn.24xlarge,i8g.4xlarge,i7i.4xlarge,c8i.24xlarge,c8a.24xlarge,c8gn.16xlarge",
+			"c6i.8xlarge,m5.large,c8i.2xlarge,c8a.2xlarge,i4i.2xlarge,c8g.2xlarge,i4g.2xlarge,m6id.2xlarge,c8gn.24xlarge,i8g.4xlarge,i7i.4xlarge,c8i.24xlarge,c8a.24xlarge,c8gn.16xlarge,c8gn.8xlarge",
 		);
 		expect(scheduledTargetTypes(SCHEDULED_STAGE)).toBe(TARGETS.map((target) => target.instance_type).join(","));
 	});

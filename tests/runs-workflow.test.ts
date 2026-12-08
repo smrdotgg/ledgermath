@@ -313,11 +313,11 @@ describe("the runs workflow", () => {
 		const latestEnd = (last: number) => last + (LATEST_START_MS + MAX_AGE_MS) / 60_000 + reaper;
 		const rounds = bootRounds();
 		// Three rounds every six hours:
-		//   Waves 1 and 4: :15 to :50 at 00, 06, 12, 18 UTC (c8gn.24xlarge, i8g.4xlarge, i7i.4xlarge, then the five v1 types)
+		//   Waves 1 and 4: :15 to :50 (to :55 at 00 and 12 UTC for c8gn.8xlarge) at 00, 06, 12, 18 UTC
 		//   Wave 2: :30 to :45 (to :50 at 02 UTC for m6id.2xlarge) at 02, 08, 14, 20 UTC
 		//   Wave 3: :30 at 04, 10, 16, 22 UTC (c8gn.16xlarge + peers)
 		const expectedRounds = [0, 6, 12, 18].flatMap((base) => [
-			{ first: base * 60 + 15, last: base * 60 + 50 },
+			{ first: base * 60 + 15, last: base * 60 + (base % 12 === 0 ? 55 : 50) },
 			{ first: (base + 2) * 60 + 30, last: (base + 2) * 60 + (base === 0 ? 50 : 45) },
 			{ first: (base + 4) * 60 + 30, last: (base + 4) * 60 + 30 },
 		]);

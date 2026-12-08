@@ -84,7 +84,7 @@ On every primary target in `us-east-2c`, the schedule runs the core `s3_fixtures
 `s3_express` (4 KiB and 128 KiB `reused`, against the S3 Express One Zone directory bucket
 in `us-east-2b`).
 
-In addition, `c8i.2xlarge` boxes in all seven AWS Regions (`us-east-2c`, `us-east-1a`,
+In addition, `c8gn.8xlarge` boxes in all seven AWS Regions (`us-east-2c`, `us-east-1a`,
 `us-west-2a`, `eu-west-1a`, `eu-central-1a`, `ap-northeast-1a`, `ap-southeast-1a`) run a
 full **7 × 7 S3 mesh** against `s3_fixtures` (`us-east-2`) and the six remote-region
 fixture Services (`s3_fixtures_us_east_1`, `s3_fixtures_us_west_2`,

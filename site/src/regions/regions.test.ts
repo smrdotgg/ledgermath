@@ -1,12 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import { MATRICES, regionMatrices } from "../data/regions";
-import { AWS_REGIONS, cellOf, type TimetableCell } from "../data/timetable";
+import { MATRIX_MACHINE, MATRIX_MACHINES, MATRICES, pickMatrixMachine, regionMatrices } from "../data/regions";
+import { AWS_REGIONS, cellOf, s3FixturesService, type TimetableCell } from "../data/timetable";
 import type { SeriesRow } from "../data/tree";
 import { azNote, azRows, caption, cellShown, cellTitle, matrixKey, MEASURES } from "./said";
 import { cellColours, contrast, COOL, css, ramp, speedScale, TEXT, toSrgb, WARM } from "./scale";
 import { asymmetry, diagonal, givenReceived, logDomain, logScale, logTicks, nearest, pairAt, pairs, penalty, placeLabels, placeNames, ratioSaid, tier, times } from "./stats";
 
-const AZ: Record<string, string> = { "us-east-2": "use2-az1", "eu-west-1": "euw1-az1" };
+const AZ: Record<string, string> = {
+	"us-east-2": "use2-az1",
+	"us-east-1": "use1-az1",
+	"us-west-2": "usw2-az2",
+	"eu-west-1": "euw1-az1",
+	"eu-central-1": "euc1-az2",
+	"ap-northeast-1": "apne1-az4",
+	"ap-southeast-1": "apse1-az2",
+};
 
 let n = 0;
 function series(benchmark: string, params: SeriesRow["params"], derivations: Record<string, unknown>, opts: { service?: string | null; type?: string; region?: string } = {}): SeriesRow {
@@ -96,6 +104,68 @@ describe("the /regions matrices", () => {
 		expect((data.matrices.find((x) => x.key === "s3-get-reused")!.cells[0]![0] as TimetableCell).id).toBe(warm.id);
 		const none = m.cells[1]![0] as { absent: string };
 		expect(cellTitle("aged", m.row, "us-east-1", "us-east-2", null, "p50", none.absent)).toBe("us-east-1 → us-east-2: not measured from us-east-1 to us-east-2");
+	});
+
+	test("pickMatrixMachine flips from c8i.2xlarge to c8gn.8xlarge only once all 7 Regions have counted Runs across all core non-aged matrices", () => {
+		expect(MATRIX_MACHINE).toBe("c8gn.8xlarge");
+		expect(MATRIX_MACHINES).toEqual(["c8gn.8xlarge", "c8i.2xlarge"]);
+
+		const coreSeriesFor = (type: string, origins: readonly string[], countedRuns = 3): SeriesRow[] =>
+			origins.flatMap((origin) => [
+				series(
+					"s3_throughput",
+					{ auth: "sigv4", concurrency: 16, object_bytes: 16777216, duration_ms: 2000 },
+					{ ops_v1: { counted_runs: countedRuns, failed_runs: 0, pool: { metrics: { get_latency: tally(10e6, 20e6, null) }, bytes_per_second: { runs: countedRuns, p50: 4e9 } } } },
+					{ service: s3FixturesService(origin), type, region: origin },
+				),
+				series(
+					"s3_throughput",
+					{ auth: "sigv4", concurrency: 64, object_bytes: 16777216, duration_ms: 2000 },
+					{ ops_v1: { counted_runs: countedRuns, failed_runs: 0, pool: { metrics: { get_latency: tally(12e6, 24e6, null) }, bytes_per_second: { runs: countedRuns, p50: 8e9 } } } },
+					{ service: s3FixturesService(origin), type, region: origin },
+				),
+				series(
+					"http_get",
+					{ auth: "sigv4", connection: "reused", object_bytes: 4096, key: "http_get/v1/4096", gap_mean_ms: 100 },
+					{ requests_v1: { counted_runs: countedRuns, failed_runs: 0, pool: { phases: { total: { count: 50, p50: 5e6, p99: 9e6, "p99.9": null } } } } },
+					{ service: s3FixturesService(origin), type, region: origin },
+				),
+				series(
+					"net_region_mesh",
+					{ target_region: origin },
+					{ ops_v1: { counted_runs: countedRuns, failed_runs: 0, pool: { metrics: { tcp_rtt: tally(1e6, 2e6, null), tls_rtt: tally(2e6, 3e6, null) } } } },
+					{ type, region: origin },
+				),
+			]);
+
+		// Empty series defaults to MATRIX_MACHINE ("c8gn.8xlarge").
+		expect(pickMatrixMachine([])).toBe("c8gn.8xlarge");
+		expect(regionMatrices([]).machine).toBe("c8gn.8xlarge");
+		expect(regionMatrices([]).matrices.every((m) => m.row.ref.length === 1 && m.row.ref[0] === "c8gn.8xlarge")).toBe(true);
+
+		// Partial c8gn.8xlarge (1/7 Regions) alongside complete 7/7 c8i.2xlarge stays on c8i.2xlarge.
+		const partialRollout = [...coreSeriesFor("c8gn.8xlarge", ["us-east-2"]), ...coreSeriesFor("c8i.2xlarge", AWS_REGIONS)];
+		expect(pickMatrixMachine(partialRollout)).toBe("c8i.2xlarge");
+		const partialData = regionMatrices(partialRollout);
+		expect(partialData.machine).toBe("c8i.2xlarge");
+		expect(partialData.matrices.every((m) => m.row.ref.length === 1 && m.row.ref[0] === "c8i.2xlarge")).toBe(true);
+
+		// 7/7 c8gn.8xlarge with 0 counted Runs in one Region still stays on 7/7 c8i.2xlarge.
+		const uncountedLastRegion = [
+			...coreSeriesFor("c8gn.8xlarge", AWS_REGIONS.slice(0, 6), 3),
+			...coreSeriesFor("c8gn.8xlarge", [AWS_REGIONS[6]!], 0),
+			...coreSeriesFor("c8i.2xlarge", AWS_REGIONS, 3),
+		];
+		expect(pickMatrixMachine(uncountedLastRegion)).toBe("c8i.2xlarge");
+
+		// Complete 7/7 c8gn.8xlarge flips immediately over 7/7 c8i.2xlarge.
+		const completeRollout = [...coreSeriesFor("c8i.2xlarge", AWS_REGIONS), ...coreSeriesFor("c8gn.8xlarge", AWS_REGIONS)];
+		expect(pickMatrixMachine(completeRollout)).toBe("c8gn.8xlarge");
+		const completeData = regionMatrices(completeRollout);
+		expect(completeData.machine).toBe("c8gn.8xlarge");
+		expect(completeData.matrices.every((m) => m.row.ref.length === 1 && m.row.ref[0] === "c8gn.8xlarge")).toBe(true);
+		const tp16 = completeData.matrices.find((m) => m.key === "s3-throughput-16")!;
+		expect((tp16.cells[0]![0] as TimetableCell).rate).toBe(4e9);
 	});
 });
 

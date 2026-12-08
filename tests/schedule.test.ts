@@ -103,6 +103,7 @@ describe("schedule.json", () => {
 			{ instance_type: "c8i.24xlarge", vcpus: 96, zone: "us-east-2c", boots_utc: ["02:30", "08:30", "14:30", "20:30"] },
 			{ instance_type: "c8a.24xlarge", vcpus: 96, zone: "us-east-2c", boots_utc: ["02:35", "08:35", "14:35", "20:35"] },
 			{ instance_type: "c8gn.16xlarge", vcpus: 64, zone: "us-east-2c", arch: "arm64", boots_utc: ["04:30", "10:30", "16:30", "22:30"] },
+			{ instance_type: "c8gn.8xlarge", vcpus: 32, zone: "us-east-2c", arch: "arm64", boots_utc: ["00:55", "12:55"] },
 		]);
 		expect(FILE.peer_zone).toBe("us-east-2b");
 		// S3 Express One Zone is in use2-az1 and use2-az2 of us-east-2; us-east-2c is use2-az3 in both of the project's accounts.
@@ -142,18 +143,18 @@ describe("schedule.json", () => {
 		}
 	});
 
-	test("declares the account's 256-vCPU quota with 0 reserved; at most 232 vCPUs are up at once (wave 2), 192 in wave 3 with c8gn.16xlarge's two peers, 128 in wave 1, and 58 in wave 4", () => {
+	test("declares the account's 256-vCPU quota with 0 reserved; at most 232 vCPUs are up at once (wave 2), 192 in wave 3 with c8gn.16xlarge's two peers, 128 in wave 1, and 90 in wave 4 (with c8gn.8xlarge at 00:55/12:55)", () => {
 		expect(FILE.vcpu_quota).toEqual({ limit: 256, reserved_outside_schedule: 0 });
 		const peak = peakVcpus(FILE);
 		expect(peak.vcpus).toBe(232);
 		expect(peak.vcpus + FILE.vcpu_quota.reserved_outside_schedule).toBe(232);
-		// Waves 1 (00:15 to 00:25) and 4 (00:30 to 00:50) share the hour: 128 + 58 = 186 vCPUs up at once at most.
+		// Waves 1 (00:15 to 00:25) and 4 (00:30 to 00:55) share the hour: 128 + 90 = 218 vCPUs up at once at most.
 		const inWave = (from: string, to: string) => FILE.targets.filter((target) => target.boots_utc.some((t) => t >= from && t < to));
 		const [wave1, wave4, wave2, wave3] = [inWave("00:00", "00:30"), inWave("00:30", "01:00"), inWave("02:00", "03:00"), inWave("04:00", "05:00")];
 		expect(wave1.reduce((sum, t) => sum + bootVcpus(FILE, t), 0)).toBe(128);
 		expect(wave2.reduce((sum, t) => sum + bootVcpus(FILE, t), 0)).toBe(232);
 		expect(wave3.reduce((sum, t) => sum + bootVcpus(FILE, t), 0)).toBe(192);
-		expect(wave4.reduce((sum, t) => sum + bootVcpus(FILE, t), 0)).toBe(58);
+		expect(wave4.reduce((sum, t) => sum + bootVcpus(FILE, t), 0)).toBe(90);
 		expect(new Set([...wave1, ...wave2, ...wave3, ...wave4]).size).toBe(FILE.targets.length);
 		for (const peerHost of ["c8g.2xlarge", "c8gn.16xlarge"]) {
 			expect(peerScopes(FILE, peerHost)).toEqual(["same_az", "cross_az"]);
@@ -269,7 +270,7 @@ describe("schedule.json", () => {
 		}
 	});
 
-	test("runs http_get last, static only: the core eight sets on every target, then same-region aged and 7x7 S3 mesh sets on c8i.2xlarge", () => {
+	test("runs http_get last, static only: the core eight sets on every target, then same-region aged and 7x7 S3 mesh sets on c8gn.8xlarge", () => {
 		const entries = FILE.benchmarks.filter((entry) => entry.name === "http_get");
 		expect(FILE.benchmarks.slice(-entries.length)).toEqual(entries);
 		const common = {
@@ -290,14 +291,14 @@ describe("schedule.json", () => {
 			{ samples: 40, timeout_seconds: 180, service: "s3_fixtures", scope: "primary", instance_types: undefined, params: [set(16777216, "new", 120)] },
 			{ samples: 100, timeout_seconds: 180, service: "s3_fixtures", scope: "primary", instance_types: undefined, params: [{ ...set(4096, "reused", 120), key: "http_get/v1/pool/4096", key_pool_size: 64 }] },
 			{ samples: 100, timeout_seconds: 180, service: "s3_express", scope: "primary", instance_types: undefined, params: [set(4096, "reused", 120, "s3express"), set(131072, "reused", 120, "s3express")] },
-			{ samples: 50, timeout_seconds: 180, service: "s3_fixtures", scope: "remote", instance_types: ["c8i.2xlarge"], params: [set(4096, "reused", 120, "sigv4", 100), set(4096, "new", 120, "sigv4", 100)] },
-			{ samples: 50, timeout_seconds: 180, service: "s3_fixtures", scope: undefined, instance_types: ["c8i.2xlarge"], params: [agedSet("reused"), agedSet("new")] },
+			{ samples: 50, timeout_seconds: 180, service: "s3_fixtures", scope: "remote", instance_types: ["c8gn.8xlarge"], params: [set(4096, "reused", 120, "sigv4", 100), set(4096, "new", 120, "sigv4", 100)] },
+			{ samples: 50, timeout_seconds: 180, service: "s3_fixtures", scope: undefined, instance_types: ["c8gn.8xlarge"], params: [agedSet("reused"), agedSet("new")] },
 			...REMOTE_S3_SERVICES.map((service) => ({
 				samples: 50,
 				timeout_seconds: 180,
 				service,
 				scope: undefined,
-				instance_types: ["c8i.2xlarge"],
+				instance_types: ["c8gn.8xlarge"],
 				params: [set(4096, "reused", 120, "sigv4", 100), set(4096, "new", 120, "sigv4", 100), agedSet("reused"), agedSet("new")],
 			})),
 		]);
@@ -674,17 +675,17 @@ describe("the schedule's check", () => {
 		test("schedule.json's waves keep their 90-minute windows apart across every six-hour cycle, but for waves 1 and 4, which fit the quota together", () => {
 			const boots = FILE.targets.flatMap((t) => t.boots_utc).map((time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3)));
 			const wave = (from: number, to: number) => boots.filter((m) => m % 360 >= from && m % 360 < to);
-			// Waves 1 and 4 (00:15 to 00:50, 128 + 58 = 186 vCPUs), then 2 (02:30 to 02:50, 232), then 3 (04:30, 192).
+			// Waves 1 and 4 (00:15 to 00:55, 128 + 90 = 218 vCPUs), then 2 (02:30 to 02:50, 232), then 3 (04:30, 192).
 			const waves = [wave(0, 60), wave(120, 180), wave(240, 300)].map((minutes) => ({ first: Math.min(...minutes.map((m) => m % 360)), last: Math.max(...minutes.map((m) => m % 360)) }));
 			expect(waves).toEqual([
-				{ first: 15, last: 50 },
+				{ first: 15, last: 55 },
 				{ first: 150, last: 170 },
 				{ first: 270, last: 270 },
 			]);
 			expect(boots.every((m) => [0, 2, 4].includes(Math.floor((m % 360) / 60)))).toBe(true);
-			// Each wave's last window closes before the next wave's first boot, the third's before the next cycle's first: 10, 10 and 15 minutes to spare.
+			// Each wave's last window closes before the next wave's first boot, the third's before the next cycle's first: 5, 10 and 15 minutes to spare.
 			const spare = waves.map((w, i) => (i + 1 < waves.length ? (waves[i + 1] as { first: number }).first : (waves[0] as { first: number }).first + 360) - (w.last + BOX_WINDOW_MINUTES));
-			expect(spare).toEqual([10, 10, 15]);
+			expect(spare).toEqual([5, 10, 15]);
 			expect(scheduleProblems(FILE)).toEqual([]);
 		});
 
@@ -933,7 +934,7 @@ describe("the schedule's check", () => {
 				probed.set(key, b.service ?? "");
 			}
 		}
-		expect(measured.size).toBe(24);
+		expect(measured.size).toBe(25);
 		for (const key of measured) {
 			const [, zone] = key.split("@") as [string, string];
 			const region = zone.replace(/[a-z]$/, "");

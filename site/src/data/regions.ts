@@ -13,8 +13,11 @@
 import { AWS_REGIONS, type Cells, S3_THROUGHPUT_VARIANTS, candidates, cellOf, type RowDef, s3FixturesService, selectCells, type TimetableCell, type TimetableRow } from "./timetable";
 import type { SeriesRow } from "./tree";
 
-/** The one machine type every matrix is measured on: the remote Regions run only it. */
-export const MATRIX_MACHINE = "c8i.2xlarge";
+/** The primary machine type every matrix targets, and the fallback kept until all 7 Regions have counted Runs on it. */
+export const MATRIX_MACHINE = "c8gn.8xlarge";
+export const MATRIX_MACHINES = ["c8gn.8xlarge", "c8i.2xlarge"] as const;
+
+const CORE_MATRIX_KEYS: readonly MatrixKey[] = ["s3-throughput-16", "s3-throughput-64", "s3-get-reused", "tcp-rtt"];
 
 export type MatrixKey = "s3-throughput-16" | "s3-throughput-64" | "s3-get-reused" | "s3-get-new" | "s3-get-aged-reused" | "s3-get-aged-new" | "tcp-rtt" | "tls-rtt";
 
@@ -185,22 +188,61 @@ export function azCard(series: readonly SeriesRow[], region: string): AzCard {
 	};
 }
 
+function matrixDefAt(def: RowDef, to: (destination: string) => Partial<RowDef>, destination: string): RowDef {
+	const at = { ...def, ...to(destination) };
+	at.params = { ...def.params, ...(to(destination).params ?? {}) };
+	return at;
+}
+
+/**
+ * Picks the machine type for `/regions` matrices so switching hardware rolls out with zero downtime:
+ * 1. The first candidate in `MATRIX_MACHINES` that has counted Runs from all 7 `AWS_REGIONS` across
+ *    the core non-aged matrices (`s3-throughput-16`, `s3-throughput-64`, `s3-get-reused`, `tcp-rtt`).
+ * 2. Otherwise (e.g. small test fixtures that do not span all 7 Regions), the first candidate in
+ *    `MATRIX_MACHINES` that has any matching matrix Series.
+ * 3. Otherwise `MATRIX_MACHINE`.
+ */
+export function pickMatrixMachine(series: readonly SeriesRow[]): string {
+	const core = MATRICES.filter((m) => CORE_MATRIX_KEYS.includes(m.key));
+	for (const machine of MATRIX_MACHINES) {
+		const complete = core.every(({ def, to }) =>
+			AWS_REGIONS.every((origin) =>
+				AWS_REGIONS.some((destination) => {
+					const at = matrixDefAt(def, to, destination);
+					const found = candidates(at, series, machine, origin);
+					return found.length > 0 && cellOf(at, found[0]!).counted > 0;
+				}),
+			),
+		);
+		if (complete) return machine;
+	}
+	for (const machine of MATRIX_MACHINES) {
+		const any = MATRICES.some(({ def, to }) =>
+			AWS_REGIONS.some((origin) =>
+				AWS_REGIONS.some((destination) => candidates(matrixDefAt(def, to, destination), series, machine, origin).length > 0),
+			),
+		);
+		if (any) return machine;
+	}
+	return MATRIX_MACHINE;
+}
+
 /** Every matrix, from every Series of the tree, and the card within REGION (the home one by default). */
 export function regionMatrices(series: readonly SeriesRow[], region: string = AWS_REGIONS[0]): RegionsData {
+	const machine = pickMatrixMachine(series);
 	const matrices = MATRICES.map(({ key, def, to }): RegionMatrix => {
 		const { params: _p, without: _w, build: _b, service: _s, pending: _n, destinations: _d, ...shown } = def;
 		const cells = AWS_REGIONS.map((origin) =>
 			AWS_REGIONS.map((destination) => {
-				const at = { ...def, ...to(destination) };
-				at.params = { ...def.params, ...(to(destination).params ?? {}) };
-				const found = candidates(at, series, MATRIX_MACHINE, origin);
+				const at = matrixDefAt(def, to, destination);
+				const found = candidates(at, series, machine, origin);
 				if (!found.length) return { absent: `not measured from ${origin} to ${destination}` };
 				const cell = cellOf(at, found[0]!);
 				if (cell.absent && def.pending) cell.absent = `${cell.absent}: ${def.pending}`;
 				return cell;
 			}),
 		);
-		return { key, row: { ...shown, cells: [], refIndex: null }, cells };
+		return { key, row: { ...shown, ref: [machine], cells: [], refIndex: null }, cells };
 	});
-	return { regions: AWS_REGIONS, machine: MATRIX_MACHINE, matrices, az: azCard(series, region) };
+	return { regions: AWS_REGIONS, machine, matrices, az: azCard(series, region) };
 }
