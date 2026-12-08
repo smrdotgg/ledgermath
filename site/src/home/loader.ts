@@ -1,7 +1,7 @@
 // The Series files a page's drawers read, held for the tab: from the site's drawers pack when the
 // page has one (`/`, `/regions` and `/math`: assets/drawers-<hash>.json, scripts/build.ts), else from the
 // data API, each once.
-import { createSignal } from "solid-js";
+import { createEffect, createSignal } from "solid-js";
 
 type Loose = Record<string, any>;
 
@@ -202,6 +202,141 @@ export function createLoader(pack?: string | null, get: Fetch = fetch, options: 
 		if (!packed) void warm();
 		pump();
 	};
-	return { files, ensure, prefetch, warm };
+	// Files of the API fetched beside the pack, each while a drawer wants it (take): a Series' own file,
+	// for the pooled histograms its pack entry leaves out (deferred), and the months of its Runs a
+	// window needs beyond its newest points. Each is fetched once however many ask; one no drawer wants
+	// any more is stopped on its way, and forgotten.
+	const [extras, setExtras] = createSignal<Record<string, Load>>({});
+	const uses = new Map<string, { takers: number; controller: AbortController | null }>();
+	const forget = (url: string) =>
+		setExtras((now) => {
+			const { [url]: _, ...rest } = now;
+			return rest;
+		});
+	const start = (url: string, use: { takers: number; controller: AbortController | null }) => {
+		const controller = new AbortController();
+		use.controller = controller;
+		setExtras((now) => ({ ...now, [url]: { state: "loading" } }));
+		get(url, { mode: "cors", credentials: "omit", priority: "high", signal: controller.signal } as RequestInit)
+			.then((response) => {
+				if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
+				return response.json();
+			})
+			.then(
+				(file: Loose) => {
+					if (!controller.signal.aborted) setExtras((now) => ({ ...now, [url]: { state: "ok", file } }));
+				},
+				(error: unknown) => {
+					if (!controller.signal.aborted) setExtras((now) => ({ ...now, [url]: { state: "error", message: error instanceof Error ? error.message : String(error) } }));
+				},
+			)
+			.finally(() => {
+				if (use.controller === controller) use.controller = null;
+			});
+	};
+	/**
+	 * Asks for the API file at URL beside the pack, once for the tab (asked again only after it
+	 * failed), and returns how to say it is no longer wanted: once every taker has said so, a fetch
+	 * still on its way is stopped and forgotten (what has come stays held).
+	 */
+	const take = (url: string): (() => void) => {
+		let use = uses.get(url);
+		if (!use) uses.set(url, (use = { takers: 0, controller: null }));
+		use.takers++;
+		if (extras()[url]?.state !== "ok" && !use.controller) start(url, use);
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			use.takers--;
+			if (use.takers <= 0 && use.controller) {
+				use.controller.abort();
+				use.controller = null;
+				forget(url);
+			}
+		};
+	};
+	return { files, ensure, prefetch, warm, extras, take };
+}
+
+/** Whether FILE, from a drawers pack, leaves out its pooled histograms (src/data/drawers.ts, trimSeries): a drawer that draws one takes the Series' own file. */
+export const histogramsDeferred = (file: Loose | null | undefined): boolean => Array.isArray(file?.deferred) && (file.deferred as unknown[]).includes("histograms");
+
+/**
+ * The file at URL with its histograms, as LOADER holds it: the Series' own file once taken
+ * (extras), else the one held when it lacks none; null while neither is (or when there is none).
+ */
+export function wholeFile(loader: Pick<Loader, "files" | "extras">, url: string): Loose | null {
+	const extra = loader.extras()[url];
+	if (extra?.state === "ok") return extra.file;
+	const held = loader.files()[url];
+	return held?.state === "ok" && !histogramsDeferred(held.file) ? held.file : null;
 }
 export type Loader = ReturnType<typeof createLoader>;
+
+/** What an effect holds of LOADER for its run (takeAll): `retry` asks again for those that failed; `release` lets go of every one. */
+export type Takes = { retry: () => void; release: () => void };
+
+/**
+ * Takes each of URLS from LOADER (take), for one run of an effect that returns `release` as its
+ * cleanup. `retry` takes again each of them that failed, a reader's retry, and holds it with the
+ * rest, so that the drawer closing or turning to other files stops a retried fetch on its way as
+ * it does the first. A file retried again lets go of its earlier retry once the new one is taken.
+ * `release` lets go of every one a microtask later: after the effect's next run has taken its
+ * own, so that a file wanted by both is not stopped and fetched again.
+ */
+export function takeAll(loader: Pick<Loader, "extras" | "take">, urls: readonly string[]): Takes {
+	const firsts = urls.map((url) => loader.take(url));
+	const retried = new Map<string, () => void>();
+	let released = false;
+	return {
+		retry: () => {
+			if (released) return;
+			for (const url of urls) {
+				if (loader.extras()[url]?.state !== "error") continue;
+				const earlier = retried.get(url);
+				retried.set(url, loader.take(url));
+				earlier?.();
+			}
+		},
+		release: () => {
+			if (released) return;
+			released = true;
+			const all = [...firsts, ...retried.values()];
+			retried.clear();
+			queueMicrotask(() => all.forEach((release) => release()));
+		},
+	};
+}
+
+/**
+ * Takes from LOADER, while the caller's owner lives, the Series' own file of each of URLS whose held
+ * file leaves its pooled histograms out (histogramsDeferred): what a chart that draws them asks for.
+ * One no longer in URLS is released (./loader.ts, take).
+ */
+export function takeHistograms(loader: Pick<Loader, "files" | "extras" | "take">, urls: () => readonly string[]): void {
+	createEffect(
+		() => {
+			const files = loader.files();
+			return urls()
+				.filter((url) => {
+					const l = files[url];
+					return l?.state === "ok" && histogramsDeferred(l.file);
+				})
+				.join("\n");
+		},
+		(key) => takeAll(loader, key ? key.split("\n") : []).release,
+	);
+}
+
+/**
+ * H, a held Series file at URL, with its pooled histograms: the Series' own file in its place when H's
+ * leaves them out, on its way or failed (said in H's state) until LOADER holds it.
+ */
+export function withHistograms<H extends { file: Loose | null; state: string; message?: string }>(loader: Pick<Loader, "extras">, url: string, h: H): H {
+	if (h.state !== "ok" || !histogramsDeferred(h.file)) return h;
+	const l = loader.extras()[url];
+	if (l?.state === "ok") return { ...h, file: l.file };
+	if (l?.state === "error") return { ...h, file: null, state: "error", message: l.message };
+	return { ...h, file: null, state: "loading" };
+}

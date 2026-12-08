@@ -2,7 +2,7 @@
 // else from the data API, each once. Against a stand-in fetch; no network. Run with `bun test` in site/.
 
 import { beforeEach, describe, expect, test } from "bun:test";
-import { createLoader, forgetPacks, loadPack, packEntryOk } from "./loader";
+import { createLoader, forgetPacks, histogramsDeferred, loadPack, packEntryOk, takeAll, wholeFile } from "./loader";
 
 const PACK = "/assets/drawers-0123456789ab.json";
 const API = "https://api.ledgermath.com/v1/series/";
@@ -205,5 +205,141 @@ describe("without a pack (a build from a tree without Series files)", () => {
 		await settle();
 		await settle();
 		expect(loader.files()[url]).toMatchObject({ state: "ok", file: { whole: true } });
+	});
+});
+
+describe("files taken beside the pack (take): a Series' own file, a month of its Runs", () => {
+	test("each is fetched from the API once however many take it, and held", async () => {
+		const s = standin();
+		const loader = createLoader(null, s.get as never);
+		const url = `${API}aaa.json`;
+		const one = loader.take(url);
+		const two = loader.take(url);
+		await settle();
+		expect(s.api()).toEqual([url]);
+		expect(loader.extras()[url]).toMatchObject({ state: "ok", file: { whole: true } });
+		one();
+		two();
+		loader.take(url)();
+		await settle();
+		expect(s.api()).toEqual([url]);
+	});
+
+	test("one no taker wants any more is stopped on its way and forgotten; taken again, it is fetched again", async () => {
+		const signals: AbortSignal[] = [];
+		const s = standin({ hold: true });
+		const get = (url: string, init?: RequestInit) => {
+			if (init?.signal) signals.push(init.signal);
+			return s.get(url);
+		};
+		const loader = createLoader(null, get as never);
+		const url = `${API}2026-11.json`;
+		const release = loader.take(url);
+		expect(loader.extras()[url]).toEqual({ state: "loading" });
+		release();
+		expect(signals[0]!.aborted).toBe(true);
+		expect(loader.extras()[url]).toBeUndefined();
+		s.release();
+		await settle();
+		expect(loader.extras()[url]).toBeUndefined();
+		loader.take(url);
+		s.release();
+		await settle();
+		expect(s.api()).toEqual([url, url]);
+		expect(loader.extras()[url]?.state).toBe("ok");
+	});
+
+	test("a failure is said, and taking it again asks again", async () => {
+		let fail = true;
+		const asked: string[] = [];
+		const get = (url: string) => {
+			asked.push(url);
+			return Promise.resolve(fail ? new Response("no", { status: 503 }) : Response.json({ url, derivations: {} }));
+		};
+		const loader = createLoader(null, get as never);
+		const url = `${API}bbb.json`;
+		loader.take(url);
+		await settle();
+		expect(loader.extras()[url]?.state).toBe("error");
+		fail = false;
+		loader.take(url);
+		await settle();
+		expect(loader.extras()[url]?.state).toBe("ok");
+		expect(asked).toEqual([url, url]);
+	});
+
+	test("wholeFile is the Series' own file once taken, else the file held when it leaves no histogram out", async () => {
+		const s = standin();
+		const loader = createLoader(PACK, s.get as never);
+		await loader.warm();
+		const url = `${API}aaa.json`;
+		expect(wholeFile(loader, url)).toMatchObject({ id: "aaa" });
+		expect(histogramsDeferred({ deferred: ["histograms"] })).toBe(true);
+		expect(histogramsDeferred({})).toBe(false);
+		loader.take(url);
+		await settle();
+		expect(wholeFile(loader, url)).toMatchObject({ whole: true });
+	});
+});
+
+describe("takeAll: what a drawer's effect holds for one run, retries too", () => {
+	/** A stand-in fetch that fails each address until FAIL is false, then holds its answer until released; each request's signal kept. */
+	function failing() {
+		let fail = true;
+		const signals = new Map<string, AbortSignal[]>();
+		const waiting: (() => void)[] = [];
+		const get = (url: string, init?: RequestInit) => {
+			signals.set(url, [...(signals.get(url) ?? []), init!.signal!]);
+			if (fail) return Promise.resolve(new Response("no", { status: 503 }));
+			return new Promise<Response>((resolve) => waiting.push(() => resolve(Response.json({ url, derivations: {} }))));
+		};
+		return { get, signals, recover: () => (fail = false), answer: () => waiting.splice(0).forEach((go) => go()) };
+	}
+	const month = `${API}abc/2026-03.json`;
+	const whole = `${API}abc.json`;
+
+	test("the drawer closing after a retry stops both retried fetches, the month's and the histogram file's", async () => {
+		const s = failing();
+		const loader = createLoader(null, s.get as never);
+		const months = takeAll(loader, [month]);
+		const histograms = takeAll(loader, [whole]);
+		await settle();
+		expect(loader.extras()[month]?.state).toBe("error");
+		expect(loader.extras()[whole]?.state).toBe("error");
+		s.recover();
+		months.retry();
+		histograms.retry();
+		expect(loader.extras()[month]).toEqual({ state: "loading" });
+		expect(loader.extras()[whole]).toEqual({ state: "loading" });
+		const retriedMonth = s.signals.get(month)![1]!;
+		const retriedWhole = s.signals.get(whole)![1]!;
+		// The effects' cleanup, as the drawer closes or turns to another Series.
+		months.release();
+		histograms.release();
+		await settle();
+		expect(retriedMonth.aborted).toBe(true);
+		expect(retriedWhole.aborted).toBe(true);
+		expect(loader.extras()[month]).toBeUndefined();
+		expect(loader.extras()[whole]).toBeUndefined();
+	});
+
+	test("a retry asks again only for those that failed; a second retry lets go of the first, and the next run's take keeps a file wanted by both", async () => {
+		const s = failing();
+		const loader = createLoader(null, s.get as never);
+		const first = takeAll(loader, [month]);
+		await settle();
+		s.recover();
+		first.retry();
+		first.retry(); // still loading: not asked again
+		expect(s.signals.get(month)!.length).toBe(2);
+		const next = takeAll(loader, [month]);
+		first.release();
+		await settle();
+		expect(s.signals.get(month)![1]!.aborted).toBe(false);
+		s.answer();
+		await settle();
+		expect(loader.extras()[month]?.state).toBe("ok");
+		next.retry(); // held: nothing to retry
+		expect(s.signals.get(month)!.length).toBe(2);
 	});
 });

@@ -5,7 +5,7 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { TimetableCell, TimetableRow } from "../data";
 import { barsOf } from "../home/histogram";
-import type { Load } from "../home/loader";
+import { type Load, type Loader, takeHistograms, withHistograms } from "../home/loader";
 import { tallyOf } from "../race/lanes";
 import { RaceChart } from "../race/RaceChart";
 import { SortHead } from "../tables/SortHead";
@@ -541,23 +541,36 @@ export const RACE_FROM = "us-east-2";
  * One ball per destination, from the Region picked (FROM), each crossing the track in its cell's
  * figure for the matrix shown: the chosen percentile, slowed by one clean factor (the same for every
  * lane and every percentile, ./race.ts), or the median rate, a chunk a crossing in real time. A latency measure's Live tail draws
- * each crossing from the cell's pooled histogram, read from the drawers pack the page already holds
- * (WARM asks for it if the page has not yet): nothing is asked of the data API. A lane opens its
- * pair's drawer, as a cell of the heatmap does.
+ * each crossing from the cell's pooled histogram: once the reader asks for it, from the Series' own
+ * file of each lane, which the drawers pack the page holds leaves out (LOADER takes them from the
+ * data API, those of the Region raced from alone). A lane opens its pair's drawer, as a cell of the
+ * heatmap does.
  */
-export function RegionRace(props: ViewProps & { pct: Pct; cell: (from: number, to: number) => TimetableCell | null; files: () => Record<string, Load>; warm: () => void }) {
+export function RegionRace(props: ViewProps & { pct: Pct; cell: (from: number, to: number) => TimetableCell | null; loader: Pick<Loader, "files" | "extras" | "take" | "warm"> }) {
 	const home = Math.max(0, props.regions.indexOf(RACE_FROM));
 	const [from, setFrom] = createSignal(home);
 	const race = createMemo(() => regionRace({ measure: props.measure, row: props.row, regions: props.regions, grid: props.grid, pct: props.pct, from: from(), cell: props.cell }));
+	/** Whether the reader asked for Live tail: then the lanes' histograms are fetched. */
+	const [asked, setAsked] = createSignal(false);
+	const laneUrls = () => props.regions.flatMap((_, to) => props.cell(from(), to)?.url ?? []);
+	takeHistograms(props.loader, () => (asked() ? laneUrls() : []));
+	/** Lane TO's file, with its histograms once held. */
+	const held = (url: string) => {
+		const l: Load | undefined = props.loader.files()[url];
+		return withHistograms(props.loader, url, l?.state === "ok" ? { file: l.file, state: "ok" } : { file: null, state: l?.state ?? "loading" });
+	};
 	const tail = {
 		bins: (key: string) => {
 			const cell = props.cell(from(), Number(key));
-			const l = cell ? props.files()[cell.url] : undefined;
-			const t = l?.state === "ok" ? tallyOf(cell!.method, props.row.metric, l.file) : null;
+			const h = cell ? held(cell.url) : undefined;
+			const t = h?.file ? tallyOf(cell!.method, props.row.metric, h.file) : null;
 			return t ? barsOf(t.histogram) : null;
 		},
-		ask: props.warm,
-		waiting: () => false,
+		ask: () => {
+			void props.loader.warm();
+			setAsked(true);
+		},
+		waiting: () => asked() && laneUrls().some((url) => held(url).state === "loading"),
 	};
 	const which = () => PCTS.find((p) => p.id === props.pct)!.pill;
 	return (

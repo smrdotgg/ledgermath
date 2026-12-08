@@ -25,6 +25,7 @@
  */
 import type { SeriesRow } from "./tree";
 import { instanceTypeOf, regionOf } from "./tree";
+import { type Flag, rowFlags } from "./windows";
 
 export type Subsystem = "cpu" | "os" | "nvme" | "ebs" | "net" | "s3";
 
@@ -731,6 +732,8 @@ export type TimetableCell = {
 	newestRunStartedAt: string | null;
 	/** Why the cell shows no P50; null when it has one. */
 	absent: string | null;
+	/** What its P50 is flagged with in the page's window (./windows.ts): absent when nothing. */
+	flags?: Flag[];
 };
 
 export type Cells = (TimetableCell | { absent: string })[];
@@ -826,6 +829,7 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 		totalUsdPerHour: figures?.total_usd_per_hour ?? null,
 		newestRunStartedAt: (row.newest_run_started_at as string | undefined) ?? null,
 		absent,
+		...(rowFlags(row) ? { flags: rowFlags(row) } : {}),
 	};
 }
 

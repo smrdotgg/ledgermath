@@ -52,7 +52,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { drawerFiles, publicationOf, seriesFileProblem } from "../src/data/drawers";
-import { baseOf, findingsFile, findingsMismatches, INDEX_PATH, parseFindings, parseIndex, parsePrices, parseSeriesList, parseWindow, publicationMismatches, TreeError, treeFiles, TwoPublications, windowFiles, windowMismatches } from "../src/data/tree";
+import { baseOf, findingsFile, findingsMismatches, INDEX_PATH, parseFindings, parseIndex, parsePrices, parseSeriesList, parseWindow, publicationMismatches, TreeError, treeFiles, TwoPublications, type WindowCatalog, windowFiles, windowMismatches, type WindowName } from "../src/data/tree";
 
 export const INDEX_URL = "https://api.ledgermath.com/v1/index.json";
 /** How long one request may take, answer and body together. */
@@ -271,16 +271,18 @@ export async function fetchTree(dir: string, options: FetchOptions = {}): Promis
 		}
 		// Sliding-window catalogs, when the table of contents links them: verify sha256 and publication consistency.
 		const winMismatches: string[] = [];
+		const windows: Partial<Record<WindowName, WindowCatalog>> = {};
 		for (const wFile of windowFiles(index, indexUrl)) {
 			const bytes = await readFile(wFile, limits.window ?? LIMITS.window);
 			const actualSha = createHash("sha256").update(bytes).digest("hex");
 			if (actualSha !== wFile.sha256) winMismatches.push(`window ${wFile.window}'s sha256: ${wFile.sha256} and ${actualSha}`);
 			const catalog = parseWindow(parseJson(bytes, wFile.url), wFile.url);
+			windows[wFile.window] = catalog;
 			winMismatches.push(...windowMismatches(index, catalog));
 			files.push({ path: wFile.path, url: wFile.url, bytes });
 		}
 		const mismatches = [...publicationMismatches(index, list!, prices!), ...(findings ? findingsMismatches(index, findings) : []), ...winMismatches];
-		return { index, files, list: list!, prices: prices!, mismatches };
+		return { index, files, list: list!, prices: prices!, windows, mismatches };
 	};
 
 	let set = await fetchSet();
@@ -292,7 +294,7 @@ export async function fetchTree(dir: string, options: FetchOptions = {}): Promis
 		await Bun.sleep(wait);
 		set = await fetchSet();
 	}
-	const { index, list, prices } = set;
+	const { index, list, prices, windows } = set;
 	const files = [...set.files];
 
 	// The drawers' Series files, once the three files agree: see the comment at the top.
@@ -302,7 +304,7 @@ export async function fetchTree(dir: string, options: FetchOptions = {}): Promis
 		let wanted: ReturnType<typeof drawerFiles> = [];
 		try {
 			const [seriesFile, pricesFile] = treeFiles(index, indexUrl);
-			wanted = drawerFiles({ dir: out, base: baseOf(index.url, indexUrl), index, seriesList: list, prices, paths: { index: INDEX_PATH, seriesList: seriesFile!.path, prices: pricesFile!.path } });
+			wanted = drawerFiles({ dir: out, base: baseOf(index.url, indexUrl), index, seriesList: list, prices, windows, paths: { index: INDEX_PATH, seriesList: seriesFile!.path, prices: pricesFile!.path } });
 		} catch (error) {
 			// The build says why it cannot use this tree; the tree is written without the drawers' files.
 			drawers.skipped = `the pages' tables could not be made from the tree (${describe(error)})`;

@@ -52,7 +52,12 @@
  *    favicon.ico is there with 16 and 32 pixel images; each <script type="application/ld+json">
  *    parses, is schema.org's, has no < left unescaped, and names only files the site has, the data
  *    API and src/seo.ts's STRUCTURED_DATA_LINKS_OUT; the home page's describes the WebSite, the
- *    Organization and the Dataset.
+ *    Organization and the Dataset;
+ *  - the window packs (scripts/window-packs.ts): each assets/window-<window>-<page>-<hash>.json a
+ *    page's figures in a window other than the one the build rendered, named by the scripts of the
+ *    pages that fetch it when the reader picks that window (/assets/window-…json) and by no page, so
+ *    that no first load brings one; each under WINDOW_PACK_BUDGET_BYTES compressed. A script that
+ *    names a pack the site lacks, or a pack no script names, is a problem.
  *
  *     bun scripts/check-output.ts [DIR]     (DIR defaults to dist/client)
  *
@@ -90,11 +95,23 @@ import { authorshipOf, BLOG_SECTION, pageFile, readLlmsTxt, SITE_ORIGIN } from "
 import { assetVersion, ogImagePath, ogImageUrl, servedOrigin } from "./share";
 import { readSitemap, ROBOTS_FILE, SITEMAP_FILE, SITEMAP_LIMIT, SITEMAP_URL } from "./sitemap";
 import { blogPages, docsPages, LLMS_TXT, machinePages, opPages } from "./site-pages";
+import { WINDOW_PACK } from "./window-packs";
 
 export { API_ORIGIN };
 
 export type Weight = { file: string; bytes: number; script: number };
-export type Result = { problems: string[]; checked: number; weights: Weight[]; application: number; chunks: { file: string; bytes: number }[]; ahead: number; drawers: { file: string; raw: number; bytes: number } | null; socialImage?: string | null };
+export type Result = {
+	problems: string[];
+	checked: number;
+	weights: Weight[];
+	application: number;
+	chunks: { file: string; bytes: number }[];
+	ahead: number;
+	drawers: { file: string; raw: number; bytes: number } | null;
+	/** The window packs: how many, their weight together (raw and compressed), and the heaviest's. */
+	windowPacks?: { count: number; raw: number; bytes: number; largest: { file: string; bytes: number } | null };
+	socialImage?: string | null;
+};
 
 /** The repository's checkout, which a link to its files on GitHub must name a file of. */
 const REPOSITORY = resolve(import.meta.dir, "..", "..");
@@ -163,6 +180,8 @@ export const AHEAD_BUDGET_BYTES = 1_500_000;
  * once the aged S3 and m6id EBS Series populated; raised to 1,500,000 for generous headroom.
  */
 export const DRAWERS_BUDGET_BYTES = 1_500_000;
+/** The most one window pack may weigh, compressed: what a page fetches when the reader picks another window. */
+export const WINDOW_PACK_BUDGET_BYTES = 100_000;
 /** The drawers pack's place, as the scripts that fetch it name it. */
 const DRAWERS_PACK = /\/(assets\/drawers-[0-9a-f]{12}\.json)\b/g;
 
@@ -637,7 +656,28 @@ export function checkOutput(
 		drawers = { file: packs[0]!, raw: statSync(file).size, bytes: weightOf(file) };
 		if (drawers.bytes >= DRAWERS_BUDGET_BYTES) problems.push(`${drawers.file} weighs ${drawers.bytes} bytes, compressed: over the budget of ${DRAWERS_BUDGET_BYTES} for the drawers pack`);
 	}
-	return { problems, checked, weights, application, chunks, ahead, drawers, socialImage: ogImage };
+	// The window packs: each named by scripts only, and each one named there.
+	const windowFiles = files(dir).map((file) => relative(dir, file).split(sep).join("/")).filter((file) => /^assets\/window-[^/]*\.json$/.test(file)).sort();
+	const windowNamed = new Set<string>();
+	for (const path of files(dir)) {
+		const text = /\.(m?js|html|css)$/.test(path) ? readFileSync(path, "utf8") : "";
+		for (const m of text.matchAll(WINDOW_PACK)) {
+			if (path.endsWith(".html")) problems.push(`${relative(dir, path)} names the window pack ${m[1]}: only the scripts that fetch it when the reader picks its window may, so that no first load brings it`);
+			else windowNamed.add(m[1]!);
+		}
+	}
+	for (const file of [...windowNamed].sort()) if (!windowFiles.includes(file)) problems.push(`a script names the window pack /${file}, which the site lacks`);
+	const windowPacks = { count: 0, raw: 0, bytes: 0, largest: null as { file: string; bytes: number } | null };
+	for (const file of windowFiles) {
+		if (!windowNamed.has(file)) problems.push(`${file} is a window pack no script names`);
+		const bytes = weightOf(join(dir, file));
+		windowPacks.count += 1;
+		windowPacks.raw += statSync(join(dir, file)).size;
+		windowPacks.bytes += bytes;
+		if (!windowPacks.largest || bytes > windowPacks.largest.bytes) windowPacks.largest = { file, bytes };
+		if (bytes >= WINDOW_PACK_BUDGET_BYTES) problems.push(`${file} weighs ${bytes} bytes, compressed: over the budget of ${WINDOW_PACK_BUDGET_BYTES} for a window pack`);
+	}
+	return { problems, checked, weights, application, chunks, ahead, drawers, windowPacks, socialImage: ogImage };
 }
 
 /**
@@ -932,7 +972,7 @@ if (import.meta.main) {
 		console.error(error instanceof Error ? error.message : String(error));
 		process.exit(2);
 	}
-	const { problems: found, checked, weights, application, chunks, ahead, drawers, socialImage } = checkOutput(root, undefined, OUTSIDE_LINKS, REPOSITORY, origin);
+	const { problems: found, checked, weights, application, chunks, ahead, drawers, windowPacks, socialImage } = checkOutput(root, undefined, OUTSIDE_LINKS, REPOSITORY, origin);
 	const problems = [...new Set([...listing, ...found, ...checkDocs(root), ...checkSeo(root)])];
 	if (problems.length > 0) {
 		for (const problem of problems) console.error(problem);
@@ -945,6 +985,6 @@ if (import.meta.main) {
 	const heaviest = [...weights].sort((a, b) => b.bytes - a.bytes).slice(0, 3);
 	const largest = [...chunks].sort((a, b) => b.bytes - a.bytes)[0];
 	console.log(
-		`${relative(process.cwd(), resolve(root)) || "."}: ${words} pages, each holding its fixed words, ${pages.length} of them documentation, each listed in ${LLMS_TXT} with its Markdown beside it and named in its <head>; ${checked} references and links, each to a file the site has, under ${API_ORIGIN}, to a file of the repository (${REPOSITORY_FILES.join(", ")}), or a link out that src/pages.text.ts names (${OUTSIDE_LINKS.join(", ")}), and each that is not a page change left to the browser (target); the social-share tags on ${origin}, the image ${socialImage ?? "(no og.png)"}; ${ROBOTS_FILE} naming ${SITEMAP_FILE}, which lists every page's canonical address; the icons; the structured data. Weights, compressed: first loads ${weights.map((w) => w.bytes).reduce((a, b) => Math.min(a, b), Infinity).toLocaleString("en")} to ${heaviest[0]?.bytes.toLocaleString("en")} bytes (heaviest ${heaviest.map((w) => `${w.file} ${w.bytes.toLocaleString("en")}`).join(", ")}; budget ${BUDGET_BYTES.toLocaleString("en")}); the application ${application.toLocaleString("en")} (budget ${SCRIPT_BUDGET_BYTES.toLocaleString("en")}); ${chunks.length} chunks loaded ahead, ${ahead.toLocaleString("en")} together (budget ${AHEAD_BUDGET_BYTES.toLocaleString("en")}), the largest ${largest ? `${largest.file} ${largest.bytes.toLocaleString("en")}` : "none"} (budget ${CHUNK_BUDGET_BYTES.toLocaleString("en")} each); ${drawers ? `the drawers pack ${drawers.file} ${drawers.bytes.toLocaleString("en")} (${drawers.raw.toLocaleString("en")} raw; budget ${DRAWERS_BUDGET_BYTES.toLocaleString("en")}), fetched once a page has loaded, by no first load` : "no drawers pack"}`,
+		`${relative(process.cwd(), resolve(root)) || "."}: ${words} pages, each holding its fixed words, ${pages.length} of them documentation, each listed in ${LLMS_TXT} with its Markdown beside it and named in its <head>; ${checked} references and links, each to a file the site has, under ${API_ORIGIN}, to a file of the repository (${REPOSITORY_FILES.join(", ")}), or a link out that src/pages.text.ts names (${OUTSIDE_LINKS.join(", ")}), and each that is not a page change left to the browser (target); the social-share tags on ${origin}, the image ${socialImage ?? "(no og.png)"}; ${ROBOTS_FILE} naming ${SITEMAP_FILE}, which lists every page's canonical address; the icons; the structured data. Weights, compressed: first loads ${weights.map((w) => w.bytes).reduce((a, b) => Math.min(a, b), Infinity).toLocaleString("en")} to ${heaviest[0]?.bytes.toLocaleString("en")} bytes (heaviest ${heaviest.map((w) => `${w.file} ${w.bytes.toLocaleString("en")}`).join(", ")}; budget ${BUDGET_BYTES.toLocaleString("en")}); the application ${application.toLocaleString("en")} (budget ${SCRIPT_BUDGET_BYTES.toLocaleString("en")}); ${chunks.length} chunks loaded ahead, ${ahead.toLocaleString("en")} together (budget ${AHEAD_BUDGET_BYTES.toLocaleString("en")}), the largest ${largest ? `${largest.file} ${largest.bytes.toLocaleString("en")}` : "none"} (budget ${CHUNK_BUDGET_BYTES.toLocaleString("en")} each); ${drawers ? `the drawers pack ${drawers.file} ${drawers.bytes.toLocaleString("en")} (${drawers.raw.toLocaleString("en")} raw; budget ${DRAWERS_BUDGET_BYTES.toLocaleString("en")}), fetched once a page has loaded, by no first load` : "no drawers pack"}; ${windowPacks && windowPacks.count > 0 ? `${windowPacks.count} window packs, ${windowPacks.bytes.toLocaleString("en")} together (${windowPacks.raw.toLocaleString("en")} raw), the largest ${windowPacks.largest!.file} ${windowPacks.largest!.bytes.toLocaleString("en")} (budget ${WINDOW_PACK_BUDGET_BYTES.toLocaleString("en")} each), each fetched only when the reader picks its window` : "no window packs"}`,
 	);
 }

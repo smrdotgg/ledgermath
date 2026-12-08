@@ -6,11 +6,13 @@
 //
 // What the build renders is the default state: the Reference stack, every subsystem, no row open.
 // The application takes that over as it is and changes it only when the reader asks.
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show, type Signal } from "solid-js";
 import { benchmarkDocsUrl, COST_UNITS, formatCount, type PageData, type PageMachine, SUBSYSTEMS, type TimetableCell, type TimetableRow, formatUsd } from "../data";
 import { costSaid, duration, exactly, rate, said, tail } from "./format";
-import { createLoader, Inspector } from "./Inspector";
+import { type Activation, createLoader, Inspector } from "./Inspector";
 import { savesData } from "./loader";
+import type { Flag } from "../data/windows";
+import { Flags, forgetKept, kept, WindowSwitch } from "../windows";
 
 /** A figure's cell, or why it has none, for the machines the reader picked. */
 type Picked = { index: number; cell: TimetableCell | null; absent: string };
@@ -61,10 +63,14 @@ function Destinations(props: { from: string; regions: readonly string[]; cells: 
 export function Timetable(props: { data: PageData; timetable: readonly TimetableRow[]; drawers?: string | null }) {
 	const { machines } = props.data;
 	const rows = props.timetable;
-	const [open, setOpen] = createSignal<Set<string>>(new Set());
+	// The rows open, and what each drawer shows, kept while the page is rendered again in another window (src/windows.tsx).
+	const [open, setOpen] = kept("timetable:open", () => createSignal<Set<string>>(new Set()));
+	/** Each activation of a flag, counted: every click is a new one (Activation). */
+	const activations = kept("timetable:activations", () => ({ n: 0 }));
 	// Every drawer's Series file, from the site's drawers pack: one same-origin request once the page
 	// has loaded, so that a drawer opens at once and nothing goes to the data API (./loader.ts).
-	const loader = createLoader(props.drawers);
+	// Kept across windows (src/windows.tsx), with every file it holds.
+	const loader = kept("timetable:loader", () => createLoader(props.drawers));
 	onSettled(() => void (savesData() || loader.warm()));
 
 	const pick = (row: TimetableRow): Picked => {
@@ -73,19 +79,24 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 		const c = row.cells[index];
 		return { index, cell: isCell(c) ? c : null, absent: c && "absent" in c && c.absent ? c.absent : "the data give none" };
 	};
-	const toggle = (row: TimetableRow) =>
+	const forget = forgetKept();
+	const toggle = (row: TimetableRow) => {
+		// A drawer closed opens afresh next time: every Run in the window, Code & config closed.
+		if (open().has(row.key)) forget(`inspector:timetable:${row.key}`);
 		setOpen((now) => {
 			const next = new Set(now);
 			if (next.has(row.key)) next.delete(row.key);
 			else next.add(row.key);
 			return next;
 		});
+	};
 
 	return (
 		<section class="numbers" aria-labelledby="numbers">
 			<div class="tt-top">
 				<h2 id="numbers">Selected numbers</h2>
 				<p class="note">AWS {props.data.region} · click any row to explore more</p>
+				<WindowSwitch info={props.data.windows} />
 			</div>
 
 			<div class="scroll" tabindex="0" role="region" aria-label="Selected numbers">
@@ -138,8 +149,32 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 		const cell = () => picked().cell;
 		const host = () => machines[picked().index];
 		const isOpen = () => open().has(row.key) && !!cell();
-		// A row with destinations: the drawer shows the one the reader picked, the row's own at first.
-		const [dest, setDest] = createSignal<number | null>(null);
+		const state = kept(`timetable:row:${row.key}`, () => ({
+			// A row with destinations: the drawer shows the one the reader picked, the row's own at first.
+			dest: createSignal<number | null>(null) as Signal<number | null>,
+			/** The last activation of a flag (its Group, its finding), until the reader closes the drawer. */
+			focus: createSignal<Activation | null>(null) as Signal<Activation | null>,
+			/** The machine the drawer inspects when the reader picked another than the page's (Across machines). */
+			inspect: createSignal<number | null>(null) as Signal<number | null>,
+		}));
+		const [dest, setDest] = state.dest;
+		const [focus, setFocus] = state.focus;
+		const [inspect, setInspect] = state.inspect;
+		// The flag goes with the drawer it opened: one opened again by its row shows every Run.
+		createEffect(isOpen, (on) => {
+			if (!on) setFocus(null);
+		});
+		/**
+		 * A flag of the row's P50, clicked (every time, the same flag's again too): the drawer opens, or
+		 * stays open, on the flag's own Series (the row's cell on the page's machine, its own Region)
+		 * and Group, whatever the reader picked in it since.
+		 */
+		const opened = (f: Flag) => {
+			setInspect(null);
+			setDest(null);
+			setFocus({ flag: f, n: ++activations.n });
+			if (!isOpen()) toggle(row);
+		};
 		const destCells = () => (row.destinations ? row.destinations.cells.map((cells) => cells[picked().index]).map((c) => (isCell(c) ? c : null)) : []);
 		const shown = () => {
 			const d = row.destinations;
@@ -147,8 +182,7 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 			return destCells()[dest() ?? d.self] ?? cell();
 		};
 		// Any other row: the drawer may inspect another machine than the page's (Across machines),
-		// until the reader picks other Machines above.
-		const [inspect, setInspect] = createSignal<number | null>(null);
+		// until the reader picks other Machines above (inspect, above).
 		const inspectedIndex = () => {
 			const o = inspect();
 			return o !== null && isCell(row.cells[o]) ? o : picked().index;
@@ -206,6 +240,7 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 						</div>
 					</th>
 					<td class="num">
+						<Show when={cell()}>{(c) => <Flags flags={c().flags} sid={c().id} on={opened} context={`${row.label}${host() ? ` on ${host()!.instanceType}` : ""}`} controls={`drawer-${row.key}`} expanded={isOpen()} />}</Show>
 						{p50() ? (
 							<span title={`P50 ${exactly(p50()!)} ${perLabel()}${cell()!.method === "runs_v1" ? ` (median across ${formatCount(cell()!.runs?.count ?? 0).full} runs)` : ""}`}>
 								{p50()!.short} <span class="u">{p50()!.unit}</span>
@@ -270,6 +305,9 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 								host={() => (row.destinations ? host()! : machines[inspectedIndex()]!)}
 								loader={loader}
 								docs={benchmarkDocsUrl(row.benchmark)}
+								info={props.data.windows}
+								focus={focus}
+								keepAs={`timetable:${row.key}`}
 								across={
 									row.destinations
 										? undefined

@@ -16,6 +16,7 @@
 import { type SiteData, siteData } from ".";
 import { COST_UNITS } from "./timetable";
 import { type SeriesRow, type Tree, treePath } from "./tree";
+import { windowedTree, windowInfo } from "./windows";
 
 /** What a Series' own file says it is (its `schema`). */
 export const SERIES_SCHEMA = "ledgermath.api.series/1";
@@ -42,10 +43,21 @@ export function drawerSeries(data: Pick<SiteData, "series" | "timetable" | "regi
 }
 
 /**
+ * The tables whose drawers open Series files, in every window TREE gives (./windows.ts): a window's
+ * cell may pick another Series than another window's (the one with the most counted Runs in it),
+ * and the pack holds each. The Series are the whole list's rows: a Series file is of every Run.
+ */
+export function drawerData(tree: Pick<Tree, "base" | "index" | "seriesList" | "prices" | "paths" | "dir" | "windows" | "findings">): Pick<SiteData, "series" | "timetable" | "regions"> {
+	const datas = windowInfo(tree).available.map((w) => siteData(w === "all" ? (tree as Tree) : windowedTree(tree as Tree, w)));
+	const first = datas[datas.length - 1]!;
+	return { series: tree.seriesList.series, timetable: datas.flatMap((d) => d.timetable), regions: { ...first.regions, matrices: datas.flatMap((d) => d.regions.matrices) } };
+}
+
+/**
  * The drawers' Series files of TREE: each Series drawerSeries names, with its file's address (its
  * row's `url` in the Series list, never built) and its place in the tree (treePath).
  */
-export function drawerFiles(tree: Pick<Tree, "base" | "index" | "seriesList" | "prices" | "paths" | "dir">, data: Pick<SiteData, "series" | "timetable" | "regions"> = siteData(tree as Tree)): { row: SeriesRow; url: string; path: string }[] {
+export function drawerFiles(tree: Pick<Tree, "base" | "index" | "seriesList" | "prices" | "paths" | "dir" | "windows" | "findings">, data: Pick<SiteData, "series" | "timetable" | "regions"> = drawerData(tree)): { row: SeriesRow; url: string; path: string }[] {
 	return drawerSeries(data).map((row) => ({ row, url: row.url, path: treePath(row.url, tree.base, { file: tree.paths.seriesList, path: `series (${row.id}).url` }) }));
 }
 
@@ -138,8 +150,11 @@ const pick = (from: unknown, keys: readonly string[]): Loose => {
 	return out;
 };
 
-/** What a drawer reads of one tally: an ops v1 metric (…_ns) or a requests phase. */
-const TALLY = ["count", "runs", "histogram", "p50", "p90", "p95", "p99", "p99.9", "min", "max", "p50_ns", "p90_ns", "p95_ns", "p99_ns", "p99_9_ns", "min_ns", "max_ns"];
+/**
+ * What a drawer reads of one tally: an ops v1 metric (…_ns) or a requests phase. Not its histogram,
+ * unless the Series is one whose histograms the pack keeps (trimSeries).
+ */
+const TALLY = ["count", "runs", "p50", "p90", "p95", "p99", "p99.9", "min", "max", "p50_ns", "p90_ns", "p95_ns", "p99_ns", "p99_9_ns", "min_ns", "max_ns"];
 /** What a drawer reads of one of a Method's newest points (Inspector's NewestRuns and OverTime, Provenance's newest Run). */
 const POINT = ["run", "started_at", "evidence", "counted", "failure", "group", "path_taken", "time_per_repetition_ns", "bytes_per_second", "succeeded", "failed", "failures"];
 /**
@@ -151,7 +166,26 @@ const DERIVATION = ["method", "counted_runs", "failed_runs"];
 const RATIOS = Object.keys(COST_UNITS);
 const RATIO = ["covered", "value", "unit", "formula"];
 
-const tallies = (from: unknown): Loose => Object.fromEntries(Object.entries((from && typeof from === "object" ? from : {}) as Loose).map(([name, t]) => [name, pick(t, TALLY)]));
+/** What trimSeries keeps or leaves out of one Series file, and says it left out. */
+type Trim = {
+	/** Whether the file's pooled histograms are kept; when not, those left out are counted in `deferred`. */
+	histograms: boolean;
+	deferred: number;
+	/** Each split fact's values, by fact, and the short id each was given: the first value of a fact 0, the next 1, … */
+	facts: Map<string, Map<string, number>>;
+};
+
+const tallies = (from: unknown, trim: Trim): Loose =>
+	Object.fromEntries(
+		Object.entries((from && typeof from === "object" ? from : {}) as Loose).map(([name, t]) => {
+			const out = pick(t, TALLY);
+			if (t && typeof t === "object" && Array.isArray((t as Loose).histogram)) {
+				if (trim.histograms) out.histogram = (t as Loose).histogram;
+				else trim.deferred++;
+			}
+			return [name, out];
+		}),
+	);
 
 function point(p: unknown): Loose {
 	const out = pick(p, POINT);
@@ -166,40 +200,106 @@ function point(p: unknown): Loose {
 	return out;
 }
 
-function derivation(name: string, d: unknown): Loose | undefined {
-	if (!d || typeof d !== "object") return undefined;
-	const from = d as Loose;
-	const out = pick(from, DERIVATION);
-	// Provenance reads how many groups (builds/kernels): their count is all it needs.
-	if (Array.isArray(from.groups)) out.groups = from.groups.length;
-	else if (typeof from.groups === "number") out.groups = from.groups;
-	// Every point the API gives (it holds a Method's newest NEWEST_RUNS, scripts/lib/api.ts): the
-	// Over time chart draws them all.
-	if (Array.isArray(from.newest_points)) out.newest_points = from.newest_points.map(point);
-	if (from.pool && typeof from.pool === "object") {
-		const pool = from.pool as Loose;
-		if (name === "ops_v1") out.pool = { ...pick(pool, ["bytes_per_second"]), ...(pool.metrics ? { metrics: tallies(pool.metrics) } : {}) };
-		else out.pool = { ...pick(pool, ["requests", "failed", "failures"]), ...(pool.phases ? { phases: tallies(pool.phases) } : {}) };
+const SPAN = ["runs", "counted_runs", "failed_runs", "first_run_started_at", "oldest_run_started_at", "newest_run_started_at"];
+const P50 = (from: unknown) => (from && typeof from === "object" ? pick(from, ["p50"]) : from);
+
+/** One set of Runs' counts, span and figures as a drawer's Groups read them (src/home/Groups.tsx, figuresOf). */
+function compact(name: string, x: unknown): Loose {
+	const from = (x ?? {}) as Loose;
+	const out = pick(from, SPAN);
+	if (from.percentiles && typeof from.percentiles === "object") out.percentiles = Object.fromEntries(Object.entries(from.percentiles as Loose).map(([k, v]) => [k, P50(v)]));
+	const pool = from.pool as Loose | undefined;
+	if (pool && typeof pool === "object") {
+		if (name === "ops_v1")
+			out.pool = {
+				...pick(pool, ["runs"]),
+				...(pool.bytes_per_second !== undefined ? { bytes_per_second: P50(pool.bytes_per_second) } : {}),
+				metrics: Object.fromEntries(Object.entries((pool.metrics ?? {}) as Loose).map(([m, t]) => [m, pick(t, ["p50_ns", "p99_ns", "p99_9_ns"])])),
+			};
+		else out.pool = { ...pick(pool, ["runs"]), ...(pool.phases?.total ? { phases: { total: pick(pool.phases.total, ["p50", "p99", "p99.9"]) } } : {}) };
 	}
 	return out;
 }
 
 /**
+ * A split fact's value as the pack gives it: a short id, the same for the same value of the fact
+ * (whole, not a prefix) in every Group of the Series, another for another. Only whether two Groups'
+ * values differ is read (src/home/groupview.ts, factsChanged), and ids keep exactly that.
+ */
+function factId(trim: Trim, fact: string, value: unknown): number {
+	const text = typeof value === "string" ? value : JSON.stringify(value) ?? "undefined";
+	let values = trim.facts.get(fact);
+	if (!values) trim.facts.set(fact, (values = new Map()));
+	let id = values.get(text);
+	if (id === undefined) values.set(text, (id = values.size));
+	return id;
+}
+
+function group(name: string, g: unknown, trim: Trim): Loose {
+	const from = (g ?? {}) as Loose;
+	const facts = from.facts && typeof from.facts === "object" ? Object.fromEntries(Object.entries(from.facts as Loose).map(([k, v]) => [k, factId(trim, k, v)])) : undefined;
+	return { ...pick(from, ["id"]), ...(facts ? { facts } : {}), ...compact(name, from) };
+}
+
+function derivation(name: string, d: unknown, trim: Trim): Loose | undefined {
+	if (!d || typeof d !== "object") return undefined;
+	const from = d as Loose;
+	const out = pick(from, DERIVATION);
+	// The Groups of every Run (src/home/Groups.tsx): each one's id, span, counts, figures and the
+	// split facts that tell it from the others, each fact a short id of its whole value (only whether two differ is read).
+	if (Array.isArray(from.groups)) out.groups = from.groups.map((g: unknown) => group(name, g, trim));
+	else if (typeof from.groups === "number") out.groups = from.groups;
+	// Each window of the Series and its Groups (layout 4): their counts and figures, no histograms.
+	if (from.windows && typeof from.windows === "object") {
+		out.windows = Object.fromEntries(
+			Object.entries(from.windows as Loose).map(([w, x]) => [
+				w,
+				{
+					...compact(name, x),
+					...pick(x, ["start", "end", "groups"]),
+					by_group: Object.fromEntries(Object.entries(((x as Loose)?.by_group ?? {}) as Loose).map(([id, g]) => [id, compact(name, g)])),
+				},
+			]),
+		);
+	}
+	// Every point the API gives (it holds a Method's newest NEWEST_RUNS, scripts/lib/api.ts): the
+	// Over time chart draws them all.
+	if (Array.isArray(from.newest_points)) out.newest_points = from.newest_points.map(point);
+	if (from.pool && typeof from.pool === "object") {
+		const pool = from.pool as Loose;
+		if (name === "ops_v1") out.pool = { ...pick(pool, ["bytes_per_second"]), ...(pool.metrics ? { metrics: tallies(pool.metrics, trim) } : {}) };
+		else out.pool = { ...pick(pool, ["requests", "failed", "failures"]), ...(pool.phases ? { phases: tallies(pool.phases, trim) } : {}) };
+	}
+	return out;
+}
+
+/** What of a month of a Series' Runs a drawer reads from the Series file's list of them: which month, its address, its span. */
+const MONTH = ["month", "url", "oldest_run_started_at", "newest_run_started_at"];
+
+/** What trimSeries says it left out, on the file it gives: its pooled histograms, which a drawer fetches with the Series' own file from the API (src/home/loader.ts, whole). */
+export const DEFERRED_HISTOGRAMS = "histograms";
+
+/**
  * Of a Series file, what the drawers of `/` and `/regions` read (src/home/Inspector.tsx and
  * ./Provenance.tsx), and the operation pages' charts (src/op/charts.tsx, src/op/Page.tsx), which
- * take a file from the pack when the tab holds it, and nothing else: its id, address and what fixed it (benchmark, build,
- * target, Service, params) and the code path it took (path_taken, which picks Provenance's excerpt); of each Method that gives a drawer its figures (runs v1, ops v1,
- * requests v1 and v2) its counts, groups (their count), pool (its tallies, with their
- * histograms) and every newest point (without its samples; of its own tallies, only the P50s); and of economics v1 the ratios a row
- * may show, with the price file their first citation names. The tests hold the drawers to it
- * (src/home/drawers.test.ts).
+ * take a file from the pack when the tab holds it, and nothing else: its id, address, count of Runs and their span, what fixed it (benchmark, build,
+ * target, Service, params), the code path it took (path_taken, which picks Provenance's excerpt), and its months (each one's
+ * address and span: a drawer fetches those its window needs beyond the newest points); of each Method that gives a drawer its figures (runs v1, ops v1,
+ * requests v1 and v2) its counts, Groups (each one's id, span, figures and split facts, each fact a short id of its value), pool (its tallies,
+ * without their histograms unless HISTOGRAMS: a file without them says so, deferred: ["histograms"], and the drawer that draws one fetches the
+ * Series' own file), every newest point (without its samples; of its own tallies, only the P50s) and each window's counts and
+ * figures and its Groups' (layout 4); of economics v1 the ratios a row may show, with the price file their first citation
+ * names, and each window's figures and its Groups'; and of findings v2 each finding's kind, dates, Group and summary. The tests hold the drawers to it
+ * (src/data/drawers.test.ts).
  */
-export function trimSeries(file: Loose): Loose {
-	const out = pick(file, ["id", "url", "benchmark", "build", "target", "service", "params", "path_taken"]);
+export function trimSeries(file: Loose, { histograms = false }: { histograms?: boolean } = {}): Loose {
+	const trim: Trim = { histograms, deferred: 0, facts: new Map() };
+	const out = pick(file, ["id", "url", "runs", "oldest_run_started_at", "newest_run_started_at", "benchmark", "build", "target", "service", "params", "path_taken"]);
+	if (Array.isArray(file.months)) out.months = file.months.map((m: unknown) => pick(m, MONTH));
 	const derivations: Loose = {};
 	const from = (file.derivations ?? {}) as Loose;
 	for (const name of ["runs_v1", "ops_v1", "requests_v1", "requests_v2"]) {
-		const d = derivation(name, from[name]);
+		const d = derivation(name, from[name], trim);
 		if (d) derivations[name] = d;
 	}
 	const ratios = from.economics_v1?.ratios;
@@ -210,8 +310,21 @@ export function trimSeries(file: Loose): Loose {
 			const r = ratios[key];
 			kept[key] = r && typeof r === "object" ? { ...pick(r, RATIO), ...(Array.isArray(r.citations) ? { citations: r.citations.slice(0, 1).map((c: unknown) => pick(c, ["price_file"])) } : {}) } : r;
 		}
-		derivations.economics_v1 = { ratios: kept };
+		// Which Group its ratios are of, over how many Runs (src/home/groupview.ts, allTimeGroupCost).
+		derivations.economics_v1 = { ratios: kept, ...pick(from.economics_v1, ["group_id", "group_run_count"]) };
 	}
+	// economics v1's figures in each window and of each Group in it (layout 4).
+	const ew = from.economics_v1?.windows;
+	if (ew && typeof ew === "object" && derivations.economics_v1) {
+		const figures = (x: unknown) => pick((x as Loose)?.figures, RATIOS);
+		derivations.economics_v1.windows = Object.fromEntries(
+			Object.entries(ew as Loose).map(([w, x]) => [w, { figures: figures(x), by_group: Object.fromEntries(Object.entries(((x as Loose)?.by_group ?? {}) as Loose).map(([id, g]) => [id, { figures: figures(g) }])) }]),
+		);
+	}
+	// Method findings v2's findings of the Series (a drawer's findings panel), without their evidence.
+	const found = from.findings_v2?.findings;
+	if (Array.isArray(found)) derivations.findings_v2 = { findings: found.map((f: unknown) => ({ ...pick(f, ["id", "kind", "severity", "started_at", "ended_at", "group", "summary"]), ...((f as Loose)?.after?.group ? { after: { group: (f as Loose).after.group } } : {}) })) };
 	out.derivations = derivations;
+	if (trim.deferred > 0) out.deferred = [DEFERRED_HISTOGRAMS];
 	return out;
 }

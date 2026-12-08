@@ -22,11 +22,12 @@
 
 import { formatCount, formatDuration, formatUsd, plain, roundSignificant, shift } from "./figures";
 import type { FindingKind, FindingsFile, IndexFinding, SeriesRow, Severity, Tree } from "./tree";
+import { overlaps, type WindowBounds } from "./windows";
 
 /** The page's address. */
 export const FINDINGS_PATH = "/findings";
-/** Where the documentation explains the rules. */
-export const FINDINGS_DOCS = "/docs/methods#method-findings-version-1";
+/** Where the documentation explains the rules of Method findings VERSION. */
+export const findingsDocs = (version: 1 | 2) => `/docs/methods#method-findings-version-${version}`;
 
 /** The kinds, in the order of the page's tabs, each with its tab's name and what its rule finds. */
 export const KIND_TABS: readonly { kind: FindingKind; tab: string; rule: string }[] = [
@@ -65,11 +66,16 @@ export type FindingCard = {
 	runsMore: number;
 	/** Other Series' files it was read from (a best_value's runner-up). */
 	related: { label: string; href: string }[];
+	/** When what it found began and ended (Method findings v2 dates every finding), or null when the finding gives no date. */
+	startedAt: string | null;
+	endedAt: string | null;
 };
 
 export type FindingsData = {
 	/** Where the cards come from: see the comment at the top. */
 	source: "file" | "index" | "none";
+	/** The version of Method findings the list is of. */
+	version: 1 | 2;
 	/** The address of v1/findings.json, when the table of contents gives it. */
 	url: string | null;
 	/** How many findings the API counts (listed or not), and how many cards there are. */
@@ -292,6 +298,8 @@ export function findingsData(tree: Pick<Tree, "index" | "seriesList"> & { findin
 			runs: cited.ids.map((id) => ({ id, href: evidence.get(id) ?? null })),
 			runsMore: cited.more,
 			related: runnerUp ? [{ label: "Runner-up Series JSON", href: runnerUp.url }] : [],
+			startedAt: isStr(f.started_at) ? f.started_at : null,
+			endedAt: isStr(f.ended_at) ? f.ended_at : null,
 		};
 	});
 	const byKind = zero(KIND_TABS.map((t) => t.kind));
@@ -307,12 +315,15 @@ export function findingsData(tree: Pick<Tree, "index" | "seriesList"> & { findin
 	const notes: string[] = [];
 	if (file && file.left_out > 0) notes.push(`${formatCount(file.left_out).full} of the ${formatCount(total).full} findings are left out of ${fileName}, each too long for its limit on one finding, or past its limit on the whole file: each is in its Series' file, under ${derivKey}.`);
 	if (source === "index" && cards.length < total) notes.push(`These are the first ${formatCount(cards.length).full} of the ${formatCount(total).full} findings, as the table of contents lists them: ${fileName} lists every one.`);
-	return { source, url: linked?.url ?? null, total, cards, byKind, bySeverity, notes };
+	return { source, version: isV2 ? 2 : 1, url: linked?.url ?? null, total, cards, byKind, bySeverity, notes };
 }
 
-/** The cards KIND (or every kind, "all"), SEVERITY (or "all") and BENCHMARK (or "all") show, in rank order. */
-export function filterCards(cards: readonly FindingCard[], kind: FindingKind | "all", severity: Severity | "all", benchmark: string): FindingCard[] {
-	return cards.filter((c) => (kind === "all" || c.kind === kind) && (severity === "all" || c.severity === severity) && (benchmark === "all" || c.benchmark === benchmark));
+/**
+ * The cards KIND (or every kind, "all"), SEVERITY (or "all") and BENCHMARK (or "all") show, in rank
+ * order; of those, with BOUNDS, the cards whose dates overlap the window (a card without dates is in every window).
+ */
+export function filterCards(cards: readonly FindingCard[], kind: FindingKind | "all", severity: Severity | "all", benchmark: string, bounds: WindowBounds | null = null): FindingCard[] {
+	return cards.filter((c) => (kind === "all" || c.kind === kind) && (severity === "all" || c.severity === severity) && (benchmark === "all" || c.benchmark === benchmark) && overlaps({ started_at: c.startedAt, ended_at: c.endedAt }, bounds));
 }
 
 /** The benchmarks the cards name, in the order they first appear (rank order). */
@@ -321,8 +332,9 @@ export function cardBenchmarks(cards: readonly FindingCard[]): string[] {
 }
 
 /** What the page says when the filters match no card: whether the data give none of the kind, or the other filters hid them. */
-export function emptyNote(data: Pick<FindingsData, "cards" | "source" | "byKind">, kind: FindingKind | "all"): string {
+export function emptyNote(data: Pick<FindingsData, "cards" | "source" | "byKind">, kind: FindingKind | "all", windowed = false): string {
 	if (data.cards.length === 0) return data.source === "none" ? "The tree this site was built from gives no findings." : "The data give no finding.";
+	if (windowed) return `No ${kind === "all" ? "finding" : `${kind} finding`} in this window matches these filters.`;
 	const name = kind === "all" ? "finding" : `${kind} finding`;
 	return kind !== "all" && data.byKind[kind] === 0 ? `The data give no ${name}.` : `No ${name} matches these filters.`;
 }

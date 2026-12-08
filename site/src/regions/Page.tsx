@@ -7,9 +7,10 @@
 // (./scale.ts). A cell opens the same drawer as the timetable's rows. Three other views draw the same
 // matrix (./charts.tsx): the pairs each way round, each Region given against received, and the
 // diagonal pulled out. The controls keep three rows whatever is chosen, so that nothing below moves.
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show, type Signal } from "solid-js";
 import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, type PageData, type RegionsData, type TimetableCell } from "../data";
+import { forgetKept, kept, WindowSwitch } from "../windows";
 import { createLoader, Inspector } from "../home/Inspector";
 import { savesData } from "../home/loader";
 import { GivenReceived, Reciprocity, RegionRace, SameCross } from "./charts";
@@ -35,15 +36,25 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 	const { regions, matrices, machine } = props.regions;
 	const host = data.machines.find((m) => m.instanceType === machine) ?? data.machines[0]!;
 	// Every cell's Series file, from the site's drawers pack once the page has loaded (../home/loader.ts).
-	const loader = createLoader(props.drawers);
+	// Kept across windows (src/windows.tsx), with every file it holds.
+	const loader = kept("regions:loader", () => createLoader(props.drawers));
 	onSettled(() => void (savesData() || loader.warm()));
 
-	const [measure, setMeasure] = createSignal<Measure>("throughput");
-	const [conns, setConns] = createSignal<16 | 64>(16);
-	const [connection, setConnection] = createSignal<"reused" | "new">("reused");
-	const [pct, setPct] = createSignal<Pct>("p50");
-	const [picked, setPicked] = createSignal<{ from: number; to: number } | null>(null);
-	const [view, setView] = createSignal<View>("heatmap");
+	// What the reader picked, kept while the page is rendered again in another window (src/windows.tsx): the matrix, the view, the drawer open.
+	const state = kept("regions", () => ({
+		measure: createSignal<Measure>("throughput") as Signal<Measure>,
+		conns: createSignal<16 | 64>(16) as Signal<16 | 64>,
+		connection: createSignal<"reused" | "new">("reused") as Signal<"reused" | "new">,
+		pct: createSignal<Pct>("p50") as Signal<Pct>,
+		picked: createSignal<{ from: number; to: number } | null>(null) as Signal<{ from: number; to: number } | null>,
+		view: createSignal<View>("heatmap") as Signal<View>,
+	}));
+	const [measure, setMeasure] = state.measure;
+	const [conns, setConns] = state.conns;
+	const [connection, setConnection] = state.connection;
+	const [pct, setPct] = state.pct;
+	const [picked, setPicked] = state.picked;
+	const [view, setView] = state.view;
 
 	const matrix = createMemo(() => matrices.find((m) => m.key === matrixKey(measure(), conns(), connection()))!);
 	const cellAt = (from: number, to: number) => {
@@ -70,7 +81,11 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 		opener = document.activeElement;
 		setPicked(now && now.from === from && now.to === to ? null : { from, to });
 	};
+	const forget = forgetKept();
 	const close = () => {
+		// The drawer opens afresh next time: every Run in the window, Code & config closed.
+		const d = detail();
+		if (d) forget(`inspector:regions:${d.row.key}:${d.from}:${d.to}`);
 		setPicked(null);
 		if (opener?.isConnected) (opener as HTMLElement).focus();
 	};
@@ -104,6 +119,7 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 				</div>
 
 				<div class="controls">
+					<WindowSwitch info={data.windows} class="control" />
 					<div class="control">
 						<span class="control-name" id="rg-measure">
 							Measure
@@ -267,8 +283,7 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 							pick={openAt}
 							pct={pct()}
 							cell={cellAt}
-							files={loader.files}
-							warm={() => void loader.warm()}
+							loader={loader}
 						/>
 					</Show>
 				</div>
@@ -293,7 +308,7 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 								</span>
 							</div>
 							<Show when={d()} keyed>
-								{(k) => <Inspector row={k.row} cell={() => k.cell} host={() => host} loader={loader} docs={benchmarkDocsUrl(k.row.benchmark)} />}
+								{(k) => <Inspector row={k.row} cell={() => k.cell} host={() => host} loader={loader} docs={benchmarkDocsUrl(k.row.benchmark)} info={data.windows} keepAs={`regions:${k.row.key}:${k.from}:${k.to}`} />}
 							</Show>
 						</section>
 					)}

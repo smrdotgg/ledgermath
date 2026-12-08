@@ -12,10 +12,12 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, type PageData } from "../data";
+import { Flags, WindowSwitch } from "../windows";
 import { benchmarksOf, type CompareSection, COMPARE_PATH, entryRow, type ShowdownData, statusOf } from "../data/compare";
 import { type OpData, type OpRow, opPath } from "../data/ops";
 import { logShare } from "../home/format";
 import { createLoader, type Load } from "../home/Inspector";
+import { takeHistograms, withHistograms } from "../home/loader";
 import { barsOf } from "../home/histogram";
 import { RaceChart } from "../race/RaceChart";
 import { tallyOf } from "../race/lanes";
@@ -46,6 +48,7 @@ export default function ShowdownPage(props: { data: PageData; show: ShowdownData
 				</div>
 				<h1>{show.title}</h1>
 				<p class="op-sub">{show.lede}</p>
+				<WindowSwitch info={data.windows} />
 				<p class="cmp-status">
 					<span class={`cmp-badge ${words.badge}`}>{words.badge}</span>
 					<span class="muted">
@@ -114,6 +117,15 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 			if (l?.state === "error") return { row, file: null, state: "error", message: l.message };
 			return { row, file: null, state: l?.state === "loading" || asked() ? "loading" : "idle" };
 		});
+	// The pooled histograms the drawers pack leaves out: the Series' own files, once the reader has asked.
+	takeHistograms(props.loader, () => (asked() ? histRows.map((row) => row.url) : []));
+	/** The rows' files with their histograms: what the histograms and Live tail draw. */
+	const heldWhole = (): Held[] => held().map((h) => withHistograms(props.loader, h.row.url, h));
+	/** Asks again for a file that failed, the Series' own file too. */
+	const retry = (url: string) => {
+		props.loader.ensure(url);
+		if (props.loader.extras()[url]?.state === "error") props.loader.take(url);
+	};
 	/** A race lane's pooled histogram (the lane's key is its entry's place in the section), once its Series file is held: what Live tail draws from. */
 	const rowAt = (key: string) => entryRow(show, section.entries[Number(key)]!);
 	const raceTail = histRows.length === 0
@@ -121,12 +133,12 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 		: {
 				bins: (key: string) => {
 					const row = rowAt(key);
-					const h = row ? held().find((x) => x.row === row) : undefined;
+					const h = row ? heldWhole().find((x) => x.row === row) : undefined;
 					const t = h?.file ? tallyOf(row!.method, opOf(row!).metric, h.file) : null;
 					return t ? barsOf(t.histogram) : null;
 				},
 				ask: () => setAsked(true),
-				waiting: () => held().some((h) => h.state === "loading"),
+				waiting: () => heldWhole().some((h) => h.state === "loading"),
 			};
 	// The table: in the section's own order until a head is clicked; each entry keeps its colour and its data-entry whatever the order.
 	const items = entryItems(show, section);
@@ -193,6 +205,7 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 												const cell = cells[c];
 												return (
 													<td class="num">
+														{c === "p50" && row && <Flags flags={row.flags} sid={row.id} context={`${entry.label} on ${row.type}`} />}
 														{isFig(cell) ? (
 															<span title={cell.title}>
 																{cell.short}
@@ -251,7 +264,7 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 						<PhaseBars op={rows[0]!.op} rows={() => rows.map((r) => r.row)} color={color} label={label} />
 					</Show>
 					<Show when={section.charts.includes("histogram") && histRows.length > 0}>
-						<LatencyHistogramOverlay op={rows[0]!.op} held={held} color={color} label={label} onLoad={() => setAsked(true)} onRetry={props.loader.ensure} opOf={opOf} />
+						<LatencyHistogramOverlay op={rows[0]!.op} held={heldWhole} color={color} label={label} onLoad={() => setAsked(true)} onRetry={retry} opOf={opOf} />
 					</Show>
 				</div>
 			</Show>

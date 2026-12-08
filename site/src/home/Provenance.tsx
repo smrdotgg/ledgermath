@@ -12,6 +12,7 @@ import { RUN_ID, runPath } from "../runs/address";
 import { CODE } from "virtual:ledgermath-excerpts";
 import { excerptId, isArm, pathTaken } from "./excerpts";
 import { usd } from "./format";
+import { factsChangedAcross } from "./groupview";
 
 type Loose = Record<string, any>;
 
@@ -82,8 +83,9 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 		parts.push(plural(counted, "clean run", "clean runs") + (failed > 0 ? `, ${formatCount(failed).full} failed` : ""));
 		const g = derivation()?.groups ?? runsV1()?.groups;
 		const groups = Array.isArray(g) ? g.length : typeof g === "number" ? g : props.cell().groups;
+		const changed = Array.isArray(g) ? factsChangedAcross(g) : [];
 		if (groups === 1) parts.push("same binary & kernel");
-		else if (groups > 1) parts.push(`across ${formatCount(groups).full} builds/kernels`);
+		else if (groups > 1) parts.push(`${formatCount(groups).full} groups${changed.length ? ` (${changed.join(", ")})` : ""}`);
 		const r = ratio();
 		if (r?.covered && props.row.cost) parts.push(`$${usd(r.value).short} ${COST_UNITS[props.row.cost].short}`);
 		return parts.join(" · ");

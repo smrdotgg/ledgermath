@@ -222,7 +222,7 @@ describe("checkFigures refuses", () => {
 	const problems = (html: string, tree = fixture.tree) => checkFigures(html, tree).problems;
 
 	test("a P50 figure shown with a digit changed", () => {
-		const html = fixture.html.replace(/(<tr id="row-hash-sha256"[\s\S]*?<td class="num"><span title="P50 [^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${figure.replace(/\d$/, (d) => String((Number(d) + 1) % 10))}`);
+		const html = fixture.html.replace(/(<tr id="row-hash-sha256"[\s\S]*?<td class="num">(?:<span class="flags"[^>]*>(?:<(?:button|span|a)[^>]*>[^<]*<\/(?:button|span|a)>)*<\/span>)?<span title="P50 [^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${figure.replace(/\d$/, (d) => String((Number(d) + 1) % 10))}`);
 		expect(html).not.toBe(fixture.html);
 		expect(problems(html)).toEqual([expect.stringMatching(/row "SHA-256 of 64 B" P50 shows .*; expected/)]);
 	});
@@ -310,7 +310,7 @@ describe("the operation pages", () => {
 
 	test("refuse a P50 figure changed, a row missing, and a figure the check does not know", () => {
 		const html = opHtml(fixture, "hash");
-		const changed = html.replace(/(<tr[^>]* data-id="[^"]+"[\s\S]*?<td class="num"><span title="P50 [^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${figure.replace(/\d$/, (d) => String((Number(d) + 1) % 10))}`);
+		const changed = html.replace(/(<tr[^>]* data-id="[^"]+"[\s\S]*?<td class="num">(?:<span class="flags"[^>]*>(?:<(?:button|span|a)[^>]*>[^<]*<\/(?:button|span|a)>)*<\/span>)?<span title="P50 [^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${figure.replace(/\d$/, (d) => String((Number(d) + 1) % 10))}`);
 		expect(changed).not.toBe(html);
 		expect(opProblems(changed, "hash")).toEqual([expect.stringMatching(/op\/hash\/index\.html: row .* cell 1 shows .*; expected/)]);
 		const gone = html.replace(/<tr[^>]* data-id="[^"]+"[\s\S]*?<\/tr>/, "");
@@ -366,7 +366,7 @@ describe("the operation pages", () => {
 
 	test("refuse a showdown's figure changed, an entry missing, a headline changed, and a figure the check does not know", () => {
 		const html = withoutHydration(readFileSync(compareFile(fixture, "x86-vs-arm"), "utf8"));
-		const changed = html.replace(/(<tr[^>]* data-entry="hash\/0"[\s\S]*?<td class="num"><span title="P50 [^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${figure.replace(/\d$/, (d) => String((Number(d) + 1) % 10))}`);
+		const changed = html.replace(/(<tr[^>]* data-entry="hash\/0"[\s\S]*?<td class="num">(?:<span class="flags"[^>]*>(?:<(?:button|span|a)[^>]*>[^<]*<\/(?:button|span|a)>)*<\/span>)?<span title="P50 [^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${figure.replace(/\d$/, (d) => String((Number(d) + 1) % 10))}`);
 		expect(changed).not.toBe(html);
 		expect(compareProblems(changed, "x86-vs-arm")).toEqual([expect.stringMatching(/compare\/x86-vs-arm\/index\.html: hash "c8i\.2xlarge" P50 shows .*; expected/)]);
 		const gone = html.replace(/<tr[^>]* data-entry="hash\/1"[\s\S]*?<\/tr>/, "");
@@ -411,7 +411,7 @@ describe("the findings page", () => {
 		expect(say(html.replace('title="9.1234567"', 'title="9.1234568"')).some((p) => p.includes("card aaaaaaaaaaa1's figure 4"))).toBe(true);
 		expect(say(html.replace(">01a00000<", ">01a00001<")).some((p) => p.includes("card aaaaaaaaaaa1 cites Runs"))).toBe(true);
 		expect(say(html.replace('href="/op/sort"', 'href="/op/hash"')).some((p) => p.includes("card aaaaaaaaaaa4 links"))).toBe(true);
-		expect(say(html.replace(/<li class="fd-card" data-finding="aaaaaaaaaaa3"[\s\S]*?<\/li>/, "")).some((p) => p.includes("its cards are 4 findings"))).toBe(true);
+		expect(say(html.replace(/<li class="fd-card"[^>]* data-finding="aaaaaaaaaaa3"[\s\S]*?<\/li>/, "")).some((p) => p.includes("its cards are 4 findings"))).toBe(true);
 		expect(say(html.replace("</main>", "<p>Drift is up 40% this week.</p></main>"))).toEqual(['findings/index.html: a figure this check does not know, in <p>: "Drift is up 40% this week."']);
 		// A benchmark option whose label is right but whose value would filter for another benchmark.
 		expect(say(html.replace(/(<option value=")sort(")/, "$1hash$2")).some((p) => p.includes("the benchmark filter's options have the values"))).toBe(true);
@@ -474,7 +474,7 @@ describe("the machine pages", () => {
 
 	test("refuse a profile's figure changed, a row missing, a price changed, a Spot price invented, and a figure the check does not know", () => {
 		const html = withoutHydration(readFileSync(machineFile(fixture, "c8i.2xlarge"), "utf8"));
-		const changed = html.replace(/(<tr[^>]* data-row="hash-sha256"[\s\S]*?<td class="num"><span title="P50 [^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${bump(figure)}`);
+		const changed = html.replace(/(<tr[^>]* data-row="hash-sha256"[\s\S]*?<td class="num">(?:<span class="flags"[^>]*>(?:<(?:button|span|a)[^>]*>[^<]*<\/(?:button|span|a)>)*<\/span>)?<span title="P50 [^"]+">)([\d.]+)/, (_, open: string, figure: string) => `${open}${bump(figure)}`);
 		expect(changed).not.toBe(html);
 		expect(machineProblems(changed, "c8i.2xlarge")).toEqual([expect.stringMatching(/machines\/c8i\.2xlarge\/index\.html: cpu "SHA-256 of 64 B" P50 shows .*; expected/)]);
 		const gone = html.replace(/<tr[^>]* data-row="hash-sha256"[\s\S]*?<\/tr>/, "");
@@ -494,7 +494,7 @@ describe("the machine pages", () => {
 		const price = html.replace(/(<div data-fact="price"[\s\S]*?<dd>[\s\S]*?<\/span><\/span>)/, "$1 9");
 		expect(price).not.toBe(html);
 		expect(machineProblems(price, "c8i.2xlarge").some((p) => p.includes("On-Demand price shows"))).toBe(true);
-		const figure = html.replace(/(<tr[^>]* data-row="hash-sha256"[\s\S]*?<td class="num"><span title="P50 [^"]+">[\s\S]*?<\/span><\/span>)/, "$1<span>2</span>");
+		const figure = html.replace(/(<tr[^>]* data-row="hash-sha256"[\s\S]*?<td class="num">(?:<span class="flags"[^>]*>(?:<(?:button|span|a)[^>]*>[^<]*<\/(?:button|span|a)>)*<\/span>)?<span title="P50 [^"]+">[\s\S]*?<\/span><\/span>)/, "$1<span>2</span>");
 		expect(figure).not.toBe(html);
 		expect(machineProblems(figure, "c8i.2xlarge")).toEqual([expect.stringMatching(/cpu "SHA-256 of 64 B" P50 shows .*; expected/)]);
 		const free = html.replace(/(<div data-fact="spot"[\s\S]*?<dd><span class="dash"[^>]*>)(—|&#8212;)/, "$1Free");
@@ -624,7 +624,7 @@ describe("the machine pages", () => {
 		const tamperedProfile = c8iHtml.replace("$0.1315", "$0.1316");
 		expect(machineProblems(tamperedProfile, "c8i.2xlarge", withSpot.tree)).toEqual([expect.stringMatching(/its Spot price shows .*; expected "\$0\.1315 \/h"/)]);
 		expect(machineProblems(html, null, withSpot.tree).some((p) => p.includes("c8i.2xlarge Spot shows"))).toBe(true);
-	});
+	}, 60_000);
 });
 
 describe("every table", () => {

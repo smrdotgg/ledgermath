@@ -45,6 +45,7 @@ import { BLOG, COMPARE_PAGES, FINDINGS, HOME, machinePage, MACHINES, MATH, opPag
 import { listenForPresses } from "./press";
 import { HOME_STRUCTURED_DATA, jsonLd } from "./seo";
 import { SHARE_ORIGIN } from "./share";
+import { syncWindow } from "./windows";
 
 /** What the pages render: scripts/build.ts compiles it in (Vite's `define`) from the tree the site is built from. */
 declare const __PAGE_DATA__: PageData;
@@ -208,7 +209,15 @@ function Layout(props: { children?: JSX.Element }) {
 	onSettled(() => {
 		performance.mark("hydrated");
 		document.documentElement.dataset.hydrated = "";
+		// The window the address names, if any, once the page the build rendered (in the default window) is the application's.
+		syncWindow(window.location.search, data.windows, !!untrack(page)?.windowed);
 	});
+	// After a page change: the tab's window goes with the reader, and an address that names one picks it (src/windows.tsx).
+	createEffect(
+		() => location.pathname + location.search,
+		() => syncWindow(window.location.search, data.windows, !!untrack(page)?.windowed),
+		{ defer: true },
+	);
 
 	// The page's feature flags (pages.text.ts), as the inline script in Document.tsx sets them on a
 	// page load: data-NAME on <html> when the page has the flag and its address asks for it.

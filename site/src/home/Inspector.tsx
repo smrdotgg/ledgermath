@@ -2,14 +2,27 @@
 // Leads with the visual (pooled histogram, or a loop's Runs across machines and over time) and concise key numbers; the
 // measured code, the Series' configuration, its Runs and its pricing stay one click away under Code & config
 // (./Provenance.tsx). Every printed figure comes straight from the Series file (in another unit at most).
-import { createEffect, createSignal, For, Show } from "solid-js";
+//
+// The drawer shows the reader's window of the Series (its Groups, its findings, its Runs over time and
+// its newest Runs, its unit cost) and, when a Group is picked, that Group's Runs alone. What the Series
+// file gives only over every Run (the pooled histogram, the phases) says so. The Runs come from the
+// file's newest points and, for a window that reaches further back, the months of Runs it overlaps,
+// fetched while the drawer shows them (./runpoints.ts); the pooled histograms the drawers pack leaves
+// out come with the Series' own file, fetched when the drawer draws one.
+import { createEffect, createMemo, createSignal, For, type Signal, Show } from "solid-js";
 import { type CostKey, COST_UNITS, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
 import { opPath } from "../data/ops";
 import { RUN_ID, runPath } from "../runs/address";
-import type { Load, Loader } from "./loader";
+import { histogramsDeferred, type Load, type Loader, type Takes, takeAll, wholeFile } from "./loader";
 import { Provenance } from "./Provenance";
-import { duration, exactly, logShare, rate, said, usd } from "./format";
+import { type Flag, WINDOW_LABELS, type WindowInfo } from "../data/windows";
+import { kept, windowOf } from "../windows";
+import { FindingsPanel, GroupStrip } from "./Groups";
+import { type Figures, windowView } from "./groupview";
+import { duration, exactly, rate, said, usd } from "./format";
 import { axisTicks, barsOf, domainOf, type Mark, type Range, RANGES, range, rangesOf, setRange, shareOf, viewOf } from "./histogram";
+import { type Bounds, inBounds, mergedPoints, monthsNeeded, ofGroup, pointValue, type RunPoint, runPoints } from "./runpoints";
+import { machineLines, pathOf, plotOf } from "./trend";
 
 type Loose = Record<string, any>;
 
@@ -58,12 +71,52 @@ function shortDateTime(iso: string): string {
 /** Stable colour for a machine's index when the Over time chart compares all machines at once. */
 const machineColor = (index: number) => `var(--mc-${index % 8})`;
 
+/** "pooled over every Run": what a panel the Series file gives only over every Run says, in a window that is not every Run. */
+const EVERY_RUN = "every Run";
+
 /** The row's cell on every machine type, and which one the drawer inspects: a runs v1 drawer compares them. */
 export type Across = { machines: readonly PageMachine[]; cells: () => (TimetableCell | null)[]; active: () => number; onPick: (index: number) => void };
 
-export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell; host: () => PageMachine; loader: Loader; docs: string; across?: Across }) {
+/**
+ * A flag's activation: the flag the drawer was opened at, and which activation it was. Every click
+ * of a flag is a new one, the same flag's again too, so that each picks the flag's Group afresh.
+ */
+export type Activation = { flag: Flag; n: number };
+
+/** What a drawer keeps while its page is rendered again in another window (src/windows.tsx, kept). */
+type InspectorState = {
+	/** The Group the reader (or a flag) picked, and the Series file it is of; null: none (every Run in the window). */
+	choice: Signal<{ url: string; id: string | null } | null>;
+	allMachines: Signal<boolean>;
+	/** Whether Code & config is open: held here, so that it stays open while another machine's or Region's file loads. */
+	details: Signal<boolean>;
+	/** The activation of a flag last applied. */
+	applied: { n: number };
+};
+
+/**
+ * INFO is the site's windows (the drawer shows the reader's window of the Series: its Groups, its
+ * findings, its Runs); FOCUS is the activation of the flag the drawer was opened at, whose Group it
+ * picks. KEEP_AS names the drawer for what its page keeps across windows (the row): the Group picked,
+ * All machines, Code & config.
+ */
+export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell; host: () => PageMachine; loader: Loader; docs: string; across?: Across; info?: WindowInfo | null; focus?: () => Activation | null; keepAs?: string }) {
 	const row = props.row;
-	const [allMachines, setAllMachines] = createSignal(false);
+	const win = () => windowOf(props.info);
+	const make = (): InspectorState => ({ choice: createSignal<{ url: string; id: string | null } | null>(null), allMachines: createSignal(false), details: createSignal(false), applied: { n: 0 } });
+	const state = props.keepAs ? kept(`inspector:${props.keepAs}`, make) : make();
+	const [choice, setChoice] = state.choice;
+	const [allMachines, setAllMachines] = state.allMachines;
+	const [details, setDetails] = state.details;
+	// Each activation of a flag picks its Group (none: every Run) on the cell it opened the drawer at.
+	createEffect(
+		() => props.focus?.() ?? null,
+		(act) => {
+			if (!act || act.n === state.applied.n) return;
+			state.applied.n = act.n;
+			setChoice({ url: props.cell().url, id: act.flag.g ?? null });
+		},
+	);
 	const hasAcross = () => !!props.across && props.cell().method === "runs_v1" && props.across.cells().filter(Boolean).length >= 2;
 	createEffect(
 		() => props.cell().url,
@@ -80,12 +133,106 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 			for (const url of urls) props.loader.ensure(url);
 		},
 	);
-	/** Whether Code & config is open: held here, so that it stays open while another machine's or Region's file loads. */
-	const [details, setDetails] = createSignal(false);
 	const load = (): Load => props.loader.files()[props.cell().url] ?? { state: "loading" };
 	const file = (): Loose | null => {
 		const l = load();
 		return l.state === "ok" ? l.file : null;
+	};
+	const view = () => {
+		const f = file();
+		return f ? windowView(f, props.cell(), row, win()) : null;
+	};
+	/**
+	 * The Group the drawer shows: the one picked, while the cell is the Series it was picked on (none
+	 * on another); in a window without it, the window's newest Group; null for every Run.
+	 */
+	const group = (): string | null => {
+		const c = choice();
+		const v = view();
+		if (!c || !v || c.id === null || c.url !== props.cell().url) return null;
+		const ids = v.groups.map((g) => g.id);
+		return ids.includes(c.id) ? c.id : (ids.at(-1) ?? null);
+	};
+	const onGroup = (id: string | null) => setChoice({ url: props.cell().url, id });
+
+	// ---- the Runs: the newest points, and the months of Runs the window needs beyond them
+
+	/** The window's bounds (null: every Run): the site's, else the Series file's own. */
+	const bounds = (): Bounds => {
+		const b = props.info?.bounds[win()];
+		return b && b.start && b.end ? { start: b.start, end: b.end } : (view()?.bounds ?? null);
+	};
+	const monthsOf = (f: Loose | null) => monthsNeeded(f, props.cell().method, bounds());
+	/** The files whose Runs the drawer draws: the cell's, and, under All machines, every machine's. */
+	const drawn = (): string[] => [props.cell().url, ...(allMachines() && hasAcross() ? props.across!.cells().flatMap((c) => (c && c.url !== props.cell().url ? [c.url] : [])) : [])];
+	/** The months they need, said as one string, so that the fetches change only when the months do. */
+	const wantedMonths = (): string => {
+		const files = props.loader.files();
+		const out = new Set<string>();
+		for (const url of drawn()) {
+			const l = files[url];
+			if (l?.state === "ok") for (const m of monthsOf(l.file)) out.add(m);
+		}
+		return [...out].join("\n");
+	};
+	// Fetched while the drawer shows them; a switch away (another window, machine or Group of rows), or
+	// the drawer closing, stops those no longer wanted, a month retried too (takeAll).
+	let monthTakes: Takes | null = null;
+	createEffect(wantedMonths, (key) => {
+		const takes = takeAll(props.loader, key ? key.split("\n") : []);
+		monthTakes = takes;
+		return takes.release;
+	});
+	const monthFile = (url: string): Loose | null => {
+		const l = props.loader.extras()[url];
+		return l?.state === "ok" ? l.file : null;
+	};
+	/** File F's points of the cell's Method in the window, each Run once, oldest first: its newest points and the months fetched. */
+	const pointsOf = (f: Loose): Loose[] => inBounds(mergedPoints(f, props.cell().method, monthsOf(f).map(monthFile)), bounds());
+	/** Worked out once per change: Over time places each of a year's dots from them. */
+	const points = createMemo((): Loose[] => {
+		const f = file();
+		return f ? pointsOf(f) : [];
+	});
+	const runs = createMemo(() => runPoints(points(), props.cell(), row));
+	/** Whether the cell's months the window needs are in, on their way, or failed. */
+	const monthsState = (): "ok" | "loading" | "error" => {
+		const states = monthsOf(file()).map((url) => props.loader.extras()[url]?.state ?? "loading");
+		return states.includes("error") ? "error" : states.includes("loading") ? "loading" : "ok";
+	};
+	const retryMonths = () => monthTakes?.retry();
+
+	// ---- the pooled histograms the drawers pack leaves out: the Series' own file, while the drawer draws one
+
+	const needsWhole = () => props.cell().method !== "runs_v1" && histogramsDeferred(file());
+	let wholeTakes: Takes | null = null;
+	createEffect(
+		() => (needsWhole() ? props.cell().url : null),
+		(url) => {
+			const takes = takeAll(props.loader, url ? [url] : []);
+			wholeTakes = takes;
+			return takes.release;
+		},
+	);
+	const whole = (): Loose | null => wholeFile(props.loader, props.cell().url) ?? (needsWhole() ? null : file());
+	const wholeState = (): "ok" | "loading" | "error" => {
+		if (!needsWhole()) return "ok";
+		const l = props.loader.extras()[props.cell().url];
+		return l?.state === "ok" ? "ok" : l?.state === "error" ? "error" : "loading";
+	};
+	const retryWhole = () => wholeTakes?.retry();
+
+	/** The figures of the Group shown, else of every Run in the window. */
+	const shownFigures = (): Figures | null => {
+		const v = view();
+		if (!v) return null;
+		const g = group();
+		return (g ? v.groups.find((x) => x.id === g)?.figures : undefined) ?? v.total;
+	};
+	/** What a panel of the window's Runs says it is of: "group B", "30d", "group B · 30d"; null for every Run, no Group. */
+	const scope = (): string | null => {
+		const parts = [group() ? `group ${group()}` : null, win() === "all" ? null : WINDOW_LABELS[win()].short].filter(Boolean);
+		return parts.length ? parts.join(" · ") : null;
 	};
 
 	return (
@@ -119,33 +266,47 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 				</div>
 			</Show>
 			<Show when={file()}>
-				{(f) => (
-					<>
-						<div class="ins-body">
-							<div class="ins-main">
-								<Distribution
-									row={row}
-									cell={props.cell}
-									file={f}
-									across={hasAcross() ? props.across : undefined}
-									loader={props.loader}
-									allMachines={allMachines}
-									setAllMachines={setAllMachines}
-								/>
+				{(f) => {
+					const v = () => view()!;
+					return (
+						<>
+							<GroupStrip view={v} row={row} cell={props.cell} group={group} onGroup={onGroup} />
+							<div class="ins-body">
+								<div class="ins-main">
+									<Show when={props.cell().method !== "runs_v1"}>
+										<Distribution row={row} cell={props.cell} file={whole} fallback={f} state={wholeState} onRetry={retryWhole} windowed={() => win() !== "all" || group() !== null} />
+									</Show>
+									<OverTime
+										row={row}
+										cell={props.cell}
+										points={runs}
+										pointsOf={(other) => runPoints(pointsOf(other), props.cell(), row)}
+										months={monthsState}
+										onRetryMonths={retryMonths}
+										across={hasAcross() ? props.across : undefined}
+										loader={props.loader}
+										allMachines={allMachines}
+										setAllMachines={setAllMachines}
+										windowed={() => bounds() !== null}
+										group={group}
+										onGroup={onGroup}
+									/>
+								</div>
+								<div class="ins-side">
+									<FindingsPanel view={v} focus={() => props.focus?.()?.flag ?? null} onGroup={onGroup} />
+									<Show when={isRequests(props.cell().method)}>
+										<Phases derivation={() => f().derivations?.[props.cell().method] as Loose} windowed={() => win() !== "all" || group() !== null} />
+									</Show>
+									<NewestRuns row={row} cell={props.cell} points={() => ofGroup(points(), group())} scope={scope} />
+									<Show when={row.cost}>
+										<CostSummary costKey={row.cost!} cost={() => shownFigures()?.cost ?? null} scope={scope} />
+									</Show>
+								</div>
 							</div>
-							<div class="ins-side">
-								<Show when={props.cell().method === "requests_v1" || props.cell().method === "requests_v2"}>
-									<Phases derivation={() => f().derivations?.[props.cell().method] as Loose} />
-								</Show>
-								<NewestRuns row={row} cell={props.cell} file={f} />
-								<Show when={row.cost}>
-									<CostSummary costKey={row.cost!} economics={() => f().derivations?.economics_v1 as Loose | undefined} />
-								</Show>
-							</div>
-						</div>
-						<MethodProvenanceBar row={row} cell={props.cell} host={props.host} file={f} docs={props.docs} open={details} onToggle={() => setDetails((v) => !v)} />
-					</>
-				)}
+							<MethodProvenanceBar row={row} cell={props.cell} host={props.host} file={f} docs={props.docs} open={details} onToggle={() => setDetails((on) => !on)} />
+						</>
+					);
+				}}
 			</Show>
 		</div>
 	);
@@ -153,18 +314,17 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 
 // ---------------------------------------------------------------- the distribution
 
-function Distribution(props: {
-	row: TimetableRow;
-	cell: () => TimetableCell;
-	file: () => Loose;
-	across?: Across;
-	loader?: Loader;
-	allMachines?: () => boolean;
-	setAllMachines?: (v: boolean) => void;
-}) {
+/**
+ * A tally's pooled histogram (an ops v1 metric, a requests phase), over every Run: FILE is the
+ * Series file with its histograms, null while it is on its way (STATE), and FALLBACK the one held,
+ * whose figures are shown meanwhile. WINDOWED says the drawer shows fewer Runs than every one (a
+ * window, a Group), and the panel says it is of every Run.
+ */
+function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; file: () => Loose | null; fallback: () => Loose; state: () => "ok" | "loading" | "error"; onRetry: () => void; windowed: () => boolean }) {
+	const source = (): Loose => props.file() ?? props.fallback();
 	const tallies = (): { name: string; t: Loose }[] => {
 		const c = props.cell();
-		const d = props.file().derivations?.[c.method] as Loose | undefined;
+		const d = source().derivations?.[c.method] as Loose | undefined;
 		if (!d) return [];
 		if (c.method === "ops_v1") {
 			const metrics = (d.pool?.metrics ?? {}) as Record<string, Loose>;
@@ -179,28 +339,15 @@ function Distribution(props: {
 		return [];
 	};
 	/** The requests Method's pool: how many requests succeeded and failed, and how. */
-	const pool = (): Loose | null => (isRequests(props.cell().method) ? ((props.file().derivations?.[props.cell().method] as Loose | undefined)?.pool ?? null) : null);
+	const pool = (): Loose | null => (isRequests(props.cell().method) ? ((source().derivations?.[props.cell().method] as Loose | undefined)?.pool ?? null) : null);
 	const failed = (): number => pool()?.failed ?? 0;
 	const [chosen, setChosen] = createSignal<string | null>(null);
 	const [log, setLog] = createSignal(true);
 	const current = () => tallies().find((x) => x.name === chosen()) ?? tallies()[0] ?? null;
 
 	return (
+		<div class="ins-dist" data-hist={props.state()}>
 		<Show
-			when={props.cell().method !== "runs_v1"}
-			fallback={
-				<OverTime
-					row={props.row}
-					cell={props.cell}
-					file={props.file}
-					across={props.across}
-					loader={props.loader}
-					allMachines={props.allMachines}
-					setAllMachines={props.setAllMachines}
-				/>
-			}
-		>
-			<Show
 					when={current()}
 					fallback={
 						failed() > 0 ? (
@@ -245,7 +392,15 @@ function Distribution(props: {
 					return (
 						<>
 							<div class="ins-title">
-								<h3>Latency</h3>
+								<h3>
+									Latency
+									<Show when={props.windowed()}>
+										<span class="ins-scope muted" title="The Series file gives the pooled histogram over every Run alone">
+											{" "}
+											· pooled over {EVERY_RUN}
+										</span>
+									</Show>
+								</h3>
 								<div class="ins-controls">
 									<Show when={tallies().length > 1}>
 										<div class="seg" role="group" aria-label={ops() ? "Metric" : "Phase"}>
@@ -281,7 +436,25 @@ function Distribution(props: {
 									</Show>
 								</div>
 							</div>
-							<Show when={hasBins()} fallback={<p class="muted">No histogram for {labelOf(cur().name)}.</p>}>
+							<Show
+								when={hasBins()}
+								fallback={
+									props.state() === "loading" ? (
+										<p class="muted" role="status">
+											Loading the histogram…
+										</p>
+									) : props.state() === "error" ? (
+										<p class="muted">
+											Could not load the histogram.{" "}
+											<button type="button" class="link" onClick={props.onRetry}>
+												retry
+											</button>
+										</p>
+									) : (
+										<p class="muted">No histogram for {labelOf(cur().name)}.</p>
+									)
+								}
+							>
 								<LatencyHistogram bins={t().histogram as [number, number][]} marks={marks()} log={log()} range={range()} />
 							</Show>
 							<p class="ins-facts">
@@ -307,7 +480,7 @@ function Distribution(props: {
 					);
 				}}
 			</Show>
-		</Show>
+		</div>
 	);
 }
 
@@ -454,58 +627,57 @@ function AcrossMachines(props: { row: TimetableRow; across: Across; colored?: ()
 	);
 }
 
-// ---------------------------------------------------------------- a loop's Runs: over time
+// ---------------------------------------------------------------- the Runs over time
 
 const SW = 1000;
 const SH = 100;
 
-type RunPoint = { at: number; started: string; v: number; group: string | null };
-
-function extractPoints(file: Loose): RunPoint[] {
-	return ((file.derivations?.runs_v1?.newest_points ?? []) as Loose[])
-		.filter((p) => p.counted && typeof p.time_per_repetition_ns === "number")
-		.map((p) => ({ at: Date.parse(p.started_at), started: p.started_at as string, v: p.time_per_repetition_ns as number, group: (p.group as string | undefined) ?? null }))
-		.sort((a, b) => a.at - b.at);
-}
-
 /**
- * The inspected machine's newest counted Runs (or every machine's, colour-coded, when toggled),
- * oldest left, by when they started. Single-machine mode draws the median dashed across with at
- * least 15% either side so steady benchmarks look flat, and marks group changes (new build/kernel).
- * All-machines mode shares the time and y-axes and defaults to a log y-axis when machines span 3×+.
+ * The inspected Series' counted Runs in the window (POINTS, each Run's own figure for the row:
+ * ./runpoints.ts), oldest left, by when they started; or every machine's, colour-coded, when toggled
+ * (a runs v1 row). A Group picked draws its Runs alone, its line and its dots from the one filter
+ * (ofGroup), wherever they fall, under All machines too (the inspected machine's; another machine's
+ * Series has Groups of its own, so its line draws every Run); the marks where the Group changes stay,
+ * to pick another. The axes are worked out once per drawing (./trend.ts), each dot placed from them.
+ * Single-machine mode draws runs v1's median dashed across with at least 15% either side so steady
+ * benchmarks look flat. All-machines mode shares the time and y-axes and defaults to a log y-axis
+ * when machines span 3×+. MONTHS says whether the older Runs the window needs are in.
  */
 function OverTime(props: {
 	row: TimetableRow;
 	cell: () => TimetableCell;
-	file: () => Loose;
+	points: () => RunPoint[];
+	pointsOf: (file: Loose) => RunPoint[];
+	months: () => "ok" | "loading" | "error";
+	onRetryMonths: () => void;
 	across?: Across;
 	loader?: Loader;
 	allMachines?: () => boolean;
 	setAllMachines?: (v: boolean) => void;
+	windowed: () => boolean;
+	group?: () => string | null;
+	onGroup?: (id: string | null) => void;
 }) {
-	const r = () => props.cell().runs;
-	const points = () => extractPoints(props.file());
+	const loop = () => props.cell().method === "runs_v1";
+	const r = () => (loop() ? props.cell().runs : null);
+	const points = () => props.points();
+	const picked = () => props.group?.() ?? null;
+	/** The Runs drawn: the Group's alone when one is picked (its line and its dots alike). */
+	const shown = createMemo(() => ofGroup(points(), picked()));
 	const canAll = () => !!props.across && !!props.loader && !!props.allMachines && !!props.setAllMachines;
 	const showAll = () => canAll() && props.allMachines!();
 	const [scalePref, setScalePref] = createSignal<"auto" | "log" | "linear">("auto");
 
-	type LineSeries = { index: number; machine: PageMachine; color: string; selected: boolean; points: RunPoint[] };
-	const allSeries = (): LineSeries[] => {
+	/** Every machine's line, the inspected one's of the Group picked as well (./trend.ts). */
+	const allSeries = createMemo(() => {
 		if (!showAll() || !props.across || !props.loader) return [];
-		const files = props.loader.files();
-		const active = props.across.active();
-		const out: LineSeries[] = [];
-		props.across.cells().forEach((c, index) => {
-			if (!c) return;
-			const l = files[c.url];
-			if (!l || l.state !== "ok") return;
-			const pts = extractPoints(l.file);
-			if (pts.length === 0) return;
-			out.push({ index, machine: props.across!.machines[index]!, color: machineColor(index), selected: index === active, points: pts });
+		const loaded = props.loader.files();
+		const files = props.across.cells().map((c) => {
+			const l = c ? loaded[c.url] : undefined;
+			return l?.state === "ok" ? l.file : null;
 		});
-		// Paint the selected machine last so its line and dots sit on top.
-		return out.sort((a, b) => Number(a.selected) - Number(b.selected));
-	};
+		return machineLines(props.across.machines, files, props.across.active(), points(), picked(), props.pointsOf).map((line) => ({ ...line, color: machineColor(line.index) }));
+	});
 	const loadingCount = () => {
 		if (!showAll() || !props.across || !props.loader) return 0;
 		const files = props.loader.files();
@@ -513,68 +685,23 @@ function OverTime(props: {
 	};
 
 	const median = () => r()?.p50 ?? null;
-	const rawBounds = () => {
-		const vs = showAll() ? allSeries().flatMap((s) => s.points.map((p) => p.v)) : points().map((p) => p.v);
-		if (vs.length === 0) return null;
-		return { lo: Math.min(...vs), hi: Math.max(...vs) };
-	};
-	const useLog = () => {
-		if (!showAll()) return false;
-		const b = rawBounds();
-		if (!b || b.lo <= 0) return false;
-		if (scalePref() === "log") return true;
-		if (scalePref() === "linear") return false;
-		return b.hi / b.lo >= 3;
-	};
-	const yDomain = () => {
-		if (showAll()) {
-			const b = rawBounds();
-			if (!b) return null;
-			if (useLog()) {
-				const l0 = Math.log10(Math.max(b.lo, 1e-6));
-				const l1 = Math.log10(Math.max(b.hi, 1e-6));
-				const pad = Math.max((l1 - l0) * 0.1, 0.06);
-				return { lo: 10 ** (l0 - pad), hi: 10 ** (l1 + pad) };
-			}
-			const span = b.hi - b.lo;
-			const mid = (b.lo + b.hi) / 2;
-			const pad = Math.max(span * 0.1, mid * 0.12);
-			return { lo: Math.max(0, b.lo - pad), hi: b.hi + pad };
-		}
-		const vs = points().map((p) => p.v);
-		const m = median() ?? (vs.length ? vs[Math.floor(vs.length / 2)]! : null);
-		if (m === null) return null;
-		return { lo: Math.min(m * 0.85, ...vs), hi: Math.max(m * 1.15, ...vs) };
-	};
-	const timeBounds = () => {
-		const ps = showAll() ? allSeries().flatMap((s) => s.points) : points();
-		if (ps.length === 0) return null;
-		let min = ps[0]!;
-		let max = ps[0]!;
-		for (const p of ps) {
-			if (p.at < min.at) min = p;
-			if (p.at > max.at) max = p;
-		}
-		return { min, max };
-	};
-	const x = (at: number) => {
-		const tb = timeBounds();
-		if (!tb || tb.max.at <= tb.min.at) return 0.5;
-		return (at - tb.min.at) / (tb.max.at - tb.min.at);
-	};
-	const y = (v: number) => {
-		const d = yDomain()!;
-		if (useLog()) return 1 - logShare(v, Math.log10(d.lo), Math.log10(d.hi));
-		return 1 - (v - d.lo) / (d.hi - d.lo);
-	};
-	const pathOf = (pts: RunPoint[]) =>
-		pts.map((p, i) => `${i ? "L" : "M"}${(x(p.at) * SW).toFixed(1)} ${(y(p.v) * SH).toFixed(1)}`).join("");
+	/** The axes, worked out once per drawing: each dot is placed from them in constant time. */
+	const plot = createMemo(() => plotOf(showAll() ? allSeries().map((s) => s.points) : [shown()], { all: showAll(), median: median(), scale: scalePref() }));
+	const useLog = () => plot()?.log ?? false;
+	const yDomain = () => plot()?.domain ?? null;
+	const timeBounds = () => plot()?.time ?? null;
+	const x = (at: number) => plot()!.x(at);
+	const y = (v: number) => plot()!.y(v);
+	const path = (pts: RunPoint[]) => pathOf(pts, plot()!, SW, SH);
+	/** Where the Group changes between two Runs in the window (of every Group, to pick another), inside the span drawn. */
 	const changes = () =>
 		showAll()
 			? []
 			: points().flatMap((p, i, ps) => {
 					const prev = ps[i - 1];
-					return prev && p.group !== prev.group ? [{ at: (x(prev.at) + x(p.at)) / 2, group: p.group ?? "?" }] : [];
+					if (!prev || p.group === prev.group) return [];
+					const at = (x(prev.at) + x(p.at)) / 2;
+					return at >= 0 && at <= 1 ? [{ at, group: p.group ?? "?" }] : [];
 				});
 	const quantiles = () =>
 		(
@@ -584,25 +711,35 @@ function OverTime(props: {
 				["P95", r()?.p95],
 			] as const
 		).flatMap(([name, v]) => (typeof v === "number" ? [{ name, v }] : []));
-	const unit = () => (props.row.perCount ? props.row.perCount.of : (props.row.per ?? "repetition"));
+	const unit = () => (props.row.perCount ? props.row.perCount.of : props.row.metric ? "op" : isRequests(props.cell().method) ? "request" : (props.row.per ?? "repetition"));
 	const pct = (share: number) => `${(share * 100).toFixed(3)}%`;
-	const hasPlot = () => (showAll() ? allSeries().length > 0 : points().length > 0) && !!yDomain() && !!timeBounds();
+	const hasPlot = () => plot() !== null;
 	const activeMachine = () => (props.across ? props.across.machines[props.across.active()] : undefined);
 
 	return (
 		<>
 			<div class="ins-title">
-				<h3>Over time</h3>
+				<h3>{loop() ? "Over time" : "Each Run's P50"}</h3>
 				<div class="ins-controls">
-					<Show when={loadingCount() > 0}>
-						<span class="muted small">loading…</span>
+					<Show when={loadingCount() > 0 || props.months() === "loading"}>
+						<span class="muted small" role="status">
+							{props.months() === "loading" ? "loading older runs…" : "loading…"}
+						</span>
+					</Show>
+					<Show when={props.months() === "error"}>
+						<span class="muted small">
+							older runs could not be loaded ·{" "}
+							<button type="button" class="link" onClick={props.onRetryMonths}>
+								retry
+							</button>
+						</span>
 					</Show>
 					<Show when={!showAll()}>
 						<span class="muted small">
-							{formatCount(points().length).full} runs · per {unit()}
+							{formatCount(shown().length).full} runs{picked() === null ? "" : ` in group ${picked()}`} · per {unit()}
 						</span>
 					</Show>
-					<Show when={showAll() && rawBounds() && rawBounds()!.lo > 0}>
+					<Show when={showAll() && (plot()?.raw.lo ?? 0) > 0}>
 						<div class="seg" role="group" aria-label="Y axis scale">
 							<button type="button" aria-pressed={useLog() ? "true" : "false"} onClick={() => setScalePref("log")}>
 								Log
@@ -624,43 +761,39 @@ function OverTime(props: {
 					</Show>
 				</div>
 			</div>
-			<Show when={hasPlot()} fallback={<p class="muted">No runs recorded yet.</p>}>
+			<Show when={hasPlot()} fallback={<p class="muted">{props.months() === "loading" ? "Loading runs…" : props.windowed() ? (picked() === null ? "No run in this window." : `No run of group ${picked()} in this window.`) : "No runs recorded yet."}</p>}>
 				<figure class="trend">
 					<div class={{ "trend-plot": true, multi: showAll() }}>
 						<svg viewBox={`0 0 ${SW} ${SH}`} preserveAspectRatio="none" aria-hidden="true">
-							<Show when={!showAll() && median() !== null}>
+							<Show when={!showAll() && picked() === null && median() !== null}>
 								<line class="trend-median" x1="0" x2={SW} y1={y(median()!) * SH} y2={y(median()!) * SH} vector-effect="non-scaling-stroke" />
 							</Show>
-							<Show
-								when={showAll()}
-								fallback={<path class="trend-line" d={pathOf(points())} vector-effect="non-scaling-stroke" />}
-							>
-								<For each={allSeries()}>
-									{(s) => (
-										<path
-											class={s.selected ? "trend-line sel" : "trend-line other"}
-											d={pathOf(s.points)}
-											style={{ stroke: s.color }}
-											vector-effect="non-scaling-stroke"
-										/>
-									)}
-								</For>
+							<Show when={showAll()} fallback={<path class="trend-line" d={path(shown())} vector-effect="non-scaling-stroke" />}>
+								<For each={allSeries()}>{(s) => <path class={s.selected ? "trend-line sel" : "trend-line other"} d={path(s.points)} style={{ stroke: s.color }} vector-effect="non-scaling-stroke" />}</For>
 							</Show>
 						</svg>
 						<For each={changes()}>
 							{(c) => (
-								<span class="trend-group" style={{ left: pct(c.at) }} aria-hidden="true">
+								<button
+									type="button"
+									class="trend-group"
+									style={{ left: pct(c.at) }}
+									aria-pressed={picked() === c.group ? "true" : "false"}
+									title={`Group ${c.group} from here: ${picked() === c.group ? "show every Run again" : "show only its Runs"}`}
+									onClick={() => props.onGroup?.(picked() === c.group ? null : c.group)}
+								>
 									<span>{c.group}</span>
-								</span>
+								</button>
 							)}
 						</For>
 						<Show
 							when={showAll()}
 							fallback={
-								<For each={points()}>
+								<For each={shown()}>
 									{(p) => (
 										<span
 											class="trend-dot"
+											data-group={p.group ?? undefined}
 											style={{ left: pct(x(p.at)), top: `calc(.5rem + ${y(p.v).toFixed(4)} * (100% - 1rem))` }}
 											title={`${shortDateTime(p.started)} · ${said(duration(p.v, props.row))}${p.group ? ` · group ${p.group}` : ""}`}
 										/>
@@ -733,7 +866,8 @@ function OverTime(props: {
 
 const PHASES = ["dns", "connect", "tls", "send", "first_byte", "headers", "body"];
 
-function Phases(props: { derivation: () => Loose | undefined }) {
+/** Each phase's own P50, over every Run (the Series file gives them so alone): WINDOWED says the drawer shows fewer, and the panel says it is of every Run. */
+function Phases(props: { derivation: () => Loose | undefined; windowed: () => boolean }) {
 	const phases = () => {
 		const all = (props.derivation()?.pool?.phases ?? {}) as Record<string, Loose>;
 		return PHASES.flatMap((name) => (all[name] && typeof all[name]!.p50 === "number" ? [{ name, p50: all[name]!.p50 as number }] : []));
@@ -742,7 +876,12 @@ function Phases(props: { derivation: () => Loose | undefined }) {
 	return (
 		<Show when={phases().length > 0}>
 			<section class="phases">
-				<h3 title="Each phase's own P50 median">Phases</h3>
+				<h3 title="Each phase's own P50 median">
+					Phases
+					<Show when={props.windowed()}>
+						<span class="ins-scope muted"> · {EVERY_RUN}</span>
+					</Show>
+				</h3>
 				<div class="phase-bar" aria-hidden="true">
 					<For each={phases()}>{(p) => <span class={`ph ph-${p.name}`} style={{ "flex-grow": String(p.p50 / sum()) }} />}</For>
 				</div>
@@ -775,14 +914,14 @@ function failureText(failure: unknown): string {
 	return "failed";
 }
 
-function NewestRuns(props: { row: TimetableRow; cell: () => TimetableCell; file: () => Loose }) {
-	// A request row's Runs as the requests Method counts them (a Run whose requests partly failed
-	// still counts there); any other row's as runs v1 does.
-	const points = (): Loose[] => {
-		const m = props.cell().method;
-		const d = props.file().derivations?.[isRequests(m) ? m : "runs_v1"] as Loose | undefined;
-		return ((d?.newest_points ?? []) as Loose[]).slice(-5).reverse();
-	};
+/**
+ * The newest Runs of the window (POINTS: the Group's alone when one is picked), newest first, as the
+ * row's Method counts them: a request row's as the requests Method does (a Run whose requests partly
+ * failed still counts there), any other's by what it measured of the Run (./runpoints.ts). SCOPE
+ * says which Runs they are of.
+ */
+function NewestRuns(props: { row: TimetableRow; cell: () => TimetableCell; points: () => Loose[]; scope: () => string | null }) {
+	const points = (): Loose[] => props.points().slice(-5).reverse();
 	const result = (p: Loose) => {
 		if (!p.counted) {
 			return (
@@ -820,15 +959,19 @@ function NewestRuns(props: { row: TimetableRow; cell: () => TimetableCell; file:
 			}
 			return <span class="muted">—</span>;
 		}
-		if (typeof p.time_per_repetition_ns === "number") {
-			return <span title={exactly(duration(p.time_per_repetition_ns, props.row))}>{said(duration(p.time_per_repetition_ns, props.row))}</span>;
-		}
+		const v = pointValue(p, props.cell(), props.row);
+		if (v !== null) return <span title={exactly(duration(v, props.row))}>{said(duration(v, props.row))}</span>;
 		return <span class="muted">—</span>;
 	};
 	return (
 		<Show when={points().length > 0}>
 			<section class="runs">
-				<h3>Recent runs</h3>
+				<h3>
+					Recent runs
+					<Show when={props.scope()}>
+						<span class="ins-scope muted"> · {props.scope()}</span>
+					</Show>
+				</h3>
 				<ul>
 					<For each={points()}>
 						{(p) => {
@@ -859,14 +1002,19 @@ function NewestRuns(props: { row: TimetableRow; cell: () => TimetableCell; file:
 
 // ---------------------------------------------------------------- compact cost line (its formula and price file are under Code & config)
 
-function CostSummary(props: { costKey: CostKey; economics: () => Loose | undefined }) {
-	const ratio = () => props.economics()?.ratios?.[props.costKey] as Loose | null | undefined;
+/** The unit cost of the Runs the drawer shows (COST: the Group's, else the window's; economics v1's), and which Runs it is of (SCOPE). */
+function CostSummary(props: { costKey: CostKey; cost: () => number | null; scope: () => string | null }) {
 	return (
-		<Show when={ratio()?.covered}>
+		<Show when={props.cost() !== null}>
 			<section class="econ">
-				<h3>Cost</h3>
-				<p title={`${usd(ratio()!.value).full} ${ratio()!.unit}`}>
-					${usd(ratio()!.value).short} <span class="muted">{COST_UNITS[props.costKey].short}</span>
+				<h3>
+					Cost
+					<Show when={props.scope()}>
+						<span class="ins-scope muted"> · {props.scope()}</span>
+					</Show>
+				</h3>
+				<p title={`${usd(props.cost()!).full} ${COST_UNITS[props.costKey].long}`}>
+					${usd(props.cost()!).short} <span class="muted">{COST_UNITS[props.costKey].short}</span>
 				</p>
 			</section>
 		</Show>

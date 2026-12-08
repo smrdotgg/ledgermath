@@ -92,6 +92,7 @@ import {
 import { dimValue, isGraviton, opBenchmarks, opData, type AboutSegment, type OpRow, paramsOf } from "../src/data/ops";
 import { statusOf } from "../src/data/compare";
 import { readTree, type Tree } from "../src/data/tree";
+import { overlaps, type Flag, rowFlags, type SiteWindow, WINDOW_LABELS, windowedTree, windowInfo, windowTitle, type WindowInfo } from "../src/data/windows";
 import { matchesRow } from "../src/data/timetable";
 import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
 import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
@@ -99,7 +100,7 @@ import { costSaid, duration, exactly, rate, roundCounts, said, tail } from "../s
 import { COMPARE, FINDINGS, HOME, MACHINES, MATH, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
 import { MATH_OPS, mathCatalog } from "../src/math/catalog";
 import { ASSUMPTIONS, DEFAULT_WORKLOAD, estimates, EXCLUDED, FRAME_LEAD, FRAME_TEXT, MATH_GROUPS, PRESETS, workloadResult } from "../src/math/math";
-import { cardBenchmarks, contextLine, emptyNote, FINDINGS_DOCS, filterCards, KIND_TABS, runLabel, SEVERITY_ORDER } from "../src/data/findings";
+import { cardBenchmarks, contextLine, emptyNote, findingsDocs, filterCards, KIND_TABS, runLabel, SEVERITY_ORDER } from "../src/data/findings";
 import { treeFindings } from "./findings-page";
 import { DIRECTORY_FIGURES, isMachineCell, machinePath, machinesData, PROFILE_GROUPS, type ProfileRow, type SpotProbe, tierOf } from "../src/data/machines";
 import { archLabel, type Cell as MachineSaidCell, dashTitle, DEFAULT_ORDER, DIRECTORY_CAPTION, DIRECTORY_SORTS, directoryCell, isFig as isMachineFig, knownDirectoryWords, knownProfileWords, priceFig, probeFig, probeLine, profileCells, seriesCount, spotCell } from "../src/machines/said";
@@ -184,6 +185,37 @@ const hostTitle = (m: PageMachine, az: string | null) =>
 
 export type FiguresResult = { problems: string[]; figures: number; prices: number; rounds: number; dashes: number };
 
+/** TREE in its default window (src/data/windows.ts), once per tree. */
+const viewed = new WeakMap<Tree, { view: Tree; info: WindowInfo; flags: ReadonlyMap<string, Flag[]> }>();
+function viewOf(tree: Tree) {
+	let v = viewed.get(tree);
+	if (!v) {
+		const info = windowInfo(tree);
+		const view = windowedTree(tree, info.default);
+		const flags: ReadonlyMap<string, Flag[]> = new Map(
+			view.seriesList.series.flatMap((row) => {
+				const f = rowFlags(row);
+				return f ? [[row.id, f] as [string, Flag[]]] : [];
+			}),
+		);
+		v = { view, info, flags };
+		viewed.set(tree, v);
+	}
+	return v;
+}
+
+/**
+ * A page's HTML and TREE as one page's check reads them: its window switch and flags held to the tree
+ * and taken out (windowUi, each problem into PROBLEMS), and the tree in its default window, whose
+ * figures the build rendered.
+ */
+function inWindow(html: string, tree: Tree, page: string, problems: string[], opts: { switch?: boolean } = {}): { html: string; tree: Tree; ui: WindowUi; flags: ReadonlyMap<string, Flag[]> } {
+	const v = viewOf(tree);
+	const ui = windowUi(html, page, v.info, v.flags, opts);
+	problems.push(...ui.problems);
+	return { html: ui.html, tree: v.view, ui, flags: v.flags };
+}
+
 /**
  * Checks the figures of one page's HTML against TREE; see the comment at the top. PAGE names the
  * page in problems; `home` says it is the home page (`index.html`), `regions` says `/regions`.
@@ -196,11 +228,18 @@ export function checkFigures(
 ): FiguresResult {
 	const problems: string[] = [];
 	const say = (what: string) => problems.push(`${page}: ${what}`);
+	const windowed = inWindow(html, tree, page, problems, { switch: home || regions });
+	html = windowed.html;
+	tree = windowed.tree;
 	const doc = parseHtml(html);
 	const body = elements(doc, (e) => e.tag === "body")[0];
 	if (!body) return { problems: [`${page}: has no <body>`], figures: 0, prices: 0, rounds: 0, dashes: 0 };
 
 	const data = siteData(tree);
+	if (home) {
+		const refs = data.timetable.flatMap((row) => (row.refIndex === null ? [] : [row.cells[row.refIndex]]).flatMap((c) => (isCell(c) ? [c.id] : [])));
+		problems.push(...unflagged(page, windowed.ui, refs, windowed.flags));
+	}
 	const machines: PageMachine[] = data.machines.map((m) => ({
 		instanceType: m.instanceType,
 		vcpu: m.vcpu,
@@ -769,6 +808,7 @@ export function raceProblems(el: Element | undefined, race: Race | null, where: 
 export function checkOpFigures(html: string, tree: Tree, benchmark: string, repository: string): FiguresResult {
 	const page = `op/${benchmark}/index.html`;
 	const problems: string[] = [];
+	({ html, tree } = inWindow(html, tree, page, problems, { switch: true }));
 	const say = (what: string) => problems.push(`${page}: ${what}`);
 	const doc = parseHtml(html);
 	const body = elements(doc, (e) => e.tag === "body")[0];
@@ -966,6 +1006,7 @@ export function checkOpFigures(html: string, tree: Tree, benchmark: string, repo
 export function checkCompareFigures(html: string, tree: Tree, slug: string | null, repository: string): FiguresResult {
 	const page = slug ? `compare/${slug}/index.html` : COMPARE.file;
 	const problems: string[] = [];
+	({ html, tree } = inWindow(html, tree, page, problems, { switch: true }));
 	const say = (what: string) => problems.push(`${page}: ${what}`);
 	const doc = parseHtml(html);
 	const body = elements(doc, (e) => e.tag === "body")[0];
@@ -1195,6 +1236,7 @@ export function rawCellProblems(cell: TimetableCell, def: (typeof TIMETABLE_ROWS
 export function checkMachineFigures(html: string, tree: Tree, type: string | null): FiguresResult {
 	const page = type ? `machines/${type}/index.html` : MACHINES.file;
 	const problems: string[] = [];
+	({ html, tree } = inWindow(html, tree, page, problems, { switch: true }));
 	const say = (what: string) => problems.push(`${page}: ${what}`);
 	const doc = parseHtml(html);
 	const body = elements(doc, (e) => e.tag === "body")[0];
@@ -1464,6 +1506,8 @@ export function checkFindingsFigures(html: string, tree: Tree, dir?: string): Fi
 	const page = FINDINGS.file;
 	const problems: string[] = [];
 	const say = (what: string) => problems.push(`${page}: ${what}`);
+	// The cards are the tree's, and filtered by the default window here (no flag shows on /findings).
+	html = inWindow(html, tree, page, problems, { switch: true }).html;
 	const doc = parseHtml(html);
 	const body = elements(doc, (e) => e.tag === "body")[0];
 	if (!body) return { problems: [`${page}: has no <body>`], figures: 0, prices: 0, rounds: 0, dashes: 0, cards: 0 };
@@ -1473,18 +1517,25 @@ export function checkFindingsFigures(html: string, tree: Tree, dir?: string): Fi
 	const claim = (node: Node) => claimed.add(node);
 	let figures = 0;
 
-	// The API's own counts: v1/findings.json's, else what the table of contents lists.
+	// The API's own counts: v1/findings.json's, else what the table of contents lists; in a window
+	// (the default window of a layout 4 tree), the findings whose dates overlap it, counted here.
 	const file = tree.findings ?? null;
 	const listed = file ? file.findings : (tree.index.findings?.list ?? []);
-	const apiKind = (k: string) => (file ? (file.by_kind[k as keyof typeof file.by_kind] ?? 0) : listed.filter((f) => f.kind === k).length);
-	const apiSeverity = (v: string) => (file ? file.by_severity[v as keyof typeof file.by_severity] : listed.filter((f) => f.severity === v).length);
+	const info = windowInfo(tree);
+	const bounds = info.bounds[info.default] ?? null;
+	const windowed = !!bounds?.start;
+	const listedIn = listed.filter((f) => overlaps(f as { started_at?: string; ended_at?: string }, bounds));
+	const apiKind = (k: string) => (file && !windowed ? (file.by_kind[k as keyof typeof file.by_kind] ?? 0) : listedIn.filter((f) => f.kind === k).length);
+	const apiSeverity = (v: string) => (file && !windowed ? file.by_severity[v as keyof typeof file.by_severity] : listedIn.filter((f) => f.severity === v).length);
 	if (data.cards.length !== listed.length) say(`the build made ${data.cards.length} cards of the ${listed.length} findings the tree lists`);
+	const shownCards = filterCards(data.cards, "all", "all", "all", bounds);
+	const byId = new Map(listed.map((f) => [f.id, f as Record<string, unknown>]));
 
 	const sub = elements(body, (e) => hasClass(e, "op-sub"))[0];
-	const subWant = `What Method findings v1 reads from the data, each by a fixed rule, ranked by severity, kind and size · How the rules work${data.url ? " · findings.json" : ""}`;
+	const subWant = `What Method findings v${data.version} reads from the data, each by a fixed rule, ranked by severity, kind and size · How the rules work${data.url ? " · findings.json" : ""}`;
 	const docsLink = sub ? elements(sub, (e) => e.tag === "a")[0] : undefined;
 	if (!sub || normalizeSpace(textOf(sub)) !== subWant) say(`its line says ${JSON.stringify(sub ? normalizeSpace(textOf(sub)) : "")}; expected ${JSON.stringify(subWant)}`);
-	else if (docsLink?.attributes.get("href") !== FINDINGS_DOCS) say(`"How the rules work" links to ${JSON.stringify(docsLink?.attributes.get("href"))}; expected ${FINDINGS_DOCS}`);
+	else if (docsLink?.attributes.get("href") !== findingsDocs(data.version)) say(`"How the rules work" links to ${JSON.stringify(docsLink?.attributes.get("href"))}; expected ${findingsDocs(data.version)}`);
 	else if (data.url && elements(sub, (e) => e.tag === "a")[1]?.attributes.get("href") !== data.url) say(`"findings.json" does not link to ${data.url}`);
 	else claim(sub);
 
@@ -1506,13 +1557,13 @@ export function checkFindingsFigures(html: string, tree: Tree, dir?: string): Fi
 		const pressed = value === "all" ? "true" : "false";
 		if (pill && pill.attributes.get("aria-pressed") !== pressed) say(`the ${attribute.slice(5)} filter ${JSON.stringify(name)} is ${pressed === "true" ? "not " : ""}pressed on load`);
 	};
-	checkPill("data-kind", "all", "All", filterCards(data.cards, "all", "all", "all").length, listed.length);
-	for (const t of KIND_TABS) checkPill("data-kind", t.kind, t.tab, filterCards(data.cards, t.kind, "all", "all").length, apiKind(t.kind));
-	checkPill("data-severity", "all", "All", filterCards(data.cards, "all", "all", "all").length, listed.length);
-	for (const v of SEVERITY_ORDER) checkPill("data-severity", v, v, filterCards(data.cards, "all", v, "all").length, apiSeverity(v));
+	checkPill("data-kind", "all", "All", filterCards(data.cards, "all", "all", "all", bounds).length, listedIn.length);
+	for (const t of KIND_TABS) checkPill("data-kind", t.kind, t.tab, filterCards(data.cards, t.kind, "all", "all", bounds).length, apiKind(t.kind));
+	checkPill("data-severity", "all", "All", filterCards(data.cards, "all", "all", "all", bounds).length, listedIn.length);
+	for (const v of SEVERITY_ORDER) checkPill("data-severity", v, v, filterCards(data.cards, "all", v, "all", bounds).length, apiSeverity(v));
 	if (file && file.count !== listed.length) say(`v1/findings.json counts ${file.count} findings and lists ${listed.length}`);
 	const options = elements(body, (e) => e.tag === "option");
-	const benchmarks = cardBenchmarks(data.cards);
+	const benchmarks = cardBenchmarks(shownCards);
 	const wantOptions = benchmarks.length > 1 ? ["All", ...benchmarks] : [];
 	// Each option's value, what the filter matches a card's benchmark against, as well as its label.
 	const wantValues = benchmarks.length > 1 ? ["all", ...benchmarks] : [];
@@ -1521,17 +1572,18 @@ export function checkFindingsFigures(html: string, tree: Tree, dir?: string): Fi
 	else if (values.join(" | ") !== wantValues.join(" | ")) say(`the benchmark filter's options have the values ${JSON.stringify(values)}; expected ${JSON.stringify(wantValues)}`);
 	else options.forEach(claim);
 
-	// The cards: one per finding, in rank order, each the finding's own.
+	// The cards: one per finding in the window, in rank order, each the finding's own.
 	const lis = elements(body, (e) => e.tag === "li" && hasClass(e, "fd-card"));
-	if (lis.map((li) => li.attributes.get("data-finding")).join() !== data.cards.map((c) => c.id).join()) say(`its cards are ${lis.length} findings (${lis.slice(0, 3).map((li) => li.attributes.get("data-finding")).join(", ")}…); expected the ${data.cards.length} the tree lists, in its order`);
+	if (lis.map((li) => li.attributes.get("data-finding")).join() !== shownCards.map((c) => c.id).join()) say(`its cards are ${lis.length} findings (${lis.slice(0, 3).map((li) => li.attributes.get("data-finding")).join(", ")}…); expected the ${shownCards.length} the tree lists${windowed ? ` in the ${info.default} window` : ""}, in its order`);
 	// The operation pages the site has: DIR's, else those the build makes, one per benchmark of the tree.
 	const opFiles = new Set(dir ? opPages(dir).map((p) => p.path) : opBenchmarks(tree.seriesList.series).map((b) => `/op/${b}`));
-	data.cards.forEach((card, i) => {
+	shownCards.forEach((card, i) => {
 		const li = lis[i];
 		if (!li || li.attributes.get("data-finding") !== card.id) return;
 		const where = `card ${card.id}`;
-		const finding = listed[i] as Record<string, unknown> | undefined;
-		if (!finding || finding.id !== card.id) say(`${where} is not the tree's finding ${i + 1}`);
+		const finding = byId.get(card.id);
+		if (li.attributes.get("id") !== `f-${card.id}`) say(`${where} has the id ${JSON.stringify(li.attributes.get("id"))}; expected f-${card.id}, where a flag of it links`);
+		if (!finding || finding.id !== card.id) say(`${where} is not one of the tree's findings`);
 		else if (finding.summary !== card.summary) say(`${where}'s summary is not the tree's, verbatim`);
 		else if (finding.url !== card.seriesUrl) say(`${where} links its Series as ${card.seriesUrl}; the tree gives ${String(finding.url)}`);
 		const one = (cls: string) => elements(li, (e) => hasClass(e, cls))[0];
@@ -1540,6 +1592,19 @@ export function checkFindingsFigures(html: string, tree: Tree, dir?: string): Fi
 		if (text(one("fd-sev")) !== card.severity || !hasClass(one("fd-sev")!, card.severity)) say(`${where}'s severity says ${JSON.stringify(text(one("fd-sev")))}; expected ${card.severity}`);
 		if (text(one("fd-id")) !== card.id) say(`${where}'s id says ${JSON.stringify(text(one("fd-id")))}`);
 		else claim(one("fd-id")!);
+		const when = one("fd-when");
+		if (card.startedAt && card.endedAt) {
+			const a = formatMoment(card.startedAt);
+			const b = formatMoment(card.endedAt);
+			const want = `${a.date}${a.date === b.date ? "" : ` → ${b.date}`}`;
+			const title = `${a.full} to ${b.full}`;
+			if (text(when) !== want || when?.attributes.get("title") !== title) say(`${where}'s dates say ${JSON.stringify(text(when))} (${JSON.stringify(when?.attributes.get("title"))}); expected ${JSON.stringify(want)} (${JSON.stringify(title)})`);
+			else {
+				claim(when!);
+				claimedTitles.add(when!);
+				figures += 1;
+			}
+		} else if (when) say(`${where} shows dates, though the finding gives none`);
 		const ctx = one("fd-ctx");
 		const ctxWords = ctx ? children(ctx, "span").map((s) => normalizeSpace(textOf(s))) : [];
 		if (ctxWords.join(" · ") !== contextLine(card)) say(`${where} is of ${JSON.stringify(ctxWords.join(" · "))}; expected ${JSON.stringify(contextLine(card))}`);
@@ -1584,8 +1649,8 @@ export function checkFindingsFigures(html: string, tree: Tree, dir?: string): Fi
 		if (!card.opPath && card.benchmark && opFiles.has(`/op/${card.benchmark}`)) say(`${where} does not link /op/${card.benchmark}, which the site has`);
 	});
 	const empty = elements(body, (e) => hasClass(e, "fd-empty"))[0];
-	if (data.cards.length === 0) {
-		const want = emptyNote(data, "all");
+	if (shownCards.length === 0) {
+		const want = emptyNote(data, "all", windowed);
 		if (text0(empty) !== want) say(`its empty state says ${JSON.stringify(text0(empty))}; expected ${JSON.stringify(want)}`);
 	} else if (empty) say("it shows its empty state, though the tree gives findings");
 
@@ -1620,6 +1685,8 @@ const text0 = (el: Element | undefined) => (el ? normalizeSpace(textOf(el)) : ""
 export function checkMathFigures(html: string, tree: Tree): FiguresResult & { estimates: number } {
 	const page = MATH.file;
 	const problems: string[] = [];
+	// Of every Run: the scratchpad has no window switch, and its figures are of the tree as it is.
+	html = inWindow(html, tree, page, problems).html;
 	const say = (what: string) => problems.push(`${page}: ${what}`);
 	const doc = parseHtml(html);
 	const body = elements(doc, (e) => e.tag === "body")[0];
@@ -1762,25 +1829,123 @@ export function checkMathFigures(html: string, tree: Tree): FiguresResult & { es
 	return { problems, figures, prices, rounds: 0, dashes, estimates: ests.length };
 }
 
-if (import.meta.main) {
-	const argv = process.argv.slice(2);
-	const treeDir = treeArgument(argv);
-	if (!treeDir) {
-		console.error(`${NO_TREE}\nThe figures are checked against the tree the site was built from.`);
-		process.exit(2);
+// ---------------------------------------------------------------- the window switch and a P50's flags
+
+/** Each element TAG whose opening tag matches OPEN, in HTML: where it starts and ends, and what it holds. */
+function elementsAt(html: string, tag: string, open: RegExp): { start: number; end: number; inner: string; open: string }[] {
+	const out: { start: number; end: number; inner: string; open: string }[] = [];
+	const starts = new RegExp(open.source, "g");
+	for (let m = starts.exec(html); m; m = starts.exec(html)) {
+		const tags = new RegExp(`<${tag}\\b|</${tag}>`, "g");
+		tags.lastIndex = m.index + m[0].length;
+		let depth = 1;
+		let end = -1;
+		for (let t = tags.exec(html); t; t = tags.exec(html)) {
+			if (t[0].startsWith("</")) depth -= 1;
+			else depth += 1;
+			if (depth === 0) {
+				end = t.index + t[0].length;
+				break;
+			}
+		}
+		if (end < 0) break;
+		out.push({ start: m.index, end, open: m[0], inner: html.slice(m.index + m[0].length, end - `</${tag}>`.length) });
+		starts.lastIndex = end;
 	}
-	const words = argv.filter((arg, i) => !arg.startsWith("--tree") && argv[i - 1] !== "--tree");
-	const dir = resolve(words[0] ?? join(import.meta.dir, "..", "dist", "client"));
-	const tree = readTree(treeDir);
+	return out;
+}
+
+const FLAGS_OPEN = /<span\b[^>]*\bclass="flags"[^>]*>/;
+const WIN_OPEN = /<div\b[^>]*\bclass="win(?: [^"]*)?"[^>]*>/;
+
+/** What windowUi() found: the page's HTML without the switch and the flags, what was wrong with them, and which Series' flags it holds. */
+export type WindowUi = { html: string; problems: string[]; flags: number; switches: number; flagged: Set<string> };
+
+/**
+ * Holds PAGE's window switch and every P50's flags to the tree, and takes them out of HTML, so that
+ * the rest of the checks read the page's figures alone. A switch must be there when SWITCH is true
+ * and the tree gives more than one window (one, its windows those INFO gives, in order, the default
+ * pressed, each button's title its bounds), and nowhere else. Every flag must be one FLAGS gives its
+ * Series (src/data/windows.ts, treeFlags: its text, kind and title), in its order, and, when it is a
+ * link, lead to its finding's card; a Series with flags must show them all.
+ */
+export function windowUi(html: string, page: string, info: WindowInfo, flags: ReadonlyMap<string, Flag[]>, { switch: wants = false } = {}): WindowUi {
+	const problems: string[] = [];
+	const say = (what: string) => problems.push(`${page}: ${what}`);
+	const cut: [number, number][] = [];
+	const flagged = new Set<string>();
+	let flagCount = 0;
+	for (const at of elementsAt(html, "span", FLAGS_OPEN)) {
+		cut.push([at.start, at.end]);
+		const sid = /\bdata-s="([^"]*)"/.exec(at.open)?.[1] ?? "";
+		const want = flags.get(sid) ?? [];
+		const shown = elements(parseHtml(`<body>${at.inner}</body>`), (e) => hasClass(e, "flag"));
+		const have = shown.map((e) => `${(e.attributes.get("class") ?? "").split(/\s+/).find((c) => c.startsWith("flag-")) ?? ""}|${normalizeSpace(textOf(e))}|${e.attributes.get("title") ?? ""}`);
+		const expected = want.map((f) => `flag-${f.k}|${f.t}|${f.h}`);
+		if (have.join("\n") !== expected.join("\n")) say(`the flags of Series ${sid} are ${JSON.stringify(have)}; expected ${JSON.stringify(expected)}`);
+		shown.forEach((e, j) => {
+			const f = want[j];
+			if (e.tag === "a" && (!f?.f || e.attributes.get("href") !== `/findings#f-${f.f}`)) say(`the flag ${JSON.stringify(normalizeSpace(textOf(e)))} of Series ${sid} links ${JSON.stringify(e.attributes.get("href"))}; expected its finding's card`);
+		});
+		flagged.add(sid);
+		flagCount += shown.length;
+	}
+	const wins = elementsAt(html, "div", WIN_OPEN);
+	const expectSwitch = wants && info.available.length > 1;
+	if (wins.length !== (expectSwitch ? 1 : 0)) say(`it has ${wins.length} window switches; expected ${expectSwitch ? 1 : 0}`);
+	for (const at of wins) {
+		cut.push([at.start, at.end]);
+		const doc = parseHtml(`<body>${at.inner}</body>`);
+		const buttons = elements(doc, (e) => e.tag === "button");
+		const have = buttons.map((b) => `${normalizeSpace(textOf(b))}|${b.attributes.get("aria-pressed")}|${b.attributes.get("title")}`);
+		const want = info.available.map((w: SiteWindow) => `${WINDOW_LABELS[w].short}|${w === info.default ? "true" : "false"}|${windowTitle(info, w)}`);
+		if (have.join("\n") !== want.join("\n")) say(`its window switch is ${JSON.stringify(have)}; expected ${JSON.stringify(want)}`);
+		if (elements(doc, (e) => hasClass(e, "win-state")).length > 0) say("its window switch says it is loading or failed, on load");
+	}
+	cut.sort((a, b) => a[0] - b[0]);
+	let out = "";
+	let from = 0;
+	for (const [a, b] of cut) {
+		if (a < from) continue;
+		out += html.slice(from, a);
+		from = b;
+	}
+	out += html.slice(from);
+	return { html: out, problems, flags: flagCount, switches: wins.length, flagged };
+}
+
+/** Of the Series FLAGS gives flags, those whose flags PAGE should show but does not (UI, windowUi's), each a problem. */
+const unflagged = (page: string, ui: WindowUi, ids: Iterable<string>, flags: ReadonlyMap<string, Flag[]>) =>
+	[...new Set(ids)].filter((id) => (flags.get(id)?.length ?? 0) > 0 && !ui.flagged.has(id)).map((id) => `${page}: the P50 of Series ${id} shows none of its flags (${flags.get(id)!.map((f) => f.t).join(", ")})`);
+
+/**
+ * Every check of the site built into DIR from TREE (see the comment at the top): each page's figures
+ * in the tree's default window (src/data/windows.ts, windowedTree), but the scratchpad's, which are
+ * of every Run; and every page's window switch and flags (windowUi). Returns the problems and a line of what was checked.
+ */
+export function checkSite(dir: string, tree: Tree, treeDir = tree.dir): { problems: string[]; lines: string[] } {
+	const { view, info, flags } = viewOf(tree);
 	const problems: string[] = [];
 	const lines: string[] = [];
+	let flagCount = 0;
+	let switches = 0;
+	/** The page FILE in DIR, its switches and flags counted (each page's check holds them to the tree); null when it is missing. */
+	const read = (file: string): { html: string } | null => {
+		const path = join(dir, file);
+		if (!existsSync(path)) return null;
+		const html = readFileSync(path, "utf8");
+		const ui = windowUi(html, file, info, flags);
+		flagCount += ui.flags;
+		switches += ui.switches;
+		return { html };
+	};
 	for (const page of PAGES) {
-		const path = join(dir, page.file);
-		if (!existsSync(path)) {
+		const got = read(page.file);
+		if (!got) {
 			problems.push(`${page.file} is missing (run \`bun run build\` first)`);
 			continue;
 		}
-		const result = checkFigures(readFileSync(path, "utf8"), tree, page.file, { home: page === HOME, regions: page === REGIONS });
+		const result = checkFigures(got.html, tree, page.file, { home: page === HOME, regions: page === REGIONS });
 		problems.push(...result.problems);
 		lines.push(`${page.file}: ${result.figures} figures, ${result.dashes} dashes, ${result.prices} prices, ${result.rounds} rounds`);
 	}
@@ -1791,7 +1956,9 @@ if (import.meta.main) {
 	for (const b of built.filter((b) => !benchmarks.includes(b))) problems.push(`op/${b}/index.html is a page for ${b}, of which the tree has no Series`);
 	let opFigures = 0;
 	for (const b of benchmarks.filter((b) => built.includes(b))) {
-		const result = checkOpFigures(readFileSync(join(dir, "op", b, "index.html"), "utf8"), tree, b, REPOSITORY);
+		const file = `op/${b}/index.html`;
+		const got = read(file)!;
+		const result = checkOpFigures(got.html, tree, b, REPOSITORY);
 		problems.push(...result.problems);
 		opFigures += result.figures;
 	}
@@ -1800,19 +1967,19 @@ if (import.meta.main) {
 	let compareFigures = 0;
 	let compareDashes = 0;
 	for (const [slug, file] of [[null, COMPARE.file] as const, ...SHOWDOWN_PAGES.map((p) => [p.path.slice("/compare/".length), p.file] as const)]) {
-		const path = join(dir, file);
-		if (!existsSync(path)) {
+		const got = read(file);
+		if (!got) {
 			problems.push(`${file} is missing (run \`bun run build\` first)`);
 			continue;
 		}
-		const result = checkCompareFigures(readFileSync(path, "utf8"), tree, slug, REPOSITORY);
+		const result = checkCompareFigures(got.html, tree, slug, REPOSITORY);
 		problems.push(...result.problems);
 		compareFigures += result.figures;
 		compareDashes += result.dashes;
 	}
 	lines.push(`${SHOWDOWN_PAGES.length + 1} showdown pages: ${compareFigures} figures, ${compareDashes} dashes`);
 	// The machine pages: the directory, and a profile for each type the newest price file names, and no other.
-	const machineData = siteData(tree);
+	const machineData = siteData(view);
 	const builtTypes = machinePages(dir).slice(1).map((p) => p.path.slice("/machines/".length));
 	const priced = machineData.machines.map((m) => m.instanceType);
 	if (!existsSync(join(dir, MACHINES.file))) problems.push(`${MACHINES.file} is missing (run \`bun run build\` first)`);
@@ -1823,8 +1990,9 @@ if (import.meta.main) {
 	let machinePrices = 0;
 	for (const t of [null, ...priced.filter((t) => builtTypes.includes(t))]) {
 		const file = t ? `machines/${t}/index.html` : MACHINES.file;
-		if (!existsSync(join(dir, file))) continue;
-		const result = checkMachineFigures(readFileSync(join(dir, file), "utf8"), tree, t);
+		const got = read(file);
+		if (!got) continue;
+		const result = checkMachineFigures(got.html, tree, t);
 		problems.push(...result.problems);
 		machineFigures += result.figures;
 		machineDashes += result.dashes;
@@ -1833,20 +2001,20 @@ if (import.meta.main) {
 	lines.push(`${builtTypes.length + 1} machine pages: ${machineFigures} figures, ${machineDashes} dashes, ${machinePrices} prices`);
 	// The findings.
 	{
-		const path = join(dir, FINDINGS.file);
-		if (!existsSync(path)) problems.push(`${FINDINGS.file} is missing (run \`bun run build\` first)`);
+		const got = read(FINDINGS.file);
+		if (!got) problems.push(`${FINDINGS.file} is missing (run \`bun run build\` first)`);
 		else {
-			const result = checkFindingsFigures(readFileSync(path, "utf8"), tree, dir);
+			const result = checkFindingsFigures(got.html, tree, dir);
 			problems.push(...result.problems);
 			lines.push(`${FINDINGS.file}: ${result.cards} findings, ${result.figures} figures and counts`);
 		}
 	}
 	// The scratchpad.
 	{
-		const path = join(dir, MATH.file);
-		if (!existsSync(path)) problems.push(`${MATH.file} is missing (run \`bun run build\` first)`);
+		const got = read(MATH.file);
+		if (!got) problems.push(`${MATH.file} is missing (run \`bun run build\` first)`);
 		else {
-			const result = checkMathFigures(readFileSync(path, "utf8"), tree);
+			const result = checkMathFigures(got.html, tree);
 			problems.push(...result.problems);
 			lines.push(`${MATH.file}: ${result.figures} catalog figures, ${result.prices} unit costs, ${result.dashes} dashes, ${result.estimates} estimates of the default workload`);
 		}
@@ -1858,12 +2026,28 @@ if (import.meta.main) {
 		for (const file of files) {
 			const path = join(dir, file);
 			if (!existsSync(path)) continue;
-			const html = readFileSync(path, "utf8");
+			const html = windowUi(readFileSync(path, "utf8"), file, info, flags, { switch: true }).html;
 			tables += (html.match(/<table\b/g) ?? []).length;
 			problems.push(...tableProblems(html, file));
 		}
 		lines.push(`${tables} tables on ${files.size} pages, the documentation's included: each sortable but ${UNSORTED_TABLES.join(", ")} and the documentation's references and prose (src/docs/tables.ts), and every P50 and P99 of the site's own figures with their ratio`);
 	}
+	lines.push(`the window switch on ${switches} pages (${info.available.join(", ")}; ${info.default} on load) and ${flagCount} flags on the P50s, each the tree's`);
+	void treeDir;
+	return { problems, lines };
+}
+
+if (import.meta.main) {
+	const argv = process.argv.slice(2);
+	const treeDir = treeArgument(argv);
+	if (!treeDir) {
+		console.error(`${NO_TREE}\nThe figures are checked against the tree the site was built from.`);
+		process.exit(2);
+	}
+	const words = argv.filter((arg, i) => !arg.startsWith("--tree") && argv[i - 1] !== "--tree");
+	const dir = resolve(words[0] ?? join(import.meta.dir, "..", "dist", "client"));
+	const tree = readTree(treeDir);
+	const { problems, lines } = checkSite(dir, tree, treeDir);
 	if (problems.length > 0) {
 		for (const problem of problems) console.error(problem);
 		process.exit(1);

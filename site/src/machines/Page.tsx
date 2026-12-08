@@ -9,7 +9,8 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import type { PageData } from "../data";
-import { type MachineProfile, MACHINES_PATH, type ProfileRow, tierOf } from "../data/machines";
+import { isMachineCell, type MachineProfile, MACHINES_PATH, type ProfileRow, tierOf } from "../data/machines";
+import { Flags, WindowSwitch } from "../windows";
 import { opPath } from "../data/ops";
 import { Figure } from "./Figure";
 import { SortHead } from "../tables/SortHead";
@@ -31,6 +32,7 @@ export default function MachinePage(props: { data: PageData; profile: MachinePro
 					</span>
 				</div>
 				<h1>{f.instanceType}</h1>
+				<WindowSwitch info={data.windows} />
 				<p class="op-sub">
 					<span>{f.processor}</span> · <span>{archLabel(f)}</span>
 				</p>
@@ -187,6 +189,7 @@ function ProfileTable(props: { rows: readonly ProfileRow[] }) {
 									</span>
 								</td>
 								<td class="num">
+									{isMachineCell(row.cell) && <Flags flags={row.cell.flags} sid={row.cell.id} context={row.label} />}
 									<Figure cell={cells.p50} />
 								</td>
 								<td class={{ num: true, wide: "short" in p99 && !!p99.wide }}>

@@ -8,7 +8,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { type About, type AboutSegment, opBenchmarks, opData, type OpData } from "../src/data/ops";
-import type { SeriesRow } from "../src/data/tree";
+import { type WindowViews, windowedModule } from "./window-packs";
 
 /** Markdown inline text as plain segments: links become their text, emphasis goes, `code` stays code. */
 export function segments(markdown: string): AboutSegment[] {
@@ -84,33 +84,36 @@ export function readmeOf(repository: string, benchmark: string): string {
 
 export type OpModule = { benchmark: string; file: string; data: OpData };
 
+/** BENCHMARK's page data in one window's site data. */
+const opOf = (benchmark: string, d: WindowViews["baked"]) => opData(benchmark, d.series, d.region, d.machines.map((m) => m.instanceType));
+
 /**
- * Writes one module per benchmark of SERIES into DIR (route-pages/op-<benchmark>.tsx), each
- * rendering src/op/Page.tsx with its data and DRAWERS, the address of the drawers pack (or null);
- * returns them, for the module that lists the routes.
+ * Writes one module per benchmark the tree holds (every window's: the benchmarks of every Run)
+ * into DIR (route-pages/op-<benchmark>.tsx), each rendering src/op/Page.tsx with the default
+ * window's data, the other windows' packs (scripts/window-packs.ts) and DRAWERS, the address of
+ * the drawers pack (or null); returns them, for the module that lists the routes.
  */
-export function writeOpModules(series: readonly SeriesRow[], home: string, machineOrder: readonly string[], dir: string, root: string, repository: string, drawers: string | null = null): OpModule[] {
+export function writeOpModules(views: WindowViews, dir: string, root: string, repository: string, drawers: string | null = null): OpModule[] {
 	const rel = (from: string, to: string) => relative(from, to).split(sep).join("/");
 	const page = rel(dir, join(root, "src", "op", "Page"));
 	const types = rel(dir, join(root, "src", "data"));
-	return opBenchmarks(series).map((benchmark) => {
-		const data = opData(benchmark, series, home, machineOrder);
+	return opBenchmarks(views.data("all").series).map((benchmark) => {
+		const data = opOf(benchmark, views.baked);
 		const about = aboutOf(readmeOf(repository, benchmark));
 		const file = join(dir, `op-${benchmark}.tsx`);
 		writeFileSync(
 			file,
-			[
-				`import type { PageData } from ${JSON.stringify(types)};`,
-				`import type { About, OpData } from ${JSON.stringify(`${types}/ops`)};`,
-				`import OpPage from ${JSON.stringify(page)};`,
-				`const op: OpData = ${JSON.stringify(data)};`,
-				`const about: About = ${JSON.stringify(about)};`,
-				`const drawers: string | null = ${JSON.stringify(drawers)};`,
-				"export default function Op(props: { data: PageData }) {",
-				"\treturn <OpPage data={props.data} op={op} about={about} drawers={drawers} />;",
-				"}",
-				"",
-			].join("\n"),
+			windowedModule({
+				imports: [`import type { PageData } from ${JSON.stringify(types)};`, `import type { About, OpData } from ${JSON.stringify(`${types}/ops`)};`, `import OpPage from ${JSON.stringify(page)};`],
+				windows: rel(dir, join(root, "src", "windows")),
+				name: "op",
+				type: "OpData",
+				value: data,
+				packs: views.packs(`op-${benchmark}`, (d) => opOf(benchmark, d)),
+				consts: [`const about: About = ${JSON.stringify(about)};`, `const drawers: string | null = ${JSON.stringify(drawers)};`],
+				component: "Op",
+				render: "<OpPage data={props.data} op={op} about={about} drawers={drawers} />",
+			}),
 		);
 		return { benchmark, file, data };
 	});

@@ -197,12 +197,12 @@ const READ: { path: (string | number)[]; by: string }[] = [
 	...["instance_type", "availability_zone_id", "region"].map((k) => ({ path: ["target", k], by: "Provenance target()/region()" })),
 	// Inspector's Distribution, ops v1: every metric's tally.
 	...["op_ns", "wait_ns"].flatMap((m) =>
-		["p50_ns", "p90_ns", "p95_ns", "p99_ns", "p99_9_ns", "count", "min_ns", "max_ns", "runs", "histogram"].map((k) => ({ path: ["derivations", "ops_v1", "pool", "metrics", m, k], by: "Inspector Distribution (ops)" })),
+		["p50_ns", "p90_ns", "p95_ns", "p99_ns", "p99_9_ns", "count", "min_ns", "max_ns", "runs"].map((k) => ({ path: ["derivations", "ops_v1", "pool", "metrics", m, k], by: "Inspector Distribution (ops)" })),
 	),
 	// Inspector's Distribution and Phases, requests v1 and v2: every phase's tally, and how many requests failed and how.
 	...(["requests_v1", "requests_v2"] as const).flatMap((d) => [
 		...Object.keys(FILE.derivations[d].pool.phases).flatMap((ph) =>
-			["p50", "p90", "p95", "p99", "p99.9", "count", "min", "max", "runs", "histogram"].map((k) => ({ path: ["derivations", d, "pool", "phases", ph, k], by: "Inspector Distribution/Phases (requests)" })),
+			["p50", "p90", "p95", "p99", "p99.9", "count", "min", "max", "runs"].map((k) => ({ path: ["derivations", d, "pool", "phases", ph, k], by: "Inspector Distribution/Phases (requests)" })),
 		),
 		...["requests", "failed", "failures"].map((k) => ({ path: ["derivations", d, "pool", k], by: "Inspector Distribution pool()" })),
 	]),
@@ -238,9 +238,64 @@ describe("trimSeries", () => {
 		}
 	});
 
-	test("keeps how many groups each Method split its Runs into, as the count Provenance reads", () => {
-		for (const d of ["runs_v1", "ops_v1", "requests_v1"]) expect(trimmed.derivations[d].groups).toBe(2);
+	test("keeps each Method's Groups, their ids, counts and split facts, each fact a short id of its whole value, which a drawer's Groups and Provenance read", () => {
+		for (const d of ["runs_v1", "ops_v1", "requests_v1"]) {
+			expect(trimmed.derivations[d].groups).toEqual([
+				{ id: "A", facts: { binary: 0, kernel: 0 }, runs: 6 },
+				{ id: "B", facts: { binary: 1, kernel: 0 }, runs: 6 },
+			]);
+		}
 		expect(trimmed.derivations.requests_v2.groups).toBe(3);
+	});
+
+	test("tells two values of a fact apart however long the prefix they share (canonical-json-sha256: and sha256: hashes), and the same value of a fact by the same id in every Group, A → B → A", () => {
+		const kernel = (hex: string) => `canonical-json-sha256:${hex}`;
+		const a = kernel(`${"d5037e797af8".repeat(5)}abcd`);
+		const b = kernel(`${"d5037e797af8".repeat(5)}abce`);
+		const groupsOf = [
+			{ id: "A", facts: { kernel: a, binary: "sha256:x", samples: 10 } },
+			{ id: "B", facts: { kernel: b, binary: "sha256:x", samples: 10 } },
+			{ id: "C", facts: { kernel: a, binary: "sha256:x", samples: 12 } },
+		];
+		const t = trimSeries({ ...FILE, derivations: { runs_v1: { ...FILE.derivations.runs_v1, groups: groupsOf } } });
+		const facts = t.derivations.runs_v1.groups.map((g: Loose) => g.facts);
+		expect(facts).toEqual([
+			{ kernel: 0, binary: 0, samples: 0 },
+			{ kernel: 1, binary: 0, samples: 0 },
+			{ kernel: 0, binary: 0, samples: 1 },
+		]);
+		// Whatever two Groups' whole facts say alike or different, their ids say the same.
+		for (let i = 0; i < groupsOf.length; i++)
+			for (let j = 0; j < groupsOf.length; j++)
+				for (const k of ["kernel", "binary", "samples"] as const) expect(facts[i][k] === facts[j][k]).toBe(groupsOf[i]!.facts[k] === groupsOf[j]!.facts[k]);
+	});
+
+	test("leaves out the pooled histograms, and says so (deferred), unless asked to keep them", () => {
+		expect(trimmed.deferred).toEqual(["histograms"]);
+		expect(JSON.stringify(trimmed)).not.toContain('"histogram"');
+		const whole = trimSeries(FILE, { histograms: true });
+		expect(whole.deferred).toBeUndefined();
+		for (const m of ["op_ns", "wait_ns"]) expect(whole.derivations.ops_v1.pool.metrics[m].histogram).toEqual(histogram);
+		for (const d of ["requests_v1", "requests_v2"]) for (const ph of Object.keys(FILE.derivations[d].pool.phases)) expect(whole.derivations[d].pool.phases[ph].histogram).toEqual(histogram);
+		// A Series with no histogram to leave out says nothing.
+		expect(trimSeries({ ...FILE, derivations: { runs_v1: FILE.derivations.runs_v1 } }).deferred).toBeUndefined();
+	});
+
+	test("keeps the Series' count of Runs, their span and its months (each one's address and span), whose Runs a drawer's window may need beyond the newest points", () => {
+		const months = [{ month: "2026-11", url: "https://api.ledgermath.com/v1/series/abc123/2026-11.json", runs: 9, oldest_run_started_at: "2026-11-10T00:00:00Z", newest_run_started_at: "2026-11-30T00:00:00Z", sha256: "f".repeat(64) }];
+		const t = trimSeries({ ...FILE, months });
+		expect(t.months).toEqual([{ month: "2026-11", url: months[0]!.url, oldest_run_started_at: months[0]!.oldest_run_started_at, newest_run_started_at: months[0]!.newest_run_started_at }]);
+		expect([t.runs, t.oldest_run_started_at, t.newest_run_started_at]).toEqual([FILE.runs, FILE.oldest_run_started_at, FILE.newest_run_started_at]);
+	});
+
+	test("keeps each window and its Groups' figures, economics v1's windows and findings v2's findings, without what no drawer reads", () => {
+		const windows = { "30d": { start: "2026-10-20T00:00:00Z", end: "2026-11-19T00:00:00Z", runs: 4, counted_runs: 4, failed_runs: 0, groups: ["A", "B"], percentiles: { time_per_repetition_ns: { count: 4, p5: 1, p50: 2, p95: 3 } }, by_group: { A: { runs: 2, counted_runs: 2, failed_runs: 0, first_run_started_at: "a", newest_run_started_at: "b", percentiles: { time_per_repetition_ns: { count: 2, p5: 1, p50: 2, p95: 3 } } } } } };
+		const econ = { ratios: {}, windows: { "30d": { start: "s", end: "e", covered: true, figures: { usd_per_gb_s: 0.5, usd_per_hour: 1 }, ratios: { long: "…" }, by_group: { A: { covered: true, figures: { usd_per_gb_s: 0.4 } } } } } };
+		const finding = { id: "f1", kind: "cloud_step", severity: "high", started_at: "s", ended_at: "e", group: "A", summary: "words", series_id: "x", before: { runs: 3 }, after: { group: "A", runs: 3 } };
+		const t = trimSeries({ ...FILE, derivations: { runs_v1: { ...FILE.derivations.runs_v1, windows }, economics_v1: econ, findings_v2: { method: {}, findings: [finding] } } });
+		expect(t.derivations.runs_v1.windows["30d"]).toEqual({ start: windows["30d"].start, end: windows["30d"].end, runs: 4, counted_runs: 4, failed_runs: 0, groups: ["A", "B"], percentiles: { time_per_repetition_ns: { p50: 2 } }, by_group: { A: { runs: 2, counted_runs: 2, failed_runs: 0, first_run_started_at: "a", newest_run_started_at: "b", percentiles: { time_per_repetition_ns: { p50: 2 } } } } });
+		expect(t.derivations.economics_v1.windows).toEqual({ "30d": { figures: { usd_per_gb_s: 0.5 }, by_group: { A: { figures: { usd_per_gb_s: 0.4 } } } } });
+		expect(t.derivations.findings_v2).toEqual({ findings: [{ id: "f1", kind: "cloud_step", severity: "high", started_at: "s", ended_at: "e", group: "A", summary: "words", after: { group: "A" } }] });
 	});
 
 	test("keeps the Series' id and address, by which the pack is keyed and a page finds it", () => {
@@ -248,9 +303,9 @@ describe("trimSeries", () => {
 		expect(trimmed.url).toBe(FILE.url);
 	});
 
-	test("leaves out what no drawer reads: samples, words, split facts, months, findings, the ratios no row shows and every citation but the first's price file", () => {
+	test("leaves out what no drawer reads: samples, words, split facts, findings v1, the ratios no row shows and every citation but the first's price file", () => {
 		const text = JSON.stringify(trimmed);
-		for (const gone of ['"samples"', '"definitions"', '"split_on"', '"sections"', '"percentiles"', '"months"', '"newest_runs"', '"findings_v1"', '"usd_per_hour"', '"volume_usd_per_month"', '"sku"', '"unread_extra"', '"unread_pool"', '"sha256"', '"boot_summary"', "prices/other.json"]) {
+		for (const gone of ['"samples"', '"definitions"', '"split_on"', '"sections"', '"percentiles"', '"newest_runs"', '"findings_v1"', '"usd_per_hour"', '"volume_usd_per_month"', '"sku"', '"unread_extra"', '"unread_pool"', '"sha256"', '"boot_summary"', "prices/other.json"]) {
 			expect(text).not.toContain(gone);
 		}
 		expect(Object.keys(trimmed.derivations).sort()).toEqual(["economics_v1", "ops_v1", "requests_v1", "requests_v2", "runs_v1"]);

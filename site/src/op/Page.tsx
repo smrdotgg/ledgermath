@@ -12,8 +12,10 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, formatCount, type PageData } from "../data";
+import { Flags, WindowSwitch } from "../windows";
 import { type About, dimValue, type OpData, type OpRow, speedOf } from "../data/ops";
 import { createLoader, type Load } from "../home/Inspector";
+import { takeHistograms, withHistograms } from "../home/loader";
 import { barsOf } from "../home/histogram";
 import { RaceChart } from "../race/RaceChart";
 import { opRace, tallyOf } from "../race/lanes";
@@ -99,17 +101,26 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 			if (l?.state === "error") return { row, file: null, state: "error", message: l.message };
 			return { row, file: null, state: l?.state === "loading" || asked() ? "loading" : "idle" };
 		});
+	// The pooled histograms the drawers pack leaves out: the Series' own files, once the reader has asked for the checked rows'.
+	takeHistograms(loader, () => (asked() ? checkedRows().map((row) => row.url) : []));
+	/** The checked rows' files with their histograms: what the histograms and Live tail draw. */
+	const heldWhole = (): Held[] => held().map((h) => withHistograms(loader, h.row.url, h));
+	/** Asks again for a file that failed, the Series' own file too. */
+	const retry = (url: string) => {
+		loader.ensure(url);
+		if (loader.extras()[url]?.state === "error") loader.take(url);
+	};
 	/** The checked rows as a race (src/race): where the page races and two or more have a figure within a linear spread. */
 	const race = createMemo(() => opRace(op, checkedRows(), label, color));
 	/** A race lane's pooled histogram (its key is its row's id), once its Series file is held: what Live tail draws from. Asking loads the checked rows' files, as the histograms' button does. */
 	const raceTail = {
 		bins: (key: string) => {
-			const h = held().find((x) => x.row.id === key);
+			const h = heldWhole().find((x) => x.row.id === key);
 			const t = h?.file ? tallyOf(h.row.method, op.metric, h.file) : null;
 			return t ? barsOf(t.histogram) : null;
 		},
 		ask: () => setAsked(true),
-		waiting: () => held().some((h) => h.state === "loading"),
+		waiting: () => heldWhole().some((h) => h.state === "loading"),
 	};
 	/** The row Code & config shows: the one checked last, else the first the filter shows. */
 	const primary = (): OpRow | undefined => checkedRows().at(-1) ?? sorted()[0];
@@ -172,6 +183,7 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 					</td>
 				</Show>
 				<td class="num">
+					<Flags flags={row.flags} sid={row.id} context={`${op.title}, ${leadLabel(op, row)}`} />
 					<Fig cell={cells.p50} />
 				</td>
 				<td class="num">
@@ -221,6 +233,7 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 				</p>
 
 				<div class="controls op-controls">
+					<WindowSwitch info={data.windows} class="control" />
 					<For each={op.dims}>
 						{(dim) => (
 							<div class="control">
@@ -316,7 +329,7 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 							<PhaseBars op={op} rows={checkedRows} color={color} label={label} />
 						</Show>
 						<Show when={hasHistogram}>
-							<LatencyHistogramOverlay op={op} held={held} color={color} label={label} onLoad={() => setAsked(true)} onRetry={loader.ensure} />
+							<LatencyHistogramOverlay op={op} held={heldWhole} color={color} label={label} onLoad={() => setAsked(true)} onRetry={retry} />
 						</Show>
 						<DailyHistoryChart op={op} held={held} color={color} label={label} onLoad={() => setAsked(true)} onRetry={loader.ensure} />
 					</div>

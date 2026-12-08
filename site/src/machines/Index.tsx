@@ -9,6 +9,7 @@ import { useNavigate } from "@solidjs/router";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import type { PageData } from "../data";
+import { WindowSwitch } from "../windows";
 import { type Arch, DIRECTORY_FIGURES, type DirectoryEntry, machinePath } from "../data/machines";
 import { Figure } from "./Figure";
 import { SortHead } from "../tables/SortHead";
@@ -42,6 +43,7 @@ export default function MachinesIndex(props: { data: PageData; entries: readonly
 				<h1>Machines</h1>
 				<p class="op-sub">Every machine type LedgerMath runs on: AWS's facts and On-Demand price from the newest price file, and three figures of the timetable on each · AWS {data.region} · prices {data.priceDate}</p>
 				<div class="controls op-controls">
+					<WindowSwitch info={data.windows} class="control" />
 					<div class="control">
 						<span class="control-name" id="f-arch">
 							Arch
