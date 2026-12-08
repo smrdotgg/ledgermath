@@ -42,6 +42,8 @@ int main(int argc, char **argv) {
     const char *scenario = argv[1];
     cpu_info_t placed[64];
 
+    /* Exercise the core_id fallback path (when thread_siblings_list is absent and socket-local
+     * core IDs repeat across packages) so place_from_info must key on (package_id, core). */
     if (strcmp(scenario, "dual_socket_distinct") == 0) {
         cpu_info_t allowed[2] = {
             { .cpu = 0,  .core = 0, .core_id = 0, .package_id = 0 },

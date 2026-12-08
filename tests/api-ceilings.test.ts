@@ -313,9 +313,9 @@ const SCHEDULED = {
 	probes: { benchmarks: ["ec2_launch_probe"], series: 25 },
 };
 const RETAINED_HISTORICAL = {
-	series: 438,
+	series: 442,
 	requestsV1: 194,
-	ops: 244,
+	ops: 248,
 	requestsV2: 0,
 	probes: 6,
 	volumes: 0,
@@ -685,7 +685,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			headerBytes: 102_291,
 			firstRowDelta: 1_223,
 			eachRowDelta: 1_221,
-			baseRowsBound: 3_109_889,
+			baseRowsBound: 3_114_773,
 		});
 		const listBound =
 			headerBytes +
@@ -695,9 +695,8 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			PUBLISHED.requestsV2 * rowAdd({ requests_v2: summaries.requests_v2 }) +
 			PUBLISHED.probes * rowAdd({ probes_v1: summaries.probes_v1 }) +
 			PUBLISHED.series * (rowAdd({ economics_v1: summaries.economics_v1 }) + rowAdd({ findings_v1: summaries.findings_v1 }) + rowAdd({ findings_v2: summaries.findings_v2 }));
-		expect(listBound).toBe(13_569_227);
-		// Plain Technical English Method definitions tightened headerBytes by ~6.8 KB while keeping the established 13,577,000 ceiling intact.
-		expect([ceiling("the list of Series") >= listBound, ceiling("the list of Series") - listBound < 10_000]).toEqual([true, true]);
+		expect(listBound).toBe(13_595_351);
+		expect([ceiling("the list of Series") >= listBound, ceiling("the list of Series") - listBound < 2_000]).toEqual([true, true]);
 	});
 
 	test("the table of contents: the Methods, the first findings at their budget, v1/findings.json links and schema, and the longer words", () => {
@@ -821,7 +820,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			windowHeaderBytes: 460,
 			windowFirstRowDelta: 1_487,
 			windowEachRowDelta: 1_485,
-			windowBaseRowsBound: 3_782_297,
+			windowBaseRowsBound: 3_788_237,
 		});
 		const windowReqV1 = { ...summaries.requests_v1, runs: MAX, groups: windowGroups };
 		const windowOps = { ...summaries.ops_v1, runs: MAX, groups: windowGroups };
@@ -836,7 +835,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			PUBLISHED.requestsV2 * windowRowAdd({ requests_v2: windowReqV2 }) +
 			PUBLISHED.probes * windowRowAdd({ probes_v1: windowProbes }) +
 			PUBLISHED.series * (windowRowAdd({ economics_v1: windowEcon }) + windowRowAdd({ findings_v2: summaries.findings_v2 }));
-		expect(windowBound).toBe(13_697_407);
+		expect(windowBound).toBe(13_724_095);
 		expect([ceiling("a sliding-window catalog") >= windowBound, ceiling("a sliding-window catalog") - windowBound < 2_000]).toEqual([true, true]);
 	});
 
