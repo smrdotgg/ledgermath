@@ -1811,9 +1811,11 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				await range.getByRole("button", { name: "P99", exact: true }).click();
 				let next = -1;
 				let fallback = -1;
+				let lastClicked = at;
 				for (let i = 0; i < (await cells.count()); i++) {
 					if (i === at) continue;
 					await cells.nth(i).click();
+					lastClicked = i;
 					await drawer.waitFor({ timeout: 10000 });
 					await histogramSettled(drawer);
 					const count = await range.locator("button").count();
@@ -1825,9 +1827,11 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				}
 				if (next < 0 && fallback >= 0) {
 					next = fallback;
-					await cells.nth(next).click();
-					await drawer.waitFor({ timeout: 10000 });
-					await histogramSettled(drawer);
+					if (next !== lastClicked) {
+						await cells.nth(next).click();
+						await drawer.waitFor({ timeout: 10000 });
+						await histogramSettled(drawer);
+					}
 				}
 				if (next < 0) throw new Error("no second drawer on /regions offers P99 and Max");
 				await pressedIs("P99", `/regions, cell ${next + 1}, after P99 was chosen in cell ${at + 1}`);
