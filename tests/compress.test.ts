@@ -108,6 +108,8 @@ describe("compress benchmark", () => {
 			expect(obs.corpus).toBe("structured_json_v1");
 			expect(typeof obs.library_version).toBe("string");
 			expect(obs.library_version).toStartWith(`${p.algorithm}-`);
+			expect(Number.isInteger(obs.pinned_cpu)).toBe(true);
+			expect(obs.pinned_cpu).toBeGreaterThanOrEqual(0);
 			expect(obs.compressed_bytes).toBeGreaterThan(0);
 			expect(obs.compressed_bytes).toBeLessThan(p.size_bytes);
 			expect(obs.compression_ratio).toBeGreaterThanOrEqual(2.0);

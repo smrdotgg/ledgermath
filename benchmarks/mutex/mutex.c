@@ -478,25 +478,24 @@ static void impossible(const char *placement, const char *fmt, ...) {
     exit(2);
 }
 
-/* Fills placed[0..threads-1] with the CPUs the threads run on, thread 0 first,
- * or exits 2 when the CPUs this process may run on cannot provide them. */
-static void place(const char *placement, int threads, cpu_info_t *placed) {
-    static int allowed_cpus[CPU_SETSIZE];
-    static cpu_info_t allowed[CPU_SETSIZE];
-    int n = lm_allowed_cpus(allowed_cpus, CPU_SETSIZE);
-    if (n <= 0) lm_die("no CPU is allowed to this process");
-    for (int i = 0; i < n; i++) allowed[i] = cpu_info(allowed_cpus[i]);
+/* Fills placed[0..threads-1] from the allowed CPU topology entries, thread 0
+ * first, or exits 2 when the allowed CPUs cannot provide the placement. */
+static void place_from_info(const char *placement, int threads, const cpu_info_t *allowed, int n, cpu_info_t *placed) {
     char list[512];
     format_cpus(allowed, n, list, sizeof(list));
 
-    /* The distinct cores among the allowed CPUs, in order of their first allowed CPU. */
+    /* The distinct cores among the allowed CPUs, identified by (package_id, core)
+     * so dual-socket hosts never alias cores across sockets, in order of their
+     * first allowed CPU. */
+    static int pkgs[CPU_SETSIZE];
     static int cores[CPU_SETSIZE];
     static int per_core[CPU_SETSIZE];
     int ncores = 0;
     for (int i = 0; i < n; i++) {
         int k = 0;
-        while (k < ncores && cores[k] != allowed[i].core) k++;
+        while (k < ncores && !(pkgs[k] == allowed[i].package_id && cores[k] == allowed[i].core)) k++;
         if (k == ncores) {
+            pkgs[ncores] = allowed[i].package_id;
             cores[ncores] = allowed[i].core;
             per_core[ncores++] = 0;
         }
@@ -513,7 +512,7 @@ static void place(const char *placement, int threads, cpu_info_t *placed) {
         }
         for (int k = 0; k < threads; k++) {
             int i = 0;
-            while (allowed[i].core != cores[k]) i++;
+            while (!(allowed[i].package_id == pkgs[k] && allowed[i].core == cores[k])) i++;
             placed[k] = allowed[i];
         }
     } else if (strcmp(placement, "smt_siblings") == 0) {
@@ -530,11 +529,22 @@ static void place(const char *placement, int threads, cpu_info_t *placed) {
         }
         int taken = 0;
         for (int i = 0; i < n && taken < threads; i++) {
-            if (allowed[i].core == cores[k]) placed[taken++] = allowed[i];
+            if (allowed[i].package_id == pkgs[k] && allowed[i].core == cores[k]) placed[taken++] = allowed[i];
         }
     } else {
         lm_usage("parameter placement must be \"one_cpu\", \"distinct_cores\" or \"smt_siblings\", got \"%s\"", placement);
     }
+}
+
+/* Fills placed[0..threads-1] with the CPUs the threads run on, thread 0 first,
+ * or exits 2 when the CPUs this process may run on cannot provide them. */
+static void place(const char *placement, int threads, cpu_info_t *placed) {
+    static int allowed_cpus[CPU_SETSIZE];
+    static cpu_info_t allowed[CPU_SETSIZE];
+    int n = lm_allowed_cpus(allowed_cpus, CPU_SETSIZE);
+    if (n <= 0) lm_die("no CPU is allowed to this process");
+    for (int i = 0; i < n; i++) allowed[i] = cpu_info(allowed_cpus[i]);
+    place_from_info(placement, threads, allowed, n, placed);
 }
 
 /* ---- main ---- */

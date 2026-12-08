@@ -12,6 +12,7 @@
  *   call_made     the call the measured loop makes
  *   path_fs_type  for "stat" only: statfs()'s f_type for the path, in hex
  *                 (0x1021994 is tmpfs, 0x58465342 is XFS, 0xef53 is ext4)
+ *   pinned_cpu    Linux CPU number the main thread pinned itself to
  *
  * The four calls are the ones the July 2026 proof of concept made, unchanged,
  * one call per repetition. Each adds a field of what the call returned to a
@@ -25,6 +26,7 @@
 #include "lm.h"
 
 #include <errno.h>
+#include <sched.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/resource.h>
@@ -87,6 +89,14 @@ int main(int argc, char **argv) {
     else if (strcmp(call, "stat") == 0) run = syscall_stat_run;
     else lm_usage("parameter call must be \"getpid\", \"gettimeofday\", \"getrusage\" or \"stat\", got \"%s\"", call);
 
+    int cpus[CPU_SETSIZE];
+    int ncpus = lm_allowed_cpus(cpus, CPU_SETSIZE);
+    int pinned_cpu = -1;
+    if (ncpus > 0) {
+        lm_pin_to_cpu(cpus[0]);
+        pinned_cpu = cpus[0];
+    }
+
     if (run == syscall_stat_run) {
         ctx.path = lm_param("path", "/tmp");
         struct statfs fs;
@@ -103,6 +113,7 @@ int main(int argc, char **argv) {
                                     : run == syscall_gettimeofday_run ? "gettimeofday"
                                                                       : "getrusage");
     }
+    if (pinned_cpu >= 0) lm_observe_u64("pinned_cpu", (uint64_t)pinned_cpu);
     lm_observed();
 
     lm_measure(run, &ctx);

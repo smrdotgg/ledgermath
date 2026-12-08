@@ -370,7 +370,7 @@ def handle_request(conn, req, log_path):
 
     if method == "GET":
         range_hdr = header(req, "range")
-        if range_hdr and what not in ("ignorerange", "busy503", "slowreconnect", "trickle", "chunked"):
+        if range_hdr and what not in ("ignorerange", "busy503", "always503", "slowreconnect", "trickle", "chunked"):
             if not range_hdr.startswith("bytes=") or "-" not in range_hdr:
                 conn.sendall(xml_error(416, "Range Not Satisfiable", "InvalidRange", "Invalid Range", request_id))
                 return True
@@ -442,6 +442,11 @@ def handle_request(conn, req, log_path):
         return what != "close"
 
     # GET (whole-object)
+    if what == "always503":
+        conn.sendall(("HTTP/1.1 503 Slow Down\r\nx-amz-request-id: %s\r\nx-amz-id-2: c3RhbmQtaW4=\r\n"
+                      "Date: %s\r\nContent-Length: 0\r\nServer: ledgermath-s3-standin\r\n\r\n"
+                      % (request_id, http_date())).encode("ascii"))
+        return True
     if what == "busy503":
         with _state_lock:
             _busy_count[0] += 1

@@ -15,16 +15,16 @@ const UNTOUCHED_BENCHMARKS = new Set(["disk_read_io_uring", "http_get"]);
 
 /**
  * Benchmarks with architecture-specific code paths, built for x86_64 here. The preserved ones are
- * verified byte-identical to the baseline's. hash (any size_bytes) and memory_write (threads "all")
- * have grown since the port, so they are built and run but not compared: tests/hash.test.ts holds
- * hash's answers on both architectures, and both keep their July 2026 loops for the sizes and the
- * thread count their older Series measure.
+ * verified byte-identical to the baseline's. hash (any size_bytes), memory_write (threads "all"),
+ * and mutex (dual-socket (package_id, core) topology deduplication in place()) have changed since
+ * the port, so they are built and run but not compared byte-for-byte with the baseline:
+ * tests/hash.test.ts and tests/mutex.test.ts verify their behavior.
  */
 const ARCH_BENCHMARKS: Array<{ name: string; extraSources: string[]; preserved: boolean }> = [
 	{ name: "memory_read", extraSources: [], preserved: true },
 	{ name: "memory_write", extraSources: [], preserved: false },
 	{ name: "hash", extraSources: [], preserved: false },
-	{ name: "mutex", extraSources: ["lm_event.c"], preserved: true },
+	{ name: "mutex", extraSources: ["lm_event.c"], preserved: false },
 ];
 
 const scratch = mkdtempSync(join(tmpdir(), "arm64-portability-"));

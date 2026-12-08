@@ -376,8 +376,9 @@ describe.if(AVAILABLE)("s3_put_throughput: put mode", () => {
 		expect(await standinState()).toEqual({ objects: [], uploads: [] });
 	});
 
-	test("scheme=http runs plaintext HTTP with SigV4 and omits TLS offer fields", async () => {
+	test("scheme=http runs plaintext HTTP with SigV4 + sha256 payload hash and omits TLS offer fields", async () => {
 		const before = standinLog().length;
+		const expectedSha = createHash("sha256").update(fixtureBytes(4096)).digest("hex");
 		const r = runBin({
 			...baseEnv("ok", "sigv4", "http"),
 			LM_SAMPLES: "1",
@@ -386,16 +387,58 @@ describe.if(AVAILABLE)("s3_put_throughput: put mode", () => {
 			LM_PARAM_CONCURRENCY: "2",
 			LM_PARAM_DURATION_MS: "80",
 			LM_PARAM_TIMEOUT_MS: "5000",
-			LM_PARAM_PAYLOAD_HASH: "unsigned",
+			LM_PARAM_PAYLOAD_HASH: "sha256",
 		});
 		expect(r.status).toBe(0);
 		checkStream(r, 1);
 		expect(opening(r).scheme).toBe("http");
+		expect(opening(r).payload_hash).toBe("sha256");
 		expect("tls_library" in opening(r)).toBe(false);
 		const reqs = standinLog().slice(before);
 		expect(reqs.length).toBeGreaterThan(0);
 		for (const req of reqs) expect(req.scheme).toBe("http");
-		verifySigV4(reqs[0] as Logged, "s3");
+		const puts = reqs.filter((x) => x.method === "PUT");
+		expect(puts.length).toBeGreaterThan(0);
+		expect(header(puts[0] as Logged, "x-amz-content-sha256")).toBe(expectedSha);
+		verifySigV4(puts[0] as Logged, "s3");
+		expect(await standinState()).toEqual({ objects: [], uploads: [] });
+	});
+
+	test("scheme=http rejects unsigned/crc32c payload_hash with signed auth (exit 2), while auth=none still allows both", async () => {
+		for (const auth of ["sigv4", "s3express"] as const) {
+			for (const payloadHash of ["unsigned", "crc32c"] as const) {
+				const done = spawnSync(BIN, [], {
+					encoding: "utf8",
+					env: {
+						...baseEnv("ok", auth, "http"),
+						LM_SAMPLES: "1",
+						LM_PARAM_MODE: "put",
+						LM_PARAM_OBJECT_BYTES: "4096",
+						LM_PARAM_CONCURRENCY: "2",
+						LM_PARAM_DURATION_MS: "80",
+						LM_PARAM_TIMEOUT_MS: "5000",
+						LM_PARAM_PAYLOAD_HASH: payloadHash,
+					},
+					timeout: RUN_TIMEOUT_MS,
+				});
+				expect(done.status, `scheme=http auth=${auth} payload_hash=${payloadHash}`).toBe(2);
+				expect(done.stderr).toContain("payload_hash must be sha256");
+			}
+		}
+		for (const payloadHash of ["unsigned", "crc32c"] as const) {
+			const r = runBin({
+				...baseEnv("ok", "none", "http"),
+				LM_SAMPLES: "1",
+				LM_PARAM_MODE: "put",
+				LM_PARAM_OBJECT_BYTES: "4096",
+				LM_PARAM_CONCURRENCY: "2",
+				LM_PARAM_DURATION_MS: "60",
+				LM_PARAM_TIMEOUT_MS: "5000",
+				LM_PARAM_PAYLOAD_HASH: payloadHash,
+			});
+			expect(r.status, `scheme=http auth=none payload_hash=${payloadHash}: ${r.stderr}`).toBe(0);
+			checkStream(r, 1);
+		}
 		expect(await standinState()).toEqual({ objects: [], uploads: [] });
 	});
 	test("failed >= 4 MiB PUT never inflates per_second_bps (consistent confirmed-response accounting)", async () => {

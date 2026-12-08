@@ -203,10 +203,11 @@ export const S3_THROUGHPUT_POOL_PREFIX = "s3_throughput/v1/pool";
 export const S3_THROUGHPUT_POOL_SIZE = 256;
 
 /**
- * Multi-key 64 MiB and 4 KiB pools in us-east-2 (s3_fixtures and s3_express):
+ * Multi-key 64 MiB, 16 MiB, and 4 KiB pools in us-east-2 (s3_fixtures and s3_express):
  *   - single_prefix: 256 objects under one prefix (<baseKey>/000 .. <baseKey>/255)
  *   - spread_prefix: 256 objects across 256 leading hex prefixes (00/<baseKey> .. ff/<baseKey>)
- * All copies are made server-side inside S3 from http_get/v1/67108864 and http_get/v1/4096.
+ * All copies are made server-side inside S3 from http_get/v1/67108864,
+ * http_get/v1/16777216, and http_get/v1/4096.
  */
 export const S3_THROUGHPUT_POOLS: readonly S3ThroughputPool[] = [
 	{
@@ -228,6 +229,16 @@ export const S3_THROUGHPUT_POOLS: readonly S3ThroughputPool[] = [
 		size: S3_THROUGHPUT_POOL_SIZE,
 		crc32c: "e53efafd",
 		sha256: "252d74d0116741f7e349c17fd63dd3a300181c58981c60a057ac3639fe564617",
+	},
+	{
+		name: "spread_16m",
+		mode: "spread_prefix",
+		baseKey: `${S3_THROUGHPUT_POOL_PREFIX}/16777216`,
+		sourceKey: "http_get/v1/16777216",
+		bytes: 16_777_216,
+		size: S3_THROUGHPUT_POOL_SIZE,
+		crc32c: "72db7510",
+		sha256: (HTTP_GET_FIXTURES[2] as Fixture).sha256,
 	},
 	{
 		name: "single_4k",
@@ -465,12 +476,22 @@ export interface FixturesBucketPolicyDocument {
 
 /**
  * Bucket policy for FixturesBucket: denies plaintext HTTP (`aws:SecureTransport`
- * == "false") on all actions and resources EXCEPT `s3:GetObject` on
- * `<bucket>/http_get/*` (excluding aged keys) when the request traverses
- * `s3VpcEndpointId`. Keeps HTTPS strictly enforced for public traffic,
- * `scratch/*` writes/reads, aged objects, and all non-GET actions.
+ * == "false") on all actions and resources EXCEPT when the request traverses
+ * `s3VpcEndpointId` for:
+ *   1. `s3:GetObject` on `<bucket>/http_get/*` (excluding aged keys), or
+ *   2. `s3:PutObject`, `s3:DeleteObject`, `s3:AbortMultipartUpload`, and
+ *      `s3:ListMultipartUploadParts` on `<bucket>/scratch/*`.
+ * Keeps HTTPS strictly enforced everywhere else (outside `s3VpcEndpointId`,
+ * on `aged/*`, on `http_get/*` writes, on `scratch/*` reads, and on all other
+ * actions or paths).
  */
 export function fixturesBucketPolicy(fixturesBucketArn: string, s3VpcEndpointId: string): FixturesBucketPolicyDocument {
+	const scratchHttpActions = [
+		"s3:PutObject",
+		"s3:DeleteObject",
+		"s3:AbortMultipartUpload",
+		"s3:ListMultipartUploadParts",
+	];
 	return {
 		Version: "2012-10-17",
 		Statement: [
@@ -486,10 +507,10 @@ export function fixturesBucketPolicy(fixturesBucketArn: string, s3VpcEndpointId:
 				},
 			},
 			{
-				Sid: "DenyInsecureNonGetObject",
+				Sid: "DenyInsecureDisallowedActions",
 				Effect: "Deny",
 				Principal: "*",
-				NotAction: "s3:GetObject",
+				NotAction: ["s3:GetObject", ...scratchHttpActions],
 				Resource: [fixturesBucketArn, `${fixturesBucketArn}/*`],
 				Condition: {
 					Bool: { "aws:SecureTransport": "false" },
@@ -511,6 +532,16 @@ export function fixturesBucketPolicy(fixturesBucketArn: string, s3VpcEndpointId:
 				Principal: "*",
 				Action: "s3:GetObject",
 				Resource: `${fixturesBucketArn}/${AGED_PREFIX}/*`,
+				Condition: {
+					Bool: { "aws:SecureTransport": "false" },
+				},
+			},
+			{
+				Sid: "DenyInsecureNonScratchWrite",
+				Effect: "Deny",
+				Principal: "*",
+				Action: scratchHttpActions,
+				NotResource: `${fixturesBucketArn}/${SCRATCH_PREFIX}*`,
 				Condition: {
 					Bool: { "aws:SecureTransport": "false" },
 				},
@@ -556,6 +587,7 @@ export function fixturesReaderPolicy(fixturesBucketArn: string, fixtures: readon
 export function s3ThroughputSeederPolicy(fixturesBucketArn: string, expressBucketArn: string | null): PolicyDocument {
 	const fixtureObjects = [
 		`${fixturesBucketArn}/${(HTTP_GET_FIXTURES[0] as Fixture).key}`,
+		`${fixturesBucketArn}/${(HTTP_GET_FIXTURES[2] as Fixture).key}`,
 		...S3_THROUGHPUT_LARGE_FIXTURES.map((fixture) => `${fixturesBucketArn}/${fixture.key}`),
 		`${fixturesBucketArn}/${S3_THROUGHPUT_POOL_PREFIX}/*`,
 		`${fixturesBucketArn}/??/${S3_THROUGHPUT_POOL_PREFIX}/*`,

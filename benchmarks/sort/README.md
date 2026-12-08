@@ -6,7 +6,7 @@ Measures how fast one thread or all allowed CPUs sort 64-bit integer keys. Each 
 
 Each repetition copies `size_bytes` of unsorted 64-bit keys into a scratch buffer and sorts the copy with an 8-pass LSD radix sort. The scheduled sizes are 1 MiB (131,072 keys), 64 MiB (8,388,608 keys), and 512 MiB (67,108,864 keys). The copy is part of the measured work so every repetition sorts unsorted keys.
 
-With `threads` omitted or set to `1`, the main thread copies and sorts the keys unpinned. With `threads` set to `all`, one pinned worker thread per allowed CPU runs a parallel 8-pass LSD radix sort. Each pass computes per-thread histograms, derives exact global prefix offsets, and scatters keys in parallel. Before timing starts, each worker first-touches its slices of the scratch and temporary buffers on its local CPU.
+With `threads` omitted or set to `1`, the main thread pins itself to the first allowed CPU, then copies and sorts the keys. With `threads` set to `all`, one pinned worker thread per allowed CPU runs a parallel 8-pass LSD radix sort. Each pass computes per-thread histograms, derives exact global prefix offsets, and scatters keys in parallel. Before timing starts, each worker first-touches its slices of the scratch and temporary buffers on its local CPU.
 
 Method `runs` v1 reports `time_per_repetition_ns` as the median across counted samples. The harness reads the clock at the edges of each sample, warms up until a sample lasts at least one second, and runs 10 counted samples. Method `runs` v1 derives `bytes_per_second` from `bytes_per_repetition` and publishes the 5th, 50th, and 95th percentiles per Series ([Methods](https://ledgermath.com/docs/methods)).
 
@@ -42,6 +42,7 @@ The benchmark's Series and figures are listed at [https://api.ledgermath.com/v1/
 |---|---|
 | `bytes_per_repetition` | Bytes of keys one repetition copies and sorts |
 | `threads_used` | Threads that sorted (`1`, or one per allowed CPU) |
+| `pinned_cpu` | With `threads` omitted or `1`: Linux CPU number the main thread pinned itself to |
 
 The program holds the input, the scratch copy, and the radix sort's second buffer: three times `size_bytes`.
 

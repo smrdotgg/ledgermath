@@ -72,6 +72,9 @@
 #define MAX_SEC_BUCKETS 400
 /* After the hard deadline, the worker's timer signals it this often until it stops. */
 #define DEADLINE_REPEAT_MS 5
+/* Exponential jittered backoff on HTTP 503 SlowDown (2 ms doubling to 50 ms). */
+#define BACKOFF_INITIAL_US 2000ULL
+#define BACKOFF_MAX_US 50000ULL
 /* The most requests per sample whose progress points are written (transfer_progress). */
 #define PROGRESS_TRACES 16
 
@@ -169,6 +172,8 @@ typedef struct {
     uint64_t rcvtimeo_ms;
     timer_t deadline_timer;
     int last_read_errno;
+    uint64_t backoff_rng;
+    uint64_t backoff_us;
 
     /* Live wire-byte counter polled once per second by main thread for per_second_bps. */
     _Atomic uint64_t live_bytes;
@@ -1183,8 +1188,9 @@ static bool crc32c_header_matches(const unsigned char *value, size_t len, uint32
 
 /* Runs one GET (whole-object or Range slice) over w->conn, streaming body
  * through w->buf (64 KiB) with incremental SHA-256 or CRC32C verification. */
-static bool worker_one_request(worker_t *w, bool has_range, uint64_t slice_idx, bool *server_answered) {
+static bool worker_one_request(worker_t *w, bool has_range, uint64_t slice_idx, bool *server_answered, unsigned *out_status) {
     *server_answered = false;
+    *out_status = 0;
     if (w->conn.open && !conn_is_idle(w)) {
         worker_close_conn(w, false);
     }
@@ -1398,6 +1404,7 @@ static bool worker_one_request(worker_t *w, bool has_range, uint64_t slice_idx, 
     }
 
     *server_answered = true;
+    *out_status = resp.status;
     w->sample_statuses[resp.status]++;
 
     if (ok_status) {
@@ -1460,6 +1467,41 @@ static bool worker_one_request(worker_t *w, bool has_range, uint64_t slice_idx, 
 
 static void on_deadline_signal(int sig) { (void)sig; }
 
+static uint64_t worker_next_rand(worker_t *w) {
+    uint64_t x = w->backoff_rng;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    w->backoff_rng = x;
+    return x * 2685821657736338717ULL;
+}
+
+/* Exponential jittered backoff on HTTP 503 SlowDown, clamped strictly to
+ * stop_deadline_ns so backoff never overruns the sample window or drain deadline. */
+static void worker_backoff_503(worker_t *w, uint64_t stop_deadline_ns) {
+    uint64_t cap_us = w->backoff_us == 0 ? BACKOFF_INITIAL_US : w->backoff_us * 2ULL;
+    if (cap_us > BACKOFF_MAX_US) cap_us = BACKOFF_MAX_US;
+    w->backoff_us = cap_us;
+
+    uint64_t half_us = cap_us / 2ULL;
+    uint64_t jitter_us = half_us + (worker_next_rand(w) % (cap_us - half_us + 1ULL));
+    uint64_t sleep_ns = jitter_us * 1000ULL;
+
+    uint64_t now = lm_s3_monotonic_ns();
+    if (now >= stop_deadline_ns) return;
+    uint64_t rem_ns = stop_deadline_ns - now;
+    if (sleep_ns > rem_ns) sleep_ns = rem_ns;
+
+    uint64_t target_ns = now + sleep_ns;
+    struct timespec ts = {
+        .tv_sec = (time_t)(target_ns / 1000000000ULL),
+        .tv_nsec = (long)(target_ns % 1000000000ULL),
+    };
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {
+        if (lm_s3_monotonic_ns() >= stop_deadline_ns) break;
+    }
+}
+
 static void arm_deadline_timer(worker_t *w, uint64_t at_ns) {
     struct itimerspec when;
     memset(&when, 0, sizeof(when));
@@ -1503,6 +1545,7 @@ static void *worker_main(void *arg) {
 
         arm_deadline_timer(w, g_sample_hard_deadline_ns);
         unsigned consec_fail = 0;
+        w->backoff_us = 0;
 
         if (P.range_bytes > 0) {
             for (;;) {
@@ -1511,9 +1554,15 @@ static void *worker_main(void *arg) {
                 uint64_t idx = atomic_fetch_add_explicit(&g_next_slice, 1, memory_order_relaxed);
                 if (idx >= g_num_slices) break;
                 bool answered = false;
-                worker_one_request(w, true, idx, &answered);
+                unsigned status = 0;
+                worker_one_request(w, true, idx, &answered, &status);
                 if (answered) consec_fail = 0;
                 else consec_fail++;
+                if (status >= 200 && status < 300) {
+                    w->backoff_us = 0;
+                } else if (status == 503 && atomic_load_explicit(&g_next_slice, memory_order_relaxed) < g_num_slices) {
+                    worker_backoff_503(w, g_sample_hard_deadline_ns);
+                }
             }
         } else {
             uint64_t my_done = 0;
@@ -1523,10 +1572,18 @@ static void *worker_main(void *arg) {
                 if (my_done > 0 && now >= g_sample_deadline_ns) break;
                 if (consec_fail >= LM_S3_UNREACHABLE_LIMIT) break;
                 bool answered = false;
-                worker_one_request(w, false, 0, &answered);
+                unsigned status = 0;
+                worker_one_request(w, false, 0, &answered, &status);
                 if (answered) consec_fail = 0;
                 else consec_fail++;
                 my_done++;
+                if (status >= 200 && status < 300) {
+                    w->backoff_us = 0;
+                } else if (status == 503) {
+                    uint64_t stop_ns = g_sample_deadline_ns < g_sample_hard_deadline_ns
+                        ? g_sample_deadline_ns : g_sample_hard_deadline_ns;
+                    worker_backoff_503(w, stop_ns);
+                }
             }
         }
         arm_deadline_timer(w, 0);
@@ -1691,6 +1748,8 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < P.concurrency; i++) {
         workers[i].id = i;
         workers[i].conn.fd = -1;
+        uint64_t seed = lm_fixture_word((uint64_t)(i + 1) * 8ULL);
+        workers[i].backoff_rng = seed != 0 ? seed : 0x9e3779b97f4a7c15ULL;
         SHA256_Init(&workers[i].digest_acc);
         lm_hist_init(&workers[i].lat);
         if (pthread_create(&workers[i].thread, NULL, worker_main, &workers[i]) != 0) {
