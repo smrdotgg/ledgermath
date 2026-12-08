@@ -45,11 +45,21 @@ export function lastmodOf(newestRunStartedAt: string | null | undefined): string
 	return Number.isNaN(time) ? null : new Date(time).toISOString().slice(0, 10);
 }
 
-/** The sitemap of URLS (as sitemapUrls gives them), each with LASTMOD when it is not null. */
+/** Whether a page's content updates with new Runs (and therefore carries <lastmod> from newest_run_started_at). Static docs/math/runs pages omit <lastmod>. */
+export function isDataDrivenUrl(url: string): boolean {
+	const path = url.startsWith(SITE_ORIGIN) ? url.slice(SITE_ORIGIN.length) : url;
+	if (path === "/" || path === "/regions" || path === "/compare" || path === "/machines" || path === "/findings") return true;
+	return path.startsWith("/op/") || path.startsWith("/compare/") || path.startsWith("/machines/");
+}
+
+/** The sitemap of URLS (as sitemapUrls gives them), emitting LASTMOD (when non-null) only on data-driven pages whose content updates with new Runs. */
 export function sitemapXml(urls: readonly string[], lastmod: string | null): string {
 	if (urls.length > SITEMAP_LIMIT) throw new Error(`${urls.length} pages: more than a sitemap may list (${SITEMAP_LIMIT})`);
 	if (lastmod !== null && !/^\d{4}-\d{2}-\d{2}$/.test(lastmod)) throw new Error(`${JSON.stringify(lastmod)} is not a day (YYYY-MM-DD)`);
-	const entry = (url: string) => `<url><loc>${escapeXml(url)}</loc>${lastmod === null ? "" : `<lastmod>${lastmod}</lastmod>`}</url>`;
+	const entry = (url: string) => {
+		const date = lastmod !== null && isDataDrivenUrl(url) ? `<lastmod>${lastmod}</lastmod>` : "";
+		return `<url><loc>${escapeXml(url)}</loc>${date}</url>`;
+	};
 	return [XML_DECLARATION, URLSET, ...urls.map(entry), "</urlset>", ""].join("\n");
 }
 

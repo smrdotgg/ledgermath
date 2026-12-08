@@ -725,7 +725,7 @@ describe("the home page's structured data (src/seo.ts)", () => {
 		const ld = scripts.filter((script) => script.attributes.get("type") === "application/ld+json");
 		expect(ld).toHaveLength(1);
 		expect(ld[0]!.children).toEqual([]);
-		const without = fixture.raw.replace(/<script type="application\/ld\+json">[\s\S]*?<\/script>/, "");
+		const without = fixture.raw.replace(/<script\b[^>]*type="application\/ld\+json"[^>]*>[\s\S]*?<\/script>/, "");
 		expect(without).not.toBe(fixture.raw);
 		expect(checkFigures(fixture.raw, fixture.tree).problems).toEqual([]);
 		expect(checkFigures(without, fixture.tree)).toEqual(checkFigures(fixture.raw, fixture.tree));

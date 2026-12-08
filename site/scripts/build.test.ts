@@ -288,7 +288,7 @@ describe("buildSite", () => {
 		const home = readFileSync(join(dir, "index.html"), "utf8");
 		for (const file of html) {
 			const head = readFileSync(join(dir, file), "utf8").split("</head>")[0]!;
-			expect([file, head]).toEqual([file, expect.stringContaining('<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="icon" href="/favicon.png" type="image/png" sizes="96x96"><link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">')]);
+			expect([file, head]).toEqual([file, expect.stringContaining('<link rel="icon" href="/favicon.png" type="image/png" sizes="96x96"><link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">')]);
 			expect([file, head.includes("data:image/png")]).toEqual([file, false]);
 			if (file !== "index.html") expect([file, structuredData(head)]).toEqual([file, []]);
 		}

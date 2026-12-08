@@ -696,25 +696,64 @@ export function checkDocs(root: string): string[] {
 	return problems;
 }
 
-/** The width and height a PNG's header gives, or null when BYTES are no PNG. */
+/** The width and height a PNG gives, verified through its chunk sequence from IHDR to IEND; null when BYTES are not a complete PNG. */
 export function pngSize(bytes: Uint8Array): { width: number; height: number } | null {
 	const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-	if (bytes.length < 24 || png.some((b, i) => bytes[i] !== b) || String.fromCharCode(...bytes.subarray(12, 16)) !== "IHDR") return null;
+	if (bytes.length < 33 || png.some((b, i) => bytes[i] !== b)) return null;
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	return { width: view.getUint32(16), height: view.getUint32(20) };
+	let offset = 8;
+	let width = 0;
+	let height = 0;
+	let sawIend = false;
+	while (offset + 12 <= bytes.length) {
+		const length = view.getUint32(offset);
+		const type = String.fromCharCode(bytes[offset + 4]!, bytes[offset + 5]!, bytes[offset + 6]!, bytes[offset + 7]!);
+		const next = offset + 12 + length;
+		if (next > bytes.length) return null;
+		if (offset === 8) {
+			if (type !== "IHDR" || length !== 13) return null;
+			width = view.getUint32(offset + 8);
+			height = view.getUint32(offset + 12);
+			if (width === 0 || height === 0) return null;
+		} else if (type === "IEND") {
+			if (length !== 0) return null;
+			sawIend = true;
+			offset = next;
+			break;
+		}
+		offset = next;
+	}
+	return sawIend && offset === bytes.length ? { width, height } : null;
 }
 
-/** The sizes (square, in pixels) of the images an ICO file holds, or null when BYTES are no ICO. */
+/** The sizes (square, in pixels) of the images an ICO file holds, with each entry's bounds and PNG/BMP header checked; null when BYTES are not a valid ICO. */
 export function icoSizes(bytes: Uint8Array): number[] | null {
 	if (bytes.length < 6) return null;
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const count = view.getUint16(4, true);
-	if (view.getUint16(0, true) !== 0 || view.getUint16(2, true) !== 1 || count === 0 || bytes.length < 6 + 16 * count) return null;
+	const dirEnd = 6 + 16 * count;
+	if (view.getUint16(0, true) !== 0 || view.getUint16(2, true) !== 1 || count === 0 || bytes.length < dirEnd) return null;
 	const sizes: number[] = [];
 	for (let i = 0; i < count; i++) {
-		const width = bytes[6 + 16 * i]! || 256;
-		const height = bytes[7 + 16 * i]! || 256;
+		const entry = 6 + 16 * i;
+		const width = bytes[entry]! || 256;
+		const height = bytes[entry + 1]! || 256;
 		if (width !== height) return null;
+		const sizeInBytes = view.getUint32(entry + 8, true);
+		const imageOffset = view.getUint32(entry + 12, true);
+		if (sizeInBytes === 0 || imageOffset < dirEnd || imageOffset + sizeInBytes > bytes.length) return null;
+		const payload = bytes.subarray(imageOffset, imageOffset + sizeInBytes);
+		const asPng = pngSize(payload);
+		if (asPng) {
+			if (asPng.width !== width || asPng.height !== height) return null;
+		} else {
+			if (payload.length < 40) return null;
+			const pView = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+			const headerSize = pView.getUint32(0, true);
+			const dibWidth = pView.getInt32(4, true);
+			const dibHeight = pView.getInt32(8, true);
+			if (headerSize < 40 || headerSize > payload.length || dibWidth !== width || Math.abs(dibHeight) !== height * 2) return null;
+		}
 		sizes.push(width);
 	}
 	return sizes.sort((a, b) => a - b);
@@ -789,7 +828,13 @@ export function checkSeo(root: string): string[] {
 			.sort();
 		if (JSON.stringify(icons) !== JSON.stringify(wantedIcons)) problems.push(`${name} names the icons ${icons.join(", ") || "(none)"}, not src/seo.ts's ICONS: ${wantedIcons.join(", ")}`);
 
-		for (const text of structuredData(html)) {
+		const blocks = structuredData(html);
+		if (name === "index.html" && blocks.length !== 1) {
+			problems.push(`${name} has ${blocks.length} structured data blocks (application/ld+json), not 1`);
+		} else if (name !== "index.html" && blocks.length > 0) {
+			problems.push(`${name} has ${blocks.length} structured data block(s) (application/ld+json); only index.html should carry one`);
+		}
+		for (const text of blocks) {
 			let value: unknown;
 			try {
 				value = JSON.parse(text);

@@ -78,7 +78,7 @@ const RUN_ADDRESS = `if(/^\\/runs\\/(?!index\\.html\\/?$)[^/]+\\/?$/.test(locati
 // <head> (useHead). The build adds the stylesheet and the application's script to <head>. The
 // icons are the site's (src/seo.ts, ICONS); STRUCTURED_DATA, when given (the home page's, from
 // src/entry-server.tsx), is JSON-LD, already escaped for a script (src/seo.ts, jsonLd).
-export default function Document(props: { flags?: readonly string[]; runAddress?: boolean; structuredData?: string; children?: JSX.Element }) {
+export default function Document(props: { flags?: readonly string[]; runAddress?: boolean; children?: JSX.Element }) {
 	return (
 		<NoHydration>
 			<html lang="en">
@@ -103,7 +103,6 @@ export default function Document(props: { flags?: readonly string[]; runAddress?
 					{ICONS.map((icon) => (
 						<link rel={icon.rel} href={icon.href} type={icon.type} sizes={icon.sizes} />
 					))}
-					{props.structuredData ? <script type="application/ld+json" innerHTML={props.structuredData} /> : null}
 					<link rel="preload" href={geistMono} as="font" type="font/woff2" crossorigin="anonymous" />
 					<link rel="preload" href={circle} as="font" type="font/woff2" crossorigin="anonymous" media={`not all and ${LIGHT}`} />
 					<link rel="preload" href={square} as="font" type="font/woff2" crossorigin="anonymous" media={LIGHT} />

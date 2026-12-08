@@ -173,18 +173,30 @@ export function servingChecks(base: string): LiveCheck[] {
 	];
 }
 
+/** Whether BASE points at a PR preview host (*.preview.ledgermath.com), which must send X-Robots-Tag: noindex, nofollow. */
+const isPreviewBase = (base: string): boolean => {
+	try {
+		return /(?:^|\.)preview\.ledgermath\.com$/i.test(new URL(rooted(base)).hostname);
+	} catch {
+		return false;
+	}
+};
+
 /**
  * The checks of what the site tells crawlers and browsers' tabs, under BASE: robots.txt naming the
  * sitemap, the sitemap listing the home page on ledgermath.com, and each icon (src/seo.ts) of its
- * media type. A preview serves the same files.
+ * media type. A preview serves the same files, each with X-Robots-Tag: noindex, nofollow.
  */
 export function seoChecks(base: string): LiveCheck[] {
 	const at = (path: string) => new URL(path, rooted(base)).href;
 	const type = (href: string): LiveCheck["type"] => (href.endsWith(".svg") ? "image/svg+xml" : href.endsWith(".png") ? "image/png" : "image/x-icon");
+	const previewHeaders = isPreviewBase(base) ? { headers: { "x-robots-tag": ["noindex", "nofollow"] } } : {};
 	return [
-		{ url: at(ROBOTS_FILE), type: "text/plain", text: ["User-agent: *", `Sitemap: ${SITEMAP_URL}`] },
-		{ url: at(SITEMAP_FILE), type: "application/xml", text: ['<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">', `<loc>${SITE_URL}</loc>`] },
-		...[...ICONS.map((icon) => icon.href), LEGACY_ICON].map((href): LiveCheck => ({ url: at(href.slice(1)), type: type(href), text: href.endsWith(".svg") ? ["<svg"] : [] })),
+		{ url: at(ROBOTS_FILE), type: "text/plain", text: ["User-agent: *", `Sitemap: ${SITEMAP_URL}`], ...previewHeaders },
+		{ url: at(SITEMAP_FILE), type: "application/xml", text: ['<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">', `<loc>${SITE_URL}</loc>`], ...previewHeaders },
+		...[...ICONS.map((icon) => icon.href), LEGACY_ICON].map(
+			(href): LiveCheck => ({ url: at(href.slice(1)), type: type(href), text: href.endsWith(".svg") ? ["<svg"] : [], ...previewHeaders }),
+		),
 	];
 }
 

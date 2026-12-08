@@ -15,17 +15,19 @@ export type Icon = { rel: "icon" | "apple-touch-icon"; href: string; type?: stri
  * when a reader adds the site to the home screen. public/favicon.ico, named by no page, answers
  * the browsers and crawlers that ask for /favicon.ico whatever a page says.
  */
-export const SVG_ICON: Icon = { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" };
 export const PNG_ICON: Icon = { rel: "icon", href: "/favicon.png", type: "image/png", sizes: "96x96" };
+export const SVG_ICON: Icon = { rel: "icon", href: "/favicon.svg", type: "image/svg+xml", sizes: "any" };
 export const APPLE_TOUCH_ICON: Icon = { rel: "apple-touch-icon", href: "/apple-touch-icon.png", sizes: "180x180" };
-export const ICONS: readonly Icon[] = [SVG_ICON, PNG_ICON, APPLE_TOUCH_ICON];
+export const ICONS: readonly Icon[] = [PNG_ICON, SVG_ICON, APPLE_TOUCH_ICON];
 
 /** The file browsers and crawlers ask for whatever a page names, at the site's root. */
 export const LEGACY_ICON = "/favicon.ico";
 
-/** The licence of the data (the Runs and what is made from them): CC BY 4.0, as the runs repository's README says. */
+/** The licence of the benchmark data (the Runs and derived benchmark figures, excluding third-party AWS price-list records): CC BY 4.0, as the runs repository's README says. */
 export const DATA_LICENCE_URL = "https://creativecommons.org/licenses/by/4.0/";
 
+/** The data API's list of benchmark Series (the CC BY 4.0 benchmark dataset). */
+export const DATA_API_SERIES = `${API_ORIGIN}v1/series.json`;
 /** The data API's table of contents, from which every file of it is found. */
 export const DATA_API_INDEX = `${API_ORIGIN}v1/index.json`;
 
@@ -65,15 +67,14 @@ export const HOME_STRUCTURED_DATA = {
 			"@id": `${HOME_URL}#dataset`,
 			name: "LedgerMath Cloud Benchmarks",
 			description:
-				"Daily results of open-source benchmarks run on real AWS machines: CPU, operating system, NVMe, EBS, network and S3 latency and throughput, with the On-Demand and Spot prices of the machines. Each figure links to the Runs behind it.",
+				"Daily results of open-source benchmarks run on real AWS machines: CPU, operating system, NVMe, EBS, network, and S3 latency and throughput, plus EC2 Spot probes. Each figure links to the Runs behind it.",
 			url: HOME_URL,
-			sameAs: [REPOSITORY_URL],
 			license: DATA_LICENCE_URL,
 			isAccessibleForFree: true,
 			creator: { "@id": ORGANIZATION },
 			publisher: { "@id": ORGANIZATION },
-			keywords: ["cloud benchmarks", "AWS", "EC2", "S3", "EBS", "NVMe", "latency", "throughput", "cloud prices"],
-			distribution: [{ "@type": "DataDownload", encodingFormat: "application/json", contentUrl: DATA_API_INDEX }],
+			keywords: ["cloud benchmarks", "AWS", "EC2", "S3", "EBS", "NVMe", "latency", "throughput"],
+			distribution: [{ "@type": "DataDownload", encodingFormat: "application/json", contentUrl: DATA_API_SERIES }],
 		},
 	],
 };

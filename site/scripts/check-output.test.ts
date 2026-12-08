@@ -398,7 +398,7 @@ describe("the drawers pack", () => {
 
 describe("checkSeo: robots.txt, sitemap.xml, the icons and the structured data", () => {
 	const ICON_LINKS =
-		'<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="icon" href="/favicon.png" type="image/png" sizes="96x96"><link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">';
+		'<link rel="icon" href="/favicon.png" type="image/png" sizes="96x96"><link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">';
 	const LD = `<script type="application/ld+json">${jsonLd(HOME_STRUCTURED_DATA)}</script>`;
 	const ld = (value: unknown) => `<script type="application/ld+json">${typeof value === "string" ? value : JSON.stringify(value)}</script>`;
 	/** A page as the build writes its <head>: its canonical link, the icons, and EXTRA. */
@@ -474,9 +474,9 @@ describe("checkSeo: robots.txt, sitemap.xml, the icons and the structured data",
 	});
 
 	test("the icons: a page naming another set, a file the site lacks or at another size, favicon.ico missing or without 16 and 32 pixels", () => {
-		const fewer = '<link rel="icon" href="/favicon.svg" type="image/svg+xml">';
+		const fewer = '<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">';
 		expect(seo({ "regions/index.html": seoPage("/regions", "", fewer) })).toEqual([
-			`regions/index.html names the icons ["icon","/favicon.svg","image/svg+xml",null], not src/seo.ts's ICONS: ["apple-touch-icon","/apple-touch-icon.png",null,"180x180"], ["icon","/favicon.png","image/png","96x96"], ["icon","/favicon.svg","image/svg+xml",null]`,
+			`regions/index.html names the icons ["icon","/favicon.svg","image/svg+xml","any"], not src/seo.ts's ICONS: ["apple-touch-icon","/apple-touch-icon.png",null,"180x180"], ["icon","/favicon.png","image/png","96x96"], ["icon","/favicon.svg","image/svg+xml","any"]`,
 		]);
 		expect(seo({ "regions/index.html": seoPage("/regions", '<link rel="icon" href="data:,">') })[0]).toStartWith("regions/index.html names the icons");
 		// The home page's structured data names it as the logo, so that says so too.
@@ -486,32 +486,63 @@ describe("checkSeo: robots.txt, sitemap.xml, the icons and the structured data",
 		expect(seo({ "favicon.svg": "<html></html>" })).toEqual(["/favicon.svg is not an SVG image with its xmlns and viewBox"]);
 		expect(seo({ "favicon.ico": null })).toEqual(["the site lacks /favicon.ico, which browsers and crawlers ask for whatever a page names"]);
 		expect(seo({ "favicon.ico": publicFile("favicon.png") })).toEqual(["/favicon.ico is not an ICO file"]);
-		const only48 = new Uint8Array([0, 0, 1, 0, 1, 0, 48, 48, ...new Array(14).fill(0)]);
+		// Build a valid 1-entry 48x48 BMP-payload ICO so the size check (not header truncation) fires.
+		const dib48 = new Uint8Array(40);
+		const dibView = new DataView(dib48.buffer);
+		dibView.setUint32(0, 40, true);
+		dibView.setInt32(4, 48, true);
+		dibView.setInt32(8, 96, true);
+		const only48 = new Uint8Array(6 + 16 + dib48.length);
+		const icoView = new DataView(only48.buffer);
+		icoView.setUint16(2, 1, true);
+		icoView.setUint16(4, 1, true);
+		only48[6] = 48;
+		only48[7] = 48;
+		icoView.setUint32(6 + 8, dib48.length, true);
+		icoView.setUint32(6 + 12, 22, true);
+		only48.set(dib48, 22);
 		expect(seo({ "favicon.ico": only48 })).toEqual(["/favicon.ico holds images of 48 pixels, not 16 and 32"]);
 	});
 
-	test("the structured data: the home page's must describe the WebSite, the Organization and the Dataset", () => {
-		expect(seo({ "index.html": seoPage("/") })).toEqual(["index.html has no structured data (application/ld+json) describing its WebSite, Organization, Dataset"]);
+	test("the structured data: the home page's must describe the WebSite, the Organization and the Dataset, with exactly one block on / and none elsewhere", () => {
+		expect(seo({ "index.html": seoPage("/") })).toEqual([
+			"index.html has 0 structured data blocks (application/ld+json), not 1",
+			"index.html has no structured data (application/ld+json) describing its WebSite, Organization, Dataset",
+		]);
+		expect(seo({ "index.html": seoPage("/", LD + LD) })).toEqual(["index.html has 2 structured data blocks (application/ld+json), not 1"]);
 		expect(seo({ "index.html": seoPage("/", ld({ "@context": "https://schema.org", "@type": "WebSite", url: "https://ledgermath.com/" })) })).toEqual([
 			"index.html has no structured data (application/ld+json) describing its Organization, Dataset",
+		]);
+		expect(seo({ "regions/index.html": seoPage("/regions", LD) })).toEqual([
+			"regions/index.html has 1 structured data block(s) (application/ld+json); only index.html should carry one",
 		]);
 	});
 
 	test("the structured data: one that does not parse, is not schema.org's, holds a < unescaped, or names an address the site lacks or does not allow", () => {
-		const on = (extra: string) => seo({ "regions/index.html": seoPage("/regions", extra) });
-		expect(on(ld("{not json"))[0]).toStartWith("regions/index.html has structured data (application/ld+json) that does not parse: ");
-		expect(on(ld({ "@context": "http://schema.org", "@type": "WebPage" }))).toEqual(['regions/index.html has structured data whose @context is not "https://schema.org"']);
-		expect(on(ld({ "@context": "https://schema.org", name: "a <b> c" }))).toEqual([
-			"regions/index.html has a < in its structured data, which should be written \\u003c so that no </script> in a value can end the script",
-		]);
-		expect(on(ld({ "@context": "https://schema.org", logo: "https://ledgermath.com/logo.png", url: "https://ledgermath.com/regions" }))).toEqual([
-			"regions/index.html's structured data names https://ledgermath.com/logo.png (logo), which the site lacks",
-		]);
-		expect(on(ld({ "@context": "https://schema.org", sameAs: ["https://github.com/smrdotgg/ledgermath", "https://example.com/"], license: "https://creativecommons.org/licenses/by/4.0/" }))).toEqual([
-			"regions/index.html's structured data names https://example.com/ (sameAs): not the site, the data API, or one of src/seo.ts's STRUCTURED_DATA_LINKS_OUT",
-		]);
+		const on = (extra: string) => seo({ "index.html": seoPage("/", extra) });
+		expect(on(ld("{not json"))[0]).toStartWith("index.html has structured data (application/ld+json) that does not parse: ");
+		expect(on(ld({ "@context": "http://schema.org", "@type": "WebPage" }))).toContain('index.html has structured data whose @context is not "https://schema.org"');
+		expect(on(ld({ "@context": "https://schema.org", name: "a <b> c" }))).toContain(
+			"index.html has a < in its structured data, which should be written \\u003c so that no </script> in a value can end the script",
+		);
+		expect(on(ld({ "@context": "https://schema.org", logo: "https://ledgermath.com/logo.png", url: "https://ledgermath.com/regions" }))).toContain(
+			"index.html's structured data names https://ledgermath.com/logo.png (logo), which the site lacks",
+		);
+		expect(on(ld({ "@context": "https://schema.org", sameAs: ["https://github.com/smrdotgg/ledgermath", "https://example.com/"], license: "https://creativecommons.org/licenses/by/4.0/" }))).toContain(
+			"index.html's structured data names https://example.com/ (sameAs): not the site, the data API, or one of src/seo.ts's STRUCTURED_DATA_LINKS_OUT",
+		);
 		// @id names a node, not a file: its fragment is never looked up.
-		expect(on(ld({ "@context": "https://schema.org", "@id": "https://ledgermath.com/#nothing", contentUrl: "https://api.ledgermath.com/v1/anything.json" }))).toEqual([]);
+		expect(
+			on(
+				ld({
+					"@context": "https://schema.org",
+					"@graph": [
+						...HOME_STRUCTURED_DATA["@graph"],
+						{ "@type": "Thing", "@id": "https://ledgermath.com/#nothing", contentUrl: "https://api.ledgermath.com/v1/anything.json" },
+					],
+				}),
+			),
+		).toEqual([]);
 	});
 });
 

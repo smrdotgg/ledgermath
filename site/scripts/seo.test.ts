@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { API_ORIGIN, HOME, REPOSITORY_URL } from "../src/pages.text";
-import { DATA_API_INDEX, DATA_LICENCE_URL, HOME_STRUCTURED_DATA, ICONS, jsonLd, LEGACY_ICON, PNG_ICON, STRUCTURED_DATA_LINKS_OUT } from "../src/seo";
+import { DATA_API_INDEX, DATA_API_SERIES, DATA_LICENCE_URL, HOME_STRUCTURED_DATA, ICONS, jsonLd, LEGACY_ICON, PNG_ICON, STRUCTURED_DATA_LINKS_OUT } from "../src/seo";
 import { icoSizes, pngSize, structuredData } from "./check-output";
 
 const PUBLIC = join(import.meta.dir, "..", "public");
@@ -41,15 +41,18 @@ describe("the home page's structured data", () => {
 		expect(byType("Organization")).toMatchObject({ name: "LedgerMath", url: "https://ledgermath.com/", logo: `https://ledgermath.com${PNG_ICON.href}`, sameAs: [REPOSITORY_URL] });
 	});
 
-	test("the data set: free, under the data's licence (CC BY 4.0), downloadable as JSON from the data API's table of contents", () => {
+	test("the data set: free, under the data's licence (CC BY 4.0), downloadable as JSON from the benchmark Series list", () => {
 		const dataset = byType("Dataset");
 		expect(dataset).toMatchObject({ name: "LedgerMath Cloud Benchmarks", url: "https://ledgermath.com/", license: DATA_LICENCE_URL, isAccessibleForFree: true });
+		expect(dataset.sameAs).toBeUndefined();
 		expect(DATA_LICENCE_URL).toBe("https://creativecommons.org/licenses/by/4.0/");
 		expect(DATA_API_INDEX).toBe(`${API_ORIGIN}v1/index.json`);
-		expect(dataset.distribution).toEqual([{ "@type": "DataDownload", encodingFormat: "application/json", contentUrl: "https://api.ledgermath.com/v1/index.json" }]);
-		// Google asks a Dataset's description for 50 to 5000 characters.
+		expect(DATA_API_SERIES).toBe(`${API_ORIGIN}v1/series.json`);
+		expect(dataset.distribution).toEqual([{ "@type": "DataDownload", encodingFormat: "application/json", contentUrl: "https://api.ledgermath.com/v1/series.json" }]);
+		// Google asks a Dataset's description for 50 to 5000 characters, and CC BY 4.0 covers benchmark results only (excluding AWS price-list records).
 		expect((dataset.description as string).length).toBeGreaterThanOrEqual(50);
 		expect((dataset.description as string).length).toBeLessThanOrEqual(5000);
+		expect((dataset.description as string).toLowerCase()).not.toContain("on-demand");
 	});
 
 	test("the licence the data's README gives is the licence the structured data names", () => {
@@ -65,10 +68,10 @@ describe("the home page's structured data", () => {
 });
 
 describe("the icons of public/", () => {
-	test("each page names the SVG, a 96-pixel PNG (a multiple of 48, as Google asks) and a 180-pixel apple-touch-icon", () => {
+	test("each page names the 96-pixel PNG (a multiple of 48, as Google asks), the scalable SVG after it, and a 180-pixel apple-touch-icon", () => {
 		expect(ICONS).toEqual([
-			{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
 			{ rel: "icon", href: "/favicon.png", type: "image/png", sizes: "96x96" },
+			{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml", sizes: "any" },
 			{ rel: "apple-touch-icon", href: "/apple-touch-icon.png", sizes: "180x180" },
 		]);
 	});
@@ -92,9 +95,11 @@ describe("the icons of public/", () => {
 		expect(icoSizes(read(LEGACY_ICON))).toEqual([16, 32]);
 	});
 
-	test("pngSize and icoSizes refuse what is not a PNG or an ICO", () => {
+	test("pngSize and icoSizes refuse what is not a complete PNG or ICO (including truncated files)", () => {
 		expect(pngSize(new TextEncoder().encode("<svg/>"))).toBeNull();
+		expect(pngSize(read("/favicon.png").subarray(0, 24))).toBeNull();
 		expect(icoSizes(new TextEncoder().encode("<svg/>"))).toBeNull();
 		expect(icoSizes(new Uint8Array([0, 0, 1, 0, 0, 0]))).toBeNull();
+		expect(icoSizes(read(LEGACY_ICON).subarray(0, 6 + 32))).toBeNull();
 	});
 });

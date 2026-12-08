@@ -33,19 +33,21 @@ describe("what is checked", () => {
 		]);
 	});
 
-	test("robots.txt naming the sitemap, the sitemap listing the home page on ledgermath.com, and each icon of its media type, under any base", () => {
+	test("robots.txt naming the sitemap, the sitemap listing the home page on ledgermath.com, and each icon of its media type, under any base (requiring X-Robots-Tag on previews)", () => {
+		const preview = { headers: { "x-robots-tag": ["noindex", "nofollow"] } };
 		expect(seoChecks("https://pr-1.preview.ledgermath.com")).toEqual([
-			{ url: "https://pr-1.preview.ledgermath.com/robots.txt", type: "text/plain", text: ["User-agent: *", "Sitemap: https://ledgermath.com/sitemap.xml"] },
-			{ url: "https://pr-1.preview.ledgermath.com/sitemap.xml", type: "application/xml", text: ['<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">', "<loc>https://ledgermath.com/</loc>"] },
-			{ url: "https://pr-1.preview.ledgermath.com/favicon.svg", type: "image/svg+xml", text: ["<svg"] },
-			{ url: "https://pr-1.preview.ledgermath.com/favicon.png", type: "image/png", text: [] },
-			{ url: "https://pr-1.preview.ledgermath.com/apple-touch-icon.png", type: "image/png", text: [] },
-			{ url: "https://pr-1.preview.ledgermath.com/favicon.ico", type: "image/x-icon", text: [] },
+			{ url: "https://pr-1.preview.ledgermath.com/robots.txt", type: "text/plain", text: ["User-agent: *", "Sitemap: https://ledgermath.com/sitemap.xml"], ...preview },
+			{ url: "https://pr-1.preview.ledgermath.com/sitemap.xml", type: "application/xml", text: ['<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">', "<loc>https://ledgermath.com/</loc>"], ...preview },
+			{ url: "https://pr-1.preview.ledgermath.com/favicon.png", type: "image/png", text: [], ...preview },
+			{ url: "https://pr-1.preview.ledgermath.com/favicon.svg", type: "image/svg+xml", text: ["<svg"], ...preview },
+			{ url: "https://pr-1.preview.ledgermath.com/apple-touch-icon.png", type: "image/png", text: [], ...preview },
+			{ url: "https://pr-1.preview.ledgermath.com/favicon.ico", type: "image/x-icon", text: [], ...preview },
 		]);
+		expect(seoChecks("https://ledgermath.com").every((c) => c.headers === undefined)).toBe(true);
 	});
 
 	test("an icon or the sitemap served as another media type fails; with charset after it, it passes", async () => {
-		const [, sitemap, svg] = seoChecks("https://ledgermath.com/") as [LiveCheck, LiveCheck, LiveCheck];
+		const [, sitemap, , svg] = seoChecks("https://ledgermath.com/") as [LiveCheck, LiveCheck, LiveCheck, LiveCheck];
 		const served = (body: string, type: string) => async () => new Response(body, { status: 200, headers: { "content-type": type } });
 		const xml = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n<url><loc>https://ledgermath.com/</loc></url>\n</urlset>\n';
 		expect(await checkLiveOnce(sitemap, served(xml, "application/xml; charset=utf-8"))).toEqual([]);

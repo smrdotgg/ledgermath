@@ -76,9 +76,15 @@ describe("sitemapXml", () => {
 });
 
 describe("readSitemap", () => {
-	test("reads back what sitemapXml writes", () => {
+	test("reads back what sitemapXml writes, emitting <lastmod> only on data-driven pages", () => {
 		const urls = sitemapUrls(["/", "/regions", "/docs/"]);
-		expect(readSitemap(sitemapXml(urls, "2026-11-19"))).toEqual({ urls: urls.map((loc) => ({ loc, lastmod: "2026-11-19" })) });
+		expect(readSitemap(sitemapXml(urls, "2026-11-19"))).toEqual({
+			urls: [
+				{ loc: "https://ledgermath.com/", lastmod: "2026-11-19" },
+				{ loc: "https://ledgermath.com/docs/", lastmod: null },
+				{ loc: "https://ledgermath.com/regions", lastmod: "2026-11-19" },
+			],
+		});
 	});
 
 	test("says what is wrong with anything else", () => {
