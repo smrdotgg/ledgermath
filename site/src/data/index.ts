@@ -34,6 +34,7 @@
  *    build wrote, figure for figure. Nothing else of the tree reaches the browser.
  */
 
+import { matrixCadence } from "./cadence";
 import { regionMatrices, type RegionsData } from "./regions";
 import { PRIMARY_AZ, timetable as timetableOf, type TimetableRow } from "./timetable";
 import { benchmarkDocsUrl, DOCS_URL, HEADLINE_CHOICES, type HeadlineChoice } from "./headline";
@@ -46,6 +47,7 @@ export type { HeadlineChoice, Section } from "./headline";
 export type { Percentiles, SeriesRow, Tree } from "./tree";
 export { AWS_REGIONS, COST_UNITS, SUBSYSTEMS, TIMETABLE_ROWS } from "./timetable";
 export type { AzCard, AzFigure, AzKey, MatrixKey, RegionMatrix, RegionsData } from "./regions";
+export type { Cadence, MatrixCadence } from "./cadence";
 export type { Cells, CostKey, MethodKey, Subsystem, TimetableCell, TimetableRow } from "./timetable";
 
 // ---------------------------------------------------------------- what siteData gives
@@ -264,6 +266,9 @@ function machine(prices: PriceFile, instanceType: string, series: readonly Serie
 // ---------------------------------------------------------------- siteData
 
 /** Everything the pages show, from TREE. Throws when the tree contradicts itself; see `notes` for what it lacks. */
+/** The matrices with how fast each of their cells fills on the machine type they show (./cadence.ts). */
+const withCadence = (regions: RegionsData): RegionsData => ({ ...regions, cadence: matrixCadence(regions.machine) });
+
 export function siteData(tree: Tree): SiteData {
 	const notes: string[] = [];
 	const series = tree.seriesList.series;
@@ -326,7 +331,7 @@ export function siteData(tree: Tree): SiteData {
 		rounds,
 		timetable,
 		timetableNotes,
-		regions: regionMatrices(series, tree.prices.measured.region),
+		regions: withCadence(regionMatrices(series, tree.prices.measured.region)),
 		region: tree.prices.measured.region,
 		newestRunStartedAt: tree.index.newest_run_started_at,
 		priceDate: tree.index.prices.newest.date,

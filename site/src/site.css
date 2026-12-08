@@ -360,7 +360,14 @@ tbody:first-of-type .section th { padding-top: 0; }
 .regions { --mx-u: #c4c4c4; --fast: oklch(.74 .11 235); --slow: oklch(.78 .13 65); --asym: oklch(.7 .16 42); }
 @media (prefers-color-scheme: light) { .regions { --mx-u: #3d3d3d; --fast: oklch(.52 .13 240); --slow: oklch(.62 .14 62); --asym: oklch(.55 .17 38); } }
 .rg-opts { display: flex; flex-wrap: wrap; gap: .75rem 2.5rem; min-height: 1.75rem; }
-.rg-what { margin-top: 2rem; color: var(--muted); font-size: .8125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rg-cap { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-top: 2rem; }
+.rg-what { min-width: 0; color: var(--muted); font-size: .8125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Still collecting: one line, no taller than the caption's, so that nothing below it moves. */
+.rg-collecting { flex: none; display: inline-flex; align-items: center; gap: .45rem; color: var(--fg); font-size: .75rem; line-height: 1; white-space: nowrap; }
+.rg-collecting::before { content: ""; width: .45rem; height: .45rem; border-radius: 50%; background: var(--slow); animation: rg-pulse 2s ease-in-out infinite; }
+@keyframes rg-pulse { 50% { opacity: .35; } }
+@media (prefers-color-scheme: light) { .rg-collecting::before { border-radius: 0; } }
+@media (prefers-reduced-motion: reduce) { .rg-collecting::before { animation: none; } }
 .rg-view { display: flow-root; }
 .rg-readout, .rg-count { color: var(--fg); font-weight: normal; font-variant-numeric: tabular-nums; }
 .rg-chart { margin-top: .75rem; }
@@ -443,6 +450,9 @@ tbody:first-of-type .section th { padding-top: 0; }
   /* Two lines whatever the caption says, and the options side by side on one row (each name above
      its pills), so that switching measure moves nothing below the controls on a phone either. */
   .rg-what { white-space: normal; min-height: 3em; line-height: 1.5; }
+  /* The caption keeps its two lines: still collecting sits in the gap above it, out of the flow. */
+  .rg-cap { position: relative; }
+  .rg-collecting { position: absolute; bottom: 100%; left: 0; margin-bottom: .5rem; }
   .rg-opts { flex-wrap: nowrap; gap: 1.5rem; overflow-x: auto; }
   .rg-opts .control { flex: none; flex-direction: column; align-items: flex-start; gap: .5rem; }
   .rg-opts .control-name { width: auto; }

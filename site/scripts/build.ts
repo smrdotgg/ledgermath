@@ -223,7 +223,7 @@ function writePageModules(tree: Tree, views: WindowViews, dir: string, root: str
 			packs: views.packs("regions", (d) => d.regions),
 			consts: [drawersConst],
 			component: "Regions",
-			render: "<RegionsPage data={props.data} regions={regions} drawers={drawers} />",
+			render: "<RegionsPage data={props.data} regions={regions} shown={shown} drawers={drawers} />",
 		}),
 	);
 	const all = views.data("all");

@@ -12,6 +12,7 @@
  */
 import { AWS_REGIONS, type Cells, S3_THROUGHPUT_VARIANTS, candidates, cellOf, type RowDef, s3FixturesService, selectCells, type TimetableCell, type TimetableRow } from "./timetable";
 import type { SeriesRow } from "./tree";
+import type { MatrixCadence } from "./cadence";
 
 /** The primary machine type every matrix targets, and the fallback kept until all 7 Regions have counted Runs on it. */
 export const MATRIX_MACHINE = "c8gn.8xlarge";
@@ -130,7 +131,8 @@ export type AzCard = {
 	throughput: { streams: number; by: Record<AzKey, AzFigure> }[];
 };
 
-export type RegionsData = { regions: readonly string[]; machine: string; matrices: RegionMatrix[]; az: AzCard };
+/** CADENCE: how fast each cell fills on `machine`, from schedule.json (./cadence.ts); siteData gives it. */
+export type RegionsData = { regions: readonly string[]; machine: string; matrices: RegionMatrix[]; az: AzCard; cadence?: MatrixCadence };
 
 /** The peers' machine types, in the timetable's order of preference (its net rows' `ref`). */
 export const AZ_MACHINES = ["c8g.2xlarge", "c8i.2xlarge"] as const;

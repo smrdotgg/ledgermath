@@ -69,6 +69,24 @@ export function windowInfo(tree: Pick<Tree, "windows">): WindowInfo {
 	return { default: available.includes(PREFERRED_WINDOW) ? PREFERRED_WINDOW : "all", available, bounds, generatedAt };
 }
 
+/** What a window-aware page renders (src/windows.tsx's Windowed): its figures, and the window they are of. */
+export type Shown<T> = { value: T; window: SiteWindow };
+
+/**
+ * What a window-aware page shows when the reader's window is W: BAKED, of INFO's default window,
+ * where W is the default or has no pack; W's pack once HELD holds it; until then LAST, the figures
+ * on screen with their own window, and `load` the pack to fetch. The figures and their window come
+ * as one, so what a page says of its window is of the figures it shows. LAST again, the same object,
+ * where nothing changed.
+ */
+export function shownIn<T>(info: Pick<WindowInfo, "default">, w: SiteWindow, packs: Record<string, string>, held: Record<string, unknown>, baked: T, last: Shown<T>): { shown: Shown<T>; load: string | null } {
+	const same = (value: T, window: SiteWindow): Shown<T> => (last.value === value && last.window === window ? last : { value, window });
+	const url = w === info.default ? undefined : packs[w];
+	if (!url) return { shown: same(baked, info.default), load: null };
+	if (held[url] !== undefined) return { shown: same(held[url] as T, w), load: null };
+	return { shown: last, load: url };
+}
+
 /** The window a value names, if it is one INFO gives; null otherwise. */
 export function windowOfValue(value: string | null | undefined, info: Pick<WindowInfo, "available"> | null): SiteWindow | null {
 	if (!value || !info) return null;

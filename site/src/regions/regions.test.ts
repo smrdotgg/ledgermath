@@ -2,9 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { MATRIX_MACHINE, MATRIX_MACHINES, MATRICES, pickMatrixMachine, regionMatrices } from "../data/regions";
 import { AWS_REGIONS, cellOf, s3FixturesService, type TimetableCell } from "../data/timetable";
 import type { SeriesRow } from "../data/tree";
-import { azNote, azRows, caption, cellShown, cellTitle, matrixKey, MEASURES } from "./said";
+import { azNote, azRows, caption, cellShown, cellTitle, collecting, etaSaid, matrixKey, MEASURES, type Pct } from "./said";
 import { cellColours, contrast, COOL, css, ramp, speedScale, TEXT, toSrgb, WARM } from "./scale";
 import { asymmetry, diagonal, givenReceived, logDomain, logScale, logTicks, nearest, pairAt, pairs, penalty, placeLabels, placeNames, ratioSaid, tier, times } from "./stats";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { type Cadence, matrixCadence, type ScheduleFile } from "../data/cadence";
+import type { Cells } from "../data/timetable";
+import { type Shown, shownIn } from "../data/windows";
 
 const AZ: Record<string, string> = {
 	"us-east-2": "use2-az1",
@@ -508,4 +513,156 @@ describe("the charts' axes and labels", () => {
 		}
 	});
 
+});
+
+describe("the still-collecting words beside the caption", () => {
+	const WINDOWS = ["1d", "7d", "30d", "365d", "all"] as const;
+	type W = (typeof WINDOWS)[number];
+	/** The live schedule's paces: us-east-2 (row 0) boots 4 times a day, 200 operations to its own bucket and 50 elsewhere; the six remote Regions twice, 50. */
+	const LIVE: Cadence[][] = AWS_REGIONS.map((_, i) => AWS_REGIONS.map((_, j) => (i === 0 ? [4, j === 0 ? 200 : 50] : [2, 50]) as Cadence));
+	/** Every Region twice a day, 50 operations a boot: the c8gn.8xlarge schedule. */
+	const TWICE: Cadence[][] = AWS_REGIONS.map(() => AWS_REGIONS.map(() => [2, 50] as Cadence));
+	/** A 7×7 matrix whose first FILLED cells have a figure at every percentile, the rest a Series of COUNTED Runs and OPS successful operations with none (or no Series at all, OPS null). */
+	function matrixOf(filled: number, counted = 0, ops: number | null = 0): Cells[] {
+		const figure = { p50: 1e6, p99: 2e6, p99_9: 3e6, rate: 1e9 };
+		return AWS_REGIONS.map((_, i) =>
+			AWS_REGIONS.map((_, j) => {
+				if (i * 7 + j < filled) return { id: `c${i}${j}`, counted: 40, ops: 2000, ...figure } as unknown as TimetableCell;
+				if (ops === null) return { absent: "not measured" };
+				return { id: `c${i}${j}`, counted, ops, p50: ops >= 2 ? 1e6 : null, p99: ops >= 100 ? 2e6 : null, p99_9: null, rate: null } as unknown as TimetableCell;
+			}),
+		);
+	}
+	const say = (measure: Parameters<typeof collecting>[0], cells: Cells[], pct: Pct, w: W = "30d", cadence: (Cadence | null)[][] = TWICE) => collecting(measure, cells, pct, w, WINDOWS, cadence);
+
+	test("more than eight dashes: it speaks; eight or fewer: silence", () => {
+		expect(say("tcp", matrixOf(49 - 9), "p50")).toBe("Collecting data · ~12 hours");
+		expect(say("tcp", matrixOf(49 - 8), "p50")).toBeNull();
+		expect(say("throughput", matrixOf(49), "p50")).toBeNull();
+		expect(say("throughput", matrixOf(0, 0, null), "p50")).toBe("Collecting data · ~12 hours");
+	});
+
+	test("the ETA counts the successful operations the cell has, not its Runs", () => {
+		// The live 30d remote aged GETs: 12 counted Runs, 450 successful requests; 11 more boots of 50, twice a day.
+		expect(say("aged", matrixOf(0, 12, 450), "p99_9")).toBe("Collecting data · ~6 days");
+		expect(say("tcp", matrixOf(0, 1, 50), "p99")).toBe("Collecting data · ~12 hours");
+		expect(say("tcp", matrixOf(0, 0, 0), "p99")).toBe("Collecting data · ~24 hours");
+		expect(say("tcp", matrixOf(0, 0, 0), "p99_9")).toBe("Collecting data · ~10 days");
+		// Twelve Runs that gave only 100 successful requests are 18 boots short, not 0.
+		expect(say("tcp", matrixOf(0, 12, 100), "p99_9")).toBe("Collecting data · ~9 days");
+	});
+
+	test("an aged GET waits no longer than any other GET: its objects are seeded whatever the machine type", () => {
+		expect(say("aged", matrixOf(0), "p50")).toBe(say("warm", matrixOf(0), "p50"));
+		expect(say("aged", matrixOf(0, 0, null), "p50")).toBe("Collecting data · ~12 hours");
+	});
+
+	test("each cell at its own machine's pace: a Region booting 4 times a day fills in half the time", () => {
+		const four = AWS_REGIONS.map(() => AWS_REGIONS.map(() => [4, 50] as Cadence));
+		expect(say("tcp", matrixOf(0), "p99", "30d", four)).toBe("Collecting data · ~12 hours");
+		expect(say("tcp", matrixOf(0), "p99_9", "30d", four)).toBe("Collecting data · ~5 days");
+		// The slowest dash says when: the remote rows, at twice a day.
+		expect(say("tcp", matrixOf(0), "p99_9", "30d", LIVE)).toBe("Collecting data · ~10 days");
+		// A dash the schedule never fills is left out; none left, nothing said.
+		const none = AWS_REGIONS.map(() => AWS_REGIONS.map(() => null));
+		expect(say("tcp", matrixOf(0), "p50", "30d", none)).toBeNull();
+		expect(collecting("tcp", matrixOf(0), "p50", "30d", WINDOWS, undefined)).toBeNull();
+	});
+
+	test("a window too short for P99.9 names the one that can, by whether any cell already has it or a shorter window can", () => {
+		// The live 7d view: the us-east-2 row has its P99.9 (4 boots a day of 50 or 200), the remote rows cannot (7 × 2 × 50 = 700).
+		const partial = matrixOf(7, 14, 1400);
+		expect(say("tcp", partial, "p99_9", "7d", LIVE)).toBe("30d for more P99.9 cells");
+		// On LIVE, 7d already holds the us-east-2 row (1,400–5,600 ops), so 1d says "for more", not "needs".
+		expect(say("tcp", matrixOf(0), "p99_9", "1d", LIVE)).toBe("30d for more P99.9 cells");
+		// On c8gn.8xlarge warm GET, the home bucket holds 2,800 ops in 7d (2 boots × 200 × 7), while remotes hold 700.
+		const warmC8gn: Cadence[][] = AWS_REGIONS.map((_, i) => AWS_REGIONS.map((_, j) => (i === 0 && j === 0 ? [2, 200] : [2, 50]) as Cadence));
+		expect(say("warm", matrixOf(0), "p99_9", "1d", warmC8gn)).toBe("30d for more P99.9 cells");
+		// When no intermediate window can hold any cell (all 49 at 2 boots × 50 = 700 in 7d), only 30d shows any.
+		expect(say("tcp", matrixOf(0), "p99_9", "1d", TWICE)).toBe("P99.9 needs the 30d window");
+		expect(say("tcp", matrixOf(0), "p99_9", "7d", TWICE)).toBe("P99.9 needs the 30d window");
+		// None has it yet, but the us-east-2 row can in 7d (4 × 50 × 7 = 1,400): more, not only.
+		expect(say("aged", matrixOf(0), "p99_9", "7d", LIVE)).toBe("30d for more P99.9 cells");
+		// 1d holds 2 × 50 = 100: P99 fits.
+		expect(say("tcp", matrixOf(0), "p99", "1d")).toBe("Collecting data · ~24 hours");
+		expect(collecting("tcp", matrixOf(0), "p99_9", "1d", ["1d", "all"], TWICE)).toBe("P99.9 needs the all window");
+	});
+
+	test("no longer window that can hold it: no countdown", () => {
+		expect(collecting("tcp", matrixOf(0), "p99_9", "7d", ["1d", "7d"], TWICE)).toBe("Window too short for P99.9");
+		expect(collecting("tcp", matrixOf(7, 14, 1400), "p99_9", "1d", ["1d"], LIVE)).toBe("Window too short for P99.9");
+	});
+
+	test("hours up to three days, days beyond", () => {
+		expect([12, 48, 72, 84, 240, 4.8].map(etaSaid)).toEqual(["~12 hours", "~48 hours", "~72 hours", "~4 days", "~10 days", "~5 hours"]);
+	});
+
+	test("never more than five words", () => {
+		const said = WINDOWS.flatMap((w) => (["throughput", "warm", "aged", "tcp", "tls"] as const).flatMap((m) => (["p50", "p99", "p99_9"] as const).flatMap((p) => [say(m, matrixOf(0), p, w, LIVE), say(m, matrixOf(7, 14, 1400), p, w, LIVE)])));
+		for (const s of said) if (s) expect(s.split(/\s+/).filter((word) => word !== "·").length).toBeLessThanOrEqual(5);
+	});
+});
+
+describe("each matrix cell's pace, from schedule.json", () => {
+	const schedule = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "..", "schedule.json"), "utf8")) as ScheduleFile;
+	/** The machine type the matrices show. */
+	const MATRIX_MACHINE = regionMatrices([]).machine;
+	const at = (key: string, i: number, j: number, machine = MATRIX_MACHINE, s = schedule) => matrixCadence(machine, s)[key as keyof ReturnType<typeof matrixCadence>]![i]![j];
+
+	test("the home Region at its target's boots, its own bucket at the primary entry's samples; the remote Regions at theirs", () => {
+		const home = schedule.targets.find((t) => t.instance_type === MATRIX_MACHINE)!.boots_utc.length;
+		const remote = schedule.remote_targets!.find((t) => t.zone.startsWith(AWS_REGIONS[1]!) && t.instance_type === MATRIX_MACHINE)!.boots_utc.length;
+		expect(at("s3-get-reused", 0, 0)).toEqual([home, 200]);
+		expect(at("s3-get-reused", 0, 1)).toEqual([home, 50]);
+		expect(at("s3-get-reused", 1, 1)).toEqual([remote, 50]);
+		expect(at("s3-get-reused", 1, 0)).toEqual([remote, 50]);
+		expect(at("s3-get-aged-new", 3, 5)).toEqual([remote, 50]);
+		expect(at("tcp-rtt", 0, 6)).toEqual([home, 50]);
+		expect(at("tcp-rtt", 6, 0)).toEqual([remote, 50]);
+		expect(at("s3-throughput-16", 2, 4)).not.toBeNull();
+	});
+
+	test("every cell of every matrix has a pace on the machine the matrices show", () => {
+		const all = matrixCadence(MATRIX_MACHINE, schedule);
+		for (const m of MATRICES) for (const row of all[m.key]!) for (const c of row) expect(c).not.toBeNull();
+	});
+
+	test("another machine type follows the schedule's own boots: every Region twice a day", () => {
+		const moved = structuredClone(schedule);
+		for (const t of moved.remote_targets!) t.instance_type = "c8gn.8xlarge";
+		moved.targets.push({ instance_type: "c8gn.8xlarge", zone: moved.targets[0]!.zone, boots_utc: ["00:55", "12:55"] });
+		for (const e of moved.benchmarks) if (e.instance_types?.includes(MATRIX_MACHINE)) e.instance_types.push("c8gn.8xlarge");
+		for (let i = 0; i < 7; i++) expect(at("tcp-rtt", i, (i + 1) % 7, "c8gn.8xlarge", moved)![0]).toBe(2);
+		expect(at("s3-get-aged-reused", 4, 4, "c8gn.8xlarge", moved)).toEqual([2, 50]);
+		expect(at("tcp-rtt", 0, 1, "m9z.nope", moved)).toBeNull();
+	});
+});
+
+describe("a window-aware page's figures and the window they are of", () => {
+	const info = { default: "30d" as const };
+	const packs = { "7d": "/w7.json", "1d": "/w1.json" };
+	const baked = { of: "30d" };
+	const start: Shown<{ of: string }> = { value: baked, window: "30d" };
+
+	test("a window picked whose pack is not in yet: the figures on screen, with their own window", () => {
+		const r = shownIn(info, "7d", packs, {}, baked, start);
+		expect(r.shown).toBe(start);
+		expect(r.load).toBe("/w7.json");
+	});
+
+	test("its pack in: its figures and its name together", () => {
+		const seven = { of: "7d" };
+		const r = shownIn(info, "7d", packs, { "/w7.json": seven }, baked, start);
+		expect(r.shown).toEqual({ value: seven, window: "7d" });
+		expect(r.load).toBeNull();
+		// Then 1d picked, its pack failing: 7d's figures stay, still said to be 7d's.
+		const stuck = shownIn(info, "1d", packs, { "/w7.json": seven }, baked, r.shown);
+		expect(stuck.shown).toBe(r.shown);
+		expect(stuck.shown.window).toBe("7d");
+	});
+
+	test("the default window, or one without a pack: the baked figures, of the default window; the same object when nothing changed", () => {
+		expect(shownIn(info, "30d", packs, {}, baked, start).shown).toBe(start);
+		expect(shownIn(info, "365d", packs, {}, baked, { value: { of: "7d" }, window: "7d" }).shown).toEqual({ value: baked, window: "30d" });
+	});
 });
