@@ -33,6 +33,7 @@ import { eachAtMost, type RecordStore, type ReduceCounts, reduceStreams, type St
 import { compareText, type FetchBlob, parseDumpIndex, type Run, type RunExit, type RunFile } from "../../run";
 import { leastCount, PERCENTILES, SUB_BINS, TALLY_PRECISION, percentileOfSorted } from "../../requests/v1/numbers";
 import { type BlobMap, type Facts, failureText, LEFT_OUT, type LeftOut, SPLIT_FACTS, type SplitFact, splitFacts } from "../../runs/v1/facts";
+import { PUBLISHED_LEFT_OUT } from "../../runs/v1/words";
 import { groupLetter } from "../../runs/v1/index";
 import { countProblem } from "../../runs/v1/stream";
 import { type CitedRun, compareSeries, readRuns, type SeriesIdentity, seriesIdentity, seriesKey, seriesKeyText, type UnreadableRun } from "../../series";
@@ -390,7 +391,7 @@ export function derive(files: readonly RunFile[], gathered: Gathered): Derivatio
 		percentiles: PERCENTILE_FIGURES.map(({ name, perMille }) => ({ name, per_mille: perMille, least_count: leastCount(perMille) })),
 		histogram: { bins_per_doubling: SUB_BINS, exact_below_ns: 2 * SUB_BINS, precision: TALLY_PRECISION, definition: DEFINITIONS.histogram as string },
 		split_on: SPLIT_FACTS,
-		left_out: LEFT_OUT,
+		left_out: PUBLISHED_LEFT_OUT,
 		runs_read: files.length,
 		unreadable,
 		derivations: [...bySeries.values()].map(deriveSeries).sort((a, b) => compareSeries(a.series, b.series)),

@@ -34,7 +34,8 @@
 import { eachAtMost, type RecordStore, type ReduceCounts, reduceStreams, type StreamReducer } from "../../records";
 import { compareText, type FetchBlob, parseDumpIndex, type Run, type RunFile } from "../../run";
 import { compareSeries, partition, type ReadRun, readRuns, seriesIdentity, seriesKey } from "../../series";
-import { type BlobMap, changedKeys, type Facts, failureText, LEFT_OUT, NOT_SPLIT_ON, outcome, SPLIT_FACTS, type StreamSummary, splitFacts, UNREAD_SECTIONS } from "./facts";
+import { type BlobMap, changedKeys, type Facts, failureText, LEFT_OUT, outcome, SPLIT_FACTS, type StreamSummary, splitFacts, UNREAD_SECTIONS } from "./facts";
+import { PUBLISHED_LEFT_OUT, PUBLISHED_NOT_SPLIT_ON } from "./words";
 import { median, percentile } from "./numbers";
 import { RUNS_RECORD } from "./record";
 import type {
@@ -372,8 +373,8 @@ export function derive(files: readonly RunFile[], gathered: Gathered): Derivatio
 		method: METHOD,
 		definitions: DEFINITIONS,
 		split_on: SPLIT_FACTS,
-		left_out: LEFT_OUT,
-		not_split_on: NOT_SPLIT_ON,
+		left_out: PUBLISHED_LEFT_OUT,
+		not_split_on: PUBLISHED_NOT_SPLIT_ON,
 		runs_read: files.length,
 		unreadable,
 		sections: sectionEvidence(analysed, derivations),

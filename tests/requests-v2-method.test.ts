@@ -5,6 +5,8 @@
 
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 
+import { OPS_RECORD_KEY } from "../methods/ops/v1/record";
+import { PROBES_RECORD_KEY } from "../methods/probes/v1/record";
 import { codeDigest, memoryRecords, SCHEMA_FILES } from "../methods/records";
 import * as requestsV1 from "../methods/requests/v1";
 import { exactStats, TALLY_PRECISION, tallyOf, tallyStats } from "../methods/requests/v1/numbers";
@@ -482,16 +484,19 @@ describe("Method requests v2 over Runs", () => {
 		expect(reduceRequestsV2(made.blobs.get(get.stdout) as Uint8Array).holds_requests).toBe(false);
 	});
 
-	test("the record keys of runs v1 and requests v1 are main's, and no file of the new Methods is in their digests", () => {
-		// Pinned to prevent accidental cache invalidation: a change here makes every Run's stream be read again at the next publish.
-		// Both keys were intentionally bumped when API prose in methods/runs/v1/facts.ts and methods/requests/v1/requests.ts was rewritten to Plain Technical English for Vale.
-		expect(RUNS_RECORD_KEY).toBe("runs-v1-91c4a8e6cfb41842");
-		expect(REQUESTS_RECORD_KEY).toBe("requests-v1-056e31ac68594a01");
+	test("all five production reducer keys match main (7b76a4e), and no file outside a reducer's graph enters its digest", () => {
+		// Pinned to prevent accidental cache invalidation (see #77): any edit to a file inside a
+		// reducer's transitive import graph changes its key and forces every Run stream to be
+		// re-fetched and re-reduced at the next publish. Keep published prose outside reducer graphs.
+		expect(RUNS_RECORD_KEY).toBe("runs-v1-3bfb35e17cecc82c");
+		expect(REQUESTS_RECORD_KEY).toBe("requests-v1-abbff53a02dbfaf3");
+		expect(OPS_RECORD_KEY).toBe("ops-v1-842c9d974e3c7f3b");
+		expect(REQUESTS_V2_RECORD_KEY).toBe("requests-v2-15307ba8e41d6313");
+		expect(PROBES_RECORD_KEY).toBe("probes-v1-168c7c703eccc01c");
 		for (const entry of ["methods/runs/v1/record.ts", "methods/requests/v1/record.ts"]) {
 			const { files } = codeDigest([`${ROOT}/${entry}`], SCHEMA_FILES);
 			expect(files.filter((file) => file.startsWith("methods/ops/") || file.startsWith("methods/requests/v2/"))).toEqual([]);
 		}
-		expect(REQUESTS_V2_RECORD_KEY).toMatch(/^requests-v2-[0-9a-f]{16}$/);
 		expect(codeDigest([`${ROOT}/methods/requests/v2/record.ts`], SCHEMA_FILES).files).toEqual([
 			"methods/records.ts",
 			"methods/requests/v1/numbers.ts",

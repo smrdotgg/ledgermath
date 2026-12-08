@@ -207,24 +207,24 @@ function paramsText(params: Readonly<Record<string, ParamValue>>): string {
 	return Object.keys(params)
 		.sort(compareText)
 		.filter((name) => /^[a-z][a-z0-9_]*$/.test(name) && !/_(ms|seconds)$/.test(name) && wordable(params[name] as ParamValue) && followable(`${name} ${String(params[name])}`))
-		.map((name) => `${name} ${String(params[name])}`)
+		.map((name) => `\`${name}=${String(params[name])}\``)
 		.join(", ");
 }
 
 /** An instance type as a summary names it: lower-case letters, digits, . and -, followable; otherwise in words. */
-const instanceTypeText = (type: unknown): string => (typeof type === "string" && /^[a-z0-9.-]{1,64}$/.test(type) && followable(type) ? type : "an unknown instance type");
+const instanceTypeText = (type: unknown): string => (typeof type === "string" && /^[a-z0-9.-]{1,64}$/.test(type) && followable(type) ? `\`${type}\`` : "an unknown instance type");
 
 function targetText(target: SeriesTarget): string {
-	if (target.provider !== "aws") return `provider ${wordable(target.provider) ? target.provider : "(unnamed)"}`;
-	const zone = typeof target.availability_zone_id === "string" && /^[a-z0-9-]{1,64}$/.test(target.availability_zone_id) && followable(target.availability_zone_id) ? `zone ${target.availability_zone_id}` : "an unrecorded zone";
+	if (target.provider !== "aws") return `provider ${wordable(target.provider) ? `\`${target.provider}\`` : "(unnamed)"}`;
+	const zone = typeof target.availability_zone_id === "string" && /^[a-z0-9-]{1,64}$/.test(target.availability_zone_id) && followable(target.availability_zone_id) ? `zone \`${target.availability_zone_id}\`` : "an unrecorded zone";
 	return `${instanceTypeText(target.instance_type)} in ${zone}`;
 }
 
 function seriesText(series: SeriesIdentity): string {
 	const params = paramsText(series.params);
-	const service = series.service !== null && wordable(series.service) ? `, against ${series.service}` : "";
-	const build = wordable(series.build) ? `, ${series.build} build` : "";
-	return `${wordable(series.benchmark) ? series.benchmark : "a benchmark"}${params === "" ? "" : ` (${params})`}${build}${service}, on ${targetText(series.target)}`;
+	const service = series.service !== null && wordable(series.service) ? `, against \`${series.service}\`` : "";
+	const build = wordable(series.build) ? `, \`${series.build}\` build` : "";
+	return `${wordable(series.benchmark) ? `\`${series.benchmark}\`` : "a benchmark"}${params === "" ? "" : ` (${params})`}${build}${service}, on ${targetText(series.target)}`;
 }
 
 /** A time in nanoseconds with four significant digits, in ns, µs, ms or s. */
@@ -301,11 +301,12 @@ function levelsSpread(levels: Levels): number {
 
 function levelsFinding(series: SeriesIdentity, group: string, runs: number, levels: Levels): LevelsFinding {
 	const spread = levelsSpread(levels);
-	const list = levels.levels.map((level) => `${timeText(level.median_ns)} (${runsText(level.runs)})`).join(", ");
+	const items = levels.levels.map((level) => `${timeText(level.median_ns)} (${runsText(level.runs)})`);
+	const list = items.length <= 2 ? items.join(" and ") : `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
 	const how = levels.interleaved
 		? "The levels alternate from Run to Run, so the group's percentiles mix them."
 		: "The levels follow one another in time.";
-	const summary = `${seriesText(series)}. The ${runsText(runs)} of group ${group} sit at ${levels.k} levels of time per repetition (${list}), with no recorded fact separating them. ${how}`;
+	const summary = `${seriesText(series)}. The ${runsText(runs)} of group ${group} sit at ${levels.k} levels of time per repetition, with no recorded fact separating them. The levels are ${list}. ${how}`;
 	return {
 		id: findingId({ kind: "multimodal_levels", series_id: series.id, group }),
 		kind: "multimodal_levels",
@@ -336,9 +337,9 @@ function valueSide(entry: ValueEntry): ValueSide {
 function valueFinding(best: BestValue): ValueFinding {
 	const series = best.leader.series.series;
 	const params = paramsText(series.params);
-	const build = wordable(series.build) ? `, ${series.build} build` : "";
-	const service = series.service !== null && wordable(series.service) ? `, against ${series.service}` : "";
-	const benchmark = wordable(series.benchmark) ? series.benchmark : "a benchmark";
+	const build = wordable(series.build) ? `, \`${series.build}\` build` : "";
+	const service = series.service !== null && wordable(series.service) ? `, against \`${series.service}\`` : "";
+	const benchmark = wordable(series.benchmark) ? `\`${series.benchmark}\`` : "a benchmark";
 	const summary =
 		`${benchmark}${params === "" ? "" : ` (${params})`}${build}${service}. Of ${best.instance_types.length} priced instance types, ${instanceTypeText(best.leader.instance_type)} has the ` +
 		`lowest ${METRIC_WORDS[best.metric]} at ${usdText(best.leader.value)}. That is ${best.advantage.toFixed(2)} times less than ${instanceTypeText(best.runner_up.instance_type)} at ${usdText(best.runner_up.value)}.`;

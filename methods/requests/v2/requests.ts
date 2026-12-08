@@ -33,10 +33,10 @@ export const PHASE_WORDS: Readonly<Record<Phase, { name: string; interval: strin
 	dns: { name: "name lookup", interval: "name_resolved.t − sample_started.t (new connection only)" },
 	connect: { name: "connect (TCP)", interval: "connection_opened.t − name_resolved.t (new connection only)" },
 	tls: { name: "TLS handshake", interval: "connection_secured.t − connection_opened.t (new connection only)" },
-	send: { name: "send the request", interval: "request_sent.t − connection_secured.t, or request_sent.t − sample_started.t over a reused connection" },
+	send: { name: "send the request", interval: "request_sent.t − connection_secured.t; over a reused connection, request_sent.t − sample_started.t" },
 	first_byte: { name: "wait for the first byte", interval: "first_byte.t − request_sent.t" },
 	headers: { name: "headers", interval: "response_headers.t − first_byte.t" },
-	body: { name: "body", interval: "http_op_ended.t − response_headers.t when http_op_ended reports bytes (omitted for HEAD responses)" },
+	body: { name: "body", interval: "http_op_ended.t − response_headers.t, when http_op_ended gives bytes, the response body's length (a HEAD response has none)" },
 	total: { name: "whole request", interval: "sample_ended.t − sample_started.t" },
 };
 
@@ -52,20 +52,21 @@ export type RequestFact = (typeof REQUEST_FACTS)[number];
 
 export const REQUEST_FACT_WORDS: Readonly<Record<RequestFact, string>> = {
 	address_block:
-		"the server's address block: the /16 of the connected IPv4 address (connection_opened.address) written a.b.0.0/16, or any other address whole",
+		"the server's address block: the /16 of the IPv4 address connected to (connection_opened.address), written a.b.0.0/16; any other address whole",
 	cipher: "the TLS cipher suite negotiated (connection_secured.cipher)",
 	tls_version: "the TLS version negotiated (connection_secured.tls)",
 	tls_group: "the key-exchange group negotiated (connection_secured.group)",
 	method: "the request's method, as sent (request_sent.method), or (none) when that is not a non-empty string",
 	signing:
-		"the signing algorithm sent in request_sent.signing.algorithm. " +
-		"Uses unsigned when the request carries no signing, and (no algorithm) when signing has no non-empty algorithm string",
+		"how the request was signed, as sent: request_sent.signing.algorithm; unsigned when the request carries no signing, " +
+		"and (no algorithm) when its signing is not an object whose algorithm is a non-empty string",
 	signing_service:
-		"the third /-separated part of request_sent.signing.credential_scope (`s3` for SigV4 to S3, `s3express` for S3 Express One Zone). " +
-		"Uses unsigned when unsigned, and (no service) when credential_scope does not have four parts with a non-empty third",
+		"the service the request was signed for: the third of the four /-separated parts of request_sent.signing.credential_scope " +
+		"(s3 for SigV4 to S3, s3express for an S3 Express One Zone session); unsigned when the request carries no signing, " +
+		"and (no service) when its credential scope is not four such parts with a non-empty third",
 	condition:
-		"the request precondition named in http_op_ended.condition (none, if_none_match for create-if-absent, if_match for compare-and-swap). " +
-		"Uses (not given) when the field is missing or not a non-empty string",
+		"the request's precondition, as the binary names it in http_op_ended.condition (none for a plain write, if_none_match " +
+		"for create-if-absent, if_match for a compare-and-swap); (not given) when that is not a non-empty string",
 };
 
 export interface Succeeded {

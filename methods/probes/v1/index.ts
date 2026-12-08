@@ -22,6 +22,7 @@
 import { eachAtMost, type RecordStore, type ReduceCounts, reduceStreams, type StreamReducer } from "../../records";
 import { compareText, type FetchBlob, parseDumpIndex, type Run, type RunExit, type RunFile } from "../../run";
 import { type BlobMap, type Facts, failureText, LEFT_OUT, type LeftOut, SPLIT_FACTS, type SplitFact, splitFacts } from "../../runs/v1/facts";
+import { PUBLISHED_LEFT_OUT } from "../../runs/v1/words";
 import { groupLetter } from "../../runs/v1/index";
 import { countProblem } from "../../runs/v1/stream";
 import { type CitedRun, compareSeries, readRuns, type SeriesIdentity, seriesIdentity, seriesKey, seriesKeyText, type UnreadableRun } from "../../series";
@@ -319,7 +320,7 @@ export function derive(files: readonly RunFile[], gathered: Gathered): Derivatio
 		method: METHOD,
 		definitions: DEFINITIONS,
 		split_on: SPLIT_FACTS,
-		left_out: LEFT_OUT,
+		left_out: PUBLISHED_LEFT_OUT,
 		runs_read: files.length,
 		unreadable,
 		derivations: [...bySeries.values()].map(deriveSeries).sort((a, b) => compareSeries(a.series, b.series)),

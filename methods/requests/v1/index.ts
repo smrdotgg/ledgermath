@@ -33,6 +33,7 @@ import { eachAtMost, type RecordStore, type ReduceCounts, reduceStreams, type St
 import { canonicalJson, compareText, type FetchBlob, parseDumpIndex, type Run, type RunExit, type RunFile } from "../../run";
 import { type CitedRun, compareSeries, readRuns, seriesIdentity, seriesKey, seriesKeyText } from "../../series";
 import { type BlobMap, type Facts, failureText, LEFT_OUT, SPLIT_FACTS, splitFacts } from "../../runs/v1/facts";
+import { PUBLISHED_LEFT_OUT } from "../../runs/v1/words";
 import { groupLetter } from "../../runs/v1/index";
 import { countProblem } from "../../runs/v1/stream";
 import { leastCount, PERCENTILES, SUB_BINS, type Stats, TALLY_PRECISION, type Tally, TallySum, tallyStats } from "./numbers";
@@ -43,6 +44,21 @@ import { CAPPED_FACT_VALUE, MAX_FACT_VALUES, PHASE_WORDS, PHASES, type Phase, RE
 export { CAPPED_FACT_VALUE, MAX_FACT_VALUES };
 
 export const METHOD: MethodName = { name: "requests", version: 1 };
+
+/** Published Plain Technical English wording kept outside `requests.ts` so prose edits never move REQUESTS_RECORD_KEY. */
+const PUBLISHED_PHASE_WORDS: Readonly<Record<Phase, { name: string; interval: string }>> = {
+	...PHASE_WORDS,
+	send: { name: "send the request", interval: "request_sent.t − connection_secured.t, or request_sent.t − sample_started.t over a reused connection" },
+};
+
+const PUBLISHED_REQUEST_FACT_WORDS: Readonly<Record<RequestFact, string>> = {
+	...REQUEST_FACT_WORDS,
+	address_block:
+		"the server's address block: the /16 of the connected IPv4 address (connection_opened.address) written a.b.0.0/16, or any other address whole",
+	signing:
+		"the signing algorithm sent in request_sent.signing.algorithm. " +
+		"Uses unsigned when the request carries no signing, and (no algorithm) when signing has no non-empty algorithm string",
+};
 
 const pct = (perMille: number): string => `${perMille / 10}th`;
 
@@ -502,7 +518,7 @@ export function derive(files: readonly RunFile[], gathered: Gathered): Derivatio
 		schema: "ledgermath.derivations/1",
 		method: METHOD,
 		definitions: DEFINITIONS,
-		phases: PHASES.map((phase) => ({ phase, ...PHASE_WORDS[phase] })),
+		phases: PHASES.map((phase) => ({ phase, ...PUBLISHED_PHASE_WORDS[phase] })),
 		percentiles: PERCENTILES.map(({ name, perMille }) => ({ name, per_mille: perMille, least_requests: leastCount(perMille) })),
 		histogram: {
 			bins_per_doubling: SUB_BINS,
@@ -510,9 +526,9 @@ export function derive(files: readonly RunFile[], gathered: Gathered): Derivatio
 			precision: TALLY_PRECISION,
 			definition: DEFINITIONS.histogram as string,
 		},
-		request_facts: REQUEST_FACTS.map((fact: RequestFact) => ({ fact, what: REQUEST_FACT_WORDS[fact] })),
+		request_facts: REQUEST_FACTS.map((fact: RequestFact) => ({ fact, what: PUBLISHED_REQUEST_FACT_WORDS[fact] })),
 		split_on: SPLIT_FACTS,
-		left_out: LEFT_OUT,
+		left_out: PUBLISHED_LEFT_OUT,
 		runs_read: files.length,
 		unreadable,
 		derivations: [...bySeries.values()].map(deriveSeries).sort((a, b) => compareSeries(a.series, b.series)),

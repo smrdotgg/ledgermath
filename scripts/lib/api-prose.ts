@@ -12,8 +12,15 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 
+import * as economicsV1 from "../../methods/economics/v1";
+import * as findingsV1 from "../../methods/findings/v1";
 import * as findingsV2 from "../../methods/findings/v2";
+import type { ParamValue } from "../../methods/run";
+import { percentile } from "../../methods/runs/v1/numbers";
+import type { DerivationsFile as RunsFile, Group as RunsGroup, Point as RunsPoint, SeriesDerivation as RunsSeries, Stat as RunsStat } from "../../methods/runs/v1/output";
+import { seriesIdentity } from "../../methods/series";
 import { makeMethodsFixture } from "../../tests/hand-made-methods";
+import { SAMPLE_FILE as SAMPLE_PRICE_FILE } from "../../tests/prices-fixtures";
 import {
 	buildApi,
 	DEFAULT_BASE,
@@ -126,7 +133,10 @@ const SKIP_POINTERS: Readonly<Record<Kind, readonly string[]>> = {
 		"/methods/*/sections",
 		"/methods/*/constants",
 		"/methods/*/volumes",
-		"/methods/*/regions",
+		"/methods/*/regions/*/region",
+		"/methods/*/regions/*/*/unit",
+		"/methods/*/regions/*/*/formula",
+		"/methods/*/regions/*/*/citations",
 		"/methods/*/thresholds",
 		"/methods/*/inputs",
 	],
@@ -160,9 +170,11 @@ const SKIP_POINTERS: Readonly<Record<Kind, readonly string[]>> = {
 		"/findings/*/target",
 		"/findings/*/group",
 		"/findings/*/cause",
+		"/findings/*/changed_facts",
 		"/findings/*/direction",
 		"/findings/*/window",
 		"/findings/*/metric",
+		"/findings/*/unit",
 		"/findings/*/before",
 		"/findings/*/after",
 		"/findings/*/recent",
@@ -170,6 +182,7 @@ const SKIP_POINTERS: Readonly<Record<Kind, readonly string[]>> = {
 		"/findings/*/levels",
 		"/findings/*/leader",
 		"/findings/*/runner_up",
+		"/findings/*/instance_types",
 	],
 	"findings-v2": [
 		"/schema",
@@ -194,9 +207,11 @@ const SKIP_POINTERS: Readonly<Record<Kind, readonly string[]>> = {
 		"/findings/*/target",
 		"/findings/*/group",
 		"/findings/*/cause",
+		"/findings/*/changed_facts",
 		"/findings/*/direction",
 		"/findings/*/window",
 		"/findings/*/metric",
+		"/findings/*/unit",
 		"/findings/*/before",
 		"/findings/*/after",
 		"/findings/*/recent",
@@ -205,6 +220,7 @@ const SKIP_POINTERS: Readonly<Record<Kind, readonly string[]>> = {
 		"/findings/*/levels",
 		"/findings/*/leader",
 		"/findings/*/runner_up",
+		"/findings/*/instance_types",
 	],
 	window: [
 		"/schema",
@@ -243,7 +259,27 @@ const SKIP_POINTERS: Readonly<Record<Kind, readonly string[]>> = {
 		"/derivations/*/sections",
 		"/derivations/*/recorded",
 		"/derivations/*/pool",
-		"/derivations/*/windows",
+		"/derivations/*/windows/*/start",
+		"/derivations/*/windows/*/end",
+		"/derivations/*/windows/*/groups",
+		"/derivations/*/windows/*/percentiles",
+		"/derivations/*/windows/*/pool",
+		"/derivations/*/windows/*/cpu",
+		"/derivations/*/windows/*/figures",
+		"/derivations/*/windows/*/ratios/*/unit",
+		"/derivations/*/windows/*/ratios/*/formula",
+		"/derivations/*/windows/*/ratios/*/citations",
+		"/derivations/*/windows/*/per_physical_core/*/unit",
+		"/derivations/*/windows/*/per_physical_core/*/formula",
+		"/derivations/*/windows/*/per_physical_core/*/citations",
+		"/derivations/*/windows/*/per_vcpu/*/unit",
+		"/derivations/*/windows/*/per_vcpu/*/formula",
+		"/derivations/*/windows/*/per_vcpu/*/citations",
+		"/derivations/*/windows/*/by_group/*/first_run_started_at",
+		"/derivations/*/windows/*/by_group/*/newest_run_started_at",
+		"/derivations/*/windows/*/by_group/*/percentiles",
+		"/derivations/*/windows/*/by_group/*/pool",
+		"/derivations/*/windows/*/by_group/*/figures",
 		"/derivations/*/newest_points",
 		"/derivations/*/region",
 		"/derivations/*/group_id",
@@ -253,10 +289,15 @@ const SKIP_POINTERS: Readonly<Record<Kind, readonly string[]>> = {
 		"/derivations/*/cpu",
 		"/derivations/*/cpu_by_group",
 		"/derivations/*/basis",
-		"/derivations/*/reason",
-		"/derivations/*/ratios",
-		"/derivations/*/per_physical_core",
-		"/derivations/*/per_vcpu",
+		"/derivations/*/ratios/*/unit",
+		"/derivations/*/ratios/*/formula",
+		"/derivations/*/ratios/*/citations",
+		"/derivations/*/per_physical_core/*/unit",
+		"/derivations/*/per_physical_core/*/formula",
+		"/derivations/*/per_physical_core/*/citations",
+		"/derivations/*/per_vcpu/*/unit",
+		"/derivations/*/per_vcpu/*/formula",
+		"/derivations/*/per_vcpu/*/citations",
 		"/derivations/*/constants",
 		"/derivations/*/thresholds",
 		"/derivations/*/inputs",
@@ -273,9 +314,11 @@ const SKIP_POINTERS: Readonly<Record<Kind, readonly string[]>> = {
 		"/derivations/*/findings/*/target",
 		"/derivations/*/findings/*/group",
 		"/derivations/*/findings/*/cause",
+		"/derivations/*/findings/*/changed_facts",
 		"/derivations/*/findings/*/direction",
 		"/derivations/*/findings/*/window",
 		"/derivations/*/findings/*/metric",
+		"/derivations/*/findings/*/unit",
 		"/derivations/*/findings/*/before",
 		"/derivations/*/findings/*/after",
 		"/derivations/*/findings/*/recent",
@@ -284,6 +327,7 @@ const SKIP_POINTERS: Readonly<Record<Kind, readonly string[]>> = {
 		"/derivations/*/findings/*/levels",
 		"/derivations/*/findings/*/leader",
 		"/derivations/*/findings/*/runner_up",
+		"/derivations/*/findings/*/instance_types",
 	],
 	"series-month": [
 		"/schema",
@@ -338,7 +382,7 @@ function isSkipped(kind: Kind, segments: readonly string[]): boolean {
 	return SKIP_POINTERS[kind].some((pattern) => matchesPointer(pattern, segments));
 }
 
-/** Whether a string value is clearly a non-prose machine token (URL, hash, timestamp, bare path, or single identifier). */
+/** Whether a string value is clearly a non-prose machine literal (empty, URL, schema ID, ISO timestamp, hash, or bare API/evidence path). */
 export function isNonProseToken(text: string): boolean {
 	const trimmed = text.trim();
 	if (trimmed === "") return true;
@@ -348,8 +392,6 @@ export function isNonProseToken(text: string): boolean {
 	if (/^(?:sha256:)?[0-9a-f]{64}$/.test(trimmed)) return true;
 	if (/^[0-9a-f]{12}$/.test(trimmed)) return true;
 	if (/^(?:v1|runs|boots|blobs|prices)\/\S+$/.test(trimmed)) return true;
-	// Single token without spaces: enum code, field name, metric name, unit token, etc.
-	if (!/\s/.test(trimmed)) return true;
 	return false;
 }
 
@@ -444,10 +486,330 @@ export function extractTreeProse(
 }
 
 /**
+ * Build production-shaped synthetic `runs_v1` and `economics_v1` derivations
+ * that trigger EVERY finding kind (and major template branch) in both
+ * `findings_v1` and `findings_v2`, using worst-case production Series shapes
+ * (long param sets, `auth=sigv4`, `reused`/`new`, `aged_days`, cross-Region
+ * S3 services, cross-AZ/same-AZ network, disk `io_uring`, and all three
+ * `best_value` metrics), plus uncovered economics `reason` branches.
+ */
+export function buildProductionFindingsFixture(): {
+	findingsV1: findingsV1.FindingsFile;
+	findingsV2: findingsV2.FindingsFile;
+	economics: economicsV1.EconomicsFile;
+} {
+	const baseFacts: Record<string, string | number | null> = {
+		binary: "sha256:b1",
+		runner: "sha256:r1",
+		samples: 10,
+		image: "ami-1",
+		cpuid: "c1",
+		lscpu: "l1",
+		sys_cpu: "s1",
+		kernel: "k1",
+		process: "p1",
+		packages: "pk1",
+	};
+
+	const stat = (points: readonly RunsPoint[], value: (p: RunsPoint) => number | null): RunsStat | null => {
+		const used = points.filter((p) => p.counted && value(p) !== null);
+		if (used.length === 0) return null;
+		const values = used.map((p) => value(p) as number);
+		return { count: used.length, runs: used.map((p) => p.run), p5: percentile(values, 5), p50: percentile(values, 50), p95: percentile(values, 95) };
+	};
+
+	let seriesIdx = 0;
+	const makeSeries = (spec: {
+		benchmark: string;
+		params?: Record<string, ParamValue>;
+		build?: string;
+		service?: string | null;
+		provider?: string;
+		instanceType?: string;
+		zone?: string | null;
+		runs: Array<{ group?: string; ns: number | null; bytes?: number }>;
+		facts?: Record<string, Record<string, string | number | null>>;
+		startDay?: number;
+	}): RunsSeries => {
+		const target =
+			spec.provider && spec.provider !== "aws"
+				? { provider: spec.provider }
+				: { provider: "aws" as const, instance_type: spec.instanceType ?? "c8gn.24xlarge", availability_zone_id: spec.zone === undefined ? "apne1-az4" : spec.zone };
+		const identity = seriesIdentity({
+			benchmark: spec.benchmark,
+			params: spec.params ?? {},
+			build: spec.build ?? "static",
+			target,
+			service: spec.service ?? null,
+		});
+		const s = seriesIdx++;
+		const baseMs = Date.UTC(2026, 10, spec.startDay ?? 1, 0, 0, 0);
+		const points: RunsPoint[] = spec.runs.map((r, i) => ({
+			run: `p${s}r${String(i).padStart(3, "0")}`,
+			path: `runs/2026/11/20/p${s}r${i}.json`,
+			started_at: new Date(baseMs + i * 6 * 3_600_000).toISOString(),
+			boot: `boot-${s}-${i}`,
+			group: r.group ?? "A",
+			counted: r.ns !== null,
+			failure: r.ns === null ? "exit code 4" : null,
+			samples: [],
+			time_per_repetition_ns: r.ns,
+			bytes_per_repetition: null,
+			bytes_per_second: r.ns === null ? null : (r.bytes ?? null),
+		}));
+		const letters = [...new Set(points.map((p) => p.group))];
+		const groups: RunsGroup[] = letters.map((id) => {
+			const members = points.filter((p) => p.group === id);
+			return {
+				id,
+				facts: spec.facts?.[id] ?? baseFacts,
+				runs: members.map((p) => p.run),
+				percentiles: {
+					time_per_repetition_ns: stat(members, (p) => p.time_per_repetition_ns),
+					bytes_per_second: stat(members, (p) => p.bytes_per_second),
+				},
+			};
+		});
+		return {
+			method: { name: "runs", version: 1 },
+			series: identity,
+			runs: points.map((p) => ({ id: p.run, path: p.path, sha256: "0".repeat(64) })),
+			points,
+			percentiles: {
+				time_per_repetition_ns: stat(points, (p) => p.time_per_repetition_ns),
+				bytes_per_second: stat(points, (p) => p.bytes_per_second),
+			},
+			groups,
+			differed: [],
+			sections: [],
+		};
+	};
+
+	const steady = (base: number, n: number, group = "A") =>
+		Array.from({ length: n }, (_, i) => ({ group, ns: base + ((i % 3) - 1) * (base * 0.01) }));
+
+	const derivations: RunsSeries[] = [
+		// 1. code_or_kernel_shift (binary_and_kernel) with worst-case s3_put_throughput + auth=sigv4 params
+		makeSeries({
+			benchmark: "s3_put_throughput",
+			params: { auth: "sigv4", concurrency: 256, key_mode: "spread_prefix", mode: "put", object_bytes: 16777216, payload_hash: "unsigned", scheme: "https" },
+			service: "s3_scratch",
+			instanceType: "c8gn.24xlarge",
+			zone: "apne1-az4",
+			runs: [...steady(20_000_000, 6, "A"), ...steady(32_000_000, 6, "B")],
+			facts: { A: baseFacts, B: { ...baseFacts, binary: "sha256:b2", kernel: "k2" } },
+		}),
+		// 2. code_or_kernel_shift (binary) on cross-Region http_get with aged_days + auth=sigv4 + reused
+		makeSeries({
+			benchmark: "http_get",
+			params: { aged_days: 2, auth: "sigv4", connection: "reused", key_pool_size: 51, object_bytes: 4096 },
+			service: "s3_fixtures_ap_northeast_1",
+			instanceType: "c8gn.8xlarge",
+			zone: "euw1-az1",
+			runs: [...steady(140_000_000, 6, "A"), ...steady(105_000_000, 6, "B")],
+			facts: { A: baseFacts, B: { ...baseFacts, binary: "sha256:b2" } },
+		}),
+		// 3. code_or_kernel_shift (kernel) on 9-param disk_write_io_uring
+		makeSeries({
+			benchmark: "disk_write_io_uring",
+			params: {
+				access: "random",
+				disk: "instance_store",
+				file_bytes: 8589934592,
+				precondition_mib: 2048,
+				queue_depth: 16,
+				request_bytes: 4096,
+				sync: "dsync",
+				threads: 8,
+				workload: "mixed_70_30",
+			},
+			instanceType: "i8g.4xlarge",
+			zone: "use2-az3",
+			runs: [...steady(450_000, 6, "A"), ...steady(540_000, 6, "B")],
+			facts: { A: baseFacts, B: { ...baseFacts, kernel: "k2" } },
+		}),
+		// 4. cloud_step (v2) / sequential multimodal_levels (v1) on net_throughput cross_az
+		makeSeries({
+			benchmark: "net_throughput",
+			params: { chunk_bytes: 131072, direction: "send", max_total_bytes: 549755813888, scope: "cross_az", streams: 32, tls: "off" },
+			service: "net_peer_cross_az",
+			instanceType: "c8gn.16xlarge",
+			zone: "use2-az3",
+			runs: [...steady(50_000_000, 8), ...steady(90_000_000, 8)],
+		}),
+		// 5. cloud_drift (tail, 7% slower — fires in both v1 and v2!) on http_head auth=sigv4 new connection
+		makeSeries({
+			benchmark: "http_head",
+			params: { auth: "sigv4", connection: "new", key_pool_size: 16 },
+			service: "s3_fixtures",
+			instanceType: "c8i.2xlarge",
+			zone: "use2-az1",
+			runs: [...steady(25_000_000, 10), ...steady(26_750_000, 6)],
+		}),
+		// 6. cloud_drift (newest_run) on ec2_launch_probe with auth=sigv4
+		makeSeries({
+			benchmark: "ec2_launch_probe",
+			params: { auth: "sigv4", mode: "spot_price", target_type: "c8gn.24xlarge", target_zone: "us-east-2c" },
+			service: "ec2_api",
+			instanceType: "m5.large",
+			zone: "use2-az3",
+			runs: [...steady(40_000_000, 16), { ns: 75_000_000 }],
+		}),
+		// 7. transient_spike (multi-Run recovered burst in v2) on s3_throughput with auth=sigv4
+		makeSeries({
+			benchmark: "s3_throughput",
+			params: { auth: "sigv4", checksum: "crc32c", concurrency: 128, key_mode: "spread_prefix", key_pool_size: 256, object_bytes: 67108864 },
+			service: "s3_fixtures",
+			instanceType: "c8gn.24xlarge",
+			zone: "use2-az3",
+			runs: [...steady(10_000_000, 6), ...[21_000_000, 22_500_000, 21_500_000, 20_500_000].map((ns) => ({ ns })), ...steady(10_000_000, 6)],
+		}),
+		// 8. transient_spike (single-Run recovered burst in v2) on net_rtt same_az
+		makeSeries({
+			benchmark: "net_rtt",
+			params: { scope: "same_az" },
+			service: "net_peer_same_az",
+			instanceType: "c8a.24xlarge",
+			zone: "use2-az3",
+			runs: [...steady(45_000, 6), { ns: 95_000 }, ...steady(45_000, 6)],
+		}),
+		// 9. multimodal_levels (k = 3 interleaved, worst-case 3 levels — fires in both v1 and v2!)
+		makeSeries({
+			benchmark: "s3_throughput",
+			params: { auth: "sigv4", checksum: "crc32c", concurrency: 64, object_bytes: 1073741824, range_bytes: 8388608 },
+			service: "s3_fixtures_eu_central_1",
+			instanceType: "c8gn.8xlarge",
+			zone: "euc1-az1",
+			runs: Array.from({ length: 24 }, (_, i) => ({ ns: [100_000_000, 130_000_000, 170_000_000][i % 3] as number + (i % 2) * 100_000 })),
+		}),
+		// 10. multimodal_levels (k = 2 interleaved) on mutex
+		makeSeries({
+			benchmark: "mutex",
+			params: { critical_section_lines: 1, idle_threads: 1, lock: "pthread_mutex_default", placement: "one_cpu", threads: 1 },
+			instanceType: "c6i.8xlarge",
+			zone: "use2-az3",
+			runs: Array.from({ length: 16 }, (_, i) => ({ ns: (i % 2 === 0 ? 141_000 : 184_000) + (i % 3) * 100 })),
+		}),
+		// 11. best_value: usd_per_gb_s (memory_read across 2 priced instance types)
+		makeSeries({
+			benchmark: "memory_read",
+			params: { path: "avx2", size_bytes: 1073741824, threads: 1 },
+			instanceType: "m5.large",
+			zone: "use2-az3",
+			runs: [
+				{ ns: 100_000_000, bytes: 10_000_000_000 },
+				{ ns: 100_000_000, bytes: 10_000_000_000 },
+			],
+		}),
+		makeSeries({
+			benchmark: "memory_read",
+			params: { path: "avx2", size_bytes: 1073741824, threads: 1 },
+			instanceType: "c6i.8xlarge",
+			zone: "use2-az3",
+			startDay: 3,
+			runs: [
+				{ ns: 50_000_000, bytes: 20_000_000_000 },
+				{ ns: 50_000_000, bytes: 20_000_000_000 },
+			],
+		}),
+		// 12. best_value: usd_per_10k_iops (disk_read_random across 2 priced instance types with root volume evidence)
+		makeSeries({
+			benchmark: "disk_read_random",
+			params: { disk: "root_volume", request_bytes: 8192, span_bytes: 1073741824 },
+			instanceType: "m5.large",
+			zone: "use2-az3",
+			runs: [{ ns: 250_000 }, { ns: 250_000 }],
+		}),
+		makeSeries({
+			benchmark: "disk_read_random",
+			params: { disk: "root_volume", request_bytes: 8192, span_bytes: 1073741824 },
+			instanceType: "c6i.8xlarge",
+			zone: "use2-az3",
+			runs: [{ ns: 125_000 }, { ns: 125_000 }],
+		}),
+		// 13. best_value: compute_usd_per_1m_ops (hash across 2 priced instance types)
+		makeSeries({
+			benchmark: "hash",
+			params: { algorithm: "crc32", size_bytes: 64 },
+			instanceType: "m5.large",
+			zone: "use2-az3",
+			runs: [{ ns: 20 }, { ns: 20 }],
+		}),
+		makeSeries({
+			benchmark: "hash",
+			params: { algorithm: "crc32", size_bytes: 64 },
+			instanceType: "c6i.8xlarge",
+			zone: "use2-az3",
+			runs: [{ ns: 10 }, { ns: 10 }],
+		}),
+		// 14. Uncovered economics branches (non-AWS provider, unreadable zone, unpriced instance, missing/disagreeing volume & CPU)
+		makeSeries({
+			benchmark: "syscall",
+			params: { call: "getpid" },
+			provider: "baremetal",
+			runs: [{ ns: 50 }],
+		}),
+		makeSeries({
+			benchmark: "syscall",
+			params: { call: "gettimeofday" },
+			instanceType: "m5.large",
+			zone: null,
+			runs: [{ ns: 50 }],
+		}),
+		makeSeries({
+			benchmark: "disk_read_random",
+			params: { disk: "gp3_16k", request_bytes: 8192 },
+			instanceType: "m5.large",
+			zone: "use2-az3",
+			runs: [{ ns: 100_000 }, { ns: 100_000 }],
+		}),
+	];
+
+	const runsFile: RunsFile = {
+		schema: "ledgermath.derivations/1",
+		method: { name: "runs", version: 1 },
+		definitions: {},
+		split_on: [],
+		left_out: [],
+		not_split_on: [],
+		runs_read: derivations.reduce((sum, d) => sum + d.runs.length, 0),
+		unreadable: [],
+		sections: [],
+		derivations,
+	};
+
+	const priceBytes = readFileSync(SAMPLE_PRICE_FILE);
+	const priceFile = economicsV1.loadPriceFile("prices/2026/11/11/aws.json", new Uint8Array(priceBytes));
+	const rootVolume = { volume: { type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" as const }, reason: null };
+	const evidenceRuns: Record<string, economicsV1.RunVolume> = {};
+	const evidenceCpu: Record<string, economicsV1.RunCpu> = {};
+	for (const d of derivations) {
+		if (d.series.params.disk === "root_volume") {
+			for (const p of d.points) evidenceRuns[p.run] = rootVolume;
+		} else if (d.series.params.disk === "gp3_16k") {
+			// Disagreeing volumes across Runs to exercise mismatch reason string
+			evidenceRuns[d.points[0]!.run] = { volume: { type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" }, reason: null };
+			evidenceRuns[d.points[1]!.run] = { volume: { type: "gp3", size_gib: 64, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" }, reason: null };
+		}
+		if (d.series.benchmark === "hash" && d.series.target.provider === "aws" && d.series.target.instance_type === "m5.large") {
+			// Disagreeing CPU topology across Runs to exercise CPU mismatch reason string
+			evidenceCpu[d.points[0]!.run] = { cpu: { vcpus: 2, physical_cores: 1, threads_per_core: 2, source: "lscpu" }, reason: null };
+			evidenceCpu[d.points[1]!.run] = { cpu: { vcpus: 2, physical_cores: 2, threads_per_core: 1, source: "lscpu" }, reason: null };
+		}
+	}
+
+	const economics = economicsV1.derive({ runs: runsFile, prices: [priceFile], evidence: { runs: evidenceRuns, cpu: evidenceCpu } });
+	const f1 = findingsV1.derive({ runs: runsFile, economics });
+	const f2 = findingsV2.derive({ runs: runsFile, economics });
+	return { findingsV1: f1, findingsV2: f2, economics };
+}
+
+/**
  * Build a full Data API tree exercising every Method (runs v1, requests v1,
  * ops v1, requests v2, probes v1, economics v1, findings v1, findings v2) and
- * sliding windows, and extract all human-readable prose from it plus all
- * conditional API strings (`LEFT_OUT_WHY` and `FINDINGS` v1 `about`).
+ * sliding windows, plus production-shaped findings exercising every finding
+ * kind in `findings_v1` and `findings_v2` and uncovered economics `reason`
+ * branches, plus conditional API strings (`LEFT_OUT_WHY` and `FINDINGS` v1).
  *
  * Historical `v1/prices/<date>.json` files and frozen versioned price rule sets
  * (`scripts/lib/price-rules.ts`) are not modified or linted here because
@@ -480,6 +842,31 @@ export async function extractBuiltApiProse(): Promise<ProseEntry[]> {
 
 		const out = extractTreeProse(tree, { includeSchemas: false, includePrices: false });
 
+		// Also cover every finding kind in findings v1 & v2 with production-shaped Series inputs
+		// (including auth=sigv4, cross-Region S3, multi-level k=3, cloud_step, transient_spike,
+		// all 3 best_value metrics) and uncovered economics reason branches.
+		const prod = buildProductionFindingsFixture();
+		out.push(
+			...extractApiFileProse("v1/findings.json", {
+				schema: "ledgermath.api.findings/1",
+				findings: prod.findingsV1.findings,
+			}).map((entry) => ({ ...entry, pointer: `${entry.pointer} (production-fixture)` })),
+		);
+		out.push(
+			...extractApiFileProse("v1/findings-v2.json", {
+				schema: "ledgermath.api.findings/2",
+				findings: prod.findingsV2.findings,
+			}).map((entry) => ({ ...entry, pointer: `${entry.pointer} (production-fixture)` })),
+		);
+		for (const { series: _series, runs: _runs, ...publishedEcon } of prod.economics.derivations) {
+			out.push(
+				...extractApiFileProse(`v1/series/${_series.id}.json`, {
+					schema: "ledgermath.api.series/1",
+					derivations: { economics_v1: publishedEcon },
+				}).map((entry) => ({ ...entry, pointer: `${entry.pointer} (production-fixture)` })),
+			);
+		}
+
 		// Also cover conditional index prose that depends on runtime inputs:
 		// 1. v1-only findings.about (when findingsV2 is absent).
 		out.push({ file: "v1/index.json", pointer: "/findings/about (v1)", text: FINDINGS });
@@ -496,12 +883,14 @@ export async function extractBuiltApiProse(): Promise<ProseEntry[]> {
 /**
  * Format a plain-text JSON prose string as Markdown for Vale so that literal
  * characters like `<id>`, `foo_bar_baz`, or `[bin, count]` are not parsed as
- * HTML tags, emphasis, or links. Existing backtick code spans are preserved.
+ * HTML tags, emphasis, or links. Leading indentation is stripped per line so
+ * indented prose is never misparsed as a Markdown indented code block. Existing
+ * backtick code spans are preserved.
  */
 export function proseToMarkdown(text: string): string {
 	return text
 		.split("\n")
-		.map((line) => markdownText(line))
+		.map((line) => markdownText(line.trimStart()))
 		.join("\n");
 }
 

@@ -6,7 +6,10 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { resolve } from "node:path";
 
+import * as findingsV1 from "../methods/findings/v1";
+import * as findingsV2 from "../methods/findings/v2";
 import {
+	buildProductionFindingsFixture,
 	extractAllSchemaProse,
 	extractApiFileProse,
 	extractBuiltApiProse,
@@ -84,7 +87,7 @@ describe("API prose extraction", () => {
 		]);
 	});
 
-	test("isNonProseToken skips URLs, hashes, ISO timestamps, bare paths, and single-token identifiers", () => {
+	test("isNonProseToken skips URLs, hashes, ISO timestamps, and bare paths without dropping single-word prose", () => {
 		for (const token of [
 			"",
 			"   ",
@@ -95,18 +98,93 @@ describe("API prose extraction", () => {
 			"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			"0123456789ab",
 			"v1/series/<id>.json",
-			"runs_v1",
-			"p99.9",
 		]) {
 			expect([token, isNonProseToken(token)]).toEqual([token, true]);
 		}
 		for (const prose of [
+			"aws",
+			"Event",
+			"Run",
 			"Version 1 only ever gains fields.",
 			"One row per Series.",
 			"The 50th percentile in nanoseconds.",
 		]) {
 			expect([prose, isNonProseToken(prose)]).toEqual([prose, false]);
 		}
+	});
+
+	test("regression: extracts single-word schema title 'aws', economics reason fields, and strips leading indentation in proseToMarkdown", () => {
+		// 1. Single-word schema prose annotations (e.g. title: "aws") must not be dropped.
+		const singleWordSchema = {
+			title: "aws",
+			description: "Top-level description.",
+		};
+		expect(extractSchemaProse("schemas/single.schema.json", singleWordSchema)).toEqual([
+			{ file: "schemas/single.schema.json", pointer: "/title", text: "aws" },
+			{ file: "schemas/single.schema.json", pointer: "/description", text: "Top-level description." },
+		]);
+
+		// 2. Authored `reason` strings inside economics_v1 branches must never be skipped.
+		const seriesWithEconomicsReasons = {
+			schema: "ledgermath.api.series/1",
+			id: "0123456789ab",
+			derivations: {
+				economics_v1: {
+					method: { name: "economics", version: 1 },
+					covered: false,
+					reason: "Runs on aws had no price.",
+					ratios: {
+						usd_per_hour: { covered: false, reason: "Missing aws price; retry later." },
+						total_usd_per_hour: { covered: true, value: 0.1, unit: "USD per hour", formula: "0.1 per hour", citations: [] },
+					},
+					per_physical_core: {
+						usd_per_hour: { covered: false, reason: "Missing CPU topology on aws." },
+					},
+					per_vcpu: {
+						usd_per_hour: { covered: false, reason: "Missing vCPU count on aws." },
+					},
+					windows: {
+						"7d": {
+							start: "2026-12-01T00:00:00Z",
+							end: "2026-12-08T00:00:00Z",
+							covered: false,
+							reason: "No counted Run in 7d window on aws.",
+							by_group: {
+								A: { covered: false, reason: "Group A lacked aws price." },
+							},
+						},
+					},
+				},
+			},
+		};
+		const econExtracted = extractApiFileProse("v1/series/0123456789ab.json", seriesWithEconomicsReasons);
+		expect(econExtracted.map((e) => e.pointer)).toEqual([
+			"/derivations/economics_v1/reason",
+			"/derivations/economics_v1/ratios/usd_per_hour/reason",
+			"/derivations/economics_v1/per_physical_core/usd_per_hour/reason",
+			"/derivations/economics_v1/per_vcpu/usd_per_hour/reason",
+			"/derivations/economics_v1/windows/7d/reason",
+			"/derivations/economics_v1/windows/7d/by_group/A/reason",
+		]);
+
+		// 3. Leading 4+ spaces must be stripped so Vale does not treat prose as an indented code block.
+		expect(proseToMarkdown("    Use aws; then continue.")).toBe("Use aws; then continue.");
+		expect(proseToMarkdown("    Line one.\n\t\tLine two.")).toBe("Line one.\nLine two.");
+	});
+
+	test("production lint fixture covers EVERY finding kind defined by findings_v1 and findings_v2 with production-shaped inputs", () => {
+		const prod = buildProductionFindingsFixture();
+		const v1Kinds = new Set(prod.findingsV1.findings.map((f) => f.kind));
+		const v2Kinds = new Set(prod.findingsV2.findings.map((f) => f.kind));
+		expect([...v1Kinds].sort()).toEqual([...findingsV1.KINDS].sort());
+		expect([...v2Kinds].sort()).toEqual([...findingsV2.KINDS].sort());
+		// Confirm worst-case production tokens (auth=sigv4, 3-level multimodal, all 3 best_value metrics) are present.
+		expect(prod.findingsV1.findings.some((f) => f.summary.includes("`auth=sigv4`"))).toBe(true);
+		expect(prod.findingsV2.findings.some((f) => f.summary.includes("`auth=sigv4`"))).toBe(true);
+		expect(prod.findingsV1.findings.some((f) => f.kind === "multimodal_levels" && f.k === 3)).toBe(true);
+		expect(prod.findingsV2.findings.some((f) => f.kind === "multimodal_levels" && f.k === 3)).toBe(true);
+		const v1Metrics = new Set(prod.findingsV1.findings.filter((f) => f.kind === "best_value").map((f) => f.metric));
+		expect([...v1Metrics].sort()).toEqual(["compute_usd_per_1m_ops", "usd_per_10k_iops", "usd_per_gb_s"]);
 	});
 
 	test("extractBuiltApiProse covers v1/index.json, v1/series.json, v1/findings*.json, and v1/series/<id>.json while skipping data and non-prose identifiers", async () => {
@@ -227,6 +305,30 @@ describe("Vale lint execution", () => {
 
 		const indexAlerts = result.alerts.filter((a) => a.file === "v1/index.json" && a.pointer === "/about" && a.severity === "error");
 		expect(indexAlerts.some((a) => a.check === "LedgerMath.NoSemicolons")).toBe(true);
+	});
+
+	valeTest("regression: Vale catches errors in single-word 'aws' title, 4-space-indented prose, and economics reason text", () => {
+		const singleWord = extractSchemaProse("schemas/single.schema.json", { title: "aws" });
+		const indented = extractSchemaProse("schemas/indented.schema.json", { description: "    Use aws; then continue." });
+		const econReasons = extractApiFileProse("v1/series/0123456789ab.json", {
+			schema: "ledgermath.api.series/1",
+			derivations: {
+				economics_v1: {
+					covered: false,
+					reason: "No aws price; retry later.",
+				},
+			},
+		});
+
+		const result = runValeOnEntries([...singleWord, ...indented, ...econReasons], { valeBin: VALE_BIN as string });
+		const errorsFor = (file: string, pointer: string) =>
+			new Set(result.alerts.filter((a) => a.file === file && a.pointer === pointer && a.severity === "error").map((a) => a.check));
+
+		expect(errorsFor("schemas/single.schema.json", "/title").has("LedgerMath.Casing")).toBe(true);
+		expect(errorsFor("schemas/indented.schema.json", "/description").has("LedgerMath.Casing")).toBe(true);
+		expect(errorsFor("schemas/indented.schema.json", "/description").has("LedgerMath.NoSemicolons")).toBe(true);
+		expect(errorsFor("v1/series/0123456789ab.json", "/derivations/economics_v1/reason").has("LedgerMath.Casing")).toBe(true);
+		expect(errorsFor("v1/series/0123456789ab.json", "/derivations/economics_v1/reason").has("LedgerMath.NoSemicolons")).toBe(true);
 	});
 
 	valeTest("passes cleanly with zero Vale errors across all published schemas and built Data API JSON prose", async () => {

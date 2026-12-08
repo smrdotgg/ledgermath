@@ -59,45 +59,45 @@ export const NOT_SPLIT_ON: readonly SplitFact[] = [
 	{ fact: "cpuinfo", what: "changes on every read (each CPU's current MHz)" },
 	{ fact: "memory", what: "changes on every read (meminfo, loadavg, uptime, pressure)" },
 	{ fact: "block_stat", what: "changes on every read (each block device's I/O counters, /sys/block/*/stat)" },
-	{ fact: "nvme_stats", what: "changes on every read (each Amazon NVMe disk's I/O counters and latency histograms, from `nvme amzn stats`)" },
+	{ fact: "nvme_stats", what: "changes on every read (each Amazon NVMe disk's I/O counters and latency histograms, nvme amzn stats)" },
 	{
 		fact: "net_counters",
 		what:
-			"changes on every read (the default route interface statistics from `ethtool -S`, including ENA allowance-exceeded counters, " +
-			"plus `/proc/net/dev`, `/proc/net/snmp`, and `/proc/net/netstat`)",
+			"changes on every read (the default route's interface's own statistics, ethtool -S, with ENA's allowance-exceeded " +
+			"counters; /proc/net/dev, /proc/net/snmp, /proc/net/netstat)",
 	},
 	{
 		fact: "network",
 		what:
-			"routes, MTUs, TCP and socket settings, resolver files, and network driver. " +
-			"Added for Service benchmarks after version 1's facts were chosen, and left to the requests Methods",
+			"the routes, MTUs, TCP and socket settings, resolver files and network driver; added for the Service benchmarks " +
+			"after version 1's facts were chosen, and left to the Method that reads their requests",
 	},
 	{ fact: "devices", what: "holds the root volume's serial, which is new on every launch" },
 	{
 		fact: "provider",
 		what:
-			"holds the instance ID, private address, and launch time, which change on every launch. " +
-			"Its instance type and zone ID define the Series, and its image is split on",
+			"holds the instance ID, private address and launch time, new on every launch; its instance type " +
+			"and zone ID make the Series, and its image is split on",
 	},
 	{
 		fact: "provision",
 		what:
-			"the box script's disk-preparation record at boot. " +
-			"It logs each command's start and end times, which change every boot, and output naming disks by serial",
+			"the box script's record of preparing the disks at boot: every command with its start and end times, new on " +
+			"every boot, and what it printed, which names the disks by serial",
 	},
 	{
 		fact: "ec2_instance_type",
 		what:
-			"the EC2 API's catalog record for the instance type, taken once per boot. " +
-			"The instance type already defines the Series, AWS may revise the record without hardware changing, and failed calls record errors",
+			"the EC2 API's catalog record of the instance type, taken once per boot: the instance type already makes the " +
+			"Series, AWS may revise the record without the machine changing, and a failed call records its error instead",
 	},
 	{ fact: "ec2_volumes", what: "names the instance's volumes and holds their creation times and status, new on every launch" },
 	{ fact: "ec2_instance", what: "names the instance and holds its addresses and launch time, new on every launch" },
 	{
 		fact: "ec2_route_tables, ec2_vpc_endpoints",
 		what:
-			"the EC2 API's record of the path out of the box's subnet, taken once per boot. " +
-			"It holds route tables and VPC endpoints shared by every box, or an error if the call failed",
+			"the EC2 API's record of the path out of the box's subnet, taken once per boot: the route tables and the " +
+			"VPC's endpoints, shared by every box of the stage; a failed call records its error instead",
 	},
 ];
 
@@ -120,8 +120,9 @@ export const LEFT_OUT: readonly LeftOut[] = [
 		section: "cpuid",
 		what: "the lines of hypervisor leaf 0x40000010, one per CPU",
 		why:
-			"its eax holds the boot-calibrated TSC frequency in kHz, such as 2,899,996 (0x002c401c) versus 2,899,978 (0x002c400a) across two c6i.8xlarge boots. " +
-			"The other 2,208 lines of those two dumps are identical",
+			"its eax is the TSC frequency in kHz as calibrated for the boot: 2,899,996 (0x002c401c) on the c6i.8xlarge " +
+			"boot of 2026-11-10 23:36 UTC, 2,899,978 (0x002c400a) on the one of 2026-11-11 00:23 UTC; the other 2,208 " +
+			"lines of the two dumps are identical",
 	},
 	{
 		section: "lscpu",

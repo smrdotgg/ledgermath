@@ -36,6 +36,7 @@ import { eachAtMost, type RecordStore, type ReduceCounts, reduceStreams, type St
 import { canonicalJson, compareText, type FetchBlob, parseDumpIndex, type Run, type RunExit, type RunFile } from "../../run";
 import { type CitedRun, compareSeries, readRuns, type SeriesIdentity, seriesIdentity, seriesKey, seriesKeyText, type UnreadableRun } from "../../series";
 import { type BlobMap, type Facts, failureText, LEFT_OUT, type LeftOut, SPLIT_FACTS, type SplitFact, splitFacts } from "../../runs/v1/facts";
+import { PUBLISHED_LEFT_OUT } from "../../runs/v1/words";
 import { groupLetter } from "../../runs/v1/index";
 import { countProblem } from "../../runs/v1/stream";
 import { leastCount, type PercentileName, PERCENTILES, SUB_BINS, type Stats, TALLY_PRECISION, type Tally, TallySum, tallyStats } from "../v1/numbers";
@@ -50,6 +51,28 @@ export interface MethodName {
 }
 
 export const METHOD: MethodName = { name: "requests", version: 2 };
+
+/** Published Plain Technical English wording kept outside `requests.ts` so prose edits never move REQUESTS_V2_RECORD_KEY. */
+const PUBLISHED_PHASE_WORDS: Readonly<Record<Phase, { name: string; interval: string }>> = {
+	...PHASE_WORDS,
+	send: { name: "send the request", interval: "request_sent.t − connection_secured.t, or request_sent.t − sample_started.t over a reused connection" },
+	body: { name: "body", interval: "http_op_ended.t − response_headers.t when http_op_ended reports bytes (omitted for HEAD responses)" },
+};
+
+const PUBLISHED_REQUEST_FACT_WORDS: Readonly<Record<RequestFact, string>> = {
+	...REQUEST_FACT_WORDS,
+	address_block:
+		"the server's address block: the /16 of the connected IPv4 address (connection_opened.address) written a.b.0.0/16, or any other address whole",
+	signing:
+		"the signing algorithm sent in request_sent.signing.algorithm. " +
+		"Uses unsigned when the request carries no signing, and (no algorithm) when signing has no non-empty algorithm string",
+	signing_service:
+		"the third /-separated part of request_sent.signing.credential_scope (`s3` for SigV4 to S3, `s3express` for S3 Express One Zone). " +
+		"Uses unsigned when unsigned, and (no service) when credential_scope does not have four parts with a non-empty third",
+	condition:
+		"the request precondition named in http_op_ended.condition (none, if_none_match for create-if-absent, if_match for compare-and-swap). " +
+		"Uses (not given) when the field is missing or not a non-empty string",
+};
 
 const pct = (perMille: number): string => `${perMille / 10}th`;
 
@@ -609,12 +632,12 @@ export function derive(files: readonly RunFile[], gathered: Gathered): Derivatio
 		schema: "ledgermath.derivations/1",
 		method: METHOD,
 		definitions: DEFINITIONS,
-		phases: PHASES.map((phase) => ({ phase, ...PHASE_WORDS[phase] })),
+		phases: PHASES.map((phase) => ({ phase, ...PUBLISHED_PHASE_WORDS[phase] })),
 		percentiles: PERCENTILES.map(({ name, perMille }) => ({ name, per_mille: perMille, least_requests: leastCount(perMille) })),
 		histogram: { bins_per_doubling: SUB_BINS, exact_below_ns: 2 * SUB_BINS, precision: TALLY_PRECISION, definition: DEFINITIONS.histogram as string },
-		request_facts: REQUEST_FACTS.map((fact) => ({ fact, what: REQUEST_FACT_WORDS[fact] })),
+		request_facts: REQUEST_FACTS.map((fact) => ({ fact, what: PUBLISHED_REQUEST_FACT_WORDS[fact] })),
 		split_on: SPLIT_FACTS,
-		left_out: LEFT_OUT,
+		left_out: PUBLISHED_LEFT_OUT,
 		runs_read: files.length,
 		unreadable,
 		derivations: [...bySeries.values()].map(deriveSeries).sort((a, b) => compareSeries(a.series, b.series)),
