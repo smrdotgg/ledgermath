@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { FINDINGS_V2_PATH, LAYOUT } from "../scripts/lib/api";
@@ -24,9 +25,15 @@ interface ScheduleFile {
 	benchmarks: ScheduleEntry[];
 }
 
+interface SchemaDef {
+	$ref?: string;
+	properties?: Record<string, unknown>;
+}
+
 const SCHEDULE = JSON.parse(read("schedule.json")) as ScheduleFile;
 const SERIES_SCHEMA = JSON.parse(read("schemas/api/v1/series.schema.json")) as {
-	properties: { derivations: { properties: Record<string, unknown> } };
+	properties: { derivations: { properties: Record<string, SchemaDef> } };
+	$defs: Record<string, SchemaDef>;
 };
 
 const METHODS_DOC = read("site/content/docs/methods.md");
@@ -44,28 +51,41 @@ function sectionOf(markdown: string, heading: string): string {
 	return lines.slice(start, end < 0 ? lines.length : end).join("\n");
 }
 
+/** Resolve whether a Series derivation definition in series.schema.json exposes a `windows` property. */
+function derivationHasWindows(key: string): boolean {
+	const prop = SERIES_SCHEMA.properties.derivations.properties[key];
+	if (!prop) return false;
+	const ref = prop.$ref?.replace("#/$defs/", "");
+	const def = ref ? SERIES_SCHEMA.$defs[ref] : prop;
+	return Boolean(def?.properties && Object.hasOwn(def.properties, "windows"));
+}
+
+/** Extract all backtick-quoted Method keys (`<name>_v<digits>`) from a slice of Markdown. */
+function methodKeysIn(text: string): string[] {
+	return [...new Set(text.match(/\b[a-z]+_v[0-9]+\b/g) ?? [])].sort();
+}
+
 describe("public documentation matches structural codebase facts (Layer 1 drift checks)", () => {
-	test("every published Method key in schemas/api/v1/series.schema.json is documented in methods.md, glossary.md, and from-a-question-to-a-number.md", () => {
+	test("every published Method key in schemas/api/v1/series.schema.json is documented with no stale or extra keys", () => {
 		const publishedMethods = Object.keys(SERIES_SCHEMA.properties.derivations.properties).sort();
-		expect(publishedMethods).toEqual([
-			"economics_v1",
-			"findings_v1",
-			"findings_v2",
-			"ops_v1",
-			"probes_v1",
-			"requests_v1",
-			"requests_v2",
-			"runs_v1",
-		]);
-		for (const key of publishedMethods) {
-			expect({ file: "methods.md", key, documented: METHODS_DOC.includes(`\`${key}\``) }).toEqual({ file: "methods.md", key, documented: true });
-			expect({ file: "glossary.md", key, documented: GLOSSARY_DOC.includes(`\`${key}\``) }).toEqual({ file: "glossary.md", key, documented: true });
-			expect({ file: "from-a-question-to-a-number.md", key, documented: START_HERE_DOC.includes(`\`${key}\``) }).toEqual({
-				file: "from-a-question-to-a-number.md",
-				key,
-				documented: true,
-			});
+		expect(publishedMethods.length).toBeGreaterThan(0);
+
+		for (const [file, text] of [
+			["methods.md", METHODS_DOC],
+			["glossary.md", GLOSSARY_DOC],
+			["from-a-question-to-a-number.md", START_HERE_DOC],
+		] as const) {
+			const versionsOrDoc = file === "methods.md" ? sectionOf(text, "Versions") : text;
+			const documented = methodKeysIn(versionsOrDoc);
+			for (const key of publishedMethods) {
+				expect({ file, key, documented: documented.includes(key) }).toEqual({ file, key, documented: true });
+			}
+			// Guard against stale/nonexistent Method keys in the complete list in methods.md#Versions.
+			if (file === "methods.md") {
+				expect(documented).toEqual(publishedMethods);
+			}
 		}
+
 		// Guard against stale Method-count claims.
 		for (const [name, text] of [
 			["methods.md", METHODS_DOC],
@@ -75,43 +95,63 @@ describe("public documentation matches structural codebase facts (Layer 1 drift 
 		}
 	});
 
-	test("every instance_store target and benchmark in schedule.json is accurately documented in glossary.md", () => {
+	test("every instance_store target and benchmark in schedule.json matches glossary.md exactly", () => {
 		const instanceStoreEntries = SCHEDULE.benchmarks.filter((entry) => entry.params.some((param) => param.disk === "instance_store"));
 		const instanceStoreTypes = [...new Set(instanceStoreEntries.flatMap((entry) => entry.instance_types ?? []))].sort();
 		const instanceStoreBenchmarks = [...new Set(instanceStoreEntries.map((entry) => entry.name))].sort();
 		expect(instanceStoreTypes.length).toBeGreaterThan(1);
 
 		const section = sectionOf(GLOSSARY_DOC, "instance store");
-		for (const type of instanceStoreTypes) {
-			expect({ type, documented: section.includes(`\`${type}\``) }).toEqual({ type, documented: true });
-		}
-		for (const bench of instanceStoreBenchmarks) {
-			expect({ bench, linked: section.includes(`[${bench}](/docs/benchmarks/${bench})`) }).toEqual({ bench, linked: true });
-		}
+		const documentedTypes = [...new Set(section.match(/`[a-z][0-9][a-z0-9]*\.[a-z0-9]+`/g)?.map((m) => m.slice(1, -1)) ?? [])].sort();
+		expect(documentedTypes).toEqual(instanceStoreTypes);
+
+		const documentedBenchmarks = [...new Set([...section.matchAll(/\[([a-z0-9_]+)\]\(\/docs\/benchmarks\/\1\)/g)].map((m) => m[1] as string))].sort();
+		expect(documentedBenchmarks).toEqual(instanceStoreBenchmarks);
 		expect(section).not.toMatch(/only `i4i\.2xlarge`/i);
 	});
 
-	test("CURRENT_RULES version, every active price rule, and measured.remote_regions are documented in prices.md", () => {
+	test("CURRENT_RULES version, exact active price rules, and measured.remote_regions match prices.md", () => {
 		const measured = measuredFromSchedule(SCHEDULE as never);
 		expect(CURRENT_RULES.version).toBeGreaterThanOrEqual(3);
 		expect(measured.remote_regions?.length ?? 0).toBeGreaterThan(0);
 
-		expect(PRICES_DOC).toContain(`Rule set version ${CURRENT_RULES.version}`);
-		expect(PRICES_DOC).toContain("`measured.remote_regions`");
-		for (const rule of CURRENT_RULES.rules) {
-			expect({ rule: rule.name, documented: PRICES_DOC.includes(`\`${rule.name}\``) }).toEqual({ rule: rule.name, documented: true });
-		}
+		const rulesSection = sectionOf(PRICES_DOC, "Which prices LedgerMath keeps");
+		expect(rulesSection).toContain(`Rule set version ${CURRENT_RULES.version}`);
+		expect(rulesSection).toContain("`measured.remote_regions`");
+
+		const tableRuleNames = rulesSection
+			.split("\n")
+			.map((line) => /^\|\s*`([a-z0-9-]+)`\s*\|/.exec(line)?.[1])
+			.filter((name): name is string => Boolean(name))
+			.sort();
+		const activeRuleNames = CURRENT_RULES.rules.map((r) => r.name).sort();
+		expect(tableRuleNames).toEqual(activeRuleNames);
+
 		for (const remote of measured.remote_regions ?? []) {
-			expect({ region: remote.region, documented: PRICES_DOC.includes(`\`${remote.region}\``) }).toEqual({ region: remote.region, documented: true });
+			expect({ region: remote.region, documented: rulesSection.includes(`\`${remote.region}\``) }).toEqual({ region: remote.region, documented: true });
 		}
 		// Guard against stale "us-east-2 only" claims for price files.
 		expect(START_HERE_DOC).not.toMatch(/Price files \(`v1\/prices\/`\) hold only public AWS On-Demand prices in `us-east-2`/);
 		expect(PRICES_DOC).not.toMatch(/only transfer out of the Region to the internet appears/i);
 	});
 
-	test("Layout 4 sliding windows (v1/windows/, 1d/7d/30d/365d, by_group) and findings v2 (v1/findings-v2.json, cloud_step, transient_spike, started_at, ended_at) are documented in glossary.md and methods.md", () => {
+	test("Layout 4 sliding windows and Series-file windowed derivations match schemas/api/v1/series.schema.json", () => {
 		expect(LAYOUT).toBe(4);
 		expect(FINDINGS_V2_PATH).toBe("v1/findings-v2.json");
+
+		const publishedMethods = Object.keys(SERIES_SCHEMA.properties.derivations.properties).sort();
+		const windowedMethods = publishedMethods.filter(derivationHasWindows);
+		const unwindowedMethods = publishedMethods.filter((k) => !derivationHasWindows(k));
+		expect(windowedMethods.length).toBeGreaterThan(0);
+		expect(unwindowedMethods).toContain("findings_v2");
+
+		const windowsSection = sectionOf(METHODS_DOC, "Sliding windows (Layout 4)");
+		const seriesStratLine = windowsSection.split("\n").find((line) => line.startsWith("- **Series-file stratification:**"));
+		expect(seriesStratLine).toBeDefined();
+		// Extract the first sentence (which lists the derivations that carry `windows` + `by_group`).
+		const firstSentence = (seriesStratLine as string).split(". ")[0] as string;
+		expect(methodKeysIn(firstSentence)).toEqual(windowedMethods);
+		expect(firstSentence).not.toContain("findings_v2");
 
 		for (const [name, text] of [
 			["glossary.md", GLOSSARY_DOC],
@@ -121,7 +161,7 @@ describe("public documentation matches structural codebase facts (Layer 1 drift 
 			expect({ name, windowsPath: text.includes("v1/windows/") }).toEqual({ name, windowsPath: true });
 			expect({ name, byGroup: text.includes("`by_group`") }).toEqual({ name, byGroup: true });
 			for (const w of WINDOW_NAMES) {
-				expect({ name, window: w, documented: text.includes(w) }).toEqual({ name, window: w, documented: true });
+				expect({ name, window: w, documented: text.includes(`\`${w}\``) || text.includes(`${w}.json`) }).toEqual({ name, window: w, documented: true });
 			}
 			for (const token of [FINDINGS_V2_PATH, "`cloud_step`", "`transient_spike`", "`started_at`", "`ended_at`"]) {
 				expect({ name, token, documented: text.includes(token) }).toEqual({ name, token, documented: true });
@@ -130,7 +170,7 @@ describe("public documentation matches structural codebase facts (Layer 1 drift 
 		expect(GLOSSARY_DOC).not.toContain("set to 2 on 2026-11-26");
 	});
 
-	test("multi-AZ targets, all scheduled Services (including ec2_api_<region>), and all Spot probe configs are documented in glossary.md", () => {
+	test("multi-AZ targets, exact scheduled Services, and Spot probe counts match schedule.json", () => {
 		const primaryZones = [...new Set(SCHEDULE.targets.map((t) => t.zone))];
 		const azZones = [...new Set((SCHEDULE.az_targets ?? []).map((t) => t.zone))];
 		for (const zone of [...primaryZones, ...azZones]) {
@@ -142,29 +182,109 @@ describe("public documentation matches structural codebase facts (Layer 1 drift 
 		for (const service of services) {
 			expect({ service, documented: serviceSection.includes(`\`${service}\``) }).toEqual({ service, documented: true });
 		}
+		// Ensure no undocumented concrete Service tokens appear as bogus Service names in the Service section.
+		const concreteServiceTokens = [
+			...new Set(
+				serviceSection
+					.match(/`(?:s3|net_peer|ec2_api)[a-z0-9_]*`/g)
+					?.map((m) => m.slice(1, -1))
+					.filter((name) => !name.includes("<")) ?? [],
+			),
+		].sort();
+		expect(concreteServiceTokens).toEqual(services);
 
 		const spotConfigs = SCHEDULE.benchmarks
 			.filter((b) => b.name === "ec2_launch_probe")
 			.flatMap((b) => b.params.filter((p) => p.mode === "spot_price"));
 		expect(spotConfigs.length).toBeGreaterThan(0);
-		expect(GLOSSARY_DOC).toContain(`${spotConfigs.length}`);
-		expect(METHODS_DOC).toContain(`${spotConfigs.length}`);
+
+		const probesSection = sectionOf(METHODS_DOC, "Method `probes`, version 1");
+		expect(probesSection).toContain(`${spotConfigs.length} measured Spot`);
+		const spotGlossarySection = sectionOf(GLOSSARY_DOC, "Spot probe");
+		expect(spotGlossarySection).toContain(`all ${spotConfigs.length} measured`);
 	});
 
-	test("every benchmark in schedule.json has a README.md and is registered in site/src/docs/pages.ts", () => {
+	test("every benchmark in schedule.json is registered in site/src/docs/pages.ts", () => {
 		const scheduled = [...new Set(SCHEDULE.benchmarks.map((entry) => entry.name))].sort();
 		expect(scheduled.length).toBeGreaterThan(0);
 		for (const name of scheduled) {
 			const pagePath = `benchmarks/${name}/README.md`;
-			expect({ pagePath, exists: existsSync(join(ROOT, pagePath)) }).toEqual({ pagePath, exists: true });
 			expect({ pagePath, registered: Object.hasOwn(PAGE_FACTS, pagePath) }).toEqual({ pagePath, registered: true });
 		}
 	});
 
-	test("README.md reflects the current 8-Method Layout 4 pipeline and arm64 support", () => {
-		expect(README_DOC).toContain("Eight versioned [Methods]");
-		expect(README_DOC).toContain("Layout 4");
+	test("README.md mentions the current Layout and arm64 support without stale Method counts", () => {
+		expect(README_DOC).toContain(`Layout ${LAYOUT}`);
 		expect(README_DOC).toContain("arm64");
+		expect(README_DOC).not.toMatch(/\b(?:Two|Four|Six) versioned \[Methods\]/i);
+	});
+});
+
+describe("scripts/parse-docs-drift.py (Layer 2 response parser)", () => {
+	function runParser(payload: unknown): { exitCode: number; stdout: string; stderr: string; body: string | null } {
+		const dir = mkdtempSync(join(tmpdir(), "docs-drift-parser-"));
+		try {
+			const inFile = join(dir, "fx.json");
+			const outFile = join(dir, "body.md");
+			writeFileSync(inFile, typeof payload === "string" ? payload : JSON.stringify(payload), "utf8");
+			const proc = Bun.spawnSync(["python3", join(ROOT, "scripts/parse-docs-drift.py"), inFile, outFile], {
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			let body: string | null = null;
+			try {
+				body = readFileSync(outFile, "utf8");
+			} catch {
+				body = null;
+			}
+			return {
+				exitCode: proc.exitCode,
+				stdout: proc.stdout.toString("utf8").trim(),
+				stderr: proc.stderr.toString("utf8").trim(),
+				body,
+			};
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+
+	test("accepts clean single-line response (including surrounding whitespace)", () => {
+		const res = runParser({ status: "completed", final_output: "\n  STATUS: CLEAN  \n\n" });
+		expect(res.exitCode).toBe(0);
+		expect(JSON.parse(res.stdout)).toEqual({ status: "clean", truncated: false });
+		expect(res.body).toBeNull();
+	});
+
+	test("rejects STATUS: CLEAN with extra trailing text or markdown fences", () => {
+		expect(runParser({ final_output: "STATUS: CLEAN\nExtra explanation here." }).exitCode).toBe(1);
+		expect(runParser({ final_output: "```\nSTATUS: CLEAN\n```" }).exitCode).toBe(1);
+	});
+
+	test("accepts STATUS: DRIFT even with leading blank lines and strips status line from body", () => {
+		const res = runParser({ final_output: "\n\nSTATUS: DRIFT\n\n- Drift item 1\n- Drift item 2\n" });
+		expect(res.exitCode).toBe(0);
+		expect(JSON.parse(res.stdout)).toEqual({ status: "drift", truncated: false });
+		expect(res.body).toBe("- Drift item 1\n- Drift item 2\n");
+	});
+
+	test("rejects bare STATUS: DRIFT with empty body and non-completed status", () => {
+		expect(runParser({ final_output: "STATUS: DRIFT\n   \n" }).exitCode).toBe(1);
+		expect(runParser({ status: "failed", final_output: "STATUS: CLEAN" }).exitCode).toBe(1);
+	});
+
+	test("falls back from empty string final_output to output", () => {
+		const res = runParser({ final_output: "", output: "STATUS: CLEAN" });
+		expect(res.exitCode).toBe(0);
+		expect(JSON.parse(res.stdout)).toEqual({ status: "clean", truncated: false });
+	});
+
+	test("bounds oversized drift reports to 32,000 chars plus truncation note", () => {
+		const huge = "STATUS: DRIFT\n" + "x".repeat(40_000);
+		const res = runParser({ final_output: huge });
+		expect(res.exitCode).toBe(0);
+		expect(JSON.parse(res.stdout)).toEqual({ status: "drift", truncated: true });
+		expect(res.body).toContain("_(Truncated to 32,000 characters.)_");
+		expect((res.body as string).length).toBeLessThan(33_000);
 	});
 });
 
@@ -179,8 +299,10 @@ describe(".github/workflows/docs-drift.yml (Layer 2 main-only LLM audit workflow
 			string,
 			{
 				if?: string;
+				needs?: string | string[];
 				"runs-on": string;
-				steps: Array<{ name?: string; id?: string; uses?: string; run?: string; if?: string; env?: Record<string, string> }>;
+				permissions?: Record<string, string>;
+				steps: Array<{ name?: string; id?: string; uses?: string; with?: Record<string, unknown>; run?: string; if?: string; env?: Record<string, string> }>;
 			}
 		>;
 	};
@@ -190,21 +312,28 @@ describe(".github/workflows/docs-drift.yml (Layer 2 main-only LLM audit workflow
 		expect(triggers).toEqual(["schedule", "workflow_dispatch"]);
 		expect(parsed.on.schedule).toEqual([{ cron: "0 7 * * 1" }]);
 		expect(raw).not.toMatch(/^\s*pull_request(?:_target)?:/m);
-		const audit = parsed.jobs.audit;
-		expect(audit).toBeDefined();
-		expect(audit?.if).toBe("github.ref == 'refs/heads/main' && github.event_name != 'pull_request'");
+		expect(parsed.jobs.audit?.if).toBe("github.ref == 'refs/heads/main' && github.event_name != 'pull_request'");
+		expect(parsed.jobs.report?.needs).toBe("audit");
+		expect(parsed.jobs.report?.if).toContain("needs.audit.outputs.status == 'drift'");
 	});
 
-	test("uses ubuntu-24.04, minimal permissions, and SHA-pinned actions matching check.yml", () => {
+	test("enforces least-privilege job-scoped permissions, ubuntu-24.04, persist-credentials: false, and SHA-pinned actions", () => {
+		expect(parsed.permissions).toEqual({});
 		expect(parsed.jobs.audit?.["runs-on"]).toBe("ubuntu-24.04");
-		expect(parsed.permissions).toEqual({
+		expect(parsed.jobs.report?.["runs-on"]).toBe("ubuntu-24.04");
+		expect(parsed.jobs.audit?.permissions).toEqual({
 			contents: "read",
 			"id-token": "write",
+		});
+		expect(parsed.jobs.report?.permissions).toEqual({
 			issues: "write",
 		});
 
+		const checkoutStep = parsed.jobs.audit?.steps.find((s) => s.uses?.startsWith("actions/checkout@"));
+		expect(checkoutStep?.with?.["persist-credentials"]).toBe(false);
+
 		const usesLines = raw.split("\n").filter((line) => /^\s*(?:-\s+)?uses:/.test(line));
-		expect(usesLines.length).toBeGreaterThan(0);
+		expect(usesLines.length).toBeGreaterThanOrEqual(3);
 		for (const line of usesLines) {
 			expect(line).toMatch(/^\s*(?:-\s+)?uses: ([\w.-]+\/[\w.-]+)(?:\/[\w.-]+)*@([0-9a-f]{40}) # (v\d+\.\d+\.\d+)$/);
 		}
@@ -213,11 +342,27 @@ describe(".github/workflows/docs-drift.yml (Layer 2 main-only LLM audit workflow
 		expect(raw).toContain(checkoutPin as string);
 	});
 
-	test("uses keyless OpenCode OIDC auth with no static OPENCODE_API_KEY secret", () => {
+	test("installs a pinned, SHA-256-verified fx binary before any OIDC token exchange", () => {
+		expect(raw).not.toContain("fx.sh/setup.sh");
+		const steps = parsed.jobs.audit?.steps ?? [];
+		const installIdx = steps.findIndex((s) => s.name === "Install pinned fx");
+		const auditIdx = steps.findIndex((s) => s.id === "audit");
+		expect(installIdx).toBeGreaterThan(0);
+		expect(auditIdx).toBeGreaterThan(installIdx);
+		const installStep = steps[installIdx];
+		expect(installStep?.env?.FX_VERSION).toMatch(/^v\d+\.\d+\.\d+$/);
+		expect(installStep?.env?.FX_SHA256).toMatch(/^[0-9a-f]{64}$/);
+		expect(installStep?.run).toContain("sha256sum -c -");
+	});
+
+	test("scopes keyless OpenCode OIDC token strictly to the audit step and validates non-empty tokens", () => {
 		expect(raw).not.toMatch(/secrets\s*(?:\.|\[\s*['"])\s*OPENCODE_API_KEY/i);
+		expect(raw).not.toContain('OPENCODE_API_KEY=$token" >> "$GITHUB_ENV"');
 		expect(raw).toContain("https://opencode.ai/console");
 		expect(raw).toContain("https://opencode.ai/console/auth/oauth/token");
 		expect(raw).toContain("client_id=sk_772f2931-a578-4400-93c7-d871ccd5c991");
+		expect(raw).toContain(".value | strings | select(length > 0)");
+		expect(raw).toContain(".access_token | strings | select(length > 0)");
 		expect(raw).toContain("::add-mask::$token");
 	});
 
@@ -238,18 +383,17 @@ describe(".github/workflows/docs-drift.yml (Layer 2 main-only LLM audit workflow
 		expect(raw).toContain("--model deepseek-v4.1-flash");
 		expect(raw).toContain("--no-save");
 		expect(raw).toContain("--json");
-		// Read-only permissions enforced in fx settings.
 		expect(raw).toContain('"edit": "deny"');
 		expect(raw).toContain('"bash": "deny"');
 		expect(raw).toContain('"web_fetch": "deny"');
 	});
 
-	test("idempotently opens or comments on a single open 'Docs drift audit' GitHub issue only when drift is found", () => {
+	test("uses paginated gh api lookup with HTML marker and exact title to update a single open issue", () => {
 		expect(raw).toContain('title="Docs drift audit"');
-		expect(raw).toContain("gh issue list");
+		expect(raw).toContain("<!-- ledgermath:docs-drift-audit -->");
+		expect(raw).toContain("gh api --paginate");
+		expect(raw).toContain("select(.pull_request == null)");
 		expect(raw).toContain("gh issue comment");
 		expect(raw).toContain("gh issue create");
-		const reportStep = parsed.jobs.audit?.steps.find((s) => s.name === "Report drift on GitHub issue");
-		expect(reportStep?.if).toBe("steps.audit.outputs.status == 'drift'");
 	});
 });

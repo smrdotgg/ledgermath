@@ -258,7 +258,7 @@ Method `findings` v1 emits four deterministic finding kinds using published `thr
 - `multimodal_levels`: Runs within one group cluster at distinct levels with no recorded difference.
 - `best_value`: The lowest-cost instance type per unit of work across Series sharing a benchmark, `params`, `build`, and Service.
 
-Each finding includes an `id`, `severity` (`high`, `medium`, or `info`), `summary`, and source metrics, ordered by `definitions.order`. Each Series file lists its findings under `derivations.findings_v1`, and `v1/findings.json` publishes the full ranked list. When `findings` v2 is present, `v1/index.json` links `v1/findings.json` under `findings.v1_url`.
+Each finding includes an `id`, `severity` (`high`, `medium`, or `info`), `summary`, and source metrics, ordered by `definitions.order`. Each Series file lists its findings under `derivations.findings_v1`, and `v1/findings.json` publishes the ranked list up to its byte budget (reporting any omitted entries in `left_out`). When `findings` v2 is present, `v1/index.json` links `v1/findings.json` under `findings.v1_url`.
 
 ## Method `findings`, version 2
 
@@ -273,14 +273,14 @@ Method `findings` v2 emits six deterministic, dated full-timeline finding kinds.
 - `multimodal_levels`: Two or three truly interleaved performance levels inside one group with no recorded difference, dated to the group's counted Runs.
 - `best_value`: Lowest-cost instance type per unit of work across comparable Series, dated across the compared Series' newest Runs.
 
-Each finding includes `id`, `kind`, `severity` (`high`, `medium`, or `info`), `started_at`, `ended_at`, `summary`, and kind-specific metrics, ordered by `definitions.order`. Each Series file lists its findings under `derivations.findings_v2`, and `v1/findings-v2.json` publishes the full ranked list (linked as `findings.url` in `v1/index.json`).
+Each finding includes `id`, `kind`, `severity` (`high`, `medium`, or `info`), `started_at`, `ended_at`, `summary`, and kind-specific metrics, ordered by `definitions.order`. Each Series file lists its findings under `derivations.findings_v2.findings`, and `v1/findings-v2.json` publishes the ranked list up to its byte budget (reporting any omitted entries in `left_out`, linked as `findings.url` in `v1/index.json`).
 
 ## Sliding windows (Layout 4)
 
 Layout 4 adds four fixed sliding windows (`1d`, `7d`, `30d`, and `365d`) anchored to `generated_at` (defaulting to `newest_run_started_at`). A Run belongs to a window when its start timestamp falls between `generated_at` minus the window length and `generated_at`, inclusive.
 
-- **Per-window catalogs:** Four compact catalog files (`v1/windows/1d.json`, `v1/windows/7d.json`, `v1/windows/30d.json`, and `v1/windows/365d.json`) list per-Method summaries for every Series in each window without histograms or `by_group` breakdowns. The table of contents (`v1/index.json`) links each file under `windows` with its `url`, `sha256`, and `bytes`.
-- **Series-file stratification:** Every Series file includes `windows.1d`, `windows.7d`, `windows.30d`, and `windows.365d` under each deriving Method (`runs_v1`, `requests_v1`, `requests_v2`, `ops_v1`, `probes_v1`, `economics_v1`, and `findings_v2`). Each window includes `groups` and a per-group `by_group` breakdown.
+- **Per-window catalogs:** Four compact catalog files (`v1/windows/1d.json`, `v1/windows/7d.json`, `v1/windows/30d.json`, and `v1/windows/365d.json`) list per-Method summaries for every Series in each window without histograms or `by_group` breakdowns. Each catalog row also summarizes overlapping `findings_v2` entries as counts by kind and severity. The table of contents (`v1/index.json`) links each file under `windows` with its `url`, `sha256`, and `bytes`.
+- **Series-file stratification:** Each Series file includes `windows.1d`, `windows.7d`, `windows.30d`, and `windows.365d` under its six measurement and pricing derivations (`runs_v1`, `requests_v1`, `requests_v2`, `ops_v1`, `probes_v1`, and `economics_v1`), each with `groups` and a per-group `by_group` breakdown. Method `findings` v2 does not carry `windows` or `by_group` on a Series file. Instead, each finding in `derivations.findings_v2.findings` carries `started_at` and `ended_at` for direct window overlap filtering.
 - **Month file stability:** Layout 4 changed Series files and added window catalogs without changing month file bytes (`v1/series/<id>/<yyyy-mm>.json`).
 
 ## Versions
