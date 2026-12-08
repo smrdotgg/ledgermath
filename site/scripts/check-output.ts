@@ -122,9 +122,11 @@ const REPOSITORY = resolve(import.meta.dir, "..", "..");
  * 119 KB for the home page and up to 159 KB for a documentation page (its own chunk, the HTML of
  * its body again, among it), the check counting both fonts where a browser fetches one.
  * 222,576 bytes on 4 December 2026 (557 Series); raised to 500,000 for comfortable headroom as
- * operation pages grow.
+ * operation pages grow. 504,131 bytes on 8 December 2026 (findings/index.html with 497 findings
+ * across 2,102 Series; next heaviest op/s3_throughput/index.html at 388,563); raised to 1,000,000
+ * for headroom across the v2 fleet and upcoming machines.
  */
-export const BUDGET_BYTES = 500_000;
+export const BUDGET_BYTES = 1_000_000;
 /**
  * The most JavaScript the application may be, compressed as a host sends it: its script and what
  * that imports, which every page loads alike, and which never holds up the first paint (a module
@@ -132,15 +134,17 @@ export const BUDGET_BYTES = 500_000;
  * router, the home page with its figures, and the documentation's layout with every page's
  * title and description; not the documentation's bodies, which are chunks of their own (below).
  * About 45,000 bytes before the documentation, 54,900 with it (November 2026), 58,866 on
- * 4 December 2026; raised to 90,000 for comfortable headroom.
+ * 4 December 2026; raised to 90,000. 66,039 bytes on 8 December 2026; raised to 120,000 for
+ * comfortable headroom.
  */
-export const SCRIPT_BUDGET_BYTES = 90_000;
+export const SCRIPT_BUDGET_BYTES = 120_000;
 /**
  * The most one lazy page chunk may weigh, compressed. The largest, assets/regions-*.js, reached
  * 36,682 bytes on 4 December 2026; raised to 100,000 for comfortable headroom as region and
- * operation chunks grow.
+ * operation chunks grow. Reached 99,857 bytes on 8 December 2026 (assets/findings-page-*.js with
+ * 497 findings across 2,102 Series); raised to 250,000 for headroom across the v2 fleet.
  */
-export const CHUNK_BUDGET_BYTES = 100_000;
+export const CHUNK_BUDGET_BYTES = 250_000;
 /**
  * The most the application may load ahead, every chunk together: what a reader's browser fetches
  * at most once a page has loaded (src/app.tsx's eagerPreload; it skips a reader who asks to save
@@ -168,8 +172,10 @@ export const CHUNK_BUDGET_BYTES = 100_000;
  * were merged: raised to 600,000. 588,114 bytes on 3 December 2026 once the six newly scheduled
  * timetable rows landed (551 Series): raised to 650,000. 608,796 bytes across 97 chunks on
  * 4 December 2026 (557 Series); raised to 1,500,000 so normal data growth stops tripping deploys.
+ * 1,006,375 bytes across 115 chunks on 8 December 2026 (2,102 Series, 497 findings); raised to
+ * 2,500,000 for headroom across the expanded v2 fleet and upcoming machines.
  */
-export const AHEAD_BUDGET_BYTES = 1_500_000;
+export const AHEAD_BUDGET_BYTES = 2_500_000;
 /**
  * The most the drawers pack may weigh, compressed: what `/` and `/regions` fetch once they have
  * loaded, for every drawer at once. 237,700 bytes (1,446,000 raw) for 382 Series on 3 December
@@ -177,11 +183,18 @@ export const AHEAD_BUDGET_BYTES = 1_500_000;
  * timetable and of the region matrices, not with time (each Method keeps its newest 12 Runs).
  * 406,009 bytes on 3 December 2026 once the six newly scheduled timetable rows landed across the
  * live Series: raised to 500,000. 507,598 bytes (3,197,382 raw) for 557 Series on 4 December 2026
- * once the aged S3 and m6id EBS Series populated; raised to 1,500,000 for generous headroom.
+ * once the aged S3 and m6id EBS Series populated; raised to 1,500,000. 1,254,622 bytes
+ * (18,886,341 raw) for 744 drawer Series on 8 December 2026 (2,102 Series total); raised to
+ * 2,500,000 for headroom across the expanded v2 fleet and upcoming machines.
  */
-export const DRAWERS_BUDGET_BYTES = 1_500_000;
-/** The most one window pack may weigh, compressed: what a page fetches when the reader picks another window. */
-export const WINDOW_PACK_BUDGET_BYTES = 100_000;
+export const DRAWERS_BUDGET_BYTES = 2_500_000;
+/**
+ * The most one window pack may weigh, compressed: what a page fetches when the reader picks
+ * another window. Largest reached 51,693 bytes on 8 December 2026
+ * (assets/window-365d-op-s3_throughput-*.json across 208 packs, 1,910,647 bytes compressed /
+ * 12,873,705 raw together); raised from 100,000 to 200,000 for headroom.
+ */
+export const WINDOW_PACK_BUDGET_BYTES = 200_000;
 /** The drawers pack's place, as the scripts that fetch it name it. */
 const DRAWERS_PACK = /\/(assets\/drawers-[0-9a-f]{12}\.json)\b/g;
 
