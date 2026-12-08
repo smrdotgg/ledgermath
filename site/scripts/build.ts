@@ -43,10 +43,11 @@
  *   runs/index.html               the Run inspector (src/runs/Page.tsx, scripts/run-pages.ts), which the host also serves at /runs/<id> (infra/site/site-functions.ts)
  *   docs/…/index.html, docs/….md  each documentation page, and its Markdown (scripts/docs.ts)
  *   llms.txt                      the index of the documentation for agents
+ *   sitemap.xml                   every page above by its canonical address, with the newest Run's day (scripts/sitemap.ts)
  *   assets/…                      the application's script, the documentation's chunks, the stylesheet and the two fonts, their names hashed
  *   assets/drawers-<hash>.json    the drawers pack: the Series files the drawers of / and /regions open, trimmed (scripts/drawers-pack.ts); none when the tree holds none
  *   assets/og-<hash>.png          public/og.png's copy named for its content, the social-share image every page names (scripts/share.ts)
- *   third-party-notices.txt …     public/, copied as it is
+ *   robots.txt, favicon.* …       public/, copied as it is (third-party-notices.txt, og.png, the icons of src/seo.ts)
  *   .ledgermath-site-build        BUILD_MARK: says a build of this script wrote the directory
  *
  * OUT is replaced whole, so the build guards it (outputProblem): it refuses an empty --out, an
@@ -81,6 +82,7 @@ import { writeMathModule } from "./math-page";
 import { writeOpModules } from "./op-pages";
 import { writeRunsModule } from "./run-pages";
 import { assetVersion, ogImagePath, ogImageUrl, servedOrigin, SITE_ORIGIN_ENV } from "./share";
+import { lastmodOf, SITEMAP_FILE, sitemapUrls, sitemapXml } from "./sitemap";
 
 // Real paths: Vite loads modules by their real path.
 export const SITE = realpathSync(resolve(import.meta.dir, ".."));
@@ -403,6 +405,8 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 			writeFileSync(file, page.markdown);
 		}
 		writeFileSync(join(built, "llms.txt"), llmsTxt(docs));
+		// Every page rendered, by its canonical address, and the day the figures last changed (scripts/sitemap.ts).
+		writeFileSync(join(built, SITEMAP_FILE), sitemapXml(sitemapUrls(pages.map(({ page }) => page.path)), lastmodOf(tree.index.newest_run_started_at)));
 		if (drawers.pack) {
 			mkdirSync(join(built, "assets"), { recursive: true });
 			writeFileSync(join(built, drawers.pack.file), drawers.pack.json);

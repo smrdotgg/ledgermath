@@ -8,8 +8,10 @@ import { dirname, join } from "node:path";
 import { fixtureSeriesFiles } from "../fixtures/series-files";
 import { BUILD_AREA, BUILD_MARK, buildSite, option, outputProblem, REPOSITORY, SITE } from "./build";
 import { isHashedAsset } from "../deploy/upload-aws";
-import { checkOutput } from "./check-output";
+import { HOME_STRUCTURED_DATA } from "../src/seo";
+import { checkOutput, checkSeo, structuredData } from "./check-output";
 import { assetVersion, servedOrigin, SITE_ORIGIN_ENV } from "./share";
+import { SITEMAP_FILE, sitemapXml } from "./sitemap";
 
 const FIXTURE = join(SITE, "fixtures", "tree");
 const work = mkdtempSync(join(tmpdir(), "site-build-"));
@@ -267,6 +269,35 @@ describe("buildSite", () => {
 		expect(stale).toContain(`the site lacks assets/og-${newer}.png, the social-share image its pages name (a copy of og.png)`);
 	});
 
+	test("writes sitemap.xml with every page's canonical address and the newest Run's day, copies robots.txt and the icons, names the icons on every page and the structured data on the home page alone; checkSeo agrees", () => {
+		const dir = join(work, "fresh");
+		const html = readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".html"));
+		const canonical = html.map((file) => /<link rel="canonical" href="([^"]+)"/.exec(readFileSync(join(dir, file), "utf8"))?.[1]);
+		expect(canonical).not.toContain(undefined);
+		const urls = [...(canonical as string[])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+		expect(new Set(urls).size).toBe(html.length);
+		// The fixture tree's newest Run started at 2026-11-19T17:07:23.182448102Z.
+		const sitemap = readFileSync(join(dir, SITEMAP_FILE), "utf8");
+		expect(sitemap).toBe(sitemapXml(urls, "2026-11-19"));
+		expect(sitemap).not.toContain(".md<");
+		expect(sitemap).toContain("<loc>https://ledgermath.com/</loc>");
+		expect(sitemap).toContain("<loc>https://ledgermath.com/regions</loc>");
+		for (const file of ["robots.txt", "favicon.svg", "favicon.png", "apple-touch-icon.png", "favicon.ico"]) {
+			expect([file, readFileSync(join(dir, file))]).toEqual([file, readFileSync(join(SITE, "public", file))]);
+		}
+		const home = readFileSync(join(dir, "index.html"), "utf8");
+		for (const file of html) {
+			const head = readFileSync(join(dir, file), "utf8").split("</head>")[0]!;
+			expect([file, head]).toEqual([file, expect.stringContaining('<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="icon" href="/favicon.png" type="image/png" sizes="96x96"><link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">')]);
+			expect([file, head.includes("data:image/png")]).toEqual([file, false]);
+			if (file !== "index.html") expect([file, structuredData(head)]).toEqual([file, []]);
+		}
+		const [data, ...more] = structuredData(home.split("</head>")[0]!);
+		expect(more).toEqual([]);
+		expect(JSON.parse(data!)).toEqual(HOME_STRUCTURED_DATA);
+		expect(checkSeo(dir)).toEqual([]);
+	});
+
 	test("built for a preview, names the page and the image on the preview's origin, and keeps the canonical link, llms.txt and the comment for agents on ledgermath.com", async () => {
 		const preview = "https://pr-178.preview.ledgermath.com";
 		const dir = join(work, "preview");
@@ -283,6 +314,9 @@ describe("buildSite", () => {
 		expect(home).toStartWith("<!DOCTYPE html><!-- For agents: https://ledgermath.com/llms.txt ");
 		expect(readFileSync(join(dir, "llms.txt"), "utf8")).toBe(readFileSync(join(work, "fresh", "llms.txt"), "utf8"));
 		expect(readFileSync(join(dir, "llms.txt"), "utf8")).not.toContain(preview);
+		// The sitemap names ledgermath.com's addresses, as the canonical links do; the host keeps crawlers off a preview.
+		expect(readFileSync(join(dir, SITEMAP_FILE), "utf8")).toBe(readFileSync(join(work, "fresh", SITEMAP_FILE), "utf8"));
+		expect(readFileSync(join(dir, SITEMAP_FILE), "utf8")).not.toContain(preview);
 		const share = (problems: string[]) => problems.filter((p) => p.includes("og.png") || p.includes("og:") || p.includes("twitter:image"));
 		expect(share(checkOutput(dir, undefined, undefined, undefined, preview).problems)).toEqual([]);
 		// Checked as production, every page's share tags are on another origin.

@@ -44,7 +44,15 @@
  *  - the drawers pack (scripts/drawers-pack.ts), when the site has one: the one assets/drawers-*.json,
  *    named by the scripts that fetch it (/assets/drawers-<hash>.json) and by no page, so that no first
  *    load brings it; under DRAWERS_BUDGET_BYTES compressed. A script that names a pack the site
- *    lacks, or a pack no script names, is a problem.
+ *    lacks, or a pack no script names, is a problem;
+ *  - what the site tells crawlers and browsers' tabs (checkSeo): robots.txt lets every crawler in
+ *    and names the sitemap; sitemap.xml (scripts/sitemap.ts) lists, sorted, once each, exactly the
+ *    addresses the pages' canonical links name, each with a day or no <lastmod>; every page names
+ *    the icons of src/seo.ts (ICONS) and no other, each file in the site at the size it says, and
+ *    favicon.ico is there with 16 and 32 pixel images; each <script type="application/ld+json">
+ *    parses, is schema.org's, has no < left unescaped, and names only files the site has, the data
+ *    API and src/seo.ts's STRUCTURED_DATA_LINKS_OUT; the home page's describes the WebSite, the
+ *    Organization and the Dataset.
  *
  *     bun scripts/check-output.ts [DIR]     (DIR defaults to dist/client)
  *
@@ -54,8 +62,9 @@
  * - HTML: src, href, srcset, imagesrcset, poster and xlink:href on any element
  *   (comments skipped); url() in <style> blocks and style attributes; the
  *   JavaScript rules below in inline <script> blocks. A <link> whose rel is
- *   alternate or describedby names a file the site must have, which no browser
- *   loads, so it is not weighed.
+ *   alternate, describedby or apple-touch-icon names a file the site must have,
+ *   which no browser loads with the page, so it is not weighed; a rel="icon" is
+ *   weighed, each of them, as both fonts are.
  * - CSS: url() and @import.
  * - JavaScript: import, export ... from, and import() of a quoted path (a
  *   template literal with nothing in it to fill counts as quoted).
@@ -76,8 +85,10 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../../infra/site/site-functions";
 import { API_ORIGIN, COMPARE_PAGES, FINDINGS, MATH, OG_IMAGE_PATH, OUTSIDE_LINKS, PAGES, REPOSITORY_FILES, RUNS } from "../src/pages.text";
+import { ICONS, LEGACY_ICON, STRUCTURED_DATA_LINKS_OUT } from "../src/seo";
 import { authorshipOf, pageFile, readLlmsTxt, SITE_ORIGIN } from "./docs";
 import { assetVersion, ogImagePath, ogImageUrl, servedOrigin } from "./share";
+import { readSitemap, ROBOTS_FILE, SITEMAP_FILE, SITEMAP_LIMIT, SITEMAP_URL } from "./sitemap";
 import { docsPages, LLMS_TXT, machinePages, opPages } from "./site-pages";
 
 export { API_ORIGIN };
@@ -270,10 +281,12 @@ function htmlReferences(html: string): Reference[] {
 			attributes.some(([name, value]) => name === "target" && value === "_blank") &&
 			attributes.some(([name, value]) => name === "rel" && value.split(/\s+/).includes("noopener"));
 		// A page's Markdown, the llms.txt that covers it, or its canonical address: named for agents or crawlers, loaded by no browser.
+		// And the apple-touch-icon, which iOS fetches only when a reader adds the site to the home screen.
 		const canonical = element === "link" && attributes.some(([name, value]) => name === "rel" && value.split(/\s+/).includes("canonical"));
 		const named =
 			canonical ||
-			(element === "link" && attributes.some(([name, value]) => name === "rel" && value.split(/\s+/).some((rel) => rel === "alternate" || rel === "describedby")));
+			(element === "link" &&
+				attributes.some(([name, value]) => name === "rel" && value.split(/\s+/).some((rel) => rel === "alternate" || rel === "describedby" || rel === "apple-touch-icon")));
 		for (const [name, value] of attributes) {
 			if (REFERENCE_ATTRIBUTES.has(name)) {
 				found.push(name === "href" && LINK_ELEMENTS.has(element) ? { url: value, link: true, browser, newTab } : { url: value, link: false, named, selfOrigin: canonical });
@@ -683,6 +696,171 @@ export function checkDocs(root: string): string[] {
 	return problems;
 }
 
+/** The width and height a PNG's header gives, or null when BYTES are no PNG. */
+export function pngSize(bytes: Uint8Array): { width: number; height: number } | null {
+	const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+	if (bytes.length < 24 || png.some((b, i) => bytes[i] !== b) || String.fromCharCode(...bytes.subarray(12, 16)) !== "IHDR") return null;
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	return { width: view.getUint32(16), height: view.getUint32(20) };
+}
+
+/** The sizes (square, in pixels) of the images an ICO file holds, or null when BYTES are no ICO. */
+export function icoSizes(bytes: Uint8Array): number[] | null {
+	if (bytes.length < 6) return null;
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const count = view.getUint16(4, true);
+	if (view.getUint16(0, true) !== 0 || view.getUint16(2, true) !== 1 || count === 0 || bytes.length < 6 + 16 * count) return null;
+	const sizes: number[] = [];
+	for (let i = 0; i < count; i++) {
+		const width = bytes[6 + 16 * i]! || 256;
+		const height = bytes[7 + 16 * i]! || 256;
+		if (width !== height) return null;
+		sizes.push(width);
+	}
+	return sizes.sort((a, b) => a - b);
+}
+
+/** The body of each <script type="application/ld+json"> of an HTML page, comments skipped. */
+export function structuredData(html: string): string[] {
+	return [...html.replace(/<!--[\s\S]*?-->/g, "").matchAll(/<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>/gi)]
+		.filter((m) => /\btype\s*=\s*(?:"application\/ld\+json"|'application\/ld\+json'|application\/ld\+json\b)/i.test(m[1] ?? ""))
+		.map((m) => m[2] ?? "");
+}
+
+/** The types a JSON-LD value describes at its top or in its @graph. */
+function structuredTypes(value: unknown): string[] {
+	if (typeof value !== "object" || value === null) return [];
+	const record = value as Record<string, unknown>;
+	const own = typeof record["@type"] === "string" ? [record["@type"]] : Array.isArray(record["@type"]) ? record["@type"].filter((t): t is string => typeof t === "string") : [];
+	return [...own, ...(Array.isArray(record["@graph"]) ? record["@graph"].flatMap(structuredTypes) : [])];
+}
+
+/** Each address a JSON-LD value names, with the key it is under; @id and @context, names rather than addresses, left out. */
+function structuredUrls(value: unknown, key = ""): { key: string; url: string }[] {
+	if (typeof value === "string") return key !== "@id" && key !== "@context" && /^[a-z][a-z0-9+.-]*:/i.test(value) ? [{ key, url: value }] : [];
+	if (Array.isArray(value)) return value.flatMap((item) => structuredUrls(item, key));
+	if (typeof value === "object" && value !== null) return Object.entries(value).flatMap(([k, v]) => structuredUrls(v, k));
+	return [];
+}
+
+/** The types the home page's structured data must describe (src/seo.ts, HOME_STRUCTURED_DATA). */
+export const HOME_STRUCTURED_TYPES = ["WebSite", "Organization", "Dataset"] as const;
+
+/**
+ * What the built site in DIR tells crawlers and browsers' tabs, checked: robots.txt, sitemap.xml
+ * against the pages' canonical links, the icons, and the structured data; see the comment at the
+ * top. One line per problem.
+ */
+export function checkSeo(root: string): string[] {
+	const dir = resolve(root);
+	const problems: string[] = [];
+	if (!existsSync(dir) || !statSync(dir).isDirectory()) return [`${root} is not a directory (run \`bun run build\` first)`];
+
+	const robots = join(dir, ROBOTS_FILE);
+	if (!existsSync(robots)) problems.push(`${ROBOTS_FILE} is missing (public/${ROBOTS_FILE}): crawlers find no sitemap`);
+	else {
+		const lines = readFileSync(robots, "utf8").split(/\r?\n/).map((line) => line.trim());
+		if (!lines.includes("User-agent: *")) problems.push(`${ROBOTS_FILE} has no "User-agent: *" group`);
+		if (lines.some((line) => /^disallow\s*:\s*\/\s*$/i.test(line))) problems.push(`${ROBOTS_FILE} disallows the whole site`);
+		if (!lines.includes(`Sitemap: ${SITEMAP_URL}`)) problems.push(`${ROBOTS_FILE} does not name the sitemap: no "Sitemap: ${SITEMAP_URL}" line`);
+	}
+
+	const wantedIcons = ICONS.map((icon) => JSON.stringify([icon.rel, icon.href, icon.type ?? null, icon.sizes ?? null])).sort();
+	const canonical = new Map<string, string>();
+	let homeTypes: string[] | null = null;
+	for (const path of files(dir).filter((file) => extname(file) === ".html")) {
+		const name = relative(dir, path).split(sep).join("/");
+		const html = readFileSync(path, "utf8");
+		const head = html.split(/<\/head>/i)[0] ?? "";
+		const links = htmlTags(head).tags.filter((tag) => tag.element === "link");
+		const attribute = (tag: (typeof links)[number], key: string) => tag.attributes.find(([n]) => n === key)?.[1] ?? null;
+		const rels = (tag: (typeof links)[number]) => (attribute(tag, "rel") ?? "").toLowerCase().split(/\s+/);
+		const href = links.filter((tag) => rels(tag).includes("canonical")).map((tag) => attribute(tag, "href") ?? "");
+		// A page without a canonical link (a 404 page) is not one of the site's pages.
+		if (href.length === 0) continue;
+		if (href.length > 1) problems.push(`${name} has ${href.length} canonical links, not 1`);
+		const other = canonical.get(href[0]!);
+		if (other) problems.push(`${name} and ${other} both name ${href[0]} as their canonical address`);
+		canonical.set(href[0]!, name);
+
+		const icons = links
+			.filter((tag) => rels(tag).some((rel) => rel === "icon" || rel === "apple-touch-icon" || rel === "shortcut"))
+			.map((tag) => JSON.stringify([attribute(tag, "rel"), attribute(tag, "href"), attribute(tag, "type"), attribute(tag, "sizes")]))
+			.sort();
+		if (JSON.stringify(icons) !== JSON.stringify(wantedIcons)) problems.push(`${name} names the icons ${icons.join(", ") || "(none)"}, not src/seo.ts's ICONS: ${wantedIcons.join(", ")}`);
+
+		for (const text of structuredData(html)) {
+			let value: unknown;
+			try {
+				value = JSON.parse(text);
+			} catch (error) {
+				problems.push(`${name} has structured data (application/ld+json) that does not parse: ${error instanceof Error ? error.message : String(error)}`);
+				continue;
+			}
+			if (text.includes("<")) problems.push(`${name} has a < in its structured data, which should be written \\u003c so that no </script> in a value can end the script`);
+			if ((value as Record<string, unknown> | null)?.["@context"] !== "https://schema.org") problems.push(`${name} has structured data whose @context is not "https://schema.org"`);
+			for (const { key, url } of structuredUrls(value)) {
+				if (url.startsWith(`${SITE_ORIGIN}/`)) {
+					const found = target(dir, path, url.slice(SITE_ORIGIN.length));
+					if (found && !existsSync(found.file)) problems.push(`${name}'s structured data names ${url} (${key}), which the site lacks`);
+				} else if (!url.startsWith(API_ORIGIN) && !STRUCTURED_DATA_LINKS_OUT.includes(url)) {
+					problems.push(`${name}'s structured data names ${url} (${key}): not the site, the data API, or one of src/seo.ts's STRUCTURED_DATA_LINKS_OUT`);
+				}
+			}
+			if (name === "index.html") homeTypes = [...(homeTypes ?? []), ...structuredTypes(value)];
+		}
+	}
+	if (existsSync(join(dir, "index.html"))) {
+		const missing = HOME_STRUCTURED_TYPES.filter((type) => !(homeTypes ?? []).includes(type));
+		if (missing.length > 0) problems.push(`index.html has no structured data (application/ld+json) describing its ${missing.join(", ")}`);
+	}
+
+	// The icons' files, at the sizes the pages say.
+	for (const icon of ICONS) {
+		const file = join(dir, icon.href.slice(1));
+		if (!existsSync(file)) {
+			problems.push(`the site lacks ${icon.href}, an icon every page names`);
+			continue;
+		}
+		const bytes = readFileSync(file);
+		if (icon.type === "image/svg+xml") {
+			const svg = bytes.toString("utf8");
+			if (!/^<svg\b[^>]*\bxmlns="http:\/\/www\.w3\.org\/2000\/svg"[^>]*\bviewBox="[^"]+"/.test(svg)) problems.push(`${icon.href} is not an SVG image with its xmlns and viewBox`);
+		} else {
+			const size = pngSize(bytes);
+			if (!size) problems.push(`${icon.href} is not a PNG image`);
+			else if (icon.sizes !== undefined && `${size.width}x${size.height}` !== icon.sizes) problems.push(`${icon.href} is ${size.width}x${size.height}, not ${icon.sizes}, as the pages say`);
+		}
+	}
+	const legacy = join(dir, LEGACY_ICON.slice(1));
+	if (!existsSync(legacy)) problems.push(`the site lacks ${LEGACY_ICON}, which browsers and crawlers ask for whatever a page names`);
+	else {
+		const sizes = icoSizes(readFileSync(legacy));
+		if (!sizes) problems.push(`${LEGACY_ICON} is not an ICO file`);
+		else if (!sizes.includes(16) || !sizes.includes(32)) problems.push(`${LEGACY_ICON} holds images of ${sizes.join(", ")} pixels, not 16 and 32`);
+	}
+
+	// The sitemap: exactly the pages' canonical addresses, sorted, once each.
+	const sitemap = join(dir, SITEMAP_FILE);
+	if (!existsSync(sitemap)) problems.push(`${SITEMAP_FILE} is missing: the build writes it (scripts/sitemap.ts)`);
+	else {
+		const read = readSitemap(readFileSync(sitemap, "utf8"));
+		if ("problem" in read) problems.push(`${SITEMAP_FILE} ${read.problem}`);
+		else {
+			const locs = read.urls.map((url) => url.loc);
+			if (locs.length > SITEMAP_LIMIT) problems.push(`${SITEMAP_FILE} lists ${locs.length} addresses, more than a sitemap may (${SITEMAP_LIMIT})`);
+			for (let i = 1; i < locs.length; i++) if (!(locs[i - 1]! < locs[i]!)) problems.push(`${SITEMAP_FILE} lists ${locs[i]} after ${locs[i - 1]}: not sorted, once each`);
+			for (const loc of locs) {
+				if (!loc.startsWith(`${SITE_ORIGIN}/`)) problems.push(`${SITEMAP_FILE} lists ${loc}, not an address on ${SITE_ORIGIN}`);
+				else if (!canonical.has(loc)) problems.push(`${SITEMAP_FILE} lists ${loc}, which no page names as its canonical address`);
+			}
+			const listed = new Set(locs);
+			for (const [url, name] of [...canonical].sort(([a], [b]) => (a < b ? -1 : 1))) if (!listed.has(url)) problems.push(`${SITEMAP_FILE} does not list ${url}, ${name}'s canonical address`);
+		}
+	}
+	return problems;
+}
+
 if (import.meta.main) {
 	const root = process.argv[2] ?? join(import.meta.dir, "..", "dist", "client");
 	const { pages, problems: listing } = docsPages(resolve(root));
@@ -694,7 +872,7 @@ if (import.meta.main) {
 		process.exit(2);
 	}
 	const { problems: found, checked, weights, application, chunks, ahead, drawers, socialImage } = checkOutput(root, undefined, OUTSIDE_LINKS, REPOSITORY, origin);
-	const problems = [...new Set([...listing, ...found, ...checkDocs(root)])];
+	const problems = [...new Set([...listing, ...found, ...checkDocs(root), ...checkSeo(root)])];
 	if (problems.length > 0) {
 		for (const problem of problems) console.error(problem);
 		if (problems.some((problem) => problem.includes("does not hold"))) {
@@ -706,6 +884,6 @@ if (import.meta.main) {
 	const heaviest = [...weights].sort((a, b) => b.bytes - a.bytes).slice(0, 3);
 	const largest = [...chunks].sort((a, b) => b.bytes - a.bytes)[0];
 	console.log(
-		`${relative(process.cwd(), resolve(root)) || "."}: ${words} pages, each holding its fixed words, ${pages.length} of them documentation, each listed in ${LLMS_TXT} with its Markdown beside it and named in its <head>; ${checked} references and links, each to a file the site has, under ${API_ORIGIN}, to a file of the repository (${REPOSITORY_FILES.join(", ")}), or a link out that src/pages.text.ts names (${OUTSIDE_LINKS.join(", ")}), and each that is not a page change left to the browser (target); the social-share tags on ${origin}, the image ${socialImage ?? "(no og.png)"}. Weights, compressed: first loads ${weights.map((w) => w.bytes).reduce((a, b) => Math.min(a, b), Infinity).toLocaleString("en")} to ${heaviest[0]?.bytes.toLocaleString("en")} bytes (heaviest ${heaviest.map((w) => `${w.file} ${w.bytes.toLocaleString("en")}`).join(", ")}; budget ${BUDGET_BYTES.toLocaleString("en")}); the application ${application.toLocaleString("en")} (budget ${SCRIPT_BUDGET_BYTES.toLocaleString("en")}); ${chunks.length} chunks loaded ahead, ${ahead.toLocaleString("en")} together (budget ${AHEAD_BUDGET_BYTES.toLocaleString("en")}), the largest ${largest ? `${largest.file} ${largest.bytes.toLocaleString("en")}` : "none"} (budget ${CHUNK_BUDGET_BYTES.toLocaleString("en")} each); ${drawers ? `the drawers pack ${drawers.file} ${drawers.bytes.toLocaleString("en")} (${drawers.raw.toLocaleString("en")} raw; budget ${DRAWERS_BUDGET_BYTES.toLocaleString("en")}), fetched once a page has loaded, by no first load` : "no drawers pack"}`,
+		`${relative(process.cwd(), resolve(root)) || "."}: ${words} pages, each holding its fixed words, ${pages.length} of them documentation, each listed in ${LLMS_TXT} with its Markdown beside it and named in its <head>; ${checked} references and links, each to a file the site has, under ${API_ORIGIN}, to a file of the repository (${REPOSITORY_FILES.join(", ")}), or a link out that src/pages.text.ts names (${OUTSIDE_LINKS.join(", ")}), and each that is not a page change left to the browser (target); the social-share tags on ${origin}, the image ${socialImage ?? "(no og.png)"}; ${ROBOTS_FILE} naming ${SITEMAP_FILE}, which lists every page's canonical address; the icons; the structured data. Weights, compressed: first loads ${weights.map((w) => w.bytes).reduce((a, b) => Math.min(a, b), Infinity).toLocaleString("en")} to ${heaviest[0]?.bytes.toLocaleString("en")} bytes (heaviest ${heaviest.map((w) => `${w.file} ${w.bytes.toLocaleString("en")}`).join(", ")}; budget ${BUDGET_BYTES.toLocaleString("en")}); the application ${application.toLocaleString("en")} (budget ${SCRIPT_BUDGET_BYTES.toLocaleString("en")}); ${chunks.length} chunks loaded ahead, ${ahead.toLocaleString("en")} together (budget ${AHEAD_BUDGET_BYTES.toLocaleString("en")}), the largest ${largest ? `${largest.file} ${largest.bytes.toLocaleString("en")}` : "none"} (budget ${CHUNK_BUDGET_BYTES.toLocaleString("en")} each); ${drawers ? `the drawers pack ${drawers.file} ${drawers.bytes.toLocaleString("en")} (${drawers.raw.toLocaleString("en")} raw; budget ${DRAWERS_BUDGET_BYTES.toLocaleString("en")}), fetched once a page has loaded, by no first load` : "no drawers pack"}`,
 	);
 }

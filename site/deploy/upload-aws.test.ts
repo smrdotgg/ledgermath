@@ -135,6 +135,31 @@ describe("what a built site is staged as", () => {
 		expect(phaseOf("index.html")).toBe(2);
 	});
 
+	test("robots.txt, sitemap.xml and the icons: each under its own name, with its own Content-Type, revalidated, written before the pages", () => {
+		const files = {
+			...BASE,
+			"robots.txt": "User-agent: *\nAllow: /\n",
+			"sitemap.xml": '<?xml version="1.0" encoding="UTF-8"?>\n',
+			"favicon.png": "png",
+			"apple-touch-icon.png": "png",
+			"favicon.ico": "ico",
+		};
+		const byKey = new Map(stageSite(site(files)).map((file) => [file.key, file]));
+		const wanted: Record<string, string> = {
+			"robots.txt": "text/plain; charset=utf-8",
+			"sitemap.xml": "application/xml; charset=utf-8",
+			"favicon.svg": "image/svg+xml; charset=utf-8",
+			"favicon.png": "image/png",
+			"apple-touch-icon.png": "image/png",
+			"favicon.ico": "image/x-icon",
+		};
+		for (const [key, type] of Object.entries(wanted)) {
+			const file = byKey.get(key);
+			expect([key, file?.contentType, file?.cacheControl, file?.phase, file?.staged]).toEqual([key, type, PAGE_CACHE_CONTROL, 1, undefined]);
+			expect([key, contentTypeOf(key), cacheControlOf(key, true)]).toEqual([key, type, PREVIEW_PAGE_CACHE_CONTROL]);
+		}
+	});
+
 	test("every file but the build's mark, a 404 page, docs Markdown at <page>/index.md, an agents-only page at its address", () => {
 		const staged = stageSite(site(BASE));
 		const byKey = new Map(staged.map((file) => [file.key, file]));

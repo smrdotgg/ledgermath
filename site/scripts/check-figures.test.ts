@@ -10,13 +10,13 @@ import { instanceTypeOf, readTree, regionOf, type Tree } from "../src/data/tree"
 import { cellOf, matchesRow, TIMETABLE_ROWS } from "../src/data/timetable";
 import { profileCells } from "../src/machines/said";
 import { NO_TREE, REPOSITORY } from "./build";
-import { checkCompareFigures, checkFigures, checkFindingsFigures, checkMachineFigures, checkMathFigures, checkOpFigures, docsPageFiles, rawCellProblems, tableProblems } from "./check-figures";
+import { checkCompareFigures, checkFigures, checkFindingsFigures, checkMachineFigures, checkMathFigures, checkOpFigures, docsPageFiles, type Element, parseHtml, rawCellProblems, tableProblems } from "./check-figures";
 import { docsTableUnsorted, UNSORTED_DOCS_TABLES } from "../src/docs/tables";
 import { fixtureFindings } from "../fixtures/findings";
 import { fixtureSeriesFiles } from "../fixtures/series-files";
 import { SHOWDOWN_META } from "../src/data/showdowns";
 import { opBenchmarks } from "../src/data/ops";
-import { checkOutput } from "./check-output";
+import { checkOutput, structuredData } from "./check-output";
 
 const SITE = join(import.meta.dir, "..");
 const FIXTURE = join(SITE, "fixtures", "tree");
@@ -710,5 +710,24 @@ describe("the documentation's tables", () => {
 		expect(tableProblems(sortedRef, file)).toEqual([expect.stringMatching(/its "Variable" head sorts, though the table is parameters \(Variable, \.\.\.\): /)]);
 		const loadsSorted = html.replace('data-sort="c0"', 'data-sort="c0" aria-sort="ascending"');
 		expect(tableProblems(loadsSorted, file)).toEqual([expect.stringMatching(/it loads saying it is sorted by Instance type \(ascending\); it loads in its own order$/)]);
+	});
+});
+
+describe("the home page's structured data (src/seo.ts)", () => {
+	test("is one script in <head>, whose text parseHtml gives no node: the figures read the same with it or without it", () => {
+		expect(structuredData(fixture.raw)).toHaveLength(1);
+		const scripts: Element[] = [];
+		const walk = (el: Element) => {
+			if (el.tag === "script") scripts.push(el);
+			for (const child of el.children) if ("tag" in child) walk(child);
+		};
+		walk(parseHtml(fixture.raw));
+		const ld = scripts.filter((script) => script.attributes.get("type") === "application/ld+json");
+		expect(ld).toHaveLength(1);
+		expect(ld[0]!.children).toEqual([]);
+		const without = fixture.raw.replace(/<script type="application\/ld\+json">[\s\S]*?<\/script>/, "");
+		expect(without).not.toBe(fixture.raw);
+		expect(checkFigures(fixture.raw, fixture.tree).problems).toEqual([]);
+		expect(checkFigures(without, fixture.tree)).toEqual(checkFigures(fixture.raw, fixture.tree));
 	});
 });

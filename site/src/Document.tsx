@@ -4,6 +4,7 @@ import geistMono from "./fonts/GeistMono-Variable.woff2";
 import circle from "./fonts/GeistPixel-Circle.woff2";
 import square from "./fonts/GeistPixel-Square.woff2";
 import { OG_IMAGE_ALT, OG_IMAGE_HEIGHT, OG_IMAGE_WIDTH } from "./pages.text";
+import { ICONS } from "./seo";
 import { OG_IMAGE_URL } from "./share";
 import "./site.css";
 
@@ -57,12 +58,6 @@ const LIGHT = "(prefers-color-scheme: light)";
 const HOLD_MS = 3000;
 const HOLD_UNTIL_FONT = `(()=>{const d=document,r=d.documentElement,c=r.classList;if(!d.fonts)return;let bound=0,waiting=0;const faces=()=>{const s=getComputedStyle(r);return[s.getPropertyValue("--pixel"),s.getPropertyValue("--mono")].filter(Boolean)},ready=(fs)=>fs.every((f)=>d.fonts.check("1em "+f)),load=(fs)=>Promise.all(fs.map((f)=>d.fonts.load("1em "+f))),show=()=>{if(!c.contains("font-loading"))return;c.remove("font-loading");clearTimeout(bound);const fs=faces();if(fs.length&&!ready(fs)){c.add("font-fallback");load(fs).then((ls)=>{if(ls.every((l)=>l.length>0&&l.every((x)=>x.status==="loaded")))c.remove("font-fallback")},()=>{})}},wait=()=>{const fs=faces(),key=fs.join(","),settled=(ls)=>(faces().join(",")!==key?wait():ls&&ls.some((l)=>l.length===0)?(waiting=0):show());load(fs).then(settled,()=>settled())},go=(v)=>{if(!/stylesheet/i.test(v.target.rel))return;bound=bound||setTimeout(show,${HOLD_MS});if(!waiting&&faces().length){waiting=1;wait()}};c.add("font-loading");d.addEventListener("load",go,true);d.addEventListener("error",go,true)})()`;
 
-// The site has no logo yet. A page that names no icon gets the browser's own placeholder in its
-// tab (Chrome's globe) and a request for /favicon.ico; so each page names an icon that shows
-// nothing: a 1x1 transparent PNG, carried in the page, which costs no request. The tab still keeps
-// the icon's place: that is the browser's, and no page can take it away.
-const NO_ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNgAAIAAAUAAen63NgAAAAASUVORK5CYII=";
-
 // A page's feature flags (pages.text.ts): for each that the address names as a parameter, as in
 // /?napkin, set data-<flag> on <html>, before the body is read, so that site.css shows the part
 // the flag hides from the first frame on. Without JavaScript the part stays hidden. After a page
@@ -80,8 +75,10 @@ const RUN_ADDRESS = `if(/^\\/runs\\/(?!index\\.html\\/?$)[^/]+\\/?$/.test(locati
 // but for the flags: Solid renders it once into the page's HTML and the browser never hydrates it
 // (<NoHydration>). The body's content is the application (src/app.tsx), which the browser
 // hydrates (<Hydration>, src/entry-client.tsx); it puts the page's <title> and description in
-// <head> (useHead). The build adds the stylesheet and the application's script to <head>.
-export default function Document(props: { flags?: readonly string[]; runAddress?: boolean; children?: JSX.Element }) {
+// <head> (useHead). The build adds the stylesheet and the application's script to <head>. The
+// icons are the site's (src/seo.ts, ICONS); STRUCTURED_DATA, when given (the home page's, from
+// src/entry-server.tsx), is JSON-LD, already escaped for a script (src/seo.ts, jsonLd).
+export default function Document(props: { flags?: readonly string[]; runAddress?: boolean; structuredData?: string; children?: JSX.Element }) {
 	return (
 		<NoHydration>
 			<html lang="en">
@@ -103,7 +100,10 @@ export default function Document(props: { flags?: readonly string[]; runAddress?
 					<meta name="twitter:card" content="summary_large_image" />
 					<meta name="twitter:image" content={OG_IMAGE_URL} />
 					<meta name="twitter:image:alt" content={OG_IMAGE_ALT} />
-					<link rel="icon" type="image/png" href={NO_ICON} />
+					{ICONS.map((icon) => (
+						<link rel={icon.rel} href={icon.href} type={icon.type} sizes={icon.sizes} />
+					))}
+					{props.structuredData ? <script type="application/ld+json" innerHTML={props.structuredData} /> : null}
 					<link rel="preload" href={geistMono} as="font" type="font/woff2" crossorigin="anonymous" />
 					<link rel="preload" href={circle} as="font" type="font/woff2" crossorigin="anonymous" media={`not all and ${LIGHT}`} />
 					<link rel="preload" href={square} as="font" type="font/woff2" crossorigin="anonymous" media={LIGHT} />
