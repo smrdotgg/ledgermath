@@ -2,7 +2,7 @@
 // else from the data API, each once. Against a stand-in fetch; no network. Run with `bun test` in site/.
 
 import { beforeEach, describe, expect, test } from "bun:test";
-import { createLoader, forgetPacks, histogramsDeferred, loadPack, packEntryOk, wholeFile } from "./loader";
+import { createLoader, forgetPacks, histogramsDeferred, loadPack, packEntryOk, takeAll, wholeFile } from "./loader";
 
 const PACK = "/assets/drawers-0123456789ab.json";
 const API = "https://api.ledgermath.com/v1/series/";
@@ -279,5 +279,67 @@ describe("files taken beside the pack (take): a Series' own file, a month of its
 		loader.take(url);
 		await settle();
 		expect(wholeFile(loader, url)).toMatchObject({ whole: true });
+	});
+});
+
+describe("takeAll: what a drawer's effect holds for one run, retries too", () => {
+	/** A stand-in fetch that fails each address until FAIL is false, then holds its answer until released; each request's signal kept. */
+	function failing() {
+		let fail = true;
+		const signals = new Map<string, AbortSignal[]>();
+		const waiting: (() => void)[] = [];
+		const get = (url: string, init?: RequestInit) => {
+			signals.set(url, [...(signals.get(url) ?? []), init!.signal!]);
+			if (fail) return Promise.resolve(new Response("no", { status: 503 }));
+			return new Promise<Response>((resolve) => waiting.push(() => resolve(Response.json({ url, derivations: {} }))));
+		};
+		return { get, signals, recover: () => (fail = false), answer: () => waiting.splice(0).forEach((go) => go()) };
+	}
+	const month = `${API}abc/2026-03.json`;
+	const whole = `${API}abc.json`;
+
+	test("the drawer closing after a retry stops both retried fetches, the month's and the histogram file's", async () => {
+		const s = failing();
+		const loader = createLoader(null, s.get as never);
+		const months = takeAll(loader, [month]);
+		const histograms = takeAll(loader, [whole]);
+		await settle();
+		expect(loader.extras()[month]?.state).toBe("error");
+		expect(loader.extras()[whole]?.state).toBe("error");
+		s.recover();
+		months.retry();
+		histograms.retry();
+		expect(loader.extras()[month]).toEqual({ state: "loading" });
+		expect(loader.extras()[whole]).toEqual({ state: "loading" });
+		const retriedMonth = s.signals.get(month)![1]!;
+		const retriedWhole = s.signals.get(whole)![1]!;
+		// The effects' cleanup, as the drawer closes or turns to another Series.
+		months.release();
+		histograms.release();
+		await settle();
+		expect(retriedMonth.aborted).toBe(true);
+		expect(retriedWhole.aborted).toBe(true);
+		expect(loader.extras()[month]).toBeUndefined();
+		expect(loader.extras()[whole]).toBeUndefined();
+	});
+
+	test("a retry asks again only for those that failed; a second retry lets go of the first, and the next run's take keeps a file wanted by both", async () => {
+		const s = failing();
+		const loader = createLoader(null, s.get as never);
+		const first = takeAll(loader, [month]);
+		await settle();
+		s.recover();
+		first.retry();
+		first.retry(); // still loading: not asked again
+		expect(s.signals.get(month)!.length).toBe(2);
+		const next = takeAll(loader, [month]);
+		first.release();
+		await settle();
+		expect(s.signals.get(month)![1]!.aborted).toBe(false);
+		s.answer();
+		await settle();
+		expect(loader.extras()[month]?.state).toBe("ok");
+		next.retry(); // held: nothing to retry
+		expect(s.signals.get(month)!.length).toBe(2);
 	});
 });

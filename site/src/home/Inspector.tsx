@@ -9,19 +9,20 @@
 // file's newest points and, for a window that reaches further back, the months of Runs it overlaps,
 // fetched while the drawer shows them (./runpoints.ts); the pooled histograms the drawers pack leaves
 // out come with the Series' own file, fetched when the drawer draws one.
-import { createEffect, createSignal, For, type Signal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, type Signal, Show } from "solid-js";
 import { type CostKey, COST_UNITS, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
 import { opPath } from "../data/ops";
 import { RUN_ID, runPath } from "../runs/address";
-import { histogramsDeferred, type Load, type Loader, wholeFile } from "./loader";
+import { histogramsDeferred, type Load, type Loader, type Takes, takeAll, wholeFile } from "./loader";
 import { Provenance } from "./Provenance";
 import { type Flag, WINDOW_LABELS, type WindowInfo } from "../data/windows";
 import { kept, windowOf } from "../windows";
 import { FindingsPanel, GroupStrip } from "./Groups";
 import { type Figures, windowView } from "./groupview";
-import { duration, exactly, logShare, rate, said, usd } from "./format";
+import { duration, exactly, rate, said, usd } from "./format";
 import { axisTicks, barsOf, domainOf, type Mark, type Range, RANGES, range, rangesOf, setRange, shareOf, viewOf } from "./histogram";
 import { type Bounds, inBounds, mergedPoints, monthsNeeded, ofGroup, pointValue, type RunPoint, runPoints } from "./runpoints";
+import { machineLines, pathOf, plotOf } from "./trend";
 
 type Loose = Record<string, any>;
 
@@ -174,11 +175,13 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 		}
 		return [...out].join("\n");
 	};
-	// Fetched while the drawer shows them; a switch away (another window, machine or Group of rows) stops those no longer wanted.
+	// Fetched while the drawer shows them; a switch away (another window, machine or Group of rows), or
+	// the drawer closing, stops those no longer wanted, a month retried too (takeAll).
+	let monthTakes: Takes | null = null;
 	createEffect(wantedMonths, (key) => {
-		const releases = key ? key.split("\n").map((url) => props.loader.take(url)) : [];
-		// Released after the next run has taken its own: a month wanted by both is not stopped and fetched again.
-		return () => queueMicrotask(() => releases.forEach((release) => release()));
+		const takes = takeAll(props.loader, key ? key.split("\n") : []);
+		monthTakes = takes;
+		return takes.release;
 	});
 	const monthFile = (url: string): Loose | null => {
 		const l = props.loader.extras()[url];
@@ -186,28 +189,29 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 	};
 	/** File F's points of the cell's Method in the window, each Run once, oldest first: its newest points and the months fetched. */
 	const pointsOf = (f: Loose): Loose[] => inBounds(mergedPoints(f, props.cell().method, monthsOf(f).map(monthFile)), bounds());
-	const points = (): Loose[] => {
+	/** Worked out once per change: Over time places each of a year's dots from them. */
+	const points = createMemo((): Loose[] => {
 		const f = file();
 		return f ? pointsOf(f) : [];
-	};
+	});
+	const runs = createMemo(() => runPoints(points(), props.cell(), row));
 	/** Whether the cell's months the window needs are in, on their way, or failed. */
 	const monthsState = (): "ok" | "loading" | "error" => {
 		const states = monthsOf(file()).map((url) => props.loader.extras()[url]?.state ?? "loading");
 		return states.includes("error") ? "error" : states.includes("loading") ? "loading" : "ok";
 	};
-	const retryMonths = () => {
-		for (const url of monthsOf(file())) if (props.loader.extras()[url]?.state === "error") props.loader.take(url);
-	};
+	const retryMonths = () => monthTakes?.retry();
 
 	// ---- the pooled histograms the drawers pack leaves out: the Series' own file, while the drawer draws one
 
 	const needsWhole = () => props.cell().method !== "runs_v1" && histogramsDeferred(file());
+	let wholeTakes: Takes | null = null;
 	createEffect(
 		() => (needsWhole() ? props.cell().url : null),
 		(url) => {
-			if (!url) return;
-			const release = props.loader.take(url);
-			return () => queueMicrotask(release);
+			const takes = takeAll(props.loader, url ? [url] : []);
+			wholeTakes = takes;
+			return takes.release;
 		},
 	);
 	const whole = (): Loose | null => wholeFile(props.loader, props.cell().url) ?? (needsWhole() ? null : file());
@@ -216,7 +220,7 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 		const l = props.loader.extras()[props.cell().url];
 		return l?.state === "ok" ? "ok" : l?.state === "error" ? "error" : "loading";
 	};
-	const retryWhole = () => props.loader.take(props.cell().url);
+	const retryWhole = () => wholeTakes?.retry();
 
 	/** The figures of the Group shown, else of every Run in the window. */
 	const shownFigures = (): Figures | null => {
@@ -275,7 +279,7 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 									<OverTime
 										row={row}
 										cell={props.cell}
-										points={() => runPoints(points(), props.cell(), row)}
+										points={runs}
 										pointsOf={(other) => runPoints(pointsOf(other), props.cell(), row)}
 										months={monthsState}
 										onRetryMonths={retryMonths}
@@ -632,7 +636,9 @@ const SH = 100;
  * The inspected Series' counted Runs in the window (POINTS, each Run's own figure for the row:
  * ./runpoints.ts), oldest left, by when they started; or every machine's, colour-coded, when toggled
  * (a runs v1 row). A Group picked draws its Runs alone, its line and its dots from the one filter
- * (ofGroup), wherever they fall; the marks where the Group changes stay, to pick another.
+ * (ofGroup), wherever they fall, under All machines too (the inspected machine's; another machine's
+ * Series has Groups of its own, so its line draws every Run); the marks where the Group changes stay,
+ * to pick another. The axes are worked out once per drawing (./trend.ts), each dot placed from them.
  * Single-machine mode draws runs v1's median dashed across with at least 15% either side so steady
  * benchmarks look flat. All-machines mode shares the time and y-axes and defaults to a log y-axis
  * when machines span 3×+. MONTHS says whether the older Runs the window needs are in.
@@ -657,28 +663,21 @@ function OverTime(props: {
 	const points = () => props.points();
 	const picked = () => props.group?.() ?? null;
 	/** The Runs drawn: the Group's alone when one is picked (its line and its dots alike). */
-	const shown = () => ofGroup(points(), picked());
+	const shown = createMemo(() => ofGroup(points(), picked()));
 	const canAll = () => !!props.across && !!props.loader && !!props.allMachines && !!props.setAllMachines;
 	const showAll = () => canAll() && props.allMachines!();
 	const [scalePref, setScalePref] = createSignal<"auto" | "log" | "linear">("auto");
 
-	type LineSeries = { index: number; machine: PageMachine; color: string; selected: boolean; points: RunPoint[] };
-	const allSeries = (): LineSeries[] => {
+	/** Every machine's line, the inspected one's of the Group picked as well (./trend.ts). */
+	const allSeries = createMemo(() => {
 		if (!showAll() || !props.across || !props.loader) return [];
-		const files = props.loader.files();
-		const active = props.across.active();
-		const out: LineSeries[] = [];
-		props.across.cells().forEach((c, index) => {
-			if (!c) return;
-			const l = files[c.url];
-			if (!l || l.state !== "ok") return;
-			const pts = index === active ? points() : props.pointsOf(l.file);
-			if (pts.length === 0) return;
-			out.push({ index, machine: props.across!.machines[index]!, color: machineColor(index), selected: index === active, points: pts });
+		const loaded = props.loader.files();
+		const files = props.across.cells().map((c) => {
+			const l = c ? loaded[c.url] : undefined;
+			return l?.state === "ok" ? l.file : null;
 		});
-		// Paint the selected machine last so its line and dots sit on top.
-		return out.sort((a, b) => Number(a.selected) - Number(b.selected));
-	};
+		return machineLines(props.across.machines, files, props.across.active(), points(), picked(), props.pointsOf).map((line) => ({ ...line, color: machineColor(line.index) }));
+	});
 	const loadingCount = () => {
 		if (!showAll() || !props.across || !props.loader) return 0;
 		const files = props.loader.files();
@@ -686,62 +685,14 @@ function OverTime(props: {
 	};
 
 	const median = () => r()?.p50 ?? null;
-	const rawBounds = () => {
-		const vs = showAll() ? allSeries().flatMap((s) => s.points.map((p) => p.v)) : shown().map((p) => p.v);
-		if (vs.length === 0) return null;
-		return { lo: Math.min(...vs), hi: Math.max(...vs) };
-	};
-	const useLog = () => {
-		if (!showAll()) return false;
-		const b = rawBounds();
-		if (!b || b.lo <= 0) return false;
-		if (scalePref() === "log") return true;
-		if (scalePref() === "linear") return false;
-		return b.hi / b.lo >= 3;
-	};
-	const yDomain = () => {
-		if (showAll()) {
-			const b = rawBounds();
-			if (!b) return null;
-			if (useLog()) {
-				const l0 = Math.log10(Math.max(b.lo, 1e-6));
-				const l1 = Math.log10(Math.max(b.hi, 1e-6));
-				const pad = Math.max((l1 - l0) * 0.1, 0.06);
-				return { lo: 10 ** (l0 - pad), hi: 10 ** (l1 + pad) };
-			}
-			const span = b.hi - b.lo;
-			const mid = (b.lo + b.hi) / 2;
-			const pad = Math.max(span * 0.1, mid * 0.12);
-			return { lo: Math.max(0, b.lo - pad), hi: b.hi + pad };
-		}
-		const vs = shown().map((p) => p.v);
-		const sorted = [...vs].sort((a, b) => a - b);
-		const m = median() ?? (sorted.length ? sorted[Math.floor(sorted.length / 2)]! : null);
-		if (m === null) return null;
-		return { lo: Math.min(m * 0.85, ...vs), hi: Math.max(m * 1.15, ...vs) };
-	};
-	const timeBounds = () => {
-		const ps = showAll() ? allSeries().flatMap((s) => s.points) : shown();
-		if (ps.length === 0) return null;
-		let min = ps[0]!;
-		let max = ps[0]!;
-		for (const p of ps) {
-			if (p.at < min.at) min = p;
-			if (p.at > max.at) max = p;
-		}
-		return { min, max };
-	};
-	const x = (at: number) => {
-		const tb = timeBounds();
-		if (!tb || tb.max.at <= tb.min.at) return 0.5;
-		return (at - tb.min.at) / (tb.max.at - tb.min.at);
-	};
-	const y = (v: number) => {
-		const d = yDomain()!;
-		if (useLog()) return 1 - logShare(v, Math.log10(d.lo), Math.log10(d.hi));
-		return 1 - (v - d.lo) / (d.hi - d.lo);
-	};
-	const pathOf = (pts: RunPoint[]) => pts.map((p, i) => `${i ? "L" : "M"}${(x(p.at) * SW).toFixed(1)} ${(y(p.v) * SH).toFixed(1)}`).join("");
+	/** The axes, worked out once per drawing: each dot is placed from them in constant time. */
+	const plot = createMemo(() => plotOf(showAll() ? allSeries().map((s) => s.points) : [shown()], { all: showAll(), median: median(), scale: scalePref() }));
+	const useLog = () => plot()?.log ?? false;
+	const yDomain = () => plot()?.domain ?? null;
+	const timeBounds = () => plot()?.time ?? null;
+	const x = (at: number) => plot()!.x(at);
+	const y = (v: number) => plot()!.y(v);
+	const path = (pts: RunPoint[]) => pathOf(pts, plot()!, SW, SH);
 	/** Where the Group changes between two Runs in the window (of every Group, to pick another), inside the span drawn. */
 	const changes = () =>
 		showAll()
@@ -762,7 +713,7 @@ function OverTime(props: {
 		).flatMap(([name, v]) => (typeof v === "number" ? [{ name, v }] : []));
 	const unit = () => (props.row.perCount ? props.row.perCount.of : props.row.metric ? "op" : isRequests(props.cell().method) ? "request" : (props.row.per ?? "repetition"));
 	const pct = (share: number) => `${(share * 100).toFixed(3)}%`;
-	const hasPlot = () => (showAll() ? allSeries().length > 0 : shown().length > 0) && !!yDomain() && !!timeBounds();
+	const hasPlot = () => plot() !== null;
 	const activeMachine = () => (props.across ? props.across.machines[props.across.active()] : undefined);
 
 	return (
@@ -788,7 +739,7 @@ function OverTime(props: {
 							{formatCount(shown().length).full} runs{picked() === null ? "" : ` in group ${picked()}`} · per {unit()}
 						</span>
 					</Show>
-					<Show when={showAll() && rawBounds() && rawBounds()!.lo > 0}>
+					<Show when={showAll() && (plot()?.raw.lo ?? 0) > 0}>
 						<div class="seg" role="group" aria-label="Y axis scale">
 							<button type="button" aria-pressed={useLog() ? "true" : "false"} onClick={() => setScalePref("log")}>
 								Log
@@ -817,8 +768,8 @@ function OverTime(props: {
 							<Show when={!showAll() && picked() === null && median() !== null}>
 								<line class="trend-median" x1="0" x2={SW} y1={y(median()!) * SH} y2={y(median()!) * SH} vector-effect="non-scaling-stroke" />
 							</Show>
-							<Show when={showAll()} fallback={<path class="trend-line" d={pathOf(shown())} vector-effect="non-scaling-stroke" />}>
-								<For each={allSeries()}>{(s) => <path class={s.selected ? "trend-line sel" : "trend-line other"} d={pathOf(s.points)} style={{ stroke: s.color }} vector-effect="non-scaling-stroke" />}</For>
+							<Show when={showAll()} fallback={<path class="trend-line" d={path(shown())} vector-effect="non-scaling-stroke" />}>
+								<For each={allSeries()}>{(s) => <path class={s.selected ? "trend-line sel" : "trend-line other"} d={path(s.points)} style={{ stroke: s.color }} vector-effect="non-scaling-stroke" />}</For>
 							</Show>
 						</svg>
 						<For each={changes()}>

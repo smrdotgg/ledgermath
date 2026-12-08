@@ -274,12 +274,47 @@ export function wholeFile(loader: Pick<Loader, "files" | "extras">, url: string)
 }
 export type Loader = ReturnType<typeof createLoader>;
 
+/** What an effect holds of LOADER for its run (takeAll): `retry` asks again for those that failed; `release` lets go of every one. */
+export type Takes = { retry: () => void; release: () => void };
+
+/**
+ * Takes each of URLS from LOADER (take), for one run of an effect that returns `release` as its
+ * cleanup. `retry` takes again each of them that failed, a reader's retry, and holds it with the
+ * rest, so that the drawer closing or turning to other files stops a retried fetch on its way as
+ * it does the first. A file retried again lets go of its earlier retry once the new one is taken.
+ * `release` lets go of every one a microtask later: after the effect's next run has taken its
+ * own, so that a file wanted by both is not stopped and fetched again.
+ */
+export function takeAll(loader: Pick<Loader, "extras" | "take">, urls: readonly string[]): Takes {
+	const firsts = urls.map((url) => loader.take(url));
+	const retried = new Map<string, () => void>();
+	let released = false;
+	return {
+		retry: () => {
+			if (released) return;
+			for (const url of urls) {
+				if (loader.extras()[url]?.state !== "error") continue;
+				const earlier = retried.get(url);
+				retried.set(url, loader.take(url));
+				earlier?.();
+			}
+		},
+		release: () => {
+			if (released) return;
+			released = true;
+			const all = [...firsts, ...retried.values()];
+			retried.clear();
+			queueMicrotask(() => all.forEach((release) => release()));
+		},
+	};
+}
+
 /**
  * Takes from LOADER, while the caller's owner lives, the Series' own file of each of URLS whose held
  * file leaves its pooled histograms out (histogramsDeferred): what a chart that draws them asks for.
  * One no longer in URLS is released (./loader.ts, take).
  */
-export function takeHistograms(loader: Pick<Loader, "files" | "take">, urls: () => readonly string[]): void {
+export function takeHistograms(loader: Pick<Loader, "files" | "extras" | "take">, urls: () => readonly string[]): void {
 	createEffect(
 		() => {
 			const files = loader.files();
@@ -290,10 +325,7 @@ export function takeHistograms(loader: Pick<Loader, "files" | "take">, urls: () 
 				})
 				.join("\n");
 		},
-		(key) => {
-			const releases = key ? key.split("\n").map((url) => loader.take(url)) : [];
-			return () => queueMicrotask(() => releases.forEach((release) => release()));
-		},
+		(key) => takeAll(loader, key ? key.split("\n") : []).release,
 	);
 }
 
