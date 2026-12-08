@@ -35,6 +35,7 @@ import type { PageData } from "./data";
 import DocsShell from "./docs/Page";
 import type { DocMeta } from "./docs/sections";
 import { COMPARE_PAGES, FINDINGS, HOME, machinePage, MACHINES, MATH, opPage, PAGES, REGIONS, RUNS, SITE_ORIGIN, type SitePage } from "./pages.text";
+import { HOME_STRUCTURED_DATA, jsonLd } from "./seo";
 import { SHARE_ORIGIN } from "./share";
 
 /** What the pages render: scripts/build.ts compiles it in (Vite's `define`) from the tree the site is built from. */
@@ -163,6 +164,7 @@ function Layout(props: { children?: JSX.Element }) {
 			{ tag: "meta", props: { name: "twitter:title", content: socialTitle } },
 			{ tag: "meta", props: { name: "twitter:description", content: p.description } },
 			...(p.markdown ? [{ tag: "link" as const, props: { rel: "alternate", type: "text/markdown", href: p.markdown } }] : []),
+			...(p.path === HOME.path ? [{ tag: "script" as const, key: "json-ld", props: { type: "application/ld+json", children: jsonLd(HOME_STRUCTURED_DATA) } }] : []),
 		];
 	});
 

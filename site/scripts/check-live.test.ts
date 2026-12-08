@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { HEADER_AND_FOOTER, HOME } from "../src/pages.text";
-import { awsChecks, checkLive, checkLiveOnce, docsChecks, docsMarkdownUrl, HSTS_MIN_AGE, hashedAssetOf, homeCheck, hstsProblem, type LiveCheck, markdownOnlyChecks, servingChecks } from "./check-live";
+import { awsChecks, checkLive, checkLiveOnce, docsChecks, docsMarkdownUrl, HSTS_MIN_AGE, hashedAssetOf, homeCheck, hstsProblem, type LiveCheck, markdownOnlyChecks, seoChecks, servingChecks } from "./check-live";
 
 describe("what is checked", () => {
 	test("the home page, with its own fixed words, under any base", () => {
@@ -31,6 +31,29 @@ describe("what is checked", () => {
 			{ url: "https://ledgermath.com/runs/01a23888-9a92-7b99-89f3-1daeb662c2e5", type: "text/html", text: [...HEADER_AND_FOOTER] },
 			{ url: "https://ledgermath.com/this-page-does-not-exist-ledgermath-check", type: null, text: [], status: 404 },
 		]);
+	});
+
+	test("robots.txt naming the sitemap, the sitemap listing the home page on ledgermath.com, and each icon of its media type, under any base (requiring X-Robots-Tag on previews)", () => {
+		const preview = { headers: { "x-robots-tag": ["noindex", "nofollow"] } };
+		expect(seoChecks("https://pr-1.preview.ledgermath.com")).toEqual([
+			{ url: "https://pr-1.preview.ledgermath.com/robots.txt", type: "text/plain", text: ["User-agent: *", "Sitemap: https://ledgermath.com/sitemap.xml"], ...preview },
+			{ url: "https://pr-1.preview.ledgermath.com/sitemap.xml", type: "application/xml", text: ['<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">', "<loc>https://ledgermath.com/</loc>"], ...preview },
+			{ url: "https://pr-1.preview.ledgermath.com/favicon.png", type: "image/png", text: [], ...preview },
+			{ url: "https://pr-1.preview.ledgermath.com/favicon.svg", type: "image/svg+xml", text: ["<svg"], ...preview },
+			{ url: "https://pr-1.preview.ledgermath.com/apple-touch-icon.png", type: "image/png", text: [], ...preview },
+			{ url: "https://pr-1.preview.ledgermath.com/favicon.ico", type: "image/x-icon", text: [], ...preview },
+		]);
+		expect(seoChecks("https://ledgermath.com").every((c) => c.headers === undefined)).toBe(true);
+	});
+
+	test("an icon or the sitemap served as another media type fails; with charset after it, it passes", async () => {
+		const [, sitemap, , svg] = seoChecks("https://ledgermath.com/") as [LiveCheck, LiveCheck, LiveCheck, LiveCheck];
+		const served = (body: string, type: string) => async () => new Response(body, { status: 200, headers: { "content-type": type } });
+		const xml = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n<url><loc>https://ledgermath.com/</loc></url>\n</urlset>\n';
+		expect(await checkLiveOnce(sitemap, served(xml, "application/xml; charset=utf-8"))).toEqual([]);
+		expect(await checkLiveOnce(sitemap, served(xml, "text/html"))).toEqual(['https://ledgermath.com/sitemap.xml answered with Content-Type "text/html", not application/xml']);
+		expect(await checkLiveOnce(svg, served("<svg/>", "image/svg+xml; charset=utf-8"))).toEqual([]);
+		expect(await checkLiveOnce(svg, served("<svg/>", "application/octet-stream"))).toEqual(['https://ledgermath.com/favicon.svg answered with Content-Type "application/octet-stream", not image/svg+xml']);
 	});
 
 	test("each page for agents alone that llms.txt lists: its Markdown, and its address without .md, as Markdown under any base", () => {

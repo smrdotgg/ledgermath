@@ -19,6 +19,8 @@
  *  - /docs/ asked for with Accept: text/markdown: the same Markdown, with Vary: Accept, so that no
  *    cache gives a reader the one for the other (infra/site/site-functions.ts);
  *  - /llms.txt, the index for agents, starting with the site's name;
+ *  - /robots.txt naming the sitemap, /sitemap.xml (application/xml) listing the home page, and
+ *    each icon of src/seo.ts and /favicon.ico, of its media type (seoChecks);
  *  - each page for agents alone that it lists (marked "(Markdown only)"): its Markdown, and its
  *    address without .md, each text/markdown starting with its title (site/deploy/upload-aws.ts).
  *
@@ -44,6 +46,8 @@ import { missingText } from "./check-output";
 import { describeMarkdown, readLlmsTxt, SITE_ORIGIN } from "./docs";
 import { HASHED_ASSET } from "../deploy/upload-aws";
 import { addressOfMarkdown } from "./site-pages";
+import { ROBOTS_FILE, SITEMAP_FILE, SITEMAP_URL } from "./sitemap";
+import { ICONS, LEGACY_ICON } from "../src/seo";
 
 export const SITE_URL = "https://ledgermath.com/";
 
@@ -57,7 +61,7 @@ type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 export type LiveCheck = {
 	url: string;
 	/** The media type of the answer; null, any (an answer with no page, whose body the host writes). */
-	type: "text/html" | "text/markdown" | "text/plain" | null;
+	type: "text/html" | "text/markdown" | "text/plain" | "application/xml" | "image/svg+xml" | "image/png" | "image/x-icon" | null;
 	text: readonly string[];
 	markdown?: boolean;
 	/** The status wanted; 200 when absent. */
@@ -169,6 +173,33 @@ export function servingChecks(base: string): LiveCheck[] {
 	];
 }
 
+/** Whether BASE points at a PR preview host (*.preview.ledgermath.com), which must send X-Robots-Tag: noindex, nofollow. */
+const isPreviewBase = (base: string): boolean => {
+	try {
+		return /(?:^|\.)preview\.ledgermath\.com$/i.test(new URL(rooted(base)).hostname);
+	} catch {
+		return false;
+	}
+};
+
+/**
+ * The checks of what the site tells crawlers and browsers' tabs, under BASE: robots.txt naming the
+ * sitemap, the sitemap listing the home page on ledgermath.com, and each icon (src/seo.ts) of its
+ * media type. A preview serves the same files, each with X-Robots-Tag: noindex, nofollow.
+ */
+export function seoChecks(base: string): LiveCheck[] {
+	const at = (path: string) => new URL(path, rooted(base)).href;
+	const type = (href: string): LiveCheck["type"] => (href.endsWith(".svg") ? "image/svg+xml" : href.endsWith(".png") ? "image/png" : "image/x-icon");
+	const previewHeaders = isPreviewBase(base) ? { headers: { "x-robots-tag": ["noindex", "nofollow"] } } : {};
+	return [
+		{ url: at(ROBOTS_FILE), type: "text/plain", text: ["User-agent: *", `Sitemap: ${SITEMAP_URL}`], ...previewHeaders },
+		{ url: at(SITEMAP_FILE), type: "application/xml", text: ['<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">', `<loc>${SITE_URL}</loc>`], ...previewHeaders },
+		...[...ICONS.map((icon) => icon.href), LEGACY_ICON].map(
+			(href): LiveCheck => ({ url: at(href.slice(1)), type: type(href), text: href.endsWith(".svg") ? ["<svg"] : [], ...previewHeaders }),
+		),
+	];
+}
+
 /** The documentation's first page as Markdown, under BASE: /docs/index.md. */
 export const docsMarkdownUrl = (base: string): string => new URL("docs/index.md", rooted(base)).href;
 
@@ -247,6 +278,7 @@ if (import.meta.main) {
 	};
 	await run(homeCheck(base));
 	for (const check of servingChecks(base)) await run(check);
+	for (const check of seoChecks(base)) await run(check);
 	if (aws) {
 		// Its hashed file is read from the home page as served.
 		let home: string | null = null;

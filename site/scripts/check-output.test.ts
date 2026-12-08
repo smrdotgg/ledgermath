@@ -2,11 +2,13 @@
 // site made in a temporary directory. Run with `bun test` inside site/.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { bodyText, checkDocs, checkOutput } from "./check-output";
+import { HOME_STRUCTURED_DATA, jsonLd } from "../src/seo";
+import { bodyText, checkDocs, checkOutput, checkSeo } from "./check-output";
 import { assetVersion } from "./share";
+import { sitemapUrls, sitemapXml } from "./sitemap";
 
 const TEXT = ["LedgerMath", "The site is on its way."];
 const PAGES = [{ file: "index.html", text: TEXT }];
@@ -20,7 +22,7 @@ afterEach(() => {
 });
 
 /** Writes FILES (path -> contents) into a new directory and returns it. */
-function site(files: Record<string, string>): string {
+function site(files: Record<string, string | Uint8Array>): string {
 	const dir = mkdtempSync(join(tmpdir(), "check-output-"));
 	made.push(dir);
 	for (const [path, contents] of Object.entries(files)) {
@@ -394,8 +396,158 @@ describe("the drawers pack", () => {
 	});
 });
 
+describe("checkSeo: robots.txt, sitemap.xml, the icons and the structured data", () => {
+	const ICON_LINKS =
+		'<link rel="icon" href="/favicon.png" type="image/png" sizes="96x96"><link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">';
+	const LD = `<script type="application/ld+json">${jsonLd(HOME_STRUCTURED_DATA)}</script>`;
+	const ld = (value: unknown) => `<script type="application/ld+json">${typeof value === "string" ? value : JSON.stringify(value)}</script>`;
+	/** A page as the build writes its <head>: its canonical link, the icons, and EXTRA. */
+	const seoPage = (path: string, extra = "", icons = ICON_LINKS) => page(`<link rel="canonical" href="https://ledgermath.com${path}">${icons}${extra}`);
+	const PUBLIC = join(import.meta.dir, "..", "public");
+	const publicFile = (name: string) => new Uint8Array(readFileSync(join(PUBLIC, name)));
+	const ROBOTS = "User-agent: *\nAllow: /\n\nSitemap: https://ledgermath.com/sitemap.xml\n";
+	const SITE = {
+		"index.html": seoPage("/", LD),
+		"regions/index.html": seoPage("/regions"),
+		"robots.txt": ROBOTS,
+		"sitemap.xml": sitemapXml(sitemapUrls(["/", "/regions"]), "2026-11-19"),
+		"favicon.svg": publicFile("favicon.svg"),
+		"favicon.png": publicFile("favicon.png"),
+		"apple-touch-icon.png": publicFile("apple-touch-icon.png"),
+		"favicon.ico": publicFile("favicon.ico"),
+	};
+	/** checkSeo's problems with SITE as FILES change it (null: the file left out). */
+	const seo = (files: Record<string, string | Uint8Array | null>) => {
+		const all: Record<string, string | Uint8Array> = {};
+		for (const [path, contents] of Object.entries({ ...SITE, ...files })) if (contents !== null) all[path] = contents;
+		return checkSeo(site(all));
+	};
+
+	test("passes a site as the build writes it, and the other checks pass it too", () => {
+		expect(seo({})).toEqual([]);
+		const dir = site(SITE);
+		expect(checkOutput(dir, [{ file: "index.html", text: TEXT }, { file: "regions/index.html", text: TEXT }]).problems).toEqual([]);
+	});
+
+	test("the icons a browser takes with the page are weighed; the apple-touch-icon, fetched only for the home screen, is not", () => {
+		const weight = (files: Record<string, string | Uint8Array>) => checkOutput(site({ ...SITE, ...files }), PAGES).weights[0]!.bytes;
+		const big = new Uint8Array(200_000).fill(7);
+		expect(weight({ "apple-touch-icon.png": big })).toBe(weight({}));
+		expect(weight({ "favicon.png": big })).toBe(weight({}) - publicFile("favicon.png").byteLength + big.byteLength);
+	});
+
+	test("a page without a canonical link (a 404 page) is not one of the pages, and the sitemap need not list it", () => {
+		expect(seo({ "404.html": page("") })).toEqual([]);
+	});
+
+	test("robots.txt: missing, without the group for every crawler, shutting the site, or not naming the sitemap", () => {
+		expect(seo({ "robots.txt": null })).toEqual(["robots.txt is missing (public/robots.txt): crawlers find no sitemap"]);
+		expect(seo({ "robots.txt": "User-agent: Googlebot\nAllow: /\nSitemap: https://ledgermath.com/sitemap.xml\n" })).toEqual(['robots.txt has no "User-agent: *" group']);
+		expect(seo({ "robots.txt": `${ROBOTS}User-agent: *\nDisallow: /\n` })).toEqual(["robots.txt disallows the whole site"]);
+		expect(seo({ "robots.txt": "User-agent: *\nAllow: /\nSitemap: https://pr-1.preview.ledgermath.com/sitemap.xml\n" })).toEqual([
+			'robots.txt does not name the sitemap: no "Sitemap: https://ledgermath.com/sitemap.xml" line',
+		]);
+	});
+
+	test("sitemap.xml: missing, malformed, a page left out, an address no page names, off the origin, or out of order", () => {
+		expect(seo({ "sitemap.xml": null })).toEqual(["sitemap.xml is missing: the build writes it (scripts/sitemap.ts)"]);
+		expect(seo({ "sitemap.xml": "<urlset/>" })).toEqual(['sitemap.xml does not start with <?xml version="1.0" encoding="UTF-8"?>']);
+		expect(seo({ "sitemap.xml": sitemapXml(sitemapUrls(["/"]), null) })).toEqual(["sitemap.xml does not list https://ledgermath.com/regions, regions/index.html's canonical address"]);
+		expect(seo({ "sitemap.xml": sitemapXml(sitemapUrls(["/", "/regions", "/gone"]), null) })).toEqual(["sitemap.xml lists https://ledgermath.com/gone, which no page names as its canonical address"]);
+		expect(seo({ "sitemap.xml": sitemapXml(["https://ledgermath.com/", "https://pr-1.preview.ledgermath.com/regions", "https://ledgermath.com/regions"], null) })).toEqual([
+			"sitemap.xml lists https://ledgermath.com/regions after https://pr-1.preview.ledgermath.com/regions: not sorted, once each",
+			"sitemap.xml lists https://pr-1.preview.ledgermath.com/regions, not an address on https://ledgermath.com",
+		]);
+		expect(seo({ "sitemap.xml": sitemapXml(["https://ledgermath.com/regions", "https://ledgermath.com/"], null) })).toEqual([
+			"sitemap.xml lists https://ledgermath.com/ after https://ledgermath.com/regions: not sorted, once each",
+		]);
+		expect(seo({ "sitemap.xml": sitemapXml(["https://ledgermath.com/", "https://ledgermath.com/", "https://ledgermath.com/regions"], null) })).toEqual([
+			"sitemap.xml lists https://ledgermath.com/ after https://ledgermath.com/: not sorted, once each",
+		]);
+	});
+
+	test("two pages naming one canonical address, or a page naming two", () => {
+		expect(seo({ "regions/index.html": seoPage("/") })).toEqual(
+			expect.arrayContaining([expect.stringMatching(/^(index|regions\/index)\.html and (index|regions\/index)\.html both name https:\/\/ledgermath\.com\/ as their canonical address$/)]),
+		);
+		expect(seo({ "regions/index.html": seoPage("/regions", '<link rel="canonical" href="https://ledgermath.com/regions/">') })).toContain("regions/index.html has 2 canonical links, not 1");
+	});
+
+	test("the icons: a page naming another set, a file the site lacks or at another size, favicon.ico missing or without 16 and 32 pixels", () => {
+		const fewer = '<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">';
+		expect(seo({ "regions/index.html": seoPage("/regions", "", fewer) })).toEqual([
+			`regions/index.html names the icons ["icon","/favicon.svg","image/svg+xml","any"], not src/seo.ts's ICONS: ["apple-touch-icon","/apple-touch-icon.png",null,"180x180"], ["icon","/favicon.png","image/png","96x96"], ["icon","/favicon.svg","image/svg+xml","any"]`,
+		]);
+		expect(seo({ "regions/index.html": seoPage("/regions", '<link rel="icon" href="data:,">') })[0]).toStartWith("regions/index.html names the icons");
+		// The home page's structured data names it as the logo, so that says so too.
+		expect(seo({ "favicon.png": null })).toEqual(["index.html's structured data names https://ledgermath.com/favicon.png (logo), which the site lacks", "the site lacks /favicon.png, an icon every page names"]);
+		expect(seo({ "favicon.png": publicFile("apple-touch-icon.png") })).toEqual(["/favicon.png is 180x180, not 96x96, as the pages say"]);
+		expect(seo({ "apple-touch-icon.png": "not a png" })).toEqual(["/apple-touch-icon.png is not a PNG image"]);
+		expect(seo({ "favicon.svg": "<html></html>" })).toEqual(["/favicon.svg is not an SVG image with its xmlns and viewBox"]);
+		expect(seo({ "favicon.ico": null })).toEqual(["the site lacks /favicon.ico, which browsers and crawlers ask for whatever a page names"]);
+		expect(seo({ "favicon.ico": publicFile("favicon.png") })).toEqual(["/favicon.ico is not an ICO file"]);
+		// Build a valid 1-entry 48x48 BMP-payload ICO so the size check (not header truncation) fires.
+		const dib48 = new Uint8Array(40);
+		const dibView = new DataView(dib48.buffer);
+		dibView.setUint32(0, 40, true);
+		dibView.setInt32(4, 48, true);
+		dibView.setInt32(8, 96, true);
+		const only48 = new Uint8Array(6 + 16 + dib48.length);
+		const icoView = new DataView(only48.buffer);
+		icoView.setUint16(2, 1, true);
+		icoView.setUint16(4, 1, true);
+		only48[6] = 48;
+		only48[7] = 48;
+		icoView.setUint32(6 + 8, dib48.length, true);
+		icoView.setUint32(6 + 12, 22, true);
+		only48.set(dib48, 22);
+		expect(seo({ "favicon.ico": only48 })).toEqual(["/favicon.ico holds images of 48 pixels, not 16 and 32"]);
+	});
+
+	test("the structured data: the home page's must describe the WebSite, the Organization and the Dataset, with exactly one block on / and none elsewhere", () => {
+		expect(seo({ "index.html": seoPage("/") })).toEqual([
+			"index.html has 0 structured data blocks (application/ld+json), not 1",
+			"index.html has no structured data (application/ld+json) describing its WebSite, Organization, Dataset",
+		]);
+		expect(seo({ "index.html": seoPage("/", LD + LD) })).toEqual(["index.html has 2 structured data blocks (application/ld+json), not 1"]);
+		expect(seo({ "index.html": seoPage("/", ld({ "@context": "https://schema.org", "@type": "WebSite", url: "https://ledgermath.com/" })) })).toEqual([
+			"index.html has no structured data (application/ld+json) describing its Organization, Dataset",
+		]);
+		expect(seo({ "regions/index.html": seoPage("/regions", LD) })).toEqual([
+			"regions/index.html has 1 structured data block(s) (application/ld+json); only index.html should carry one",
+		]);
+	});
+
+	test("the structured data: one that does not parse, is not schema.org's, holds a < unescaped, or names an address the site lacks or does not allow", () => {
+		const on = (extra: string) => seo({ "index.html": seoPage("/", extra) });
+		expect(on(ld("{not json"))[0]).toStartWith("index.html has structured data (application/ld+json) that does not parse: ");
+		expect(on(ld({ "@context": "http://schema.org", "@type": "WebPage" }))).toContain('index.html has structured data whose @context is not "https://schema.org"');
+		expect(on(ld({ "@context": "https://schema.org", name: "a <b> c" }))).toContain(
+			"index.html has a < in its structured data, which should be written \\u003c so that no </script> in a value can end the script",
+		);
+		expect(on(ld({ "@context": "https://schema.org", logo: "https://ledgermath.com/logo.png", url: "https://ledgermath.com/regions" }))).toContain(
+			"index.html's structured data names https://ledgermath.com/logo.png (logo), which the site lacks",
+		);
+		expect(on(ld({ "@context": "https://schema.org", sameAs: ["https://github.com/smrdotgg/ledgermath", "https://example.com/"], license: "https://creativecommons.org/licenses/by/4.0/" }))).toContain(
+			"index.html's structured data names https://example.com/ (sameAs): not the site, the data API, or one of src/seo.ts's STRUCTURED_DATA_LINKS_OUT",
+		);
+		// @id names a node, not a file: its fragment is never looked up.
+		expect(
+			on(
+				ld({
+					"@context": "https://schema.org",
+					"@graph": [
+						...HOME_STRUCTURED_DATA["@graph"],
+						{ "@type": "Thing", "@id": "https://ledgermath.com/#nothing", contentUrl: "https://api.ledgermath.com/v1/anything.json" },
+					],
+				}),
+			),
+		).toEqual([]);
+	});
+});
+
 describe("checkDocs", () => {
-	const DOC = (md: string) => page(`<link rel="alternate" type="text/markdown" href="${md}">`, `<main><h1 id="glossary">Glossary</h1><p>The words.</p></main>`);
+	const DOC =(md: string) => page(`<link rel="alternate" type="text/markdown" href="${md}">`, `<main><h1 id="glossary">Glossary</h1><p>The words.</p></main>`);
 	const LLMS = "# LedgerMath\n\n> Benchmarks.\n\n## Machines, Methods, prices and the glossary\n\n- [Glossary](https://ledgermath.com/docs/glossary.md): The words.\n";
 	/** A page's Markdown as the build serves it: ending with who wrote it. */
 	const MD = (text: string) => `${text}\n---\n\nAuthorship: Written entirely by AI.\n`;
