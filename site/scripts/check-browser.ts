@@ -231,7 +231,7 @@ async function choose(page: Page, choice: (typeof REGION_CHOICES)[number]) {
 /** The operation pages loaded when DIR has them: one of each kind (sweep, Service, machine). */
 const OP_PATHS = ["/op/disk_read_io_uring", "/op/http_get", "/op/hash"];
 /** The showdowns loaded when DIR has them: the index, and every showdown (sweeps, a ladder, the most tables). */
-const COMPARE_PATHS = ["/compare", "/compare/nvme-vs-ebs", "/compare/s3", "/compare/network", "/compare/x86-vs-arm"];
+const COMPARE_PATHS = ["/compare", ...SHOWDOWNS.map((show) => `/compare/${show.slug}`)];
 /** The machine pages loaded when DIR has them: the directory, a profile with every group measured, and one with no Series yet. */
 const MACHINE_PATHS = ["/machines", "/machines/c8i.2xlarge", "/machines/m6id.2xlarge"];
 /** The findings page, loaded when DIR has it. */
@@ -794,8 +794,8 @@ const ratioProblems = (table: Locator, where: string) =>
 // ---------------------------------------------------------------- the race charts (src/race)
 
 /** The showdowns, the operation pages and the /regions view that race, and the pages that must not. */
-const RACE_COMPARE = ["/compare/nvme-vs-ebs", "/compare/s3", "/compare/network"];
-const RACE_NONE = ["/compare/x86-vs-arm", "/op/hash"];
+const RACE_COMPARE = ["/compare/nvme-vs-ebs", "/compare/s3", "/compare/network", "/compare/local-nvme", "/compare/network-optimized"];
+const RACE_NONE = ["/compare/x86-vs-arm", "/compare/flagship-96-vcpu", "/op/hash"];
 const RACE_OPS = ["/op/http_get", "/op/disk_read_io_uring"];
 const AXE = join(import.meta.dir, "..", "node_modules", "axe-core", "axe.min.js");
 

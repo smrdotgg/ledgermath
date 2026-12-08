@@ -91,10 +91,25 @@ export type RowDef = {
 	destinations?: boolean;
 };
 
-const X86_ARM = ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "i4i.2xlarge", "i4g.2xlarge", "m5.large", "m6id.2xlarge"];
-const NVME = ["i4i.2xlarge", "i4g.2xlarge", "m6id.2xlarge"];
-const PEER = ["c8g.2xlarge", "c8i.2xlarge"];
-const S3 = ["c8i.2xlarge", "c8g.2xlarge", "c6i.8xlarge"];
+// The Reference stack prefers the 2026-12 fleet (24xlarge compute, 4xlarge NVMe, c8gn network)
+// and keeps the earlier machine types after it, so that a row still has a figure where the newer
+// fleet has not measured it.
+const FLAGSHIP_COMPUTE = ["c8i.24xlarge", "c8a.24xlarge", "c8gn.24xlarge"];
+const X86_ARM = [...FLAGSHIP_COMPUTE, "c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "i4i.2xlarge", "i4g.2xlarge", "m5.large", "m6id.2xlarge"];
+const NVME = ["i8g.4xlarge", "i7i.4xlarge", "i4i.2xlarge", "i4g.2xlarge", "m6id.2xlarge"];
+const EBS = [...FLAGSHIP_COMPUTE, "c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "m5.large"];
+/** The attached gp3 and io2 volumes: on c8gn.24xlarge and on m6id.2xlarge. */
+const ATTACHED_EBS = ["c8gn.24xlarge", "m6id.2xlarge"];
+const ATTACHED_PENDING = "scheduled on c8gn.24xlarge and m6id.2xlarge, awaiting a counted Run";
+const PEER = ["c8gn.16xlarge", "c8g.2xlarge", "c8i.2xlarge"];
+const REGION_MESH = ["c8i.24xlarge", "c8gn.24xlarge", "c8i.2xlarge", "c8g.2xlarge", "m5.large"];
+/** S3 Standard and throughput rows: the 300 Gigabit c8gn.24xlarge first. */
+const S3 = ["c8gn.24xlarge", "c8i.24xlarge", "c8a.24xlarge", "c8i.2xlarge", "c8g.2xlarge", "c6i.8xlarge"];
+/**
+ * S3 Express request rows: the machine type measured in the directory bucket's own AZ first
+ * (S3_EXPRESS_AZ; the 2026-12 fleet runs in another AZ, so it would show cross-AZ requests).
+ */
+const S3_EXPRESS = ["c8i.2xlarge", "c8gn.24xlarge", "c8i.24xlarge", "c8g.2xlarge", "c6i.8xlarge"];
 const GIB = 1073741824;
 const MIB = 1048576;
 const SCRATCH = "/var/tmp/ledgermath/disk";
@@ -211,7 +226,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		per: "64 MiB sort",
 		rate: true,
 		cost: "compute_usd_per_1m_ops",
-		badges: ["64 MiB", "1 thread", "past the caches"],
+		badges: ["64 MiB", "1 thread"],
 		ref: X86_ARM,
 		pending: NEW,
 	},
@@ -355,7 +370,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		metric: "read_latency",
 		cost: "usd_per_10k_iops",
 		badges: ["root gp3 3k", "O_DIRECT", "QD=1", "8 KiB"],
-		ref: ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "m5.large"],
+		ref: EBS,
 	},
 	{
 		key: "ebs-write",
@@ -366,7 +381,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		metric: "write_latency",
 		cost: "usd_per_10k_iops",
 		badges: ["root gp3 3k", "fdatasync", "QD=1", "8 KiB"],
-		ref: ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "m5.large"],
+		ref: EBS,
 	},
 	{
 		key: "ebs-write-qd64",
@@ -378,7 +393,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		rate: true,
 		cost: "usd_per_10k_iops",
 		badges: ["root gp3 3k", "RWF_DSYNC", "QD=64", "4 KiB"],
-		ref: ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "m5.large"],
+		ref: EBS,
 	},
 	{
 		key: "ebs-read-qd64",
@@ -390,7 +405,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		rate: true,
 		cost: "usd_per_10k_iops",
 		badges: ["root gp3 3k", "O_DIRECT", "QD=64", "4 KiB"],
-		ref: ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "m5.large"],
+		ref: EBS,
 	},
 	{
 		key: "ebs-sequential-256k",
@@ -402,7 +417,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		rate: true,
 		cost: "usd_per_gb_s",
 		badges: ["root gp3 125 MiB/s", "O_DIRECT", "QD=64", "256 KiB"],
-		ref: ["c8i.2xlarge", "c8a.2xlarge", "c8g.2xlarge", "c6i.8xlarge", "m5.large"],
+		ref: EBS,
 		pending: NEW,
 	},
 	{
@@ -415,8 +430,8 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		rate: true,
 		cost: "usd_per_gb_s",
 		badges: ["gp3 16k", "1000 MiB/s", "O_DIRECT", "QD=64", "256 KiB"],
-		ref: ["m6id.2xlarge"],
-		pending: "scheduled on m6id.2xlarge, which has reported no Run yet",
+		ref: ATTACHED_EBS,
+		pending: ATTACHED_PENDING,
 	},
 	{
 		key: "ebs-gp3-16k-qd64",
@@ -428,8 +443,8 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		rate: true,
 		cost: "usd_per_10k_iops",
 		badges: ["gp3 16k", "O_DIRECT", "QD=64", "4 KiB"],
-		ref: ["m6id.2xlarge"],
-		pending: "scheduled on m6id.2xlarge, which has reported no Run yet",
+		ref: ATTACHED_EBS,
+		pending: ATTACHED_PENDING,
 	},
 	{
 		key: "ebs-io2-16k-qd64",
@@ -441,8 +456,8 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		rate: true,
 		cost: "usd_per_10k_iops",
 		badges: ["io2 16k", "O_DIRECT", "QD=64", "4 KiB"],
-		ref: ["m6id.2xlarge"],
-		pending: "scheduled on m6id.2xlarge, which has reported no Run yet",
+		ref: ATTACHED_EBS,
+		pending: ATTACHED_PENDING,
 	},
 	{
 		key: "ebs-io2-32k-qd64",
@@ -454,8 +469,8 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		rate: true,
 		cost: "usd_per_10k_iops",
 		badges: ["io2 32k", "O_DIRECT", "QD=64", "4 KiB"],
-		ref: ["m6id.2xlarge"],
-		pending: "scheduled on m6id.2xlarge, which has reported no Run yet",
+		ref: ATTACHED_EBS,
+		pending: ATTACHED_PENDING,
 	},
 	// ---------------------------------------------------------------- network
 	{
@@ -517,7 +532,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		metric: "tcp_rtt",
 		cost: null,
 		badges: ["us-east-2 → eu-west-1", "TCP handshake"],
-		ref: ["c8i.2xlarge", "c8g.2xlarge", "m5.large"],
+		ref: REGION_MESH,
 	},
 	{
 		key: "net-region-eu-west-1-tls",
@@ -528,7 +543,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		metric: "tls_rtt",
 		cost: null,
 		badges: ["us-east-2 → eu-west-1", "TLS handshake"],
-		ref: ["c8i.2xlarge", "c8g.2xlarge", "m5.large"],
+		ref: REGION_MESH,
 	},
 	// ---------------------------------------------------------------- S3
 	{
@@ -540,7 +555,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		params: { auth: "s3express", connection: "reused" },
 		cost: "usd_per_1m_ops",
 		badges: ["One Zone", "reused", "4 KiB object"],
-		ref: S3,
+		ref: S3_EXPRESS,
 	},
 	{
 		key: "s3x-get",
@@ -551,7 +566,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		params: { auth: "s3express", connection: "reused", object_bytes: 4096 },
 		cost: "usd_per_1m_ops",
 		badges: ["One Zone", "reused", "4 KiB"],
-		ref: S3,
+		ref: S3_EXPRESS,
 	},
 	{
 		key: "s3x-put",
@@ -562,7 +577,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		params: { auth: "s3express", connection: "reused", condition: "none", object_bytes: 4096 },
 		cost: "usd_per_1m_ops",
 		badges: ["One Zone", "reused", "4 KiB"],
-		ref: S3,
+		ref: S3_EXPRESS,
 	},
 	{
 		key: "s3-head",

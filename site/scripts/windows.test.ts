@@ -37,7 +37,7 @@ describe("the site of a layout 4 tree", () => {
 		expect(output.windowPacks!.largest!.bytes).toBeLessThan(WINDOW_PACK_BUDGET_BYTES);
 		const site = checkSite(out, tree);
 		expect(site.problems).toEqual([]);
-		expect(site.lines.join(" ")).toMatch(/the window switch on 2\d pages \(1d, 7d, 30d, 365d, all; 30d on load\) and \d+ flags/);
+		expect(site.lines.join(" ")).toMatch(/the window switch on [23]\d pages \(1d, 7d, 30d, 365d, all; 30d on load\) and \d+ flags/);
 	}, 60_000);
 
 	test("renders 30 days: the switch with 30d pressed, and the step Series' P50 the 30-day catalog's", () => {

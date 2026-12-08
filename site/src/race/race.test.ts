@@ -474,6 +474,9 @@ describe("where the races are", () => {
 			s3: ["small:latency", "connection:latency", "throughput:throughput"],
 			network: ["throughput:throughput"],
 			"x86-vs-arm": [],
+			"flagship-96-vcpu": [],
+			"local-nvme": ["read-idle:latency", "write-idle:latency", "write-qd64:throughput", "read-qd64:throughput", "sequential:throughput", "sequential-256k:throughput"],
+			"network-optimized": ["peer-throughput:throughput", "rtt:latency", "s3-regions:throughput"],
 		});
 		for (const show of shows) for (const section of show.sections) expect(section.race).toBe(SHOWDOWNS.find((s) => s.slug === show.slug)!.sections.find((s) => s.key === section.key)!.race ?? null);
 	});
