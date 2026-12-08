@@ -12,22 +12,26 @@
 // before it takes the page over.
 import { renderToString } from "@solidjs/web";
 import manifest from "virtual:solid-manifest";
-import { DOC_BODIES, DOC_PAGES } from "virtual:ledgermath-docs";
+import { BLOG_POSTS, DOC_BODIES, DOC_PAGES } from "virtual:ledgermath-docs";
 import { PAGE_BODIES } from "virtual:ledgermath-pages";
-import { App, docSitePage, MACHINE_PAGES, OP_PAGES } from "./app";
+import { App, docSitePage, MACHINE_PAGES, OP_PAGES, postSitePage } from "./app";
+import { AUTHORSHIP_FACE } from "./blog/posts";
 import Document from "./Document";
-import { COMPARE_PAGES, FINDINGS, MATH, PAGES, RUNS, type SitePage } from "./pages.text";
+import { BLOG, COMPARE_PAGES, FINDINGS, MATH, PAGES, RUNS, type SitePage } from "./pages.text";
 
-/** Each page's HTML: the pages of PAGES, the operation pages, the showdowns, the machine pages, the findings, the scratchpad, the Run inspector, then the documentation's, in its navigation's order. */
+/** Each page's HTML: the pages of PAGES, the operation pages, the showdowns, the machine pages, the findings, the scratchpad, the Run inspector, the documentation's, in its navigation's order, then the blog's index and its posts. */
 export type RenderedSite = { page: SitePage; html: string }[];
+
+/** The posts set in Geist Serif, by address: their pages (and the index, which shows them) fetch the face from the start. */
+const SERIF = new Set(BLOG_POSTS.filter((post) => AUTHORSHIP_FACE[post.authorship] === "serif").map((post) => post.address));
 
 export async function render(): Promise<RenderedSite> {
 	await Promise.all([...Object.values(PAGE_BODIES), ...Object.values(DOC_BODIES)].map((body) => body.preload()));
-	return [...PAGES, ...OP_PAGES, ...COMPARE_PAGES, ...MACHINE_PAGES, FINDINGS, MATH, RUNS, ...DOC_PAGES.map(docSitePage)].map((page) => ({
+	return [...PAGES, ...OP_PAGES, ...COMPARE_PAGES, ...MACHINE_PAGES, FINDINGS, MATH, RUNS, ...DOC_PAGES.map(docSitePage), BLOG, ...BLOG_POSTS.map(postSitePage)].map((page) => ({
 		page,
 		html: renderToString(
 			() => (
-				<Document flags={page.flags} runAddress={page === RUNS}>
+				<Document flags={page.flags} runAddress={page === RUNS} serif={SERIF.has(page.path) || (page === BLOG && SERIF.size > 0)}>
 					<App url={page.path} />
 				</Document>
 			),

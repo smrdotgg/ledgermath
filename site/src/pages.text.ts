@@ -76,7 +76,7 @@ export const REPOSITORY_FILES: readonly string[] = [`${REPOSITORY_URL}/blob/main
 /** Napkin Math, by Simon Eskildsen: the project LedgerMath began from, which the home page credits. */
 export const NAPKIN_MATH = "https://github.com/sirupsen/napkin-math";
 
-/** Simon Eskildsen asking for a project that takes Napkin Math to the next level: "What is LedgerMath" (/docs/what-is-ledgermath) links it. */
+/** Simon Eskildsen asking for a project that takes Napkin Math to the next level: "What is LedgerMath" (/blog/what-is-ledgermath) links it. */
 export const NEXT_LEVEL_TALK = "https://youtu.be/ucmZRn_Q6ks?t=425";
 
 /** The repository the Runs are kept in, on GitHub (scripts/lib/runs-repository.ts): "What is LedgerMath" links it. */
@@ -127,7 +127,7 @@ export const OUTSIDE_LINKS: readonly string[] = [
 ];
 
 /** The words of the header and footer every page has. */
-export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Compare", "Regions", "Machines", "Docs", "GitHub", "Math", "API", "Prices", "Licences"];
+export const HEADER_AND_FOOTER: readonly string[] = ["LedgerMath", "Numbers", "Compare", "Regions", "Machines", "Docs", "Blog", "GitHub", "Math", "API", "Prices", "Licences"];
 
 export const HOME: SitePage = {
 	path: "/",
@@ -262,6 +262,21 @@ export const FINDINGS: SitePage = {
 	title: "Findings: LedgerMath",
 	description: "Cloud drift, code and kernel shifts, multimodal hosts and best value: every finding Method findings v1 reads from the data, each by a fixed rule, with its figures and its Series.",
 	text: [...HEADER_AND_FOOTER, "Findings", "How the rules work", "Kind", "Severity", "All", ...KIND_TABS.map((t) => t.tab), "high", "medium", "info"],
+};
+
+/**
+ * The blog's index (src/blog/Index.tsx): every post, newest first, each its title, who wrote it, its
+ * day and its first paragraph. The posts themselves are made from Markdown at build time
+ * (scripts/docs.ts, buildBlog); `bun run check` reads them back from the built site
+ * (scripts/site-pages.ts), their fixed words their title and their description, as a documentation
+ * page's are.
+ */
+export const BLOG: SitePage = {
+	path: "/blog",
+	file: "blog/index.html",
+	title: "Blog: LedgerMath",
+	description: "Posts about LedgerMath: why it exists, how it is built, and what its numbers show. Each says who wrote it.",
+	text: [...HEADER_AND_FOOTER, "Blog"],
 };
 
 /**

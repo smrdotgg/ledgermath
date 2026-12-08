@@ -86,10 +86,10 @@ import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { RUN_PAGE, RUN_PAGE_ADDRESS } from "../../infra/site/site-functions";
 import { API_ORIGIN, COMPARE_PAGES, FINDINGS, MATH, OG_IMAGE_PATH, OUTSIDE_LINKS, PAGES, REPOSITORY_FILES, RUNS } from "../src/pages.text";
 import { ICONS, LEGACY_ICON, STRUCTURED_DATA_LINKS_OUT } from "../src/seo";
-import { authorshipOf, pageFile, readLlmsTxt, SITE_ORIGIN } from "./docs";
+import { authorshipOf, BLOG_SECTION, pageFile, readLlmsTxt, SITE_ORIGIN } from "./docs";
 import { assetVersion, ogImagePath, ogImageUrl, servedOrigin } from "./share";
 import { readSitemap, ROBOTS_FILE, SITEMAP_FILE, SITEMAP_LIMIT, SITEMAP_URL } from "./sitemap";
-import { docsPages, LLMS_TXT, machinePages, opPages } from "./site-pages";
+import { blogPages, docsPages, LLMS_TXT, machinePages, opPages } from "./site-pages";
 
 export { API_ORIGIN };
 
@@ -482,7 +482,7 @@ export function checkOutput(
 	if (pages === undefined) {
 		const docs = docsPages(dir);
 		problems.push(...docs.problems);
-		pages = [...PAGES, ...opPages(dir), ...COMPARE_PAGES, ...machinePages(dir), FINDINGS, MATH, RUNS, ...docs.pages];
+		pages = [...PAGES, ...opPages(dir), ...COMPARE_PAGES, ...machinePages(dir), FINDINGS, MATH, RUNS, ...docs.pages, ...blogPages(dir)];
 	}
 
 	let application = 0;
@@ -650,7 +650,10 @@ export function checkOutput(
  * alone, which llms.txt marks "(Markdown only)", has its Markdown and no HTML; no page of the site
  * links to its address (checkOutput: a link to a file the site does not have), nor names it in the
  * list of pages; /docs/index.md lists it, by its Markdown. Every Markdown file under docs/ is listed
- * in llms.txt and ends with who wrote it, a paragraph of its own after a rule. One line per problem.
+ * in llms.txt and says nothing of who wrote it (the documentation does not). The blog's posts too:
+ * llms.txt lists each (under its last heading, BLOG_SECTION) by its Markdown, which the site has
+ * beside the post (blog/<name>.md) and which ends with who wrote it, a paragraph of its own after a
+ * rule; and each post names that Markdown in its <head>. One line per problem.
  */
 export function checkDocs(root: string): string[] {
 	const dir = resolve(root);
@@ -663,20 +666,30 @@ export function checkDocs(root: string): string[] {
 	const htmlFiles = files(dir).map((file) => relative(dir, file).split(sep).join("/")).filter((file) => /^docs\/(.+\/)?index\.html$/.test(file));
 	const known = new Set(pages.map((page) => page.file));
 	for (const file of htmlFiles) if (!known.has(file)) problems.push(`${file} is a documentation page ${LLMS_TXT} does not list`);
-	for (const { url } of listed) if (!url.startsWith(`${SITE_ORIGIN}/docs/`) || !url.endsWith(".md")) problems.push(`${LLMS_TXT} links to ${url}, not a documentation page's Markdown on ${SITE_ORIGIN}`);
+	for (const { url } of listed) if (!/^\/(docs|blog)\//.test(url.slice(SITE_ORIGIN.length)) || !url.startsWith(`${SITE_ORIGIN}/`) || !url.endsWith(".md")) problems.push(`${LLMS_TXT} links to ${url}, not a documentation page's or a blog post's Markdown on ${SITE_ORIGIN}`);
 	for (const page of markdownOnly) {
 		const file = pageFile(page.path);
 		if (existsSync(join(dir, file))) problems.push(`${file} is a page of the site, and ${LLMS_TXT} lists ${page.markdown} as for agents alone, with no HTML`);
 	}
-	// Every Markdown file of the documentation, listed or not: llms.txt lists it, and it ends with who wrote it.
+	// Every Markdown file of the documentation and the blog, listed or not: llms.txt lists it; a post's ends with who wrote it, a documentation page's does not.
 	const listedFiles = new Set(listed.filter(({ url }) => url.startsWith(`${SITE_ORIGIN}/`)).map(({ url }) => url.slice(SITE_ORIGIN.length + 1)));
 	const markdownFiles = files(dir)
 		.map((file) => relative(dir, file).split(sep).join("/"))
-		.filter((file) => /^docs\/.+\.md$/.test(file))
+		.filter((file) => /^(docs|blog)\/.+\.md$/.test(file))
 		.sort();
 	for (const file of markdownFiles) {
-		if (!listedFiles.has(file)) problems.push(`${file} is documentation Markdown ${LLMS_TXT} does not list`);
-		if (authorshipOf(readFileSync(join(dir, file), "utf8")) === null) problems.push(`${file} does not end with who wrote it (a rule, then "Authorship: …" as a paragraph of its own, src/docs/sections.ts)`);
+		const post = file.startsWith("blog/");
+		if (!listedFiles.has(file)) problems.push(`${file} is ${post ? "a blog post's" : "documentation"} Markdown ${LLMS_TXT} does not list`);
+		const authorship = authorshipOf(readFileSync(join(dir, file), "utf8"));
+		if (post && authorship === null) problems.push(`${file} does not end with who wrote it (a rule, then "Authorship: …" as a paragraph of its own, src/blog/posts.ts)`);
+		if (!post && authorship !== null) problems.push(`${file} ends with who wrote it ("Authorship: …"): only a blog post says that, not the documentation`);
+	}
+	// The blog's posts: under llms.txt's last heading, and each named in the <head> of its page below.
+	const text = readFileSync(llms, "utf8");
+	const optional = text.lastIndexOf(`\n## ${BLOG_SECTION}\n`);
+	for (const { url } of listed) {
+		if (!url.startsWith(`${SITE_ORIGIN}/blog/`)) continue;
+		if (optional < 0 || text.indexOf(`(${url})`) < optional) problems.push(`${LLMS_TXT} lists ${url}, a blog post, outside its last section, "## ${BLOG_SECTION}"`);
 	}
 	// /docs/index.md, the Markdown agents read of /docs/, lists each page for agents alone by its Markdown.
 	const home = join(dir, "docs", "index.md");
@@ -684,7 +697,7 @@ export function checkDocs(root: string): string[] {
 		const linked = new Set(readLlmsTxt(readFileSync(home, "utf8")).map(({ url }) => url));
 		for (const page of markdownOnly) if (!linked.has(page.markdown)) problems.push(`docs/index.md does not list ${page.markdown}, a page for agents alone that ${LLMS_TXT} lists`);
 	}
-	for (const page of pages) {
+	for (const page of [...pages, ...blogPages(dir).filter((post) => post.markdown)]) {
 		const markdown = page.markdown!;
 		const html = join(dir, page.file);
 		if (!existsSync(html)) continue; // checkOutput says it is missing
@@ -925,7 +938,7 @@ if (import.meta.main) {
 		}
 		process.exit(1);
 	}
-	const words = [...PAGES, ...opPages(resolve(root)), ...COMPARE_PAGES, ...machinePages(resolve(root)), FINDINGS, MATH, RUNS, ...pages].length;
+	const words = [...PAGES, ...opPages(resolve(root)), ...COMPARE_PAGES, ...machinePages(resolve(root)), FINDINGS, MATH, RUNS, ...pages, ...blogPages(resolve(root))].length;
 	const heaviest = [...weights].sort((a, b) => b.bytes - a.bytes).slice(0, 3);
 	const largest = [...chunks].sort((a, b) => b.bytes - a.bytes)[0];
 	console.log(

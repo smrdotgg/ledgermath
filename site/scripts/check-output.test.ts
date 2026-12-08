@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { HOME_STRUCTURED_DATA, jsonLd } from "../src/seo";
 import { bodyText, checkDocs, checkOutput, checkSeo } from "./check-output";
 import { assetVersion } from "./share";
+import { blogPages } from "./site-pages";
 import { sitemapUrls, sitemapXml } from "./sitemap";
 
 const TEXT = ["LedgerMath", "The site is on its way."];
@@ -549,14 +550,16 @@ describe("checkSeo: robots.txt, sitemap.xml, the icons and the structured data",
 describe("checkDocs", () => {
 	const DOC =(md: string) => page(`<link rel="alternate" type="text/markdown" href="${md}">`, `<main><h1 id="glossary">Glossary</h1><p>The words.</p></main>`);
 	const LLMS = "# LedgerMath\n\n> Benchmarks.\n\n## Machines, Methods, prices and the glossary\n\n- [Glossary](https://ledgermath.com/docs/glossary.md): The words.\n";
-	/** A page's Markdown as the build serves it: ending with who wrote it. */
-	const MD = (text: string) => `${text}\n---\n\nAuthorship: Written entirely by AI.\n`;
+	/** A page's Markdown as the build serves it: as written, saying nothing of who wrote it. */
+	const MD = (text: string) => text;
+	/** A post's Markdown as the build serves it: ending with who wrote it. */
+	const BY = (text: string) => `${text}\n---\n\nAuthorship: Written by hand, zero AI.\n`;
 
 	test("passes a site whose llms.txt lists each documentation page, by its Markdown, which each names in its <head>", () => {
 		expect(checkDocs(site({ "index.html": page(""), "llms.txt": LLMS, "docs/glossary/index.html": DOC("/docs/glossary.md"), "docs/glossary.md": MD("# Glossary\n\nThe words.\n") }))).toEqual([]);
 	});
 
-	test("a page for agents alone, marked (Markdown only): its Markdown and no HTML page, and who wrote it at the end of every page's Markdown", () => {
+	test("a page for agents alone, marked (Markdown only): its Markdown and no HTML page; and no page's Markdown says who wrote it", () => {
 		const llms = `${LLMS}\n## Start here\n\n- [Documentation](https://ledgermath.com/docs/index.md): Every page.\n- [From a question](https://ledgermath.com/docs/from-a-question.md): (Markdown only) How to answer.\n`;
 		const base = {
 			"index.html": page(""),
@@ -571,7 +574,7 @@ describe("checkDocs", () => {
 			checkDocs(
 				site({
 					...base,
-					"docs/glossary.md": "# Glossary\n\nThe words.\n",
+					"docs/glossary.md": BY("# Glossary\n\nThe words.\n"),
 					"docs/from-a-question.md": MD("# From a question\n\nHow to answer.\n"),
 					"docs/from-a-question/index.html": DOC("/docs/from-a-question.md"),
 				}),
@@ -579,28 +582,50 @@ describe("checkDocs", () => {
 		).toEqual([
 			"docs/from-a-question/index.html is a documentation page llms.txt does not list",
 			"docs/from-a-question/index.html is a page of the site, and llms.txt lists /docs/from-a-question.md as for agents alone, with no HTML",
-			'docs/glossary.md does not end with who wrote it (a rule, then "Authorship: …" as a paragraph of its own, src/docs/sections.ts)',
+			'docs/glossary.md ends with who wrote it ("Authorship: …"): only a blog post says that, not the documentation',
 		]);
 	});
 
-	test("every Markdown file under docs/, listed or not: llms.txt lists it, it ends with who wrote it, and /docs/index.md lists each page for agents alone", () => {
+	test("every Markdown file under docs/, listed or not: llms.txt lists it, and /docs/index.md lists each page for agents alone", () => {
 		const base = { "index.html": page(""), "docs/glossary/index.html": DOC("/docs/glossary.md"), "docs/glossary.md": MD("# Glossary\n\nThe words.\n") };
-		// A page for agents alone taken out of llms.txt, its line of who wrote it gone: still found.
-		expect(checkDocs(site({ ...base, "llms.txt": LLMS, "docs/from-a-question.md": "# From a question\n\nHow to answer.\n" }))).toEqual([
-			"docs/from-a-question.md is documentation Markdown llms.txt does not list",
-			'docs/from-a-question.md does not end with who wrote it (a rule, then "Authorship: …" as a paragraph of its own, src/docs/sections.ts)',
-		]);
-		// The line swallowed by a fenced block left open is no line.
-		const open = MD("# From a question\n\nHow to answer.\n\n```\ncode\n");
+		// A page for agents alone taken out of llms.txt: still found.
+		expect(checkDocs(site({ ...base, "llms.txt": LLMS, "docs/from-a-question.md": "# From a question\n\nHow to answer.\n" }))).toEqual(["docs/from-a-question.md is documentation Markdown llms.txt does not list"]);
 		const llms = `${LLMS}\n## Start here\n\n- [From a question](https://ledgermath.com/docs/from-a-question.md): (Markdown only) How to answer.\n`;
-		expect(checkDocs(site({ ...base, "llms.txt": llms, "docs/from-a-question.md": open }))).toContain(
-			'docs/from-a-question.md does not end with who wrote it (a rule, then "Authorship: …" as a paragraph of its own, src/docs/sections.ts)',
-		);
 		// /docs/index.md that leaves it out.
 		expect(checkDocs(site({ ...base, "llms.txt": llms, "docs/from-a-question.md": MD("# From a question\n\nHow to answer.\n"), "docs/index.md": MD("# Documentation\n\nEvery page.\n") }))).toEqual([
 			"docs/index.md is documentation Markdown llms.txt does not list",
 			"docs/index.md does not list /docs/from-a-question.md, a page for agents alone that llms.txt lists",
 		]);
+	});
+
+	test("the blog's posts: llms.txt lists each, last, under Optional, by its Markdown, which ends with who wrote it and which its page names in its <head>", () => {
+		const POST = (md: string) => page(`<link rel="alternate" type="text/markdown" href="${md}">`, `<main><h1 id="hello">Hello</h1><p class="doc-authorship">Written by hand, zero AI</p><p>Words.</p></main>`);
+		const listed = `${LLMS}\n## Optional\n\n- [Hello](https://ledgermath.com/blog/hello.md): Words.\n`;
+		const base = { "index.html": page(""), "docs/glossary/index.html": DOC("/docs/glossary.md"), "docs/glossary.md": MD("# Glossary\n\nThe words.\n"), "blog/index.html": page("", "<main><h1>Blog</h1></main>"), "blog/hello/index.html": POST("/blog/hello.md") };
+		expect(checkDocs(site({ ...base, "llms.txt": listed, "blog/hello.md": BY("# Hello\n\nWords.\n") }))).toEqual([]);
+		// Not listed, and its Markdown says nothing of who wrote it.
+		expect(checkDocs(site({ ...base, "llms.txt": LLMS, "blog/hello.md": "# Hello\n\nWords.\n" }))).toEqual([
+			"blog/hello.md is a blog post's Markdown llms.txt does not list",
+			'blog/hello.md does not end with who wrote it (a rule, then "Authorship: …" as a paragraph of its own, src/blog/posts.ts)',
+		]);
+		// Listed among the documentation, and its page names another Markdown.
+		const among = "# LedgerMath\n\n> Benchmarks.\n\n## Machines, Methods, prices and the glossary\n\n- [Hello](https://ledgermath.com/blog/hello.md): Words.\n- [Glossary](https://ledgermath.com/docs/glossary.md): The words.\n";
+		expect(checkDocs(site({ ...base, "llms.txt": among, "blog/hello.md": BY("# Hello\n\nWords.\n"), "blog/hello/index.html": POST("/blog/other.md") }))).toEqual([
+			'llms.txt lists https://ledgermath.com/blog/hello.md, a blog post, outside its last section, "## Optional"',
+			"blog/hello/index.html names /blog/other.md in its <head>, not its own, /blog/hello.md",
+		]);
+		// llms.txt may link to no other part of the site.
+		expect(checkDocs(site({ ...base, "llms.txt": `${listed}- [Home](https://ledgermath.com/index.md): The home page.\n`, "blog/hello.md": BY("# Hello\n\nWords.\n") }))).toContain(
+			"llms.txt links to https://ledgermath.com/index.md, not a documentation page's or a blog post's Markdown on https://ledgermath.com",
+		);
+		// checkOutput reads the index and the post back, each holding its words, the index every post's title.
+		const pages = blogPages(site({ ...base, "llms.txt": listed, "blog/hello.md": BY("# Hello\n\nWords.\n") }));
+		expect(pages.map((p) => [p.path, p.file, p.markdown])).toEqual([
+			["/blog", "blog/index.html", undefined],
+			["/blog/hello", "blog/hello/index.html", "/blog/hello.md"],
+		]);
+		expect(pages[0]!.text).toContain("Hello");
+		expect(pages[1]!.text.slice(-2)).toEqual(["Hello", "Words."]);
 	});
 
 	test("fails without llms.txt, on a page it does not list, on Markdown the site lacks, and on a page that names another's Markdown", () => {

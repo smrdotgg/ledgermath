@@ -134,17 +134,23 @@ describe("buildSite", () => {
 		const scripts = readdirSync(join(dir, "assets")).filter((name) => /\.m?js$/.test(name));
 		const app = scripts.filter((name) => /^app-[\w-]+\.js$/.test(name));
 		const docChunks = scripts.filter((name) => name.startsWith("docs"));
+		const postChunks = scripts.filter((name) => name.startsWith("blog-"));
 		const homeChunk = scripts.filter((name) => /^home-[\w-]+\.js$/.test(name));
 		const regionsChunk = scripts.filter((name) => /^regions-[\w-]+\.js$/.test(name));
-		// One chunk for each page llms.txt lists but those for agents alone, which have no page.
-		const pages = readFileSync(join(dir, "llms.txt"), "utf8").match(/^- \[.*$/gm) ?? [];
+		// One chunk for each documentation page llms.txt lists but those for agents alone, which have no page; and one for each post.
+		const listed = readFileSync(join(dir, "llms.txt"), "utf8").match(/^- \[.*$/gm) ?? [];
+		const pages = listed.filter((line) => line.includes("(https://ledgermath.com/docs/"));
+		const posts = listed.filter((line) => line.includes("(https://ledgermath.com/blog/"));
 		const forAgents = pages.filter((line) => line.includes("): (Markdown only) "));
 		expect(forAgents.length).toBeGreaterThan(0);
+		expect(posts.length).toBeGreaterThan(0);
+		expect(pages.length + posts.length).toBe(listed.length);
 		expect(app).toHaveLength(1);
 		expect(docChunks).toHaveLength(pages.length - forAgents.length);
+		expect(postChunks).toHaveLength(posts.length);
 		expect(homeChunk).toHaveLength(1);
 		expect(regionsChunk).toHaveLength(1);
-		for (const page of ["index.html", join("regions", "index.html"), join("docs", "index.html"), join("docs", "glossary", "index.html")]) {
+		for (const page of ["index.html", join("regions", "index.html"), join("docs", "index.html"), join("docs", "glossary", "index.html"), join("blog", "index.html"), join("blog", "what-is-ledgermath", "index.html")]) {
 			const html = readFileSync(join(dir, page), "utf8");
 			const head = html.slice(0, html.indexOf("</head>"));
 			expect(head).toContain(`<script type="module" src="/assets/${app[0]}"></script>`);
@@ -162,9 +168,11 @@ describe("buildSite", () => {
 
 	test("writes each documentation page's Markdown beside it, llms.txt, and the comment for agents at the top of every page", () => {
 		const dir = join(work, "fresh");
-		// As written, then who wrote it.
-		expect(readFileSync(join(dir, "docs", "glossary.md"), "utf8")).toBe(`${readFileSync(join(SITE, "content", "docs", "glossary.md"), "utf8")}\n---\n\nAuthorship: Written entirely by AI.\n`);
-		expect(readFileSync(join(dir, "docs", "what-is-ledgermath.md"), "utf8")).toEndWith("\n---\n\nAuthorship: Written by hand, zero AI.\n");
+		// As written, and nothing of who wrote it.
+		expect(readFileSync(join(dir, "docs", "glossary.md"), "utf8")).toBe(readFileSync(join(SITE, "content", "docs", "glossary.md"), "utf8"));
+		expect(readFileSync(join(dir, "docs", "glossary", "index.html"), "utf8")).not.toContain("doc-authorship");
+		expect(existsSync(join(dir, "docs", "what-is-ledgermath.md"))).toBe(false);
+		expect(existsSync(join(dir, "docs", "what-is-ledgermath"))).toBe(false);
 		// A page for agents alone: its Markdown, listed in llms.txt, and no page.
 		expect(readFileSync(join(dir, "docs", "from-a-question-to-a-number.md"), "utf8")).toStartWith("# From a question to a number you can cite\n");
 		expect(existsSync(join(dir, "docs", "from-a-question-to-a-number"))).toBe(false);
@@ -183,6 +191,30 @@ describe("buildSite", () => {
 		}
 		const methods = readFileSync(join(dir, "docs", "methods", "index.html"), "utf8");
 		expect(methods).toContain('<link rel="alternate" type="text/markdown" href="/docs/methods.md"');
+	});
+
+	test("writes the blog: its index, each post's page and its Markdown, which is its source as written then who wrote it, and llms.txt lists each post last", () => {
+		const dir = join(work, "fresh");
+		const source = readFileSync(join(SITE, "content", "blog", "what-is-ledgermath.md"), "utf8");
+		expect(readFileSync(join(dir, "blog", "what-is-ledgermath.md"), "utf8")).toBe(`${source}${source.endsWith("\n") ? "" : "\n"}\n---\n\nAuthorship: Written by hand, zero AI.\n`);
+		const post = readFileSync(join(dir, "blog", "what-is-ledgermath", "index.html"), "utf8");
+		expect(post).toContain('<html lang="en" data-serif="">');
+		expect(post).toMatch(/<link rel="preload" href="\/assets\/GeistSerif-Regular-[\w-]+\.woff2" as="font" type="font\/woff2" crossorigin="anonymous">/);
+		expect(post).toContain('<link rel="alternate" type="text/markdown" href="/blog/what-is-ledgermath.md"');
+		expect(post).toContain('class="prose" data-face="serif" data-authorship="human"');
+		expect(post).toContain('<p class="doc-authorship">Written by hand, zero AI</p>');
+		expect(post).toContain('<a href="/blog/what-is-ledgermath.md" target="_self">View as Markdown</a>');
+		const index = readFileSync(join(dir, "blog", "index.html"), "utf8");
+		expect(index).toContain('<a class="post-open" href="/blog/what-is-ledgermath">What is LedgerMath</a>');
+		expect(index).toContain('<time datetime="2026-12-04">4 December 2026</time>');
+		// A page in Geist Mono neither preloads Geist Serif nor waits for it.
+		const glossary = readFileSync(join(dir, "docs", "glossary", "index.html"), "utf8");
+		expect(glossary).not.toContain("GeistSerif");
+		expect(glossary).toContain('<html lang="en">');
+		expect(readFileSync(join(dir, "llms.txt"), "utf8")).toMatch(/\n## Optional\n\n- \[What is LedgerMath\]\(https:\/\/ledgermath\.com\/blog\/what-is-ledgermath\.md\): LedgerMath is an inspired project of NapkinMath\. [^\n]*\n$/);
+		// The header names the blog on every page.
+		for (const page of ["index.html", join("docs", "glossary", "index.html")]) expect(readFileSync(join(dir, page), "utf8")).toContain('<a href="/blog">Blog</a>');
+		expect(index).toMatch(/<a class="on" href="\/blog"[^>]*>Blog<\/a>/);
 	});
 
 	test("ships nothing of the Markdown parser, which runs at build time only", () => {

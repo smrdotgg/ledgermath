@@ -8,7 +8,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { documentTitle } from "../src/docs/sections";
-import { HEADER_AND_FOOTER, machinePage, MACHINES, opPage, type SitePage } from "../src/pages.text";
+import { BLOG, HEADER_AND_FOOTER, machinePage, MACHINES, opPage, type SitePage } from "../src/pages.text";
 import { describeMarkdown, pageFile, readLlmsTxt, SITE_ORIGIN } from "./docs";
 
 /** The index of the documentation for agents, at the site's root. */
@@ -33,7 +33,7 @@ export function docsPages(dir: string): { pages: SitePage[]; markdownOnly: Markd
 	const pages: SitePage[] = [];
 	const markdownOnly: MarkdownOnlyPage[] = [];
 	for (const { title: listed, url, markdownOnly: forAgents } of readLlmsTxt(readFileSync(llms, "utf8"))) {
-		if (!url.startsWith(`${SITE_ORIGIN}/`)) continue; // checkDocs says so
+		if (!url.startsWith(`${SITE_ORIGIN}/docs/`)) continue; // a blog post (blogPages), or checkDocs says so
 		const markdown = url.slice(SITE_ORIGIN.length);
 		const file = markdown.slice(1);
 		if (!existsSync(join(dir, file))) {
@@ -58,6 +58,28 @@ export function docsPages(dir: string): { pages: SitePage[]; markdownOnly: Markd
 		});
 	}
 	return { pages, markdownOnly, problems };
+}
+
+/**
+ * The blog of the site in DIR: its index (blog/index.html, src/pages.text.ts's BLOG), whose fixed
+ * words are its own and every post's title, and each post (blog/<name>/index.html), read back from
+ * its Markdown beside it (blog/<name>.md) as a documentation page is: its fixed words the header's
+ * and footer's, its title and its description. None when the site has no blog.
+ */
+export function blogPages(dir: string): SitePage[] {
+	const root = join(dir, "blog");
+	if (!existsSync(root)) return [];
+	const posts: SitePage[] = readdirSync(root, { withFileTypes: true })
+		.filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+		.map((entry) => entry.name)
+		.sort()
+		.map((name) => {
+			const file = `blog/${name}`;
+			const described = describeMarkdown(readFileSync(join(dir, file), "utf8"), file);
+			const address = addressOfMarkdown(file);
+			return { path: address, file: pageFile(address), title: documentTitle(described.title), description: described.description, text: [...HEADER_AND_FOOTER, described.title, described.description], markdown: `/${file}` };
+		});
+	return [{ ...BLOG, text: [...BLOG.text, ...posts.map((post) => post.text.at(-2)!)] }, ...posts];
 }
 
 /**

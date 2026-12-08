@@ -44,7 +44,7 @@ We intentionally do **not** run Flesch-Kincaid or syllable-count readability lin
 ## 6. Scope and verbatim quotes
 
 - **In scope:** `site/content/docs/` and `README.md`.
-- **Out of scope:** Historical records (`docs/adr/`, `docs/dev-log.md`) and pages marked `authorship: "human"` in `site/src/docs/pages.ts` (such as `site/content/docs/what-is-ledgermath.md`), which are preserved verbatim as written by the maintainer.
+- **Out of scope:** Historical records (`docs/adr/`, `docs/dev-log.md`) and the blog's posts (`site/content/blog/`, such as `site/content/blog/what-is-ledgermath.md`), each of which says who wrote it (`site/src/blog/posts.ts`); a post written by a person is preserved verbatim as they wrote it.
 - **Verbatim API quotes:** Put exact quotes of published API text (such as `definitions.*` strings or AWS Price List descriptions) inside Markdown blockquotes (`> ...`). Vale skips blockquotes so immutable quotes are never altered.
 
 ## 7. Required check

@@ -8,7 +8,8 @@
 // which are compiled in at build time (__PAGE_DATA__, src/data's pageData, the JSON every page was
 // rendered from). The documentation's pages are routes of the same application, each page's body
 // (its HTML, rendered from its Markdown at build time) a lazy() component in a chunk of its own
-// (virtual:ledgermath-docs, ADR-0037). So are `/`, `/regions`, each operation page (/op/<benchmark>),
+// (virtual:ledgermath-docs, ADR-0037), and so is each blog post's (/blog/<name>; the index, /blog,
+// is in the application's script). So are `/`, `/regions`, each operation page (/op/<benchmark>),
 // the showdowns (/compare, /compare/<slug>), the machine pages (/machines, /machines/<type>), the
 // findings (/findings), the scratchpad (/math) and the Run inspector (/runs, /runs/<id>), each its figures in its own chunk
 // (virtual:ledgermath-pages). The router loads those chunks ahead: every link's on the
@@ -26,15 +27,22 @@
 // download, or clicked with a modifier key or another button than the first. The site gives
 // target="_self" to its links that are not page changes (a place on the same page, a file that
 // is not a page), and `bun run check` holds every such link to it (scripts/check-output.ts).
-import { createRouter, eagerPreload, intentPreload, useBeforeLeave, useLocation, useRouteMatches } from "@solidjs/router";
-import { createEffect, onSettled, untrack } from "solid-js";
+//
+// A link the router would take a click of changes the page when the mouse button goes down on it,
+// not at the click (src/press.ts, which Layout listens with).
+import { createRouter, eagerPreload, intentPreload, useBeforeLeave, useLocation, useNavigate, useRouteMatches } from "@solidjs/router";
+import { createEffect, onCleanup, onSettled, untrack } from "solid-js";
 import { isServer, type JSX, useHead } from "@solidjs/web";
-import { DOC_BODIES, DOC_PAGES, LOADED } from "virtual:ledgermath-docs";
+import { BLOG_POSTS, DOC_BODIES, DOC_PAGES, LOADED } from "virtual:ledgermath-docs";
 import { MACHINE_TYPES, OP_BENCHMARKS, PAGE_BODIES, PAGE_LOADED } from "virtual:ledgermath-pages";
+import BlogIndex from "./blog/Index";
+import type { PostMeta } from "./blog/posts";
+import BlogShell from "./blog/Shell";
 import type { PageData } from "./data";
 import DocsShell from "./docs/Page";
 import type { DocMeta } from "./docs/sections";
-import { COMPARE_PAGES, FINDINGS, HOME, machinePage, MACHINES, MATH, opPage, PAGES, REGIONS, RUNS, SITE_ORIGIN, type SitePage } from "./pages.text";
+import { BLOG, COMPARE_PAGES, FINDINGS, HOME, machinePage, MACHINES, MATH, opPage, PAGES, REGIONS, RUNS, SITE_ORIGIN, type SitePage } from "./pages.text";
+import { listenForPresses } from "./press";
 import { HOME_STRUCTURED_DATA, jsonLd } from "./seo";
 import { SHARE_ORIGIN } from "./share";
 
@@ -78,6 +86,23 @@ const docRoute = (meta: DocMeta) => ({
 	info: { page: docSitePage(meta) },
 });
 
+/** What Layout knows of a post, as of any other page: its address, its <title> and description, and its Markdown. */
+export const postSitePage = (meta: PostMeta): SitePage => ({
+	path: meta.address,
+	file: meta.file,
+	title: meta.documentTitle,
+	description: meta.description,
+	text: [],
+	markdown: meta.markdown,
+});
+
+/** A post's route, under /blog: its address and its file's (/what-is-ledgermath, /what-is-ledgermath/index.html), its body the lazy() component of its chunk. */
+const postRoute = (meta: PostMeta) => ({
+	path: [meta.address.slice(BLOG.path.length), `/${meta.file.slice(BLOG.path.length)}`],
+	component: DOC_BODIES[meta.address]!,
+	info: { page: postSitePage(meta) },
+});
+
 export const Router = createRouter({
 	routes: [
 		...[HOME, REGIONS, ...OP_PAGES, ...COMPARE_PAGES, ...MACHINE_PAGES, FINDINGS, MATH].map((page) => route(page, withData(PAGE_BODIES[page.path]!))),
@@ -88,6 +113,13 @@ export const Router = createRouter({
 		// The documentation: one layout, the header, the navigation and the footer, which stays while
 		// the reader goes from page to page, around each page's body.
 		{ path: "/docs", component: (props: { children?: JSX.Element }) => <DocsShell data={data}>{props.children}</DocsShell>, children: DOC_PAGES.map(docRoute) },
+		// The blog: one layout, the header and the footer (and, on a post, where it is), around the
+		// index (/blog, its list of posts in the application's script) or a post's body (a chunk).
+		{
+			path: BLOG.path,
+			component: (props: { children?: JSX.Element }) => <BlogShell data={data}>{props.children}</BlogShell>,
+			children: [{ path: ["/", "/index.html"], component: BlogIndex, info: { page: BLOG } }, ...BLOG_POSTS.map(postRoute)],
+		},
 	],
 	// Each link's chunk, ahead of its click: see the comment at the top.
 	preloadLinks: [eagerPreload({ all: true }), intentPreload()],
@@ -217,6 +249,19 @@ function Layout(props: { children?: JSX.Element }) {
 	if (landed && !isServer) {
 		if (landed.markdown) LOADED.add(landed.path);
 		else if (PAGE_BODIES[landed.path]) PAGE_LOADED.add(landed.path);
+	}
+
+	// A link changes the page when the mouse button goes down on it, through the router's navigate,
+	// so that what follows (useBeforeLeave below, arrive) is a click's (src/press.ts).
+	if (!isServer) {
+		const navigate = useNavigate();
+		onCleanup(
+			listenForPresses(window, {
+				navigate: (to, options) => navigate(to, options),
+				routable: (pathname) => Router.match(pathname).length > 0,
+				here: () => window.location,
+			}),
+		);
 	}
 
 	// Each navigation the router is asked for, counted: one held for its page's body goes on only if

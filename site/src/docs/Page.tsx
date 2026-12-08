@@ -6,8 +6,8 @@
 // (data-hydrated on <html>, src/app.tsx; site.css), so the page as the build wrote it, or left
 // static when its script cannot be loaded, never offers a button that does nothing.
 //
-// Who wrote the page (its authorship, declared in ./pages.ts) is in its body, just below its title
-// (scripts/docs.ts, render), the same words its Markdown ends with.
+// The page's body is set in Geist Mono (site.css, .prose) and says nothing of who wrote it: the
+// blog's posts do (src/blog/Shell.tsx).
 //
 // The page's body comes first in the document and the list of pages after it, which on a wide
 // screen stands beside it (site.css): the keyboard and a screen reader meet the page before the

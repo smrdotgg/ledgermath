@@ -1,8 +1,9 @@
 /* Geist Mono, Geist Pixel & Geist Serif (geist npm 1.9.2), SIL OFL 1.1: see third-party-notices.txt.
-   Geist Mono is the body, table, controls and AI-authored documentation face (--mono). Geist Serif
-   sets human-authored documentation (--serif), fetched only by pages that use it. Geist Pixel Circle
-   (dark) and Square (light) set the wordmark and home hero (--pixel), matching the dot art's grid; a
-   browser fetches only the pixel face its colour scheme uses. */
+   Geist Mono is the body, table, controls and documentation face (--mono). Geist Serif sets the
+   blog's posts a person wrote (--serif), preloaded by the pages that use it from the start. Geist
+   Pixel Circle (dark) and Square (light) set the wordmark and home hero (--pixel), matching the dot
+   art's grid; a browser's first load fetches only the pixel face its colour scheme uses. Every face a
+   page has not used is fetched once it has loaded and the browser is idle (src/entry-client.tsx). */
 @font-face { font-family: "Geist Mono"; src: url("./fonts/GeistMono-Variable.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
 @font-face { font-family: "Geist Pixel Circle"; src: url("./fonts/GeistPixel-Circle.woff2") format("woff2"); font-display: block; }
 @font-face { font-family: "Geist Pixel Square"; src: url("./fonts/GeistPixel-Square.woff2") format("woff2"); font-display: block; }
@@ -710,9 +711,10 @@ tbody:first-of-type .section th { padding-top: 0; }
 .nap { width: calc(43 * max(2px, .038 * clamp(2rem, 10.1vw, 4.5rem))); height: auto; }
 
 /* ---------------------------------------------------------------- the documentation (docs/Page.tsx)
-   The site's header, footer and colours; each page's body carries data-face from its authorship
-   (src/docs/sections.ts, AUTHORSHIP_FACE): Geist Serif where a person wrote the words (human,
-   ai-edited), Geist Mono where AI wrote them or helped significantly (ai-assisted, ai-written).
+   The site's header, footer and colours, every page's body in Geist Mono (.prose). A blog post's
+   body (blog/Shell.tsx) is .prose too, and carries data-face from its authorship (src/blog/posts.ts,
+   AUTHORSHIP_FACE): Geist Serif where a person wrote the words (human, ai-edited), Geist Mono where
+   AI wrote them or helped significantly (ai-assisted, ai-written).
    The page comes first in the document; on a wide screen the list of pages stands to its left and
    stays in view, on a narrow one it follows the page. */
 .docs { flex: 1; display: grid; grid-template-columns: 14rem minmax(0, 1fr); grid-template-areas: "pages doc"; column-gap: 4rem; align-items: start; padding-top: .5rem; }
@@ -731,14 +733,16 @@ nav.crumbs { display: block; color: inherit; }
 .copy[aria-disabled="true"] { cursor: default; }
 /* What the copy came to, for a screen reader alone. */
 .said { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-/* Who wrote the page: just below its title (in .prose, scripts/docs.ts's render). AI-authored pages
-   keep a quiet boxed mono tag; human-authored pages step into Geist Serif at full ink — an organic
-   hand-drawn ink stroke underneath pure human writing, and a ledger hairline for ai-edited pages. */
-.prose .doc-authorship { display: table; margin: -.75rem 0 2rem; padding: .1rem .5rem; border: 1px solid var(--rule); color: var(--muted); font-family: var(--mono), ui-monospace, Menlo, monospace; font-size: .8125rem; line-height: 1.45; -webkit-font-smoothing: antialiased; }
-.prose[data-authorship="human"] .doc-authorship { position: relative; margin: -.6rem 0 2.25rem; padding: 0 0 .55rem; border: 0; color: var(--fg); font-family: var(--serif), Georgia, "Times New Roman", serif; font-size: 1.0625rem; line-height: 1.4; letter-spacing: .005em; }
-.prose[data-authorship="human"] .doc-authorship::after { content: ""; position: absolute; left: -.15rem; right: -.4rem; bottom: 0; height: .55rem; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 14' preserveAspectRatio='none'%3E%3Cpath d='M3 9.5C40 6.5 95 4.2 160 4.4C215 4.6 262 5.6 297 4.2C299 4.1 299.6 5.3 298 5.9C262 8.2 214 7.4 160 7.6C98 8 44 10.4 5 12.3C1.6 12.5 0.6 9.8 3 9.5Z'/%3E%3C/svg%3E") no-repeat 0 0 / 100% 100%; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 14' preserveAspectRatio='none'%3E%3Cpath d='M3 9.5C40 6.5 95 4.2 160 4.4C215 4.6 262 5.6 297 4.2C299 4.1 299.6 5.3 298 5.9C262 8.2 214 7.4 160 7.6C98 8 44 10.4 5 12.3C1.6 12.5 0.6 9.8 3 9.5Z'/%3E%3C/svg%3E") no-repeat 0 0 / 100% 100%; }
-.prose[data-authorship="ai-edited"] .doc-authorship { display: flex; align-items: center; gap: 1rem; margin: -.4rem 0 2.25rem; padding: 0; border: 0; color: var(--fg); font-family: var(--serif), Georgia, "Times New Roman", serif; font-size: .8125rem; line-height: 1.4; letter-spacing: .16em; text-transform: uppercase; }
-.prose[data-authorship="ai-edited"] .doc-authorship::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+/* Who wrote a blog post: just below its title (in .prose, scripts/docs.ts's render), and on each
+   entry of the blog's index (blog/Index.tsx); the element that carries data-authorship says which.
+   AI-authored posts keep a quiet boxed mono tag; human-authored posts step into Geist Serif at full
+   ink — an organic hand-drawn ink stroke underneath pure human writing, and a ledger hairline for
+   ai-edited posts. */
+.prose .doc-authorship, .post-card .doc-authorship { display: table; margin: -.75rem 0 2rem; padding: .1rem .5rem; border: 1px solid var(--rule); color: var(--muted); font-family: var(--mono), ui-monospace, Menlo, monospace; font-size: .8125rem; line-height: 1.45; -webkit-font-smoothing: antialiased; }
+[data-authorship="human"] .doc-authorship { position: relative; margin: -.6rem 0 2.25rem; padding: 0 0 .55rem; border: 0; color: var(--fg); font-family: var(--serif), Georgia, "Times New Roman", serif; font-size: 1.0625rem; line-height: 1.4; letter-spacing: .005em; }
+[data-authorship="human"] .doc-authorship::after { content: ""; position: absolute; left: -.15rem; right: -.4rem; bottom: 0; height: .55rem; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 14' preserveAspectRatio='none'%3E%3Cpath d='M3 9.5C40 6.5 95 4.2 160 4.4C215 4.6 262 5.6 297 4.2C299 4.1 299.6 5.3 298 5.9C262 8.2 214 7.4 160 7.6C98 8 44 10.4 5 12.3C1.6 12.5 0.6 9.8 3 9.5Z'/%3E%3C/svg%3E") no-repeat 0 0 / 100% 100%; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 14' preserveAspectRatio='none'%3E%3Cpath d='M3 9.5C40 6.5 95 4.2 160 4.4C215 4.6 262 5.6 297 4.2C299 4.1 299.6 5.3 298 5.9C262 8.2 214 7.4 160 7.6C98 8 44 10.4 5 12.3C1.6 12.5 0.6 9.8 3 9.5Z'/%3E%3C/svg%3E") no-repeat 0 0 / 100% 100%; }
+[data-authorship="ai-edited"] .doc-authorship { display: flex; align-items: center; gap: 1rem; margin: -.4rem 0 2.25rem; padding: 0; border: 0; color: var(--fg); font-family: var(--serif), Georgia, "Times New Roman", serif; font-size: .8125rem; line-height: 1.4; letter-spacing: .16em; text-transform: uppercase; }
+[data-authorship="ai-edited"] .doc-authorship::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
 /* "Copy page" needs the application: it is offered only once the application has taken the page
    over (data-hydrated on <html>, src/app.tsx), and until then it is neither seen, nor reached by the
    keyboard, nor read out; its place is kept, so that nothing moves when it comes. If the page is
@@ -808,6 +812,27 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
   nav.pages { position: static; max-height: none; overflow: visible; margin-top: 3rem; padding-top: 2rem; border-top: 1px solid var(--rule); }
 }
 
+/* ---------------------------------------------------------------- the blog (blog/Shell.tsx, blog/Index.tsx)
+   One column as wide as a documentation page's, in the middle of the page. The index lists the
+   posts newest first between rules, each entry its day, its title (the whole entry its link), who
+   wrote it and its first paragraph, the title and the paragraph in the post's own face; a post is
+   its breadcrumb and "View as Markdown" (.doc-top, as the documentation's), then its body. */
+.blog { flex: 1; padding-top: .5rem; }
+.post { max-width: 46rem; margin: 0 auto; }
+.blog-index h1 { display: block; margin: 2rem 0 0; font-size: clamp(2rem, 7vw, 3rem); font-weight: 500; line-height: 1.15; letter-spacing: -.02em; }
+.post-list { margin-top: 2.5rem; }
+.post-card { position: relative; padding: 1.75rem 0 2rem; border-top: 1px solid var(--rule); }
+.post-card:last-child { border-bottom: 1px solid var(--rule); }
+.post-date { color: var(--muted); font-size: .8125rem; letter-spacing: .02em; }
+.post-name { display: block; margin-top: .6rem; font-size: 1.5rem; font-weight: 500; line-height: 1.25; letter-spacing: -.02em; }
+.post-open::after { content: ""; position: absolute; inset: 0; }
+.post-card:hover .post-open { text-decoration-color: var(--fg); }
+.post-card[data-authorship] .doc-authorship { margin: .9rem 0 1rem; }
+.post-summary { color: var(--muted); font-size: .9375rem; line-height: 1.7; }
+.post-card[data-face="serif"] .post-name, .post-card[data-face="serif"] .post-summary { font-family: var(--serif), Georgia, "Times New Roman", serif; font-weight: 400; }
+.post-card[data-face="serif"] .post-name { font-size: 1.875rem; letter-spacing: -.01em; }
+.post-card[data-face="serif"] .post-summary { font-size: 1.125rem; line-height: 1.6; letter-spacing: .005em; }
+
 /* ---------------------------------------------------------------- narrower screens */
 @media (max-width: 66rem) {
   .hero { grid-template-columns: minmax(0, 1fr); align-items: start; padding: 2rem 0 4rem; }
@@ -840,6 +865,8 @@ nav.pages { grid-area: pages; display: block; position: sticky; top: 0; max-heig
   .control-name { width: 100%; }
   .prose { font-size: .875rem; line-height: 1.65; }
   .prose[data-face="serif"] { font-size: 1.125rem; line-height: 1.55; }
+  .post-card[data-face="serif"] .post-name { font-size: 1.5rem; }
+  .post-card[data-face="serif"] .post-summary { font-size: 1.0625rem; }
 }
 @media (prefers-reduced-motion: reduce) { a, .copy, .copy-label, .pill, .seg button { transition: none; } }
 

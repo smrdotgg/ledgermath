@@ -1,6 +1,6 @@
 /**
  * The documentation's start-here page for agents, site/content/docs/from-a-question-to-a-number.md,
- * a page for agents alone (site/src/docs/pages.ts): served as Markdown at
+ * a page for agents alone (site/src/docs/pages.ts, FOR_AGENTS_ALONE): served as Markdown at
  * https://ledgermath.com/docs/from-a-question-to-a-number.md and listed in /llms.txt, but shown
  * nowhere on the site. The how-to an agent reads first, and may be all it reads besides the
  * reference it links to. So its worked examples are held to the data, its links to pages that
@@ -33,7 +33,7 @@ import { join } from "node:path";
 
 import { DOCS_BENCHMARK_ADDRESS, isDocsAddress } from "../scripts/lib/docs-addresses";
 import { wordRules } from "../scripts/lib/published-words";
-import { PAGE_FACTS } from "../site/src/docs/pages";
+import { FOR_AGENTS_ALONE } from "../site/src/docs/pages";
 
 const ROOT = join(import.meta.dir, "..");
 const PAGE = "site/content/docs/from-a-question-to-a-number.md";
@@ -620,7 +620,7 @@ describe("the start-here page", () => {
 	const withoutCode = (line: string): string => line.replace(/(`+)[\s\S]*?\1/g, "");
 
 	test("is a page for agents alone, at an address of the documentation", () => {
-		expect(PAGE_FACTS[PAGE]).toEqual({ authorship: "ai-written", aiOnly: true });
+		expect(FOR_AGENTS_ALONE).toContain(PAGE);
 		expect(isDocsAddress(ADDRESS)).toBe(true);
 	});
 

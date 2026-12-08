@@ -1,9 +1,10 @@
 // The two modules the build gives the application that are not files of src/.
 
 /**
- * The documentation's pages, rendered from their Markdown at build time (scripts/docs.ts,
- * writeDocsModules; scripts/build.ts resolves the name to the module it wrote). DOC_PAGES' shape
- * is DocMeta's (./sections.ts), written out: an ambient module cannot import a relative one.
+ * The documentation's pages and the blog's posts, rendered from their Markdown at build time
+ * (scripts/docs.ts, writeDocsModules; scripts/build.ts resolves the name to the module it wrote).
+ * DOC_PAGES' shape is DocMeta's (./sections.ts), BLOG_POSTS' PostMeta's (../blog/posts.ts),
+ * written out: an ambient module cannot import a relative one.
  */
 declare module "virtual:ledgermath-docs" {
 	import type { Component } from "solid-js";
@@ -16,11 +17,21 @@ declare module "virtual:ledgermath-docs" {
 		documentTitle: string;
 		description: string;
 		markdown: string;
-		authorship: "human" | "ai-edited" | "ai-assisted" | "ai-written";
 	}[];
-	/** Each page's body by its address: a lazy() component, its HTML a chunk of its own. */
+	/** Every post's meta, newest first. */
+	export const BLOG_POSTS: readonly {
+		address: string;
+		file: string;
+		title: string;
+		documentTitle: string;
+		description: string;
+		markdown: string;
+		authorship: "human" | "ai-edited" | "ai-assisted" | "ai-written";
+		date: string;
+	}[];
+	/** Each page's and post's body by its address: a lazy() component, its HTML a chunk of its own. */
 	export const DOC_BODIES: Readonly<Record<string, Component & { preload(): Promise<unknown> }>>;
-	/** The addresses of the pages whose body has loaded in this tab, through DOC_BODIES. */
+	/** The addresses of the pages and posts whose body has loaded in this tab, through DOC_BODIES. */
 	export const LOADED: Set<string>;
 }
 
