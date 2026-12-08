@@ -1546,15 +1546,14 @@
     "economics_window_group": {
       "description": "One group's economics v1 figures within a sliding window.",
       "type": "object",
-      "required": ["covered", "reason", "basis_runs", "first_run_started_at", "newest_run_started_at", "figures", "ratios"],
+      "required": ["covered", "reason", "basis_runs", "first_run_started_at", "newest_run_started_at", "figures"],
       "properties": {
         "covered": { "description": "Whether this group is priced in this window.", "type": "boolean" },
         "reason": { "description": "Why not covered; null when covered.", "$ref": "#/$defs/string_or_null" },
         "basis_runs": { "description": "Counted Runs of this group in this window behind the medians.", "type": "integer", "minimum": 0 },
         "first_run_started_at": { "description": "When the first Run of this group in this window started.", "$ref": "#/$defs/time" },
         "newest_run_started_at": { "description": "When the newest Run of this group in this window started.", "$ref": "#/$defs/time" },
-        "figures": { "$ref": "#/$defs/economics_window_figures" },
-        "ratios": { "$ref": "#/$defs/economics_window_ratios" }
+        "figures": { "$ref": "#/$defs/economics_window_figures" }
       }
     },
     "economics_window": {

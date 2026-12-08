@@ -84,23 +84,23 @@
     "generated_at": "2026-12-01T22:20:00.000000000Z",
     "1d": {
       "url": "https://api.ledgermath.com/v1/windows/1d.json",
-      "sha256": "dc92b23c7c8979fae7363646948db352f72945311c9bd654938c3e1eeca73c5d",
-      "bytes": 3089
+      "sha256": "32a55c93a57a45b585379be6eec9e13e34cb43af91dd58e596f66baf9c1ea096",
+      "bytes": 3095
     },
     "7d": {
       "url": "https://api.ledgermath.com/v1/windows/7d.json",
-      "sha256": "ce4457243a1afb8c93e8fffc41cd7b24dd928a350ad5b18ebcbe1d87a643f1e1",
-      "bytes": 3089
+      "sha256": "5873deb16f0411ae84edaa9438ed9969726d7b14c99c6d5a81ce6a1296ae5fc2",
+      "bytes": 3095
     },
     "30d": {
       "url": "https://api.ledgermath.com/v1/windows/30d.json",
-      "sha256": "0fea064e26355a76d6c08f6cff9162e1d415d5a23419921c96de78979e7521d8",
-      "bytes": 3200
+      "sha256": "a907e91a4fb2ec32ba31401488bac6c1474bae778c404ff07dc9df51f8acdf46",
+      "bytes": 3206
     },
     "365d": {
       "url": "https://api.ledgermath.com/v1/windows/365d.json",
-      "sha256": "67b01f300596c80e5cabe30417a10ed6b215cca2a8a8f5027297dbbfba4b190b",
-      "bytes": 3202
+      "sha256": "e2cfed77db1539ec2e6c7e2c4a850083f409789029ef250a000b29a8212b14d6",
+      "bytes": 3208
     }
   },
   "evidence": {

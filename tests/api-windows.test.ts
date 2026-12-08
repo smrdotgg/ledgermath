@@ -51,7 +51,7 @@ import {
 	windowPath,
 } from "../scripts/lib/api";
 import { checkApi } from "../scripts/lib/api-check";
-import { readWindowRecords, WINDOW_NAMES } from "../scripts/lib/api-windows";
+import { buildEconomicsWindows, buildProbesWindows, findingOverlapsWindow, inWindow, readWindowRecords, WINDOW_NAMES, windowBounds } from "../scripts/lib/api-windows";
 import { fetchTree } from "../site/scripts/fetch-tree";
 import { readTree } from "../site/src/data/tree";
 import { HandMade, rampRequests, requestRun } from "./hand-made-requests";
@@ -595,7 +595,7 @@ describe("layout 4: two-dimensional window × group stratification across all 6 
 		const ew = file.derivations.economics_v1.windows;
 		expect(ew["7d"].covered).toBe(true);
 		expect(ew["7d"].groups).toEqual(["B", "A"]);
-		expect(ew["7d"].by_group.A.ratios.usd_per_gb_s.value).toBeLessThan(ew["7d"].by_group.B.ratios.usd_per_gb_s.value);
+		expect(ew["7d"].by_group.A.figures.usd_per_gb_s).toBeLessThan(ew["7d"].by_group.B.figures.usd_per_gb_s);
 	});
 
 	test("handles empty 1d and 7d windows cleanly (runs: 0, groups: [], by_group: {}, economics uncovered with reason) while 30d/365d are populated", () => {
@@ -747,5 +747,123 @@ describe("layout 4: CloudFront edge routing and site tree reader / fetcher", () 
 		expect(fetched.findings?.schema).toBe("ledgermath.api.findings/2");
 		expect(fetched.findings?.count).toBe(fx.findingsV2.findings.length);
 		expect(Object.keys(fetched.windows ?? {}).sort()).toEqual(["1d", "30d", "365d", "7d"]);
+
+		// Tampering with a local window file without updating index.windows[w].sha256 must fail readTree().
+		const tamperedDir = mkdtempSync(join(tmpdir(), "api-windows-tampered-"));
+		for (const [key, bytes] of fx.tree) {
+			const full = join(tamperedDir, ...key.split("/"));
+			mkdirSync(dirname(full), { recursive: true });
+			writeFileSync(full, bytes);
+		}
+		const w30Path = join(tamperedDir, "v1", "windows", "30d.json");
+		const w30 = JSON.parse(new TextDecoder().decode(fx.tree.get("v1/windows/30d.json")!)) as Json;
+		w30.series[0].runs += 1;
+		writeFileSync(w30Path, JSON.stringify(w30));
+		expect(() => readTree(tamperedDir)).toThrow(/v1\/windows\/30d\.json digest/);
+	});
+
+	test("nanosecond window bounds, strict readWindowRecords, Spot latest_usd fallback, and EBS non-newest-group protection", () => {
+		// 1. Nanosecond-exact window boundaries (.123500000Z anchor excludes 100us before start and 100us after end).
+		const bounds = windowBounds("2026-12-07T12:00:00.123500000Z")["1d"];
+		expect(bounds.start).toBe("2026-12-06T12:00:00.123500000Z");
+		expect(bounds.end).toBe("2026-12-07T12:00:00.123500000Z");
+		expect(inWindow("2026-12-06T12:00:00.123400000Z", bounds)).toBe(false);
+		expect(inWindow("2026-12-06T12:00:00.123500000Z", bounds)).toBe(true);
+		expect(inWindow("2026-12-07T12:00:00.123500000Z", bounds)).toBe(true);
+		expect(inWindow("2026-12-07T12:00:00.123600000Z", bounds)).toBe(false);
+		expect(findingOverlapsWindow({ started_at: "2026-12-06T12:00:00.123000000Z", ended_at: "2026-12-06T12:00:00.123499999Z" }, bounds)).toBe(false);
+		expect(findingOverlapsWindow({ started_at: "2026-12-06T12:00:00.123000000Z", ended_at: "2026-12-06T12:00:00.123500000Z" }, bounds)).toBe(true);
+
+		// 2. readWindowRecords fails loud on missing directory or missing reduced record for a counted Run.
+		expect(() => readWindowRecords(fx.runsDir, join(tmpdir(), "definitely-does-not-exist-records-dir"), { ops: fx.ops.derivations })).toThrow(/does not exist/);
+		const emptyRecDir = mkdtempSync(join(tmpdir(), "api-windows-empty-rec-"));
+		expect(() => readWindowRecords(fx.runsDir, emptyRecDir, { ops: fx.ops.derivations })).toThrow(/missing or invalid reduced record/);
+
+		// 3. Spot fallback preserves point.spot_price.latest_usd (not p50_usd) when a single Run in a partial window observed multiple prices.
+		const fakeProbeDerivation = {
+			...fx.probes.derivations[0]!,
+			points: [
+				{
+					...fx.probes.derivations[0]!.points[0]!,
+					run: "older-probe-run",
+					started_at: "2026-12-01T11:00:00.000000000Z",
+					group: "A",
+					counted: true,
+					spot_price: { count: 1, latest_usd: 0.25, min_usd: 0.25, p50_usd: 0.25, max_usd: 0.25 },
+				},
+				{
+					...fx.probes.derivations[0]!.points[0]!,
+					run: "recent-probe-run",
+					started_at: "2026-12-07T11:00:00.000000000Z",
+					group: "A",
+					counted: true,
+					spot_price: { count: 3, latest_usd: 0.41, min_usd: 0.35, p50_usd: 0.37, max_usd: 0.41 },
+				},
+			],
+		};
+		const probeWin = buildProbesWindows(fakeProbeDerivation, windowBounds("2026-12-07T12:00:00.000000000Z"));
+		expect(probeWin["1d"].pool.spot_price?.latest_usd).toBe(0.41);
+		expect(probeWin["1d"].pool.spot_price?.p50_usd).toBe(0.37);
+
+		// 4. EBS Series refuses to inherit newest-group volume price onto older Groups or multi-Group windows.
+		const sampleEcon = fx.economics.derivations[0]!;
+		const fakeEbsEcon: economics.SeriesEconomics = {
+			...sampleEcon,
+			group_id: "B",
+			profile: { ...sampleEcon.profile, disk: "root_volume", iops: true },
+			ratios: {
+				...sampleEcon.ratios,
+				volume_usd_per_month: { covered: true, value: 5.12, unit: "USD per month", formula: "64 * 0.08", citations: [] },
+				volume_usd_per_hour: { covered: true, value: 5.12 / 730, unit: "USD per hour", formula: "5.12 / 730", citations: [] },
+				total_usd_per_hour: { covered: true, value: 0.096 + 5.12 / 730, unit: "USD per hour", formula: "0.096 + 5.12/730", citations: [] },
+			},
+		};
+		const fakeRunsWindows = {
+			"1d": {
+				start: "2026-12-06T12:00:00Z",
+				end: "2026-12-07T12:00:00Z",
+				runs: 2,
+				counted_runs: 2,
+				failed_runs: 0,
+				groups: ["A", "B"],
+				percentiles: { time_per_repetition_ns: { p5: 1000, p50: 1000, p95: 1000, count: 2 }, bytes_per_second: null },
+				by_group: {
+					A: {
+						runs: 1,
+						counted_runs: 1,
+						failed_runs: 0,
+						first_run_started_at: "2026-12-06T13:00:00Z",
+						newest_run_started_at: "2026-12-06T13:00:00Z",
+						percentiles: { time_per_repetition_ns: { p5: 1000, p50: 1000, p95: 1000, count: 1 }, bytes_per_second: null },
+					},
+					B: {
+						runs: 1,
+						counted_runs: 1,
+						failed_runs: 0,
+						first_run_started_at: "2026-12-07T11:00:00Z",
+						newest_run_started_at: "2026-12-07T11:00:00Z",
+						percentiles: { time_per_repetition_ns: { p5: 1000, p50: 1000, p95: 1000, count: 1 }, bytes_per_second: null },
+					},
+				},
+			},
+		};
+		const ebsWindows = buildEconomicsWindows(fakeEbsEcon, {
+			"1d": fakeRunsWindows["1d"],
+			"7d": fakeRunsWindows["1d"],
+			"30d": fakeRunsWindows["1d"],
+			"365d": fakeRunsWindows["1d"],
+		});
+		// Multi-group window and older Group A must NOT inherit Group B's volume cost, while usd_per_hour stays covered:
+		expect(ebsWindows["1d"].ratios.volume_usd_per_month?.covered).toBe(false);
+		expect(ebsWindows["1d"].ratios.total_usd_per_hour.covered).toBe(false);
+		expect(ebsWindows["1d"].figures.total_usd_per_hour).toBeNull();
+		expect(ebsWindows["1d"].figures.usd_per_10k_iops).toBeNull();
+		expect(ebsWindows["1d"].figures.usd_per_hour).toBeGreaterThan(0);
+		expect(ebsWindows["1d"].by_group.A.figures.total_usd_per_hour).toBeNull();
+		expect(ebsWindows["1d"].by_group.A.figures.usd_per_10k_iops).toBeNull();
+		expect(ebsWindows["1d"].by_group.A.figures.usd_per_hour).toBeGreaterThan(0);
+		// Newest Group B keeps exact volume + total + IOPS pricing:
+		expect(ebsWindows["1d"].by_group.B.figures.total_usd_per_hour).toBeCloseTo(0.096 + 5.12 / 730, 6);
+		expect(ebsWindows["1d"].by_group.B.figures.usd_per_10k_iops).toBeGreaterThan(0);
 	});
 });

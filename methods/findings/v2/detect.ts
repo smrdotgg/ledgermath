@@ -33,6 +33,8 @@ export const THRESHOLDS = Object.freeze({
 	step_mad_multiple: 2,
 	/** cloud_step: the least share of the group's variance the contiguous split explains. */
 	step_min_variance_explained: 0.8,
+	/** cloud_step: each side of the split must have at least this share of its Runs closer to its own median than the other side's. */
+	step_min_purity: 0.9,
 	/** cloud_drift: counted Runs the group needs. */
 	drift_min_runs: 6,
 	/** cloud_drift: the tail is the newest min(this, ⌊n / 3⌋) Runs. */
@@ -65,6 +67,8 @@ export const THRESHOLDS = Object.freeze({
 	levels_min_runs: 6,
 	/** multimodal_levels: Runs each level needs. */
 	levels_min_level_runs: 2,
+	/** multimodal_levels: the least share of the group's Runs each level must hold, so rare holiday bursts stay transient_spike rather than multimodal_levels. */
+	levels_min_share: 0.15,
 	/** multimodal_levels: adjacent levels' medians must differ by at least this, relative to the lower. */
 	levels_min_separation: 0.1,
 	/** multimodal_levels: the gap between adjacent levels must exceed this many times the larger of their median absolute deviations. */
@@ -399,7 +403,11 @@ export function detectLevels(members: readonly Observation[]): Levels | null {
 	const two = evaluate(2);
 	const three = evaluate(3);
 	const qualifies = (candidate: typeof two): boolean =>
-		candidate !== null && candidate.explained >= THRESHOLDS.levels_min_variance_explained && separated(candidate.levels) && Number.isFinite(candidate.explained);
+		candidate !== null &&
+		candidate.explained >= THRESHOLDS.levels_min_variance_explained &&
+		candidate.levels.every((level) => level.share >= THRESHOLDS.levels_min_share) &&
+		separated(candidate.levels) &&
+		Number.isFinite(candidate.explained);
 	const twoExplained = two?.explained ?? 0;
 	let chosen: { k: 2 | 3; found: NonNullable<typeof two> } | null = null;
 	if (three !== null && qualifies(three) && three.explained - twoExplained >= THRESHOLDS.levels_min_third_gain) chosen = { k: 3, found: three };
@@ -510,16 +518,19 @@ export function detectCloudStep(members: readonly Observation[]): CloudStep | nu
 	if (!(relative >= THRESHOLDS.step_min_relative)) return null;
 	if (!(Math.abs(delta) > THRESHOLDS.step_mad_multiple * Math.max(before.mad_ns, after.mad_ns))) return null;
 
-	// Contiguity guard: classify every Run by nearest segment median and require at most 1 regime transition.
-	let transitions = 0;
-	let prevLabel = -1;
-	for (let i = 0; i < n; i++) {
+	// Contiguity purity guard: each side must overwhelmingly sit closer to its own median
+	// than the other side's (resilient to an occasional stray outlier while still rejecting interleaved hosts).
+	let leftPure = 0;
+	for (let i = 0; i < bestSplit; i++) {
 		const value = values[i] as number;
-		const label = Math.abs(value - before.median_ns) <= Math.abs(value - after.median_ns) ? 0 : 1;
-		if (prevLabel !== -1 && label !== prevLabel) transitions++;
-		prevLabel = label;
+		if (Math.abs(value - before.median_ns) <= Math.abs(value - after.median_ns)) leftPure++;
 	}
-	if (transitions > 1) return null;
+	let rightPure = 0;
+	for (let i = bestSplit; i < n; i++) {
+		const value = values[i] as number;
+		if (Math.abs(value - after.median_ns) < Math.abs(value - before.median_ns)) rightPure++;
+	}
+	if (leftPure / left.length < THRESHOLDS.step_min_purity || rightPure / right.length < THRESHOLDS.step_min_purity) return null;
 
 	const pct = (delta / before.median_ns) * 100;
 	if (!Number.isFinite(pct)) return null;
@@ -609,18 +620,23 @@ export function detectTransientSpikes(members: readonly Observation[]): Transien
 			}
 			if (!allBurstAnomalous) continue;
 
-			// Immediate flanking Runs before and after must be normal (not anomalous on the same side),
-			// guaranteeing recovery AND maximal contiguous burst boundaries.
+			const isAnomalyAnySide = (value: number): boolean => {
+				const delta = Math.abs(value - baseMed);
+				return delta / baseMed >= THRESHOLDS.spike_min_relative && delta / robustScale >= THRESHOLDS.spike_min_robust_z;
+			};
+
+			// Immediate flanking Runs before and after must be normal (not anomalous on either side),
+			// guaranteeing true recovery AND maximal contiguous burst boundaries.
 			let flanksNormal = true;
 			for (let i = start - flank; i < start; i++) {
-				if (isAnomalyOnSide((members[i] as Observation).ns)) {
+				if (isAnomalyAnySide((members[i] as Observation).ns)) {
 					flanksNormal = false;
 					break;
 				}
 			}
 			if (!flanksNormal) continue;
 			for (let i = end + 1; i <= end + flank; i++) {
-				if (isAnomalyOnSide((members[i] as Observation).ns)) {
+				if (isAnomalyAnySide((members[i] as Observation).ns)) {
 					flanksNormal = false;
 					break;
 				}

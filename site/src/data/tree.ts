@@ -28,6 +28,7 @@
  * and not checked: version 1 of the API only ever gains fields.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -1004,8 +1005,21 @@ export function readTree(dir: string): Tree {
 	const windows: Partial<Record<WindowName, WindowCatalog>> = {};
 	const winMismatches: string[] = [];
 	for (const wFile of windowFiles(index)) {
-		if (!existsSync(join(root, wFile.path))) continue;
-		const catalog = parseWindow(readJson(root, wFile.path), wFile.path);
+		const fullPath = join(root, wFile.path);
+		if (!existsSync(fullPath)) continue;
+		const rawBytes = readFileSync(fullPath);
+		const actualSha = createHash("sha256").update(rawBytes).digest("hex");
+		const expected = index.windows?.[wFile.window];
+		if (expected && actualSha !== expected.sha256) {
+			winMismatches.push(`${wFile.path} digest: ${actualSha} (index expects ${expected.sha256})`);
+		}
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(rawBytes.toString("utf8"));
+		} catch (error) {
+			throw new Error(`${wFile.path} in the tree at ${dir} is not JSON: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		const catalog = parseWindow(parsed, wFile.path);
 		windows[wFile.window] = catalog;
 		winMismatches.push(...windowMismatches(index, catalog));
 	}

@@ -55,6 +55,13 @@ export const WINDOW_NAMES = ["1d", "7d", "30d", "365d"] as const;
 export type WindowName = (typeof WINDOW_NAMES)[number];
 
 const DAY_MS = 86_400_000;
+const DAY_NS = 86_400_000_000_000n;
+const WINDOW_NS: Readonly<Record<WindowName, bigint>> = Object.freeze({
+	"1d": 1n * DAY_NS,
+	"7d": 7n * DAY_NS,
+	"30d": 30n * DAY_NS,
+	"365d": 365n * DAY_NS,
+});
 
 export const WINDOW_MS: Readonly<Record<WindowName, number>> = Object.freeze({
 	"1d": 1 * DAY_MS,
@@ -63,40 +70,79 @@ export const WINDOW_MS: Readonly<Record<WindowName, number>> = Object.freeze({
 	"365d": 365 * DAY_MS,
 });
 
+const ISO_UTC_NS = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/;
+
+/** Parse an ISO-8601 UTC timestamp to whole nanoseconds since the Unix epoch, or null when invalid. */
+export function parseUtcNs(iso: string): bigint | null {
+	const m = ISO_UTC_NS.exec(iso);
+	if (m === null) {
+		const ms = Date.parse(iso);
+		return Number.isFinite(ms) ? BigInt(Math.trunc(ms)) * 1_000_000n : null;
+	}
+	const secMs = Date.parse(`${m[1]}Z`);
+	if (!Number.isFinite(secMs)) return null;
+	const frac = m[2] === undefined ? 0n : BigInt(m[2].padEnd(9, "0"));
+	return BigInt(secMs) * 1_000_000n + frac;
+}
+
+/** Format nanoseconds since the Unix epoch as ISO-8601 UTC, preserving the fractional digit width of `template` when given. */
+function formatUtcNs(ns: bigint, template?: string): string {
+	const fracWidth = template ? (ISO_UTC_NS.exec(template)?.[2]?.length ?? 0) : 0;
+	const floorDiv = (a: bigint, b: bigint): bigint => (a >= 0n ? a / b : -((-a + b - 1n) / b));
+	const sec = floorDiv(ns, 1_000_000_000n);
+	const subNs = ns - sec * 1_000_000_000n;
+	const base = new Date(Number(sec) * 1000).toISOString().slice(0, 19);
+	if (subNs === 0n && fracWidth === 0) return `${base}Z`;
+	const padded = subNs.toString().padStart(9, "0");
+	const digits = fracWidth > 0 ? padded.slice(0, fracWidth) : padded.replace(/0+$/, "");
+	return digits.length > 0 ? `${base}.${digits}Z` : `${base}Z`;
+}
+
 export interface WindowBounds {
 	window: WindowName;
 	start: string | null;
 	end: string | null;
 	startMs: number | null;
 	endMs: number | null;
+	startNs: bigint | null;
+	endNs: bigint | null;
 }
 
 /** Compute the four sliding window bounds anchored to `generatedAt` (null when there are no Runs). */
 export function windowBounds(generatedAt: string | null): Record<WindowName, WindowBounds> {
-	const endMs = generatedAt === null ? null : Date.parse(generatedAt);
-	const valid = endMs !== null && Number.isFinite(endMs);
+	const endNs = generatedAt === null ? null : parseUtcNs(generatedAt);
 	const make = (window: WindowName): WindowBounds => {
-		if (!valid || generatedAt === null) return { window, start: null, end: null, startMs: null, endMs: null };
-		const startMs = (endMs as number) - WINDOW_MS[window];
-		return { window, start: new Date(startMs).toISOString(), end: generatedAt, startMs, endMs: endMs as number };
+		if (endNs === null || generatedAt === null) {
+			return { window, start: null, end: null, startMs: null, endMs: null, startNs: null, endNs: null };
+		}
+		const startNs = endNs - WINDOW_NS[window];
+		return {
+			window,
+			start: formatUtcNs(startNs, generatedAt),
+			end: generatedAt,
+			startMs: Number(startNs / 1_000_000n),
+			endMs: Number(endNs / 1_000_000n),
+			startNs,
+			endNs,
+		};
 	};
 	return { "1d": make("1d"), "7d": make("7d"), "30d": make("30d"), "365d": make("365d") };
 }
 
-/** Whether a point started within `bounds` (inclusive on both ends). */
+/** Whether a point started within `bounds` (inclusive on both ends, exact to the nanosecond). */
 export function inWindow(startedAt: string, bounds: WindowBounds): boolean {
-	if (bounds.startMs === null || bounds.endMs === null) return false;
-	const t = Date.parse(startedAt);
-	return Number.isFinite(t) && t >= bounds.startMs && t <= bounds.endMs;
+	if (bounds.startNs === null || bounds.endNs === null) return false;
+	const t = parseUtcNs(startedAt);
+	return t !== null && t >= bounds.startNs && t <= bounds.endNs;
 }
 
-/** Whether a dated finding [started_at, ended_at] overlaps `bounds` [start, end]. */
+/** Whether a dated finding [started_at, ended_at] overlaps `bounds` [start, end] (exact to the nanosecond). */
 export function findingOverlapsWindow(finding: Pick<FindingV2, "started_at" | "ended_at">, bounds: WindowBounds): boolean {
-	if (bounds.startMs === null || bounds.endMs === null) return false;
-	const fStart = Date.parse(finding.started_at);
-	const fEnd = Date.parse(finding.ended_at);
-	if (!Number.isFinite(fStart) || !Number.isFinite(fEnd)) return false;
-	return fStart <= bounds.endMs && fEnd >= bounds.startMs;
+	if (bounds.startNs === null || bounds.endNs === null) return false;
+	const fStart = parseUtcNs(finding.started_at);
+	const fEnd = parseUtcNs(finding.ended_at);
+	if (fStart === null || fEnd === null) return false;
+	return fStart <= bounds.endNs && fEnd >= bounds.startNs;
 }
 
 // ---------------------------------------------------------------- exact per-Run record store reader
@@ -153,7 +199,9 @@ export function readWindowRecords(
 	const requestsV1 = new Map<string, RequestsRecord>();
 	const requestsV2 = new Map<string, RequestsV2Record>();
 	const probes = new Map<string, ProbesRecord>();
-	if (!existsSync(recordsDir) || !statSync(recordsDir).isDirectory()) return { ops, requestsV1, requestsV2, probes };
+	if (!existsSync(recordsDir) || !statSync(recordsDir).isDirectory()) {
+		throw new Error(`records directory ${recordsDir} does not exist or is not a directory`);
+	}
 
 	const stdoutByRun = new Map<string, string | null>();
 	const stdoutOf = (runId: string, relPath: string): string | null => {
@@ -175,6 +223,7 @@ export function readWindowRecords(
 	};
 
 	const load = <R>(
+		label: string,
 		list: ReadonlyArray<{ points: ReadonlyArray<{ run: string; path: string; counted: boolean }> }> | undefined,
 		reducer: StreamReducer<R>,
 		target: Map<string, R>,
@@ -184,17 +233,22 @@ export function readWindowRecords(
 			for (const point of series.points) {
 				if (!point.counted || target.has(point.run)) continue;
 				const stdout = stdoutOf(point.run, point.path);
-				if (stdout === null) continue;
+				if (stdout === null) {
+					throw new Error(`${label}: counted Run ${point.run} (${point.path}) is missing or has no stdout hash in ${runsDir}`);
+				}
 				const record = readKeptRecord(recordsDir, reducer, stdout);
-				if (record !== null) target.set(point.run, record);
+				if (record === null) {
+					throw new Error(`${label}: missing or invalid reduced record for counted Run ${point.run} (${reducer.key}, ${stdout}) in ${recordsDir}`);
+				}
+				target.set(point.run, record);
 			}
 		}
 	};
 
-	load(derivations.ops, OPS_RECORD, ops);
-	load(derivations.requestsV1, REQUESTS_RECORD, requestsV1);
-	load(derivations.requestsV2, REQUESTS_V2_RECORD, requestsV2);
-	load(derivations.probes, PROBES_RECORD, probes);
+	load("ops_v1", derivations.ops, OPS_RECORD, ops);
+	load("requests_v1", derivations.requestsV1, REQUESTS_RECORD, requestsV1);
+	load("requests_v2", derivations.requestsV2, REQUESTS_V2_RECORD, requestsV2);
+	load("probes_v1", derivations.probes, PROBES_RECORD, probes);
 	return { ops, requestsV1, requestsV2, probes };
 }
 
@@ -807,7 +861,7 @@ function poolProbesSlice(
 			spotPrice = {
 				runs: 1,
 				count: sp.count,
-				latest_usd: sp.p50_usd,
+				latest_usd: sp.latest_usd,
 				latest_at: only.started_at,
 				min_usd: sp.min_usd,
 				p50_usd: sp.p50_usd,
@@ -818,7 +872,7 @@ function poolProbesSlice(
 			spotPrice = {
 				runs: spotPoints.length,
 				count: spotPoints.reduce((sum, p) => sum + p.spot_price!.count, 0),
-				latest_usd: newest.spot_price!.p50_usd,
+				latest_usd: newest.spot_price!.latest_usd,
 				latest_at: newest.started_at,
 				min_usd: Math.min(...spotPoints.map((p) => p.spot_price!.min_usd)),
 				p50_usd: median(spotPoints.map((p) => p.spot_price!.p50_usd)),
@@ -915,7 +969,6 @@ export interface EconomicsWindowGroup {
 	first_run_started_at: string;
 	newest_run_started_at: string;
 	figures: EconomicsFigures;
-	ratios: EconomicsWindowRatios;
 }
 
 export interface EconomicsWindow {
@@ -941,11 +994,16 @@ const nullFigures = (): EconomicsFigures => ({
 	transfer_usd_per_gb: null,
 });
 
+function isEbsSeries(ofEconomics: SeriesEconomics): boolean {
+	return ofEconomics.profile.disk !== null && ofEconomics.profile.disk !== "instance_store";
+}
+
 function computeWindowEconomics(
 	ofEconomics: SeriesEconomics,
 	basisRuns: number,
 	pcts: RunsWindowPercentiles,
 	emptyReason: string,
+	countedGroups: readonly string[],
 ): { covered: boolean; reason: string | null; basis_runs: number; figures: EconomicsFigures; ratios: EconomicsWindowRatios } {
 	const profile = ofEconomics.profile;
 	const base = ofEconomics.ratios;
@@ -969,7 +1027,19 @@ function computeWindowEconomics(
 		return { covered: false, reason: emptyReason, basis_runs: 0, figures: nullFigures(), ratios };
 	}
 
-	const total = base.total_usd_per_hour;
+	// Method economics v1 records EBS volume specifications only for the newest group (ofEconomics.group_id).
+	// Never inherit that volume price onto an older group or multi-group EBS window whose volume spec may differ.
+	const volumeUncoveredReason =
+		isEbsSeries(ofEconomics) && countedGroups.some((g) => g !== ofEconomics.group_id)
+			? ofEconomics.group_id === null
+				? "EBS volume spec is not recorded for this window"
+				: `EBS volume spec is only recorded by economics v1 for the newest group (${ofEconomics.group_id})`
+			: null;
+	const volumeMonth: Figure | null =
+		base.volume_usd_per_month === null ? null : volumeUncoveredReason !== null ? uncovered(volumeUncoveredReason) : base.volume_usd_per_month;
+	const volumeHour: Figure | null =
+		base.volume_usd_per_hour === null ? null : volumeUncoveredReason !== null ? uncovered(volumeUncoveredReason) : base.volume_usd_per_hour;
+	const total: Figure = volumeUncoveredReason !== null ? uncovered(volumeUncoveredReason) : base.total_usd_per_hour;
 	const cite = total.covered ? total.citations : [];
 	const t = pcts.time_per_repetition_ns?.p50 ?? null;
 	const bps = pcts.bytes_per_second?.p50 ?? null;
@@ -1012,9 +1082,9 @@ function computeWindowEconomics(
 
 	const ratios: EconomicsWindowRatios = {
 		usd_per_hour: base.usd_per_hour,
-		volume_usd_per_month: base.volume_usd_per_month,
-		volume_usd_per_hour: base.volume_usd_per_hour,
-		total_usd_per_hour: base.total_usd_per_hour,
+		volume_usd_per_month: volumeMonth,
+		volume_usd_per_hour: volumeHour,
+		total_usd_per_hour: total,
 		usd_per_gb_s: usdPerGbS,
 		usd_per_tb_transferred: usdPerTb,
 		usd_per_10k_iops: usdPer10kIops,
@@ -1051,15 +1121,25 @@ export function buildEconomicsWindows(
 ): Record<WindowName, EconomicsWindow> {
 	const buildOne = (w: WindowName): EconomicsWindow => {
 		const rw = runsWindows[w];
-		const whole = computeWindowEconomics(ofEconomics, rw.counted_runs, rw.percentiles, "no counted Run in this window");
+		const countedWindowGroups = rw.groups.filter((g) => (rw.by_group[g]?.counted_runs ?? 0) > 0);
+		const whole = computeWindowEconomics(ofEconomics, rw.counted_runs, rw.percentiles, "no counted Run in this window", countedWindowGroups);
 		const byGroup: Record<string, EconomicsWindowGroup> = {};
 		for (const group of rw.groups) {
 			const rg = rw.by_group[group]!;
-			const computed = computeWindowEconomics(ofEconomics, rg.counted_runs, rg.percentiles, "no counted Run in this group in this window");
+			const computed = computeWindowEconomics(
+				ofEconomics,
+				rg.counted_runs,
+				rg.percentiles,
+				"no counted Run in this group in this window",
+				rg.counted_runs > 0 ? [group] : [],
+			);
 			byGroup[group] = {
-				...computed,
+				covered: computed.covered,
+				reason: computed.reason,
+				basis_runs: computed.basis_runs,
 				first_run_started_at: rg.first_run_started_at,
 				newest_run_started_at: rg.newest_run_started_at,
+				figures: computed.figures,
 			};
 		}
 		return {

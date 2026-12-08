@@ -336,6 +336,32 @@ describe("Method findings v2: transient_spike", () => {
 		}));
 		expect(detectTransientSpikes(obs)).toEqual([]);
 	});
+
+	test("two recovered 3-Run bursts in a long Group fire two transient_spikes (NOT multimodal_levels)", () => {
+		const values = [
+			...Array(18).fill(0).map((_, i) => 100 + (i % 3) - 1),
+			180, 182, 179, // burst 1 (e.g. Black Friday)
+			...Array(18).fill(0).map((_, i) => 100 + (i % 3) - 1),
+			185, 183, 181, // burst 2 (e.g. Cyber Monday)
+			...Array(18).fill(0).map((_, i) => 100 + (i % 3) - 1),
+		];
+		const s = makeSeries({ benchmark: "http_get", runs: values.map((ns) => ({ ns })) });
+		const out = derive({ runs: runsFile([s]) });
+		expect(out.findings.some((f) => f.kind === "multimodal_levels")).toBe(false);
+		const spikes = out.findings.filter((f): f is SpikeFinding => f.kind === "transient_spike");
+		expect(spikes.length).toBe(2);
+	});
+
+	test("does NOT accept an opposite-direction anomaly as a normal recovery flank", () => {
+		// Spike at index 6 (200) followed immediately by an extreme dip at index 7 (20)
+		const values = [100, 101, 99, 100, 101, 99, 200, 20, 100, 101, 99, 100];
+		const obs = values.map((ns, i) => ({
+			run: `r${i}`,
+			ns,
+			started_at: new Date(Date.UTC(2026, 10, 1) + i * 3_600_000).toISOString(),
+		}));
+		expect(detectTransientSpikes(obs)).toEqual([]);
+	});
 });
 
 describe("Method findings v2: interleaved multimodal_levels", () => {
@@ -365,6 +391,18 @@ describe("Method findings v2: interleaved multimodal_levels", () => {
 		}));
 		expect(detectLevels(obs)).toBeNull();
 		expect(detectCloudStep(obs)).not.toBeNull();
+	});
+
+	test("cloud_step survives a single late stray outlier on a clean 40% permanent step", () => {
+		const before = Array(15).fill(0).map((_, i) => 100 + (i % 3) - 1);
+		const after = Array(15).fill(0).map((_, i) => (i === 10 ? 110 : 140 + (i % 3) - 1));
+		const values = [...before, ...after];
+		const s = makeSeries({ benchmark: "disk_read_random", runs: values.map((ns) => ({ ns })) });
+		const out = derive({ runs: runsFile([s]) });
+		const steps = out.findings.filter((f): f is StepFinding => f.kind === "cloud_step");
+		expect(steps.length).toBe(1);
+		expect(steps[0]!.direction).toBe("slower");
+		expect(steps[0]!.pct_change).toBeCloseTo(40, 0);
 	});
 });
 

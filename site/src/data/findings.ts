@@ -301,9 +301,12 @@ export function findingsData(tree: Pick<Tree, "index" | "seriesList"> & { findin
 		bySeverity[card.severity] += 1;
 	}
 	const total = file ? file.count + file.left_out : (linked?.count ?? 0);
+	const isV2 = file ? file.schema === "ledgermath.api.findings/2" : (linked?.url?.endsWith("/v1/findings-v2.json") ?? false);
+	const fileName = isV2 ? "v1/findings-v2.json" : "v1/findings.json";
+	const derivKey = isV2 ? "derivations.findings_v2" : "derivations.findings_v1";
 	const notes: string[] = [];
-	if (file && file.left_out > 0) notes.push(`${formatCount(file.left_out).full} of the ${formatCount(total).full} findings are left out of v1/findings.json, each too long for its limit on one finding, or past its limit on the whole file: each is in its Series' file, under derivations.findings_v1.`);
-	if (source === "index" && cards.length < total) notes.push(`These are the first ${formatCount(cards.length).full} of the ${formatCount(total).full} findings, as the table of contents lists them: v1/findings.json lists every one.`);
+	if (file && file.left_out > 0) notes.push(`${formatCount(file.left_out).full} of the ${formatCount(total).full} findings are left out of ${fileName}, each too long for its limit on one finding, or past its limit on the whole file: each is in its Series' file, under ${derivKey}.`);
+	if (source === "index" && cards.length < total) notes.push(`These are the first ${formatCount(cards.length).full} of the ${formatCount(total).full} findings, as the table of contents lists them: ${fileName} lists every one.`);
 	return { source, url: linked?.url ?? null, total, cards, byKind, bySeverity, notes };
 }
 

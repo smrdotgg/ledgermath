@@ -81,9 +81,9 @@ export const DEFINITIONS: Record<string, string> = {
 	cloud_step:
 		"Within one group not explained by interleaved multimodal_levels, every split fact unchanged: scans the full time-ordered sequence of counted Runs for a " +
 		"permanent contiguous step-change where both before and after segments have at least 3 counted Runs, medians differ by at least 10% and by more than twice " +
-		"the larger segment's median absolute deviation, the contiguous split explains at least 80% of the variance, and nearest-median classification has at most " +
-		"one transition across time. Stays detected as further Runs arrive in the post-step regime. Dated with started_at and ended_at from the post-step regime's " +
-		"first and newest counted Runs.",
+		"the larger segment's median absolute deviation, the contiguous split explains at least 80% of the variance, and at least 90% of each segment's Runs sit " +
+		"closer to their own segment median than the other's. Stays detected as further Runs arrive in the post-step regime. Dated with started_at and ended_at " +
+		"from the post-step regime's first and newest counted Runs.",
 	cloud_drift:
 		"Within one group not explained by cloud_step or interleaved multimodal_levels, every split fact unchanged, with n ≥ 6 counted Runs: the tail is the newest " +
 		"min(4, ⌊n / 3⌋) Runs and the baseline the Runs before them. Found when the tail's median moved from the baseline's by at least 5%, by more than 2 baseline " +
@@ -98,11 +98,11 @@ export const DEFINITIONS: Record<string, string> = {
 		"deviations, and the baseline's relative robust spread does not exceed 25%. Dated with started_at and ended_at from the burst's first and last Runs. Not when " +
 		"the baseline's standard deviation is 0.",
 	multimodal_levels:
-		"Within one group with at least 6 counted Runs: the optimal partition of the Runs' times into k = 2 or 3 levels of at least 2 Runs each with the least sum of " +
-		"squared deviations from each level's mean. Qualifies when adjacent levels' medians differ by at least 10% of the lower, the gap exceeds twice the larger " +
-		"MAD, the levels explain at least 80% of the variance (three levels chosen only when they add at least 12% over two), and at least two levels each appear " +
-		"in at least 2 separate contiguous episodes in time (truly interleaved; contiguous steps are reported as cloud_step instead). Dated with started_at and " +
-		"ended_at from the group's first and newest counted Runs.",
+		"Within one group with at least 6 counted Runs: the optimal partition of the Runs' times into k = 2 or 3 levels of at least 2 Runs and at least 15% of the " +
+		"group's Runs each with the least sum of squared deviations from each level's mean. Qualifies when adjacent levels' medians differ by at least 10% of the " +
+		"lower, the gap exceeds twice the larger MAD, the levels explain at least 80% of the variance (three levels chosen only when they add at least 12% over two), " +
+		"and at least two levels each appear in at least 2 separate contiguous episodes in time (truly interleaved; contiguous steps are reported as cloud_step " +
+		"instead). Dated with started_at and ended_at from the group's first and newest counted Runs.",
 	best_value:
 		"Of the Series Method economics, version 1, prices that share a benchmark, params, build, Service and provider: the first of usd_per_gb_s, usd_per_10k_iops " +
 		"and compute_usd_per_1m_ops covered on at least 2 instance types, its lowest value (the leader) and the lowest on another instance type (the runner-up), " +
@@ -443,16 +443,16 @@ function seriesFindings(derivation: SeriesDerivation): Finding[] {
 	const groups = byGroup(observations(derivation));
 	for (const group of [...groups.keys()].sort(compareText)) {
 		const members = groups.get(group) as ReturnType<typeof observations>;
-		// 1. Interleaved multimodal host takes precedence and blocks cloud_step, transient_spike, and cloud_drift.
-		const levels = detectLevels(members);
-		if (levels !== null) {
-			found.push(levelsFinding(series, group, members.length, levels));
-			continue;
-		}
-		// 2. Permanent contiguous step-change takes precedence over cloud_drift and transient_spike.
+		// 1. Permanent contiguous step-change (90% segment purity on both sides rejects interleaved hosts).
 		const step = detectCloudStep(members);
 		if (step !== null) {
 			found.push(stepFinding(series, group, step));
+			continue;
+		}
+		// 2. Interleaved multimodal host takes precedence over transient_spike and cloud_drift.
+		const levels = detectLevels(members);
+		if (levels !== null) {
+			found.push(levelsFinding(series, group, members.length, levels));
 			continue;
 		}
 		// 3. Isolated recovered bursts on the full timeline.
