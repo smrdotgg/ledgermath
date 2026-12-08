@@ -768,7 +768,7 @@ describe("the check keeps up with the months", () => {
 			["a benchmark's list of Series", 1_024_000],
 			["the list of findings", 1_000_000],
 			["the list of findings v2", 1_000_000],
-			["a sliding-window catalog", 13_519_000],
+			["a sliding-window catalog", 13_698_000],
 			["a Series file", 1_470_000],
 			["a month file", 5_000_000],
 			["a price file", 1_000_000],

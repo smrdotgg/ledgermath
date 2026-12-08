@@ -411,9 +411,9 @@ export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number
 	{
 		kind: "a sliding-window catalog",
 		path: WINDOW_PATH,
-		bytes: 13_519_000,
+		bytes: 13_698_000,
 		whenHit:
-			"each sliding-window catalog file holds one compact row per Series (without histograms, per-group breakdowns, method headers, or findings_v1 summaries), derived directly from the window writer (apiJson with the window schema) in tests/api-ceilings.test.ts for all 2,547 published Series (2,109 active scheduled + 438 retained historical c8i.2xlarge matrix Series: 522 requests_v1, 1,135 ops_v1, 95 requests v2, 31 probes v1) with full base rows (runs_v1 + schedule.json worst-case identity/params), full requests_v1 and other Method summaries, window header, and up to 32 distinct group IDs per window row (13,518,605 bytes worst-case bound -> 13,519,000-byte ceiling)",
+			"each sliding-window catalog file holds one compact row per Series (without histograms, per-group breakdowns, method headers, or findings_v1 summaries), derived directly from the window writer (apiJson with the window schema) in tests/api-ceilings.test.ts for all 2,547 published Series (2,109 active scheduled + 438 retained historical c8i.2xlarge matrix Series: 522 requests_v1, 1,135 ops_v1, 95 requests v2, 31 probes v1) with full base rows (runs_v1 + schedule.json worst-case identity/params), full requests_v1 and other Method summaries, window header, and up to 32 distinct two-letter group IDs (AA..BF) per window row (13,697,407 bytes worst-case bound -> 13,698,000-byte ceiling)",
 	},
 	{
 		kind: "a Series file",

@@ -775,9 +775,10 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		// `shapes.window`) for all PUBLISHED Series (2,109 active scheduled + 438 retained historical = 2,547 total:
 		// 522 requests_v1, 1,135 ops_v1, 95 requests_v2, 31 probes_v1), with worst-case schedule.json identity/params,
 		// full base rows and full requests_v1 / ops_v1 / requests_v2 / probes_v1 / economics_v1 / findings_v2 summaries,
-		// and up to WINDOW_GROUPS_MAX (32) distinct group IDs per window row ("A".."Z", "AA".."AF").
+		// and up to WINDOW_GROUPS_MAX (32) distinct two-letter group IDs per window row ("AA".."BF", accounting for
+		// historical group IDs preserved across window filtering).
 		const { identity } = worstScheduleIdentity();
-		const windowGroups = Array.from({ length: WINDOW_GROUPS_MAX }, (_, i) => groupLetter(i));
+		const windowGroups = Array.from({ length: WINDOW_GROUPS_MAX }, (_, i) => groupLetter(26 + i));
 		const windowHeaderDoc = {
 			schema: SCHEMA_IDS.window,
 			schema_url: `${DEFAULT_BASE}/v1/schemas/window.schema.json`,
@@ -817,9 +818,9 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		const windowBaseRowsBound = windowFirstRowDelta + (PUBLISHED.series - 1) * windowEachRowDelta;
 		expect({ windowHeaderBytes, windowFirstRowDelta, windowEachRowDelta, windowBaseRowsBound }).toEqual({
 			windowHeaderBytes: 460,
-			windowFirstRowDelta: 1_435,
-			windowEachRowDelta: 1_433,
-			windowBaseRowsBound: 3_649_853,
+			windowFirstRowDelta: 1_487,
+			windowEachRowDelta: 1_485,
+			windowBaseRowsBound: 3_782_297,
 		});
 		const windowReqV1 = { ...summaries.requests_v1, runs: MAX, groups: windowGroups };
 		const windowOps = { ...summaries.ops_v1, runs: MAX, groups: windowGroups };
@@ -834,7 +835,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			PUBLISHED.requestsV2 * windowRowAdd({ requests_v2: windowReqV2 }) +
 			PUBLISHED.probes * windowRowAdd({ probes_v1: windowProbes }) +
 			PUBLISHED.series * (windowRowAdd({ economics_v1: windowEcon }) + windowRowAdd({ findings_v2: summaries.findings_v2 }));
-		expect(windowBound).toBe(13_518_605);
+		expect(windowBound).toBe(13_697_407);
 		expect([ceiling("a sliding-window catalog") >= windowBound, ceiling("a sliding-window catalog") - windowBound < 2_000]).toEqual([true, true]);
 	});
 
