@@ -1313,6 +1313,15 @@ def main():
                     % (name, json.dumps(benchmark["params"]), ", ".join(benchmark["instance_types"]),
                        instance_type or "of a type IMDS did not give"))
                 continue
+            utc_hours = benchmark.get("utc_hours")
+            if utc_hours is not None and day.hour not in utc_hours:
+                for params in benchmark["params"]:
+                    for build_name in benchmark["builds"]:
+                        summary["left_out"].append({"benchmark": name, "build": build_name, "params": params,
+                                                    "utc_hours": utc_hours})
+                log("left out %s: runs only at UTC hours %s, and this boot started at %02d:%02d UTC"
+                    % (name, ",".join(str(h) for h in utc_hours), day.hour, day.minute))
+                continue
             built = []
             unbuilt = []  # told to stop before these were built
             for build_name in benchmark["builds"]:

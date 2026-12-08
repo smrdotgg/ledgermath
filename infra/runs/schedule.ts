@@ -94,6 +94,8 @@ export interface BenchmarkEntry {
 	scope?: EntryScope;
 	/** Opt-in flag: when true, same-Region AZ probe boxes (az_targets) run this entry if its benchmark is in their list. */
 	az_probe?: boolean;
+	/** Optional UTC boot hours (0..23) when this entry runs; omitted runs on every boot. */
+	utc_hours?: number[];
 }
 
 export const ENTRY_SCOPES = ["primary", "remote"] as const;
@@ -220,7 +222,7 @@ const TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc", "arc
 const AZ_TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc", "arch", "benchmarks"]);
 const REMOTE_TARGET_KEYS = new Set(["instance_type", "zone", "boots_utc", "arch", "benchmarks"]);
 const VOLUME_KEYS = new Set(["name", "device", "type", "size_gib", "iops", "throughput_mib_s"]);
-const ENTRY_KEYS = new Set(["name", "builds", "samples", "timeout_seconds", "params", "instance_types", "service", "scope", "az_probe"]);
+const ENTRY_KEYS = new Set(["name", "builds", "samples", "timeout_seconds", "params", "instance_types", "service", "scope", "az_probe", "utc_hours"]);
 const SCHEDULE_KEYS = new Set(["vcpu_quota", "peer_zone", "s3_express_zone", "targets", "az_targets", "remote_targets", "benchmarks"]);
 const QUOTA_KEYS = new Set(["limit", "reserved_outside_schedule"]);
 
@@ -526,6 +528,23 @@ function checkEntry(where: string, entry: unknown, targetTypes: Set<string> | nu
 			}
 		}
 	}
+	if (entry.utc_hours !== undefined) {
+		const hours = entry.utc_hours;
+		if (!Array.isArray(hours) || hours.length === 0) {
+			problems.push(`${where}: utc_hours, when given, must be a non-empty list of UTC hours (0 to 23)`);
+		} else {
+			const seenHours = new Set<number>();
+			for (const hour of hours) {
+				if (typeof hour !== "number" || !Number.isInteger(hour) || hour < 0 || hour > 23) {
+					problems.push(`${where}: utc_hours holds ${show(hour)}, which is not a whole UTC hour from 0 to 23`);
+				} else if (seenHours.has(hour)) {
+					problems.push(`${where}: utc_hours lists ${hour} twice`);
+				} else {
+					seenHours.add(hour);
+				}
+			}
+		}
+	}
 	return problems.length === before;
 }
 
@@ -756,6 +775,23 @@ export function scheduleProblems(value: unknown): string[] {
 			);
 		}
 	}
+
+	// A target that runs an entry with utc_hours must boot during at least one of those hours.
+	value.benchmarks.forEach((entry: unknown, index) => {
+		if (!entries.includes(entry as BenchmarkEntry)) return;
+		const checked = entry as BenchmarkEntry;
+		if (checked.utc_hours === undefined || checked.scope === "remote") return;
+		const allowed = new Set(checked.utc_hours);
+		for (const target of targets) {
+			if (!appliesTo(checked, target.instance_type)) continue;
+			const bootHours = target.boots_utc.map((time) => Number(time.slice(0, 2)));
+			if (!bootHours.some((hour) => allowed.has(hour))) {
+				problems.push(
+					`benchmarks[${index}]: utc_hours ${show(checked.utc_hours)} matches none of ${target.instance_type}'s boots_utc (${target.boots_utc.join(", ")})`,
+				);
+			}
+		}
+	});
 
 	// A parameter set whose `disk` names a target's volume runs only on targets
 	// that have it, in the directory provision.py mounts it at.
