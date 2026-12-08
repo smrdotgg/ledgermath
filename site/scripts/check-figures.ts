@@ -1476,7 +1476,7 @@ export function checkFindingsFigures(html: string, tree: Tree, dir?: string): Fi
 	// The API's own counts: v1/findings.json's, else what the table of contents lists.
 	const file = tree.findings ?? null;
 	const listed = file ? file.findings : (tree.index.findings?.list ?? []);
-	const apiKind = (k: string) => (file ? file.by_kind[k as keyof typeof file.by_kind] : listed.filter((f) => f.kind === k).length);
+	const apiKind = (k: string) => (file ? (file.by_kind[k as keyof typeof file.by_kind] ?? 0) : listed.filter((f) => f.kind === k).length);
 	const apiSeverity = (v: string) => (file ? file.by_severity[v as keyof typeof file.by_severity] : listed.filter((f) => f.severity === v).length);
 	if (data.cards.length !== listed.length) say(`the build made ${data.cards.length} cards of the ${listed.length} findings the tree lists`);
 

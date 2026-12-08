@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 import { TREE_KINDS } from "../infra/runs/api-bucket";
 import { API_DOMAIN, EDGE_NOT_FOUND_OPENING, REQUEST_FUNCTION_CODE } from "../infra/runs/public-blobs";
 import { derive as deriveFindings } from "../methods/findings/v1";
+import { derive as deriveFindingsV2 } from "../methods/findings/v2";
 import { buildApi, DEFAULT_BASE, readApiSchemas, readBootFiles, readBootSummaries, readPriceFiles } from "../scripts/lib/api";
 import { CORS_PREFIXES, evidenceLinked, isEdgeRefusal, PROBE_HEADERS, PROBE_ORIGIN, probeEdge } from "../scripts/lib/api-edge";
 import { makeApiFixture } from "./api-fixtures";
@@ -94,6 +95,7 @@ beforeAll(async () => {
 		runsV1: fixture.runsV1,
 		requests: fixture.requests,
 		findings: deriveFindings({ runs: fixture.runsV1 }),
+		findingsV2: deriveFindingsV2({ runs: fixture.runsV1 }),
 		prices: readPriceFiles(fixture.runs),
 		boots: readBootSummaries(fixture.runs),
 		bootFiles: readBootFiles(fixture.runs),

@@ -220,7 +220,7 @@ describe("the list of findings", () => {
 		const dir = fresh();
 		await expect(fetchTree(dir, { get: api(gone), drawers: false })).rejects.toThrow(`${FINDINGS_URL} answered 404`);
 		expect(existsSync(dir)).toBe(false);
-		await expect(fetchTree(dir, { get: api(withFindings((_, file) => (file.schema = "ledgermath.api.findings/2"))), drawers: false })).rejects.toThrow(`${FINDINGS_URL}: schema is "ledgermath.api.findings/2"`);
+		await expect(fetchTree(dir, { get: api(withFindings((_, file) => (file.schema = "ledgermath.api.findings/99"))), drawers: false })).rejects.toThrow(`${FINDINGS_URL}: schema is "ledgermath.api.findings/99"`);
 		expect(existsSync(dir)).toBe(false);
 		const outside = withFindings((index) => (index.findings.url = "https://elsewhere.example/v1/findings.json"));
 		await expect(fetchTree(dir, { get: api(outside), drawers: false })).rejects.toThrow("findings.url");

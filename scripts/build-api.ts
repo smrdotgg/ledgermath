@@ -35,16 +35,18 @@ import { parseArgs } from "node:util";
 
 import type { EconomicsFile } from "../methods/economics/v1";
 import type { FindingsFile } from "../methods/findings/v1";
+import type { FindingsFile as FindingsV2File } from "../methods/findings/v2";
 import type { DerivationsFile as OpsFile } from "../methods/ops/v1";
 import type { DerivationsFile as ProbesFile } from "../methods/probes/v1";
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
 import type { DerivationsFile as RequestsV2File } from "../methods/requests/v2";
 import type { DerivationsFile as RunsFile } from "../methods/runs/v1/output";
 import { buildApi, DEFAULT_BASE, DEFAULT_DOCS, readApiSchemas, readBootFiles, readBootSummaries, readDerivations, readPriceFiles } from "./lib/api";
+import { readWindowRecords } from "./lib/api-windows";
 
 const USAGE =
 	"usage: bun scripts/build-api.ts --derivations FILE --requests-derivations FILE --runs DIR --out DIR " +
-	"[--ops FILE] [--requests-v2 FILE] [--probes FILE] [--economics FILE] [--findings FILE] [--base URL] [--docs URL]";
+	"[--ops FILE] [--requests-v2 FILE] [--probes FILE] [--economics FILE] [--findings FILE] [--findings-v2 FILE] [--records DIR] [--base URL] [--docs URL]";
 
 function main(): void {
 	const { values } = parseArgs({
@@ -56,6 +58,8 @@ function main(): void {
 			probes: { type: "string" },
 			economics: { type: "string" },
 			findings: { type: "string" },
+			"findings-v2": { type: "string" },
+			records: { type: "string" },
 			runs: { type: "string" },
 			out: { type: "string" },
 			base: { type: "string" },
@@ -71,16 +75,35 @@ function main(): void {
 	if (!existsSync(join(values.runs, "runs"))) throw new Error(`${values.runs} holds no runs/: it is not a checkout of the Runs repository`);
 
 	const started = performance.now();
+	const runsV1 = readDerivations<RunsFile>(values.derivations, "runs");
+	const requests = readDerivations<RequestsFile>(values["requests-derivations"], "requests");
+	const ops = values.ops === undefined ? null : readDerivations<OpsFile>(values.ops, "ops");
+	const requestsV2 = values["requests-v2"] === undefined ? null : readDerivations<RequestsV2File>(values["requests-v2"], "requests", 2);
+	const probes = values.probes === undefined ? null : readDerivations<ProbesFile>(values.probes, "probes");
+	const economics = values.economics === undefined ? null : readDerivations<EconomicsFile>(values.economics, "economics");
+	const findings = values.findings === undefined ? null : readDerivations<FindingsFile>(values.findings, "findings");
+	const findingsV2 = values["findings-v2"] === undefined ? null : readDerivations<FindingsV2File>(values["findings-v2"], "findings", 2);
+	const records =
+		values.records === undefined
+			? null
+			: readWindowRecords(values.runs, values.records, {
+					ops: ops?.derivations,
+					requestsV1: requests.derivations,
+					requestsV2: requestsV2?.derivations,
+					probes: probes?.derivations,
+				});
 	const tree = buildApi({
 		base: values.base ?? DEFAULT_BASE,
 		docs: values.docs ?? DEFAULT_DOCS,
-		runsV1: readDerivations<RunsFile>(values.derivations, "runs"),
-		requests: readDerivations<RequestsFile>(values["requests-derivations"], "requests"),
-		ops: values.ops === undefined ? null : readDerivations<OpsFile>(values.ops, "ops"),
-		requestsV2: values["requests-v2"] === undefined ? null : readDerivations<RequestsV2File>(values["requests-v2"], "requests", 2),
-		probes: values.probes === undefined ? null : readDerivations<ProbesFile>(values.probes, "probes"),
-		economics: values.economics === undefined ? null : readDerivations<EconomicsFile>(values.economics, "economics"),
-		findings: values.findings === undefined ? null : readDerivations<FindingsFile>(values.findings, "findings"),
+		runsV1,
+		requests,
+		ops,
+		requestsV2,
+		probes,
+		economics,
+		findings,
+		findingsV2,
+		records,
 		prices: readPriceFiles(values.runs),
 		boots: readBootSummaries(values.runs),
 		bootFiles: readBootFiles(values.runs),

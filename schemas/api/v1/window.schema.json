@@ -1,0 +1,413 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ledgermath:api:v1:window",
+  "title": "LedgerMath data API, version 1: a sliding-window catalog",
+  "description": "v1/windows/<window>.json (for window 1d, 7d, 30d or 365d): compact per-Method summaries for every Series restricted to Runs starting within the sliding window [start, end] anchored to generated_at, without histograms or per-group breakdowns (full by_group breakdowns live in each Series' file, v1/series/<id>.json). Each row lists the Series' identity, file address, Run counts and Group IDs present in that window, plus compact summaries for each Method deriving the Series and overlapping dated findings counts from Method findings v2. Each row is written on one line of its own. Version 1 only ever gains fields: a field, once in a v1 file, keeps its name, its type and its meaning, and a reader ignores any field it does not know, which is why no object in this schema forbids members it does not list. A change that would break a reader is published as v2, beside v1.",
+  "type": "object",
+  "required": ["schema", "schema_url", "index", "url", "layout", "generated_at", "window", "start", "end", "series_count", "series"],
+  "properties": {
+    "schema": { "description": "What this file is, and which version of its shape.", "const": "ledgermath.api.window/1" },
+    "schema_url": { "description": "The address of this schema.", "$ref": "#/$defs/url" },
+    "index": { "description": "The address of the table of contents, v1/index.json.", "$ref": "#/$defs/url" },
+    "url": { "description": "This file's own address.", "$ref": "#/$defs/url" },
+    "layout": { "description": "The layout number of v1/index.json when this window catalog was built.", "type": "integer", "minimum": 1 },
+    "generated_at": { "description": "UTC timestamp anchoring the sliding window end; null when there is no Series.", "anyOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] },
+    "window": { "description": "The fixed sliding window length.", "enum": ["1d", "7d", "30d", "365d"] },
+    "start": { "description": "Inclusive UTC start of the sliding window (generated_at minus window length); null when generated_at is null.", "anyOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] },
+    "end": { "description": "Inclusive UTC end of the sliding window (equal to generated_at); null when generated_at is null.", "anyOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] },
+    "series_count": { "description": "How many Series are listed.", "type": "integer", "minimum": 0 },
+    "series": {
+      "description": "One compact row per Series, in the same order as v1/series.json (benchmark, target, service, params, build).",
+      "type": "array",
+      "items": { "$ref": "#/$defs/window_row" }
+    }
+  },
+  "$defs": {
+    "url": { "description": "An address: an absolute URL starting http:// or https://.", "type": "string", "pattern": "^https?://" },
+    "time": { "description": "UTC timestamp.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$" },
+    "number_or_null": { "description": "A number, or null.", "anyOf": [{ "type": "number" }, { "type": "null" }] },
+    "params": {
+      "description": "The parameter set, as each Run was given it.",
+      "type": "object",
+      "additionalProperties": { "description": "One parameter's value, under the parameter's name.", "anyOf": [{ "type": "string" }, { "type": "number" }, { "type": "boolean" }] }
+    },
+    "target": {
+      "description": "What the Series' Runs ran on, in the provider's own words.",
+      "type": "object",
+      "required": ["provider"],
+      "properties": {
+        "provider": { "description": "The provider the Runs ran on.", "type": "string" },
+        "instance_type": { "description": "For aws: the EC2 instance type; null when not read.", "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "availability_zone_id": { "description": "For aws: the Availability Zone ID; null when not read.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
+      },
+      "additionalProperties": { "description": "Another field of what the Runs ran on.", "anyOf": [{ "type": "string" }, { "type": "null" }] }
+    },
+    "service": {
+      "description": "The name of the Service the Series' Runs measured, or null when none.",
+      "anyOf": [{ "type": "string" }, { "type": "null" }]
+    },
+    "group_ids": {
+      "description": "Distinct split-fact group IDs present among Runs in this window, in order of first appearance.",
+      "type": "array",
+      "items": { "description": "A group's letter.", "type": "string" }
+    },
+    "method_runs": {
+      "description": "Method runs, version 1.",
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": { "name": { "description": "The Method's name: runs.", "const": "runs" }, "version": { "description": "The Method's version: 1.", "const": 1 } }
+    },
+    "method_requests": {
+      "description": "Method requests, version 1.",
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": { "name": { "description": "The Method's name: requests.", "const": "requests" }, "version": { "description": "The Method's version: 1.", "const": 1 } }
+    },
+    "method_ops": {
+      "description": "Method ops, version 1.",
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": { "name": { "description": "The Method's name: ops.", "const": "ops" }, "version": { "description": "The Method's version: 1.", "const": 1 } }
+    },
+    "method_requests_v2": {
+      "description": "Method requests, version 2.",
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": { "name": { "description": "The Method's name: requests.", "const": "requests" }, "version": { "description": "The Method's version: 2.", "const": 2 } }
+    },
+    "method_probes": {
+      "description": "Method probes, version 1.",
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": { "name": { "description": "The Method's name: probes.", "const": "probes" }, "version": { "description": "The Method's version: 1.", "const": 1 } }
+    },
+    "method_economics": {
+      "description": "Method economics, version 1.",
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": { "name": { "description": "The Method's name: economics.", "const": "economics" }, "version": { "description": "The Method's version: 1.", "const": 1 } }
+    },
+    "method_findings_v2": {
+      "description": "Method findings, version 2.",
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": { "name": { "description": "The Method's name: findings.", "const": "findings" }, "version": { "description": "The Method's version: 2.", "const": 2 } }
+    },
+    "stat_summary": {
+      "description": "Percentiles across counted Runs in this window.",
+      "type": "object",
+      "required": ["count", "p5", "p50", "p95"],
+      "properties": {
+        "count": { "description": "Counted Runs in this window.", "type": "integer", "minimum": 1 },
+        "p5": { "description": "The 5th percentile across counted Runs in this window.", "$ref": "#/$defs/number_or_null" },
+        "p50": { "description": "The 50th percentile across counted Runs in this window.", "$ref": "#/$defs/number_or_null" },
+        "p95": { "description": "The 95th percentile across counted Runs in this window.", "$ref": "#/$defs/number_or_null" }
+      }
+    },
+    "request_stats": {
+      "description": "One phase over requests in this window, in nanoseconds, without its histogram.",
+      "type": "object",
+      "required": ["count", "min", "max", "p50", "p90", "p95", "p99", "p99.9", "at_or_above"],
+      "properties": {
+        "count": { "description": "How many succeeded requests had this phase.", "type": "integer", "minimum": 0 },
+        "min": { "description": "The least time, in nanoseconds.", "type": "number" },
+        "max": { "description": "The greatest time, in nanoseconds.", "type": "number" },
+        "p50": { "description": "The 50th percentile, in nanoseconds; null when count is under 2.", "$ref": "#/$defs/number_or_null" },
+        "p90": { "description": "The 90th percentile, in nanoseconds; null when count is under 10.", "$ref": "#/$defs/number_or_null" },
+        "p95": { "description": "The 95th percentile, in nanoseconds; null when count is under 20.", "$ref": "#/$defs/number_or_null" },
+        "p99": { "description": "The 99th percentile, in nanoseconds; null when count is under 100.", "$ref": "#/$defs/number_or_null" },
+        "p99.9": { "description": "The 99.9th percentile, in nanoseconds; null when count is under 1000.", "$ref": "#/$defs/number_or_null" },
+        "at_or_above": {
+          "description": "How many requests are ranked at or above each percentile reported.",
+          "type": "object",
+          "properties": {
+            "p50": { "description": "Requests ranked at or above p50.", "type": "integer" },
+            "p90": { "description": "Requests ranked at or above p90.", "type": "integer" },
+            "p95": { "description": "Requests ranked at or above p95.", "type": "integer" },
+            "p99": { "description": "Requests ranked at or above p99.", "type": "integer" },
+            "p99.9": { "description": "Requests ranked at or above p99.9.", "type": "integer" }
+          }
+        }
+      }
+    },
+    "phase_stats": {
+      "description": "Each request phase's statistics in this window.",
+      "type": "object",
+      "properties": {
+        "dns": { "$ref": "#/$defs/request_stats" },
+        "connect": { "$ref": "#/$defs/request_stats" },
+        "tls": { "$ref": "#/$defs/request_stats" },
+        "send": { "$ref": "#/$defs/request_stats" },
+        "first_byte": { "$ref": "#/$defs/request_stats" },
+        "headers": { "$ref": "#/$defs/request_stats" },
+        "body": { "$ref": "#/$defs/request_stats" },
+        "total": { "$ref": "#/$defs/request_stats" }
+      }
+    },
+    "row_ops_metric": {
+      "description": "One ops metric pooled over this window, without its histogram.",
+      "type": "object",
+      "required": ["runs", "count", "overflow", "min_ns", "max_ns", "mean_ns", "p50_ns", "p90_ns", "p95_ns", "p99_ns", "p99_9_ns"],
+      "properties": {
+        "runs": { "description": "Counted Runs in this window giving the metric.", "type": "integer", "minimum": 0 },
+        "count": { "description": "Every operation tallied in this window.", "type": "integer", "minimum": 0 },
+        "overflow": { "description": "Operations past the last histogram bin.", "type": "integer", "minimum": 0 },
+        "min_ns": { "description": "Least time, in nanoseconds; null when count is 0.", "$ref": "#/$defs/number_or_null" },
+        "max_ns": { "description": "Greatest time, in nanoseconds; null when count is 0.", "$ref": "#/$defs/number_or_null" },
+        "mean_ns": { "description": "Mean time, in nanoseconds; null when count is 0.", "$ref": "#/$defs/number_or_null" },
+        "p50_ns": { "description": "50th percentile time, in nanoseconds.", "$ref": "#/$defs/number_or_null" },
+        "p90_ns": { "description": "90th percentile time, in nanoseconds.", "$ref": "#/$defs/number_or_null" },
+        "p95_ns": { "description": "95th percentile time, in nanoseconds.", "$ref": "#/$defs/number_or_null" },
+        "p99_ns": { "description": "99th percentile time, in nanoseconds.", "$ref": "#/$defs/number_or_null" },
+        "p99_9_ns": { "description": "99.9th percentile time, in nanoseconds.", "$ref": "#/$defs/number_or_null" }
+      }
+    },
+    "probes_counts": {
+      "description": "Counts of counted ec2_probe events by outcome and offering availability in this window.",
+      "type": "object",
+      "required": ["total", "ok", "capacity_error", "timeout", "error", "offering_available_true", "offering_available_false"],
+      "properties": {
+        "total": { "description": "Counted ec2_probe events in all.", "type": "integer", "minimum": 0 },
+        "ok": { "description": "Events whose status is ok.", "type": "integer", "minimum": 0 },
+        "capacity_error": { "description": "Events whose status is capacity_error.", "type": "integer", "minimum": 0 },
+        "timeout": { "description": "Events whose status is timeout.", "type": "integer", "minimum": 0 },
+        "error": { "description": "Events whose status is error, ended_before_running or interrupted.", "type": "integer", "minimum": 0 },
+        "offering_available_true": { "description": "Events reporting offering_available true.", "type": "integer", "minimum": 0 },
+        "offering_available_false": { "description": "Events reporting offering_available false.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "probes_pooled_spot_price": {
+      "description": "Pooled Spot price summary in this window, in USD per hour.",
+      "type": "object",
+      "required": ["runs", "count", "latest_usd", "latest_at", "min_usd", "p50_usd", "max_usd"],
+      "properties": {
+        "runs": { "description": "Counted Runs observing at least one Spot price.", "type": "integer", "minimum": 1 },
+        "count": { "description": "Spot price observations collected.", "type": "integer", "minimum": 1 },
+        "latest_usd": { "description": "Newest Spot price observation, in USD per hour.", "type": "number", "minimum": 0 },
+        "latest_at": { "description": "When the newest Run observing a Spot price started.", "$ref": "#/$defs/time" },
+        "min_usd": { "description": "Least Spot price observed, in USD per hour.", "type": "number", "minimum": 0 },
+        "p50_usd": { "description": "50th percentile Spot price, in USD per hour.", "type": "number", "minimum": 0 },
+        "max_usd": { "description": "Greatest Spot price observed, in USD per hour.", "type": "number", "minimum": 0 }
+      }
+    },
+    "probes_pooled_launch_latency": {
+      "description": "Pooled launch-to-running latency summary in this window, in nanoseconds.",
+      "type": "object",
+      "required": ["runs", "count", "min_ns", "p50_ns", "p95_ns", "max_ns"],
+      "properties": {
+        "runs": { "description": "Counted Runs observing at least one launch latency.", "type": "integer", "minimum": 1 },
+        "count": { "description": "Launch latency observations collected.", "type": "integer", "minimum": 1 },
+        "min_ns": { "description": "Least launch latency observed, in nanoseconds.", "type": "number", "minimum": 0 },
+        "p50_ns": { "description": "50th percentile launch latency, in nanoseconds.", "type": "number", "minimum": 0 },
+        "p95_ns": { "description": "95th percentile launch latency, in nanoseconds.", "type": "number", "minimum": 0 },
+        "max_ns": { "description": "Greatest launch latency observed, in nanoseconds.", "type": "number", "minimum": 0 }
+      }
+    },
+    "probes_pool": {
+      "description": "Pooled probe statistics over this window.",
+      "type": "object",
+      "required": ["runs", "counts", "spot_price", "launch_latency"],
+      "properties": {
+        "runs": { "description": "Counted Runs in this window.", "type": "integer", "minimum": 0 },
+        "counts": { "$ref": "#/$defs/probes_counts" },
+        "spot_price": { "description": "Pooled Spot price summary; null when none observed.", "anyOf": [{ "$ref": "#/$defs/probes_pooled_spot_price" }, { "type": "null" }] },
+        "launch_latency": { "description": "Pooled launch latency summary; null when none observed.", "anyOf": [{ "$ref": "#/$defs/probes_pooled_launch_latency" }, { "type": "null" }] }
+      }
+    },
+    "window_row": {
+      "description": "One Series' compact summary over this sliding window.",
+      "type": "object",
+      "required": ["id", "url", "benchmark", "params", "build", "target", "service", "runs", "counted_runs", "failed_runs", "groups", "derivations"],
+      "properties": {
+        "id": { "description": "The Series' id: 12 lower-case hex digits.", "type": "string", "pattern": "^[0-9a-f]{12}$" },
+        "url": { "description": "The address of the Series' own file, v1/series/<id>.json.", "$ref": "#/$defs/url" },
+        "benchmark": { "description": "The benchmark's name.", "type": "string" },
+        "params": { "$ref": "#/$defs/params" },
+        "build": { "description": "The named build of the benchmark.", "type": "string" },
+        "target": { "$ref": "#/$defs/target" },
+        "service": { "$ref": "#/$defs/service" },
+        "runs": { "description": "Runs of this Series in this window, counted or not.", "type": "integer", "minimum": 0 },
+        "counted_runs": { "description": "Counted Runs of this Series in this window.", "type": "integer", "minimum": 0 },
+        "failed_runs": { "description": "Failed Runs of this Series in this window.", "type": "integer", "minimum": 0 },
+        "groups": { "$ref": "#/$defs/group_ids" },
+        "derivations": {
+          "description": "Compact per-Method summaries for this Series in this window.",
+          "type": "object",
+          "minProperties": 1,
+          "properties": {
+            "runs_v1": {
+              "description": "Compact Method runs v1 summary over this window.",
+              "type": "object",
+              "required": ["method", "runs", "counted_runs", "failed_runs", "groups", "percentiles"],
+              "properties": {
+                "method": { "$ref": "#/$defs/method_runs" },
+                "runs": { "description": "Runs in this window.", "type": "integer", "minimum": 0 },
+                "counted_runs": { "description": "Counted Runs in this window.", "type": "integer", "minimum": 0 },
+                "failed_runs": { "description": "Failed Runs in this window.", "type": "integer", "minimum": 0 },
+                "groups": { "$ref": "#/$defs/group_ids" },
+                "percentiles": {
+                  "description": "Window percentiles across counted Runs.",
+                  "type": "object",
+                  "required": ["time_per_repetition_ns", "bytes_per_second"],
+                  "properties": {
+                    "time_per_repetition_ns": { "description": "Nanoseconds per repetition percentiles; null when no counted Run.", "anyOf": [{ "$ref": "#/$defs/stat_summary" }, { "type": "null" }] },
+                    "bytes_per_second": { "description": "Bytes per second percentiles; null when none observed.", "anyOf": [{ "$ref": "#/$defs/stat_summary" }, { "type": "null" }] }
+                  }
+                }
+              }
+            },
+            "requests_v1": {
+              "description": "Compact Method requests v1 summary over this window.",
+              "type": "object",
+              "required": ["method", "runs", "counted_runs", "failed_runs", "groups", "pool"],
+              "properties": {
+                "method": { "$ref": "#/$defs/method_requests" },
+                "runs": { "description": "Runs in this window.", "type": "integer", "minimum": 0 },
+                "counted_runs": { "description": "Counted Runs in this window.", "type": "integer", "minimum": 0 },
+                "failed_runs": { "description": "Failed Runs in this window.", "type": "integer", "minimum": 0 },
+                "groups": { "$ref": "#/$defs/group_ids" },
+                "pool": {
+                  "description": "Pooled request statistics over this window.",
+                  "type": "object",
+                  "required": ["runs", "requests", "failed", "phases"],
+                  "properties": {
+                    "runs": { "description": "Counted Runs in this window.", "type": "integer", "minimum": 0 },
+                    "requests": { "description": "Succeeded requests in this window.", "type": "integer", "minimum": 0 },
+                    "failed": { "description": "Failed requests in this window.", "type": "integer", "minimum": 0 },
+                    "phases": { "$ref": "#/$defs/phase_stats" }
+                  }
+                }
+              }
+            },
+            "ops_v1": {
+              "description": "Compact Method ops v1 summary over this window.",
+              "type": "object",
+              "required": ["method", "runs", "counted_runs", "failed_runs", "groups", "pool"],
+              "properties": {
+                "method": { "$ref": "#/$defs/method_ops" },
+                "runs": { "description": "Runs in this window.", "type": "integer", "minimum": 0 },
+                "counted_runs": { "description": "Counted Runs in this window.", "type": "integer", "minimum": 0 },
+                "failed_runs": { "description": "Failed Runs in this window.", "type": "integer", "minimum": 0 },
+                "groups": { "$ref": "#/$defs/group_ids" },
+                "pool": {
+                  "description": "Pooled ops metrics over this window.",
+                  "type": "object",
+                  "required": ["runs", "metrics", "metrics_left_out", "bytes_per_second"],
+                  "properties": {
+                    "runs": { "description": "Counted Runs in this window.", "type": "integer", "minimum": 0 },
+                    "metrics": { "description": "At most 8 metrics of names up to 64 characters, without histograms.", "type": "object", "additionalProperties": { "description": "One metric pooled over this window.", "$ref": "#/$defs/row_ops_metric" } },
+                    "metrics_left_out": { "description": "Metrics omitted from this compact row.", "type": "integer", "minimum": 0 },
+                    "bytes_per_second": {
+                      "description": "Bytes per second summary across Runs in this window; null when none observed.",
+                      "anyOf": [
+                        {
+                          "description": "Least, median and greatest bytes per second across Runs in this window.",
+                          "type": "object",
+                          "required": ["runs", "min", "p50", "max"],
+                          "properties": { "runs": { "description": "Runs observing bytes per second.", "type": "integer", "minimum": 0 }, "min": { "description": "Least.", "type": "number" }, "p50": { "description": "Median.", "type": "number" }, "max": { "description": "Greatest.", "type": "number" } }
+                        },
+                        { "type": "null" }
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "requests_v2": {
+              "description": "Compact Method requests v2 summary over this window.",
+              "type": "object",
+              "required": ["method", "runs", "counted_runs", "failed_runs", "groups", "pool"],
+              "properties": {
+                "method": { "$ref": "#/$defs/method_requests_v2" },
+                "runs": { "description": "Runs in this window.", "type": "integer", "minimum": 0 },
+                "counted_runs": { "description": "Counted Runs in this window.", "type": "integer", "minimum": 0 },
+                "failed_runs": { "description": "Failed Runs in this window.", "type": "integer", "minimum": 0 },
+                "groups": { "$ref": "#/$defs/group_ids" },
+                "pool": {
+                  "description": "Pooled request statistics over this window.",
+                  "type": "object",
+                  "required": ["runs", "requests", "failed", "phases"],
+                  "properties": {
+                    "runs": { "description": "Counted Runs in this window.", "type": "integer", "minimum": 0 },
+                    "requests": { "description": "Succeeded requests in this window.", "type": "integer", "minimum": 0 },
+                    "failed": { "description": "Failed requests in this window.", "type": "integer", "minimum": 0 },
+                    "phases": { "$ref": "#/$defs/phase_stats" }
+                  }
+                }
+              }
+            },
+            "probes_v1": {
+              "description": "Compact Method probes v1 summary over this window.",
+              "type": "object",
+              "required": ["method", "runs", "counted_runs", "failed_runs", "groups", "pool"],
+              "properties": {
+                "method": { "$ref": "#/$defs/method_probes" },
+                "runs": { "description": "Runs in this window.", "type": "integer", "minimum": 0 },
+                "counted_runs": { "description": "Counted Runs in this window.", "type": "integer", "minimum": 0 },
+                "failed_runs": { "description": "Failed Runs in this window.", "type": "integer", "minimum": 0 },
+                "groups": { "$ref": "#/$defs/group_ids" },
+                "pool": { "$ref": "#/$defs/probes_pool" }
+              }
+            },
+            "economics_v1": {
+              "description": "Compact Method economics v1 summary over this window.",
+              "type": "object",
+              "required": ["method", "covered", "basis_runs", "figures"],
+              "properties": {
+                "method": { "$ref": "#/$defs/method_economics" },
+                "covered": { "description": "Whether the Series is priced over this window (false when basis_runs is 0).", "type": "boolean" },
+                "basis_runs": { "description": "Counted Runs in this window behind the medians.", "type": "integer", "minimum": 0 },
+                "figures": {
+                  "description": "Window unit-economics figures, each null when not covered or not applicable.",
+                  "type": "object",
+                  "required": ["usd_per_hour", "total_usd_per_hour", "usd_per_gb_s", "usd_per_10k_iops", "usd_per_1m_ops", "compute_usd_per_1m_ops", "transfer_usd_per_gb"],
+                  "properties": {
+                    "usd_per_hour": { "description": "On-Demand hourly price of the instance type, in USD.", "$ref": "#/$defs/number_or_null" },
+                    "total_usd_per_hour": { "description": "Total hourly price of the box plus measured EBS volume, in USD.", "$ref": "#/$defs/number_or_null" },
+                    "usd_per_gb_s": { "description": "Hourly price per GB/s of sustained rate over this window, in USD.", "$ref": "#/$defs/number_or_null" },
+                    "usd_per_10k_iops": { "description": "Hourly price per 10,000 IOPS over this window, in USD.", "$ref": "#/$defs/number_or_null" },
+                    "usd_per_1m_ops": { "description": "Price per million operations over this window, in USD.", "$ref": "#/$defs/number_or_null" },
+                    "compute_usd_per_1m_ops": { "description": "Box time cost per million operations over this window, in USD.", "$ref": "#/$defs/number_or_null" },
+                    "transfer_usd_per_gb": { "description": "AWS data transfer price per GB, in USD.", "$ref": "#/$defs/number_or_null" }
+                  }
+                }
+              }
+            },
+            "findings_v2": {
+              "description": "Count of dated Method findings v2 items overlapping this window, by severity and by kind.",
+              "type": "object",
+              "required": ["method", "count", "by_severity", "by_kind"],
+              "properties": {
+                "method": { "$ref": "#/$defs/method_findings_v2" },
+                "count": { "description": "How many findings overlap this window.", "type": "integer", "minimum": 0 },
+                "by_severity": {
+                  "description": "How many overlapping findings are of each severity.",
+                  "type": "object",
+                  "required": ["high", "medium", "info"],
+                  "properties": {
+                    "high": { "description": "High-severity overlapping findings.", "type": "integer", "minimum": 0 },
+                    "medium": { "description": "Medium-severity overlapping findings.", "type": "integer", "minimum": 0 },
+                    "info": { "description": "Informational overlapping findings.", "type": "integer", "minimum": 0 }
+                  }
+                },
+                "by_kind": {
+                  "description": "How many overlapping findings are of each kind.",
+                  "type": "object",
+                  "required": ["code_or_kernel_shift", "cloud_step", "cloud_drift", "transient_spike", "multimodal_levels", "best_value"],
+                  "properties": {
+                    "code_or_kernel_shift": { "description": "Overlapping code_or_kernel_shift findings.", "type": "integer", "minimum": 0 },
+                    "cloud_step": { "description": "Overlapping cloud_step findings.", "type": "integer", "minimum": 0 },
+                    "cloud_drift": { "description": "Overlapping cloud_drift findings.", "type": "integer", "minimum": 0 },
+                    "transient_spike": { "description": "Overlapping transient_spike findings.", "type": "integer", "minimum": 0 },
+                    "multimodal_levels": { "description": "Overlapping multimodal_levels findings.", "type": "integer", "minimum": 0 },
+                    "best_value": { "description": "Overlapping best_value findings.", "type": "integer", "minimum": 0 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

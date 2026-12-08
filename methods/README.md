@@ -24,7 +24,7 @@ which Series it derives (its definition `applies_to`) and what it makes of them,
 its own groups (`split_on`, `left_out`, what differed), which are a judgement about
 comparability and versioned with it.
 
-Seven Methods exist, each with a name and a version:
+Eight Methods exist, each with a name and a version:
 
 - **`runs`**, version 1, in `runs/v1/`: every Series, one number per Run, percentiles across
   Runs. It was named `series` until 2026-11-30, when the Series stopped being its own.
@@ -49,6 +49,10 @@ Seven Methods exist, each with a name and a version:
   know, as a ranked list of findings by fixed rules (a shift with a binary or kernel, drift
   with nothing recorded changing, levels no fact tells apart, the best value per unit of
   work).
+- **`findings`**, version 2, in `findings/v2/`: full-timeline dated findings (`started_at` and
+  `ended_at` on every finding) across six kinds: `code_or_kernel_shift`, `cloud_step`
+  (permanent contiguous mid-Group changepoints), `cloud_drift`, `transient_spike` (recovered
+  anomalous bursts), interleaved `multimodal_levels`, and `best_value`.
 
 `requests` is a Method of its own, not version 2 of `runs`: a version replaces the one
 before it, and `runs` v1 goes on giving every Series, the Series of requests included, its
@@ -90,6 +94,8 @@ never does. Each Method goes in `<name>/v<n>/`.
 | `economics/v1/ratios.ts` | Which figures apply to a benchmark, and the volumes' prices |
 | `findings/v1/index.ts` | Method `findings` v1: `derive()` from `runs` v1's and `economics` v1's files, `serialize()` |
 | `findings/v1/detect.ts` | Each rule's detection, its thresholds |
+| `findings/v2/index.ts` | Method `findings` v2: full-timeline dated findings (`derive()`, `serialize()`) |
+| `findings/v2/detect.ts` | Version 2 detection rules (`cloud_step`, `transient_spike`, interleaved `multimodal_levels`, `cloud_drift`, `code_or_kernel_shift`, `best_value`) |
 
 `scripts/derive.ts` runs the Methods; `scripts/build-page.ts` turns their files into the page;
 `scripts/build-api.ts` cuts the data API from them.
@@ -623,6 +629,23 @@ severity (`high`, `medium`, `info`), a summary in words a reader of the data alo
 follow (a param, Service, instance type or zone that would name an option, an issue, a file
 or the like is left out of it), and the figures it was read from, which the data API's
 schema requires by kind; the list is ranked by severity, kind and size.
+
+## Method `findings`, version 2
+
+**Its input** is `runs` v1's Derivations and `economics` v1's (leaving `findings` v1 untouched).
+Every finding carries `started_at` and `ended_at` (ISO-8601 UTC timestamps from the underlying
+Runs) so UIs and agents can filter findings overlapping any sliding window `[start, end]`. Six
+kinds, each deterministic (`findings/v2/detect.ts`, `THRESHOLDS`): `code_or_kernel_shift`
+(Group-to-Group shift with binary/kernel change, dated to the `after` Group's span),
+`cloud_step` (contiguous mid-Group changepoint that stays detected permanently without demotion
+to `info`), `cloud_drift` (recent tail shift within a Group when neither `cloud_step` nor
+interleaved `multimodal_levels` explains it), `transient_spike` (full-timeline scan for
+recovered 1–8 Run anomalous bursts flanked by normal baseline Runs, suppressed on noisy or
+interleaved multimodal Groups), `multimodal_levels` (strictly interleaved multi-level Groups
+verified by per-level episode counting), and `best_value` (dated from compared Series' newest
+Runs). Published at `v1/findings-v2.json` alongside `v1/findings.json`, with
+`derivations.findings_v2` in Series files and rows, and per-window overlapping counts in
+`v1/windows/{1d,7d,30d,365d}.json`.
 
 ## In the data API
 

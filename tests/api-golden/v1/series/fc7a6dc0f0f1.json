@@ -112,7 +112,231 @@
         {"run":"01a1d841-4a80-7c91-8911-5615ef5cc43e","path":"runs/2026/11/14/01a1d841-4a80-7c91-8911-5615ef5cc43e.json","sha256":"2f37127ac173b5c63f97a9c13fc5523da3c47b387e75623341e11998409b28d4","evidence":"https://api.ledgermath.com/runs/2026/11/14/01a1d841-4a80-7c91-8911-5615ef5cc43e.json","boot_summary":null,"started_at":"2026-11-14T04:12:00.000000000Z","boot":"boot-2026-11-14","group":"B","counted":true,"failure":null,"samples":[{"sample":1,"ns":9000000,"repetitions":100,"ns_per_repetition":90000},{"sample":2,"ns":9001000,"repetitions":100,"ns_per_repetition":90010},{"sample":3,"ns":9002000,"repetitions":100,"ns_per_repetition":90020}],"time_per_repetition_ns":90010,"bytes_per_repetition":1073741824,"bytes_per_second":11929139251194.312},
         {"run":"01a1dd67-a680-7a77-8758-308276605aac","path":"runs/2026/11/15/01a1dd67-a680-7a77-8758-308276605aac.json","sha256":"82c1d924feacdc0173b138f070a0f6a7c1d50999f32b8445d5827b3e472d140d","evidence":"https://api.ledgermath.com/runs/2026/11/15/01a1dd67-a680-7a77-8758-308276605aac.json","boot_summary":null,"started_at":"2026-11-15T04:12:00.000000000Z","boot":"boot-2026-11-15","group":"A","counted":false,"failure":"line 10: the last event must be \"finished\", got \"sample_ended\"; no \"verified\" event","samples":[],"time_per_repetition_ns":null,"bytes_per_repetition":null,"bytes_per_second":null},
         {"run":"01a22fcd-6680-76da-8dac-cbb103294f39","path":"runs/2026/12/01/01a22fcd-6680-76da-8dac-cbb103294f39.json","sha256":"a53022c9c8081f8528239471806daf3a9035c5a7573ba7c42a19e542a00e1cf4","evidence":"https://api.ledgermath.com/runs/2026/12/01/01a22fcd-6680-76da-8dac-cbb103294f39.json","boot_summary":null,"started_at":"2026-12-01T04:12:00.000000000Z","boot":"boot-2026-12-01","group":"A","counted":true,"failure":null,"samples":[{"sample":1,"ns":7500000,"repetitions":100,"ns_per_repetition":75000},{"sample":2,"ns":7501000,"repetitions":100,"ns_per_repetition":75010},{"sample":3,"ns":7502000,"repetitions":100,"ns_per_repetition":75020}],"time_per_repetition_ns":75010,"bytes_per_repetition":1073741824,"bytes_per_second":14314649033462.205}
-      ]
+      ],
+      "windows": {
+        "1d": {
+          "start": "2026-11-30T22:20:00.000000000Z",
+          "end": "2026-12-01T22:20:00.000000000Z",
+          "runs": 1,
+          "counted_runs": 1,
+          "failed_runs": 0,
+          "groups": ["A"],
+          "percentiles": {
+            "time_per_repetition_ns": {
+              "count": 1,
+              "p5": 75010,
+              "p50": 75010,
+              "p95": 75010
+            },
+            "bytes_per_second": {
+              "count": 1,
+              "p5": 14314649033462.205,
+              "p50": 14314649033462.205,
+              "p95": 14314649033462.205
+            }
+          },
+          "by_group": {
+            "A": {
+              "runs": 1,
+              "counted_runs": 1,
+              "failed_runs": 0,
+              "first_run_started_at": "2026-12-01T04:12:00.000000000Z",
+              "newest_run_started_at": "2026-12-01T04:12:00.000000000Z",
+              "percentiles": {
+                "time_per_repetition_ns": {
+                  "count": 1,
+                  "p5": 75010,
+                  "p50": 75010,
+                  "p95": 75010
+                },
+                "bytes_per_second": {
+                  "count": 1,
+                  "p5": 14314649033462.205,
+                  "p50": 14314649033462.205,
+                  "p95": 14314649033462.205
+                }
+              }
+            }
+          }
+        },
+        "7d": {
+          "start": "2026-11-24T22:20:00.000000000Z",
+          "end": "2026-12-01T22:20:00.000000000Z",
+          "runs": 1,
+          "counted_runs": 1,
+          "failed_runs": 0,
+          "groups": ["A"],
+          "percentiles": {
+            "time_per_repetition_ns": {
+              "count": 1,
+              "p5": 75010,
+              "p50": 75010,
+              "p95": 75010
+            },
+            "bytes_per_second": {
+              "count": 1,
+              "p5": 14314649033462.205,
+              "p50": 14314649033462.205,
+              "p95": 14314649033462.205
+            }
+          },
+          "by_group": {
+            "A": {
+              "runs": 1,
+              "counted_runs": 1,
+              "failed_runs": 0,
+              "first_run_started_at": "2026-12-01T04:12:00.000000000Z",
+              "newest_run_started_at": "2026-12-01T04:12:00.000000000Z",
+              "percentiles": {
+                "time_per_repetition_ns": {
+                  "count": 1,
+                  "p5": 75010,
+                  "p50": 75010,
+                  "p95": 75010
+                },
+                "bytes_per_second": {
+                  "count": 1,
+                  "p5": 14314649033462.205,
+                  "p50": 14314649033462.205,
+                  "p95": 14314649033462.205
+                }
+              }
+            }
+          }
+        },
+        "30d": {
+          "start": "2026-11-01T22:20:00.000000000Z",
+          "end": "2026-12-01T22:20:00.000000000Z",
+          "runs": 5,
+          "counted_runs": 4,
+          "failed_runs": 1,
+          "groups": ["A","B"],
+          "percentiles": {
+            "time_per_repetition_ns": {
+              "count": 4,
+              "p5": 70760,
+              "p50": 77510,
+              "p95": 88510
+            },
+            "bytes_per_second": {
+              "count": 4,
+              "p5": 12152782656728.514,
+              "p50": 13867372160775.598,
+              "p95": 15183628584843.64
+            }
+          },
+          "by_group": {
+            "A": {
+              "runs": 4,
+              "counted_runs": 3,
+              "failed_runs": 1,
+              "first_run_started_at": "2026-11-12T04:12:00.000000000Z",
+              "newest_run_started_at": "2026-12-01T04:12:00.000000000Z",
+              "percentiles": {
+                "time_per_repetition_ns": {
+                  "count": 3,
+                  "p5": 70510,
+                  "p50": 75010,
+                  "p95": 79510
+                },
+                "bytes_per_second": {
+                  "count": 3,
+                  "p5": 13509550662626.31,
+                  "p50": 14314649033462.205,
+                  "p95": 15234745029042.549
+                }
+              }
+            },
+            "B": {
+              "runs": 1,
+              "counted_runs": 1,
+              "failed_runs": 0,
+              "first_run_started_at": "2026-11-14T04:12:00.000000000Z",
+              "newest_run_started_at": "2026-11-14T04:12:00.000000000Z",
+              "percentiles": {
+                "time_per_repetition_ns": {
+                  "count": 1,
+                  "p5": 90010,
+                  "p50": 90010,
+                  "p95": 90010
+                },
+                "bytes_per_second": {
+                  "count": 1,
+                  "p5": 11929139251194.312,
+                  "p50": 11929139251194.312,
+                  "p95": 11929139251194.312
+                }
+              }
+            }
+          }
+        },
+        "365d": {
+          "start": "2025-12-01T22:20:00.000000000Z",
+          "end": "2026-12-01T22:20:00.000000000Z",
+          "runs": 5,
+          "counted_runs": 4,
+          "failed_runs": 1,
+          "groups": ["A","B"],
+          "percentiles": {
+            "time_per_repetition_ns": {
+              "count": 4,
+              "p5": 70760,
+              "p50": 77510,
+              "p95": 88510
+            },
+            "bytes_per_second": {
+              "count": 4,
+              "p5": 12152782656728.514,
+              "p50": 13867372160775.598,
+              "p95": 15183628584843.64
+            }
+          },
+          "by_group": {
+            "A": {
+              "runs": 4,
+              "counted_runs": 3,
+              "failed_runs": 1,
+              "first_run_started_at": "2026-11-12T04:12:00.000000000Z",
+              "newest_run_started_at": "2026-12-01T04:12:00.000000000Z",
+              "percentiles": {
+                "time_per_repetition_ns": {
+                  "count": 3,
+                  "p5": 70510,
+                  "p50": 75010,
+                  "p95": 79510
+                },
+                "bytes_per_second": {
+                  "count": 3,
+                  "p5": 13509550662626.31,
+                  "p50": 14314649033462.205,
+                  "p95": 15234745029042.549
+                }
+              }
+            },
+            "B": {
+              "runs": 1,
+              "counted_runs": 1,
+              "failed_runs": 0,
+              "first_run_started_at": "2026-11-14T04:12:00.000000000Z",
+              "newest_run_started_at": "2026-11-14T04:12:00.000000000Z",
+              "percentiles": {
+                "time_per_repetition_ns": {
+                  "count": 1,
+                  "p5": 90010,
+                  "p50": 90010,
+                  "p95": 90010
+                },
+                "bytes_per_second": {
+                  "count": 1,
+                  "p5": 11929139251194.312,
+                  "p50": 11929139251194.312,
+                  "p95": 11929139251194.312
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

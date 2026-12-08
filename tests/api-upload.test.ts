@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import { apiBucketArgs, apiUploadPolicy, TREE_CACHE_CONTROL, TREE_CONTENT_TYPE, TREE_KINDS, TREE_PREFIX, treeObject, UPLOAD_PHASES } from "../infra/runs/api-bucket";
 import { readPolicy } from "../infra/runs/github-role";
 import { derive as deriveFindings } from "../methods/findings/v1";
+import { derive as deriveFindingsV2 } from "../methods/findings/v2";
 import { buildApi, DEFAULT_BASE, readApiSchemas, readBootFiles, readBootSummaries, readPriceFiles } from "../scripts/lib/api";
 import { CEILINGS } from "../scripts/lib/api-check";
 import { API_SCHEMAS } from "../scripts/lib/api-schemas";
@@ -80,6 +81,7 @@ beforeAll(async () => {
 		runsV1: fixture.runsV1,
 		requests: fixture.requests,
 		findings: deriveFindings({ runs: fixture.runsV1 }),
+		findingsV2: deriveFindingsV2({ runs: fixture.runsV1 }),
 		prices: readPriceFiles(fixture.runs),
 		boots: readBootSummaries(fixture.runs),
 		bootFiles: readBootFiles(fixture.runs),

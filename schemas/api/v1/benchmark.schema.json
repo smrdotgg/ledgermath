@@ -293,6 +293,34 @@
                   }
                 }
               }
+            },
+            "findings_v2": {
+              "description": "How many dated findings Method findings v2 gives of the Series, by severity and by kind; absent when that Method does not read it. The Series' file gives each.",
+              "type": "object",
+              "required": ["method", "count", "by_severity", "by_kind"],
+              "properties": {
+                "method": { "$ref": "#/$defs/method_findings_v2" },
+                "count": { "description": "How many.", "type": "integer", "minimum": 0 },
+                "by_severity": {
+                  "description": "How many, by severity.",
+                  "type": "object",
+                  "required": ["high", "medium", "info"],
+                  "properties": { "high": { "description": "How many of severity high.", "type": "integer", "minimum": 0 }, "medium": { "description": "How many of severity medium.", "type": "integer", "minimum": 0 }, "info": { "description": "How many of severity info.", "type": "integer", "minimum": 0 } }
+                },
+                "by_kind": {
+                  "description": "How many, by kind.",
+                  "type": "object",
+                  "required": ["code_or_kernel_shift", "cloud_step", "cloud_drift", "transient_spike", "multimodal_levels", "best_value"],
+                  "properties": {
+                    "code_or_kernel_shift": { "description": "How many of kind code_or_kernel_shift.", "type": "integer", "minimum": 0 },
+                    "cloud_step": { "description": "How many of kind cloud_step.", "type": "integer", "minimum": 0 },
+                    "cloud_drift": { "description": "How many of kind cloud_drift.", "type": "integer", "minimum": 0 },
+                    "transient_spike": { "description": "How many of kind transient_spike.", "type": "integer", "minimum": 0 },
+                    "multimodal_levels": { "description": "How many of kind multimodal_levels.", "type": "integer", "minimum": 0 },
+                    "best_value": { "description": "How many of kind best_value.", "type": "integer", "minimum": 0 }
+                  }
+                }
+              }
             }
           }
         }
@@ -379,6 +407,12 @@
       "type": "object",
       "required": ["name", "version"],
       "properties": { "name": { "description": "The Method's name: findings.", "const": "findings" }, "version": { "description": "The Method's version: 1.", "const": 1 } }
+    },
+    "method_findings_v2": {
+      "description": "The Method, by name and version: findings, version 2.",
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": { "name": { "description": "The Method's name: findings.", "const": "findings" }, "version": { "description": "The Method's version: 2.", "const": 2 } }
     },
     "row_ops_metric": {
       "description": "One metric pooled, without the histogram behind it (the Series' file holds it).",

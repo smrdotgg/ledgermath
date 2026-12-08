@@ -105,7 +105,7 @@ describe("the tree cut from all six Methods", () => {
 	});
 
 	test("adds only v1/findings.json beside the paths the tree cut from two Methods holds", () => {
-		const kinds = [/^v1\/index\.json$/, /^v1\/series\.json$/, /^v1\/findings\.json$/, /^v1\/benchmarks\/[^/]+\.json$/, /^v1\/series\/[0-9a-f]{12}\.json$/, /^v1\/series\/[0-9a-f]{12}\/[0-9]{4}-[0-9]{2}\.json$/, /^v1\/prices\/[^/]+\.json$/, /^v1\/schemas\/[^/]+\.schema\.json$/];
+		const kinds = [/^v1\/index\.json$/, /^v1\/series\.json$/, /^v1\/findings\.json$/, /^v1\/windows\/(?:1d|7d|30d|365d)\.json$/, /^v1\/benchmarks\/[^/]+\.json$/, /^v1\/series\/[0-9a-f]{12}\.json$/, /^v1\/series\/[0-9a-f]{12}\/[0-9]{4}-[0-9]{2}\.json$/, /^v1\/prices\/[^/]+\.json$/, /^v1\/schemas\/[^/]+\.schema\.json$/];
 		for (const path of tree.keys()) expect([path, kinds.some((kind) => kind.test(path))]).toEqual([path, true]);
 		const two = buildApi(sourcesOf(fixture, {}));
 		expect([...tree.keys()].sort()).toEqual([...two.keys(), FINDINGS_PATH].sort());

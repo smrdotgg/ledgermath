@@ -36,7 +36,7 @@ describe("the cards come from", () => {
 		const data = findingsData(tree, ["hash", "sort"]);
 		expect(data.source).toBe("file");
 		expect(data.cards.map((c) => c.id)).toEqual(["aaaaaaaaaaa1", "aaaaaaaaaaa2", "aaaaaaaaaaa3", "aaaaaaaaaaa4", "aaaaaaaaaaa5"]);
-		expect(data.byKind).toEqual({ cloud_drift: 1, code_or_kernel_shift: 2, multimodal_levels: 1, best_value: 1 });
+		expect(data.byKind).toEqual({ cloud_step: 0, cloud_drift: 1, transient_spike: 0, code_or_kernel_shift: 2, multimodal_levels: 1, best_value: 1 });
 		expect(data.bySeverity).toEqual({ high: 2, medium: 1, info: 2 });
 		expect(data.total).toBe(5);
 		expect(data.notes).toEqual([]);

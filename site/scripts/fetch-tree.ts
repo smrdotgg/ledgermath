@@ -48,10 +48,11 @@
  * Exit 0 when the tree is written, 1 when it is not (with why), 2 on a bad command line.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { drawerFiles, publicationOf, seriesFileProblem } from "../src/data/drawers";
-import { baseOf, findingsFile, findingsMismatches, INDEX_PATH, parseFindings, parseIndex, parsePrices, parseSeriesList, publicationMismatches, TreeError, treeFiles, TwoPublications } from "../src/data/tree";
+import { baseOf, findingsFile, findingsMismatches, INDEX_PATH, parseFindings, parseIndex, parsePrices, parseSeriesList, parseWindow, publicationMismatches, TreeError, treeFiles, TwoPublications, windowFiles, windowMismatches } from "../src/data/tree";
 
 export const INDEX_URL = "https://api.ledgermath.com/v1/index.json";
 /** How long one request may take, answer and body together. */
@@ -61,9 +62,9 @@ export const TIMEOUT_MS = 30_000;
  * own check holds its files to (scripts/lib/api-check.ts), so the API's check, not this, is
  * what a growing file meets first.
  */
-export const LIMITS = { index: 1_000_000, seriesList: 10_000_000, prices: 10_000_000, series: 15_000_000, findings: 10_000_000 } as const;
-/** The size limits a reader is given; a Series file's is LIMITS.series when it gives none, the list of findings' LIMITS.findings. */
-export type Limits = { index: number; seriesList: number; prices: number; series?: number; findings?: number };
+export const LIMITS = { index: 1_000_000, seriesList: 10_000_000, prices: 10_000_000, series: 15_000_000, findings: 10_000_000, window: 10_000_000 } as const;
+/** The size limits a reader is given; a Series file's is LIMITS.series when it gives none, the list of findings' LIMITS.findings, a window catalog's LIMITS.window. */
+export type Limits = { index: number; seriesList: number; prices: number; series?: number; findings?: number; window?: number };
 /** How many of the drawers' Series files are fetched at a time over HTTPS. */
 export const DRAWER_CONCURRENCY = 4;
 /** How many times a file answered 403 or 429 is asked for again, and the first wait before it (doubled each time). */
@@ -268,7 +269,17 @@ export async function fetchTree(dir: string, options: FetchOptions = {}): Promis
 			findings = parseFindings(parseJson(bytes, linked.url), linked.url);
 			files.push({ path: linked.path, url: linked.url, bytes });
 		}
-		const mismatches = [...publicationMismatches(index, list!, prices!), ...(findings ? findingsMismatches(index, findings) : [])];
+		// Sliding-window catalogs, when the table of contents links them: verify sha256 and publication consistency.
+		const winMismatches: string[] = [];
+		for (const wFile of windowFiles(index, indexUrl)) {
+			const bytes = await readFile(wFile, limits.window ?? LIMITS.window);
+			const actualSha = createHash("sha256").update(bytes).digest("hex");
+			if (actualSha !== wFile.sha256) winMismatches.push(`window ${wFile.window}'s sha256: ${wFile.sha256} and ${actualSha}`);
+			const catalog = parseWindow(parseJson(bytes, wFile.url), wFile.url);
+			winMismatches.push(...windowMismatches(index, catalog));
+			files.push({ path: wFile.path, url: wFile.url, bytes });
+		}
+		const mismatches = [...publicationMismatches(index, list!, prices!), ...(findings ? findingsMismatches(index, findings) : []), ...winMismatches];
 		return { index, files, list: list!, prices: prices!, mismatches };
 	};
 
