@@ -123,8 +123,8 @@ const REPOSITORY = resolve(import.meta.dir, "..", "..");
  * its body again, among it), the check counting both fonts where a browser fetches one.
  * 222,576 bytes on 4 December 2026 (557 Series); raised to 500,000 for comfortable headroom as
  * operation pages grow. 504,131 bytes on 8 December 2026 (findings/index.html with 497 findings
- * across 2,102 Series; next heaviest op/s3_throughput/index.html at 388,563); raised to 1,000,000
- * for headroom across the v2 fleet and upcoming machines.
+ * across 650 Series of 2,102 published Series; next heaviest op/s3_throughput/index.html at
+ * 388,563); raised to 1,000,000 for headroom across the v2 fleet and upcoming machines.
  */
 export const BUDGET_BYTES = 1_000_000;
 /**
@@ -142,7 +142,8 @@ export const SCRIPT_BUDGET_BYTES = 120_000;
  * The most one lazy page chunk may weigh, compressed. The largest, assets/regions-*.js, reached
  * 36,682 bytes on 4 December 2026; raised to 100,000 for comfortable headroom as region and
  * operation chunks grow. Reached 99,857 bytes on 8 December 2026 (assets/findings-page-*.js with
- * 497 findings across 2,102 Series); raised to 250,000 for headroom across the v2 fleet.
+ * 497 findings across 650 Series of 2,102 published Series); raised to 250,000 for headroom
+ * across the v2 fleet.
  */
 export const CHUNK_BUDGET_BYTES = 250_000;
 /**
