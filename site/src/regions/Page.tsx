@@ -10,6 +10,7 @@
 import { createMemo, createSignal, For, onSettled, Show, type Signal } from "solid-js";
 import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, type PageData, type RegionsData, type TimetableCell } from "../data";
+import type { SiteWindow } from "../data/windows";
 import { forgetKept, kept, windowOf, WindowSwitch } from "../windows";
 import { createLoader, Inspector } from "../home/Inspector";
 import { savesData } from "../home/loader";
@@ -31,7 +32,8 @@ const SHORT: Record<string, string> = {
 };
 
 /** DRAWERS: the address of the site's drawers pack, or null when the build made none (scripts/build.ts). */
-export default function RegionsPage(props: { data: PageData; regions: RegionsData; drawers?: string | null }) {
+/** SHOWN: the window REGIONS is of (Windowed's, src/windows.tsx), which the still-collecting words count in; the reader's when not given. */
+export default function RegionsPage(props: { data: PageData; regions: RegionsData; shown?: SiteWindow; drawers?: string | null }) {
 	const data = props.data;
 	const { regions, matrices, machine } = props.regions;
 	const host = data.machines.find((m) => m.instanceType === machine) ?? data.machines[0]!;
@@ -73,7 +75,7 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 	const grid = createMemo(() => matrix().cells.map((row) => row.map((c) => value(isCell(c) ? c : null))));
 	const scale = createMemo(() => speedScale(grid().flat(), measure()));
 	/** Beside the caption while the matrix shown is still mostly dashes: when it should be filled. */
-	const notice = createMemo(() => collecting(measure(), matrix().cells, pct(), windowOf(data.windows), data.windows.available));
+	const notice = createMemo(() => collecting(measure(), matrix().cells, pct(), props.shown ?? windowOf(data.windows), data.windows.available, props.regions.cadence?.[matrix().key]));
 	/** Drawing only: the cell's colour in each theme, by its place between the fastest and slowest on a log scale. */
 	const colours = (v: number | null) => cellColours(scale()?.t(v) ?? null);
 	/** The control that opened the drawer, which Close gives the focus back to. */

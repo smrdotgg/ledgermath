@@ -744,6 +744,8 @@ export type TimetableCell = {
 	p99: number | null;
 	/** Null too where the Method publishes none: too few operations for a 99.9th percentile yet. */
 	p99_9: number | null;
+	/** The successful operations the percentiles are of, pooled across counted Runs (ops v1's metric count, requests v1/v2's total count); absent for runs v1. */
+	ops?: number;
 	/** Runs v1's time per repetition across counted Runs, in nanoseconds. */
 	runs: { p5: number | null; p50: number | null; p95: number | null; count: number } | null;
 	/**
@@ -805,6 +807,9 @@ export function matchesRow(def: RowDef, row: SeriesRow): boolean {
 
 type Loose = Record<string, any>;
 
+/** A pooled metric's or phase's count of operations, where it gives one. */
+const opsCount = (m: Loose | null | undefined): number | undefined => (typeof m?.count === "number" ? m.count : undefined);
+
 export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 	const d = row.derivations as Loose;
 	const runsV1 = d.runs_v1 as Loose | undefined;
@@ -816,6 +821,7 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 	let p99: number | null = null;
 	let p99_9: number | null = null;
 	let opsRate: Loose | null | undefined;
+	let pooled: number | undefined;
 	let counted: number = runsV1?.counted_runs ?? 0;
 	let failed: number = runsV1?.failed_runs ?? 0;
 	let absent: string | null = runsV1 ? (runs ? (p50 === null ? "the median is given as null: infinite or undefined" : null) : "no Run of this Series counts yet") : "Method runs v1 does not derive this Series";
@@ -828,6 +834,7 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 		p50 = m?.p50_ns ?? null;
 		p99 = m?.p99_ns ?? null;
 		p99_9 = m?.p99_9_ns ?? null;
+		pooled = opsCount(m);
 		opsRate = ops?.pool?.bytes_per_second as Loose | null | undefined;
 		absent = !ops ? "Method ops v1 does not derive this Series" : !m ? `no counted Run gave the ${def.metric} metric yet` : p50 === null ? "too few operations for a median" : null;
 	} else {
@@ -841,6 +848,7 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 			p50 = total?.p50 ?? null;
 			p99 = total?.p99 ?? null;
 			p99_9 = total?.["p99.9"] ?? null;
+			pooled = opsCount(total);
 			absent = !total ? "no counted Run gave a request yet" : p50 === null ? "too few requests for a median" : null;
 		} else if (def.benchmark.startsWith("http_")) {
 			absent = runsV1 && runsV1.counted_runs === 0 ? "no Run of this Series counts yet" : "Method requests does not derive this Series yet";
@@ -864,6 +872,7 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 		p50,
 		p99,
 		p99_9,
+		...(pooled !== undefined ? { ops: pooled } : {}),
 		runs,
 		rate,
 		rateMethod: rate === null ? null : opsRate != null ? "ops_v1" : "runs_v1",

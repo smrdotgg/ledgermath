@@ -17,7 +17,7 @@
 // The flags beside a P50 (Flags) are the page's data's, made at build time for each window.
 import { createContext, createSignal, For, Show, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { type Flag, type SiteWindow, WINDOW_LABELS, type WindowInfo, windowOfValue, windowTitle } from "./data/windows";
+import { type Flag, type Shown, type SiteWindow, shownIn, WINDOW_LABELS, type WindowInfo, windowOfValue, windowTitle } from "./data/windows";
 
 /** The window the reader picked, for the tab; null until they pick one (or an address names one): the page's default. */
 const [picked, setPicked] = createSignal<SiteWindow | null>(null);
@@ -182,25 +182,24 @@ export function forgetKept(): (key: string) => void {
 
 /**
  * A page's figures in the reader's window: BAKED (the default window's, in the page's chunk) or the
- * pack of the window picked, once fetched; until then the page stays in the window it last showed.
- * The page is rendered again, whole, when its figures change, keeping what kept holds.
+ * pack of the window picked, once fetched; until then the page stays in the window it last showed
+ * (shownIn, src/data/windows.ts). The page is rendered again, whole, when its figures change,
+ * keeping what kept holds. CHILDREN is given the window the figures are of too, which is the
+ * reader's only once its pack is in.
  */
-export function Windowed<T>(props: { info: WindowInfo; baked: T; packs: Record<string, string>; children: (value: T) => JSX.Element }) {
+export function Windowed<T>(props: { info: WindowInfo; baked: T; packs: Record<string, string>; children: (value: T, shown: SiteWindow) => JSX.Element }) {
 	const scope: Scope = { info: props.info, packs: props.packs, kept: new Map() };
-	let last: T = props.baked;
-	const value = (): T => {
-		const w = windowOf(props.info);
-		const url = w === props.info.default ? undefined : props.packs[w];
-		if (!url) return (last = props.baked);
-		const got = held()[url];
-		if (got !== undefined) return (last = got as T);
-		if (!asked.has(url) && !failed().includes(url)) queueMicrotask(() => loadPack(url));
-		return last;
+	let last: Shown<T> = { value: props.baked, window: props.info.default };
+	const shown = (): Shown<T> => {
+		const next = shownIn(props.info, windowOf(props.info), props.packs, held(), props.baked, last);
+		const url = next.load;
+		if (url && !asked.has(url) && !failed().includes(url)) queueMicrotask(() => loadPack(url));
+		return (last = next.shown);
 	};
 	return (
 		<ScopeContext value={scope}>
-			<Show when={value()} keyed>
-				{(v: T) => props.children(v)}
+			<Show when={shown()} keyed>
+				{(s: Shown<T>) => props.children(s.value, s.window)}
 			</Show>
 		</ScopeContext>
 	);

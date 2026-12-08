@@ -4,7 +4,7 @@
 // Same-AZ vs Cross-AZ card's rows. Nothing here computes a figure but the card's P99/P50 (as the
 // home timetable says it, of the two percentiles one Method published for the same Series): every
 // other is a cell's, said in another unit at most.
-import type { AzCard, AzFigure, AzKey, Cells, MatrixKey, Shown, TimetableCell, TimetableRow } from "../data";
+import type { AzCard, AzFigure, AzKey, Cadence, Cells, MatrixKey, Shown, TimetableCell, TimetableRow } from "../data";
 import { opPath } from "../data/ops";
 import { type SiteWindow, WINDOW_LABELS } from "../data/windows";
 import { costSaid, duration, exactly, rate, tail } from "../home/format";
@@ -93,44 +93,58 @@ export const caption = (measure: Measure, row: Pick<TimetableRow, "label">, pct:
 
 // ---------------------------------------------------------------- still collecting
 
-/** The matrices' schedule: every Region boots once every 12 hours, and each boot gives a latency Series 50 operations. */
-export const BOOT_HOURS = 12;
-export const OPS_PER_BOOT = 50;
 /** More dashes than this of the 49, and the line above the matrix says it is still collecting. */
 export const COLLECTING_ABOVE = 8;
-/** The operations a figure needs: a median two, P99 a hundred, P99.9 a thousand. */
+/** The successful operations a percentile needs: a median two, P99 a hundred, P99.9 a thousand. */
 const NEEDS: Record<Pct, number> = { p50: 2, p99: 100, p99_9: 1000 };
-/** An aged Run counts only once objects seeded two days earlier exist. */
-const AGED_WAIT_HOURS = 48;
 const WINDOW_DAYS: Record<SiteWindow, number> = { "1d": 1, "7d": 7, "30d": 30, "365d": 365, all: Number.POSITIVE_INFINITY };
-/** The most operations window W can hold of one Series. */
-const capacity = (w: SiteWindow) => WINDOW_DAYS[w] * (24 / BOOT_HOURS) * OPS_PER_BOOT;
 
 /** A wait said in hours up to three days, else in days. */
-export const etaSaid = (hours: number) => (hours <= 72 ? `~${hours} hours` : `~${Math.round(hours / 24)} days`);
+export const etaSaid = (hours: number) => (hours <= 72 ? `~${Math.round(hours)} hours` : `~${Math.round(hours / 24)} days`);
 
-/** The hours until cell C has a figure at NEED operations, at the schedule's pace. */
-function hoursFor(measure: Measure, c: TimetableCell | null, need: number): number {
-	const counted = c?.counted ?? 0;
-	const boots = Math.max(1, Math.ceil((need - counted * OPS_PER_BOOT) / OPS_PER_BOOT));
-	const wait = measure === "aged" && counted === 0 ? AGED_WAIT_HOURS - BOOT_HOURS : 0;
-	return wait + boots * BOOT_HOURS;
-}
+/** One dash still to fill: what it has, what it needs, and its pace (all in operations, or in counted Runs for a rate). */
+type Dash = { have: number; need: number; perBoot: number; bootsPerDay: number };
+
+/** What window W can hold of one dash's Series. */
+const holds = (d: Dash, w: SiteWindow) => WINDOW_DAYS[w] * d.bootsPerDay * d.perBoot >= d.need;
+/** The hours until dash D has its figure: the boots it still needs, at its machine's boots a day. */
+const hoursOf = (d: Dash) => Math.max(1, Math.ceil((d.need - d.have) / d.perBoot)) * (24 / d.bootsPerDay);
 
 /**
  * The few words beside the caption while more than COLLECTING_ABOVE cells of the matrix shown are
- * dashes: when the slowest of them should have its figure, or the window it needs when WINDOW
- * cannot hold enough operations for it (P99.9 in a day or a week). Null when the matrix is filled.
+ * dashes. CADENCE is each cell's pace on the machine shown (src/data/cadence.ts, from schedule.json);
+ * a dash the schedule never fills is left out. Where WINDOW (the window the matrix is of) cannot
+ * hold enough operations for every dash, the words name the shortest longer window that can (for
+ * more cells, or for any where no cell can have its figure in WINDOW), or say the window is too
+ * short; otherwise, when the slowest dash should have its figure: its
+ * successful operations so far against what the percentile needs (a rate, one counted Run).
  */
-export function collecting(measure: Measure, cells: readonly Cells[], pct: Pct, window: SiteWindow, available: readonly SiteWindow[]): string | null {
-	const missing = cells.flat().map((c) => ("id" in c ? c : null)).filter((c) => cellValue(measure, c, pct) === null);
-	if (missing.length <= COLLECTING_ABOVE) return null;
-	const need = measure === "throughput" ? NEEDS.p50 : NEEDS[pct];
-	if (need > capacity(window)) {
-		const longer = available.find((w) => need <= capacity(w));
-		if (longer) return `${pctPill(pct)} needs the ${WINDOW_LABELS[longer].short} window`;
+export function collecting(measure: Measure, cells: readonly Cells[], pct: Pct, window: SiteWindow, available: readonly SiteWindow[], cadence: readonly (readonly (Cadence | null)[])[] | undefined): string | null {
+	let dashes = 0;
+	let filled = 0;
+	const dashed: Dash[] = [];
+	cells.forEach((row, i) =>
+		row.forEach((c, j) => {
+			const cell = "id" in c ? c : null;
+			if (cellValue(measure, cell, pct) !== null) return void filled++;
+			dashes++;
+			const pace = cadence?.[i]?.[j];
+			if (!pace) return;
+			const [bootsPerDay, opsPerBoot] = pace;
+			dashed.push(measure === "throughput" ? { have: cell?.counted ?? 0, need: 1, perBoot: 1, bootsPerDay } : { have: cell?.ops ?? 0, need: NEEDS[pct], perBoot: opsPerBoot, bootsPerDay });
+		}),
+	);
+	if (dashes <= COLLECTING_ABOVE || dashed.length === 0) return null;
+	const short = dashed.filter((d) => !holds(d, window));
+	if (short.length) {
+		const longer = available.filter((w) => WINDOW_DAYS[w] > WINDOW_DAYS[window]).sort((a, b) => WINDOW_DAYS[a] - WINDOW_DAYS[b]).find((w) => short.every((d) => holds(d, w)));
+		const name = measure === "throughput" ? "a rate" : pctPill(pct);
+		if (!longer) return `Window too short for ${name}`;
+		const w = WINDOW_LABELS[longer].short;
+		// No cell has its figure, nor can in WINDOW: only the longer window shows any.
+		return filled === 0 && short.length === dashed.length ? `${name} needs the ${w} window` : `${w} for more ${name} cells`;
 	}
-	return `Collecting data · ${etaSaid(Math.max(...missing.map((c) => hoursFor(measure, c, need))))}`;
+	return `Collecting data · ${etaSaid(Math.max(...dashed.map(hoursOf)))}`;
 }
 
 // ---------------------------------------------------------------- the Same-AZ vs Cross-AZ card

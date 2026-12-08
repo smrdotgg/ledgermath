@@ -92,6 +92,7 @@ export function windowViews(tree: Tree): WindowViews {
  * (src/windows.tsx), which swaps NAME for the reader's window's.
  */
 export function windowedModule(opts: { imports: string[]; windows: string; name: string; type: string; value: unknown; packs: Partial<Record<SiteWindow, string>>; consts?: string[]; component: string; render: string }): string {
+	// RENDER may name `shown` too: the window NAME is of (Windowed's), which is the reader's only once its pack is in.
 	return [
 		...opts.imports,
 		`import { Windowed } from ${JSON.stringify(opts.windows)};`,
@@ -99,7 +100,7 @@ export function windowedModule(opts: { imports: string[]; windows: string; name:
 		`const packs: Record<string, string> = ${JSON.stringify(opts.packs)};`,
 		...(opts.consts ?? []),
 		`export default function ${opts.component}(props: { data: PageData }) {`,
-		`\treturn <Windowed info={props.data.windows} baked={baked} packs={packs}>{(${opts.name}: ${opts.type}) => ${opts.render}}</Windowed>;`,
+		`\treturn <Windowed info={props.data.windows} baked={baked} packs={packs}>{(${opts.name}: ${opts.type}, shown) => ${opts.render}}</Windowed>;`,
 		"}",
 		"",
 	].join("\n");

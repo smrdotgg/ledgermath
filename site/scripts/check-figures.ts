@@ -528,7 +528,7 @@ export function checkFigures(
 		else claim(what);
 		// Still collecting: present only while the default matrix is mostly dashes, and its words the page's own.
 		const notice = elements(body, (e) => hasClass(e, "rg-collecting"))[0];
-		const expectedNotice = collecting("throughput", matrix.cells, "p50", data.windows.default, data.windows.available);
+		const expectedNotice = collecting("throughput", matrix.cells, "p50", data.windows.default, data.windows.available, data.regions.cadence?.[matrix.key]);
 		const noticeText = notice ? normalizeSpace(textOf(notice)) : null;
 		if (noticeText !== expectedNotice) say(`/regions says ${JSON.stringify(noticeText)} beside the caption; expected ${JSON.stringify(expectedNotice)}`);
 		else if (notice) claim(notice);
