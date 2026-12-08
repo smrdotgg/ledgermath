@@ -135,6 +135,27 @@
       ]
     },
     {
+      "name": "compress",
+      "builds": ["static"],
+      "samples": 5,
+      "timeout_seconds": 120,
+      "instance_types": ["c8gn.24xlarge", "c8i.24xlarge", "c8a.24xlarge", "c8i.2xlarge", "c8g.2xlarge"],
+      "params": [
+        { "algorithm": "zstd", "direction": "compress", "level": 1, "size_bytes": 65536 },
+        { "algorithm": "zstd", "direction": "decompress", "level": 1, "size_bytes": 65536 },
+        { "algorithm": "zstd", "direction": "compress", "level": 3, "size_bytes": 65536 },
+        { "algorithm": "zstd", "direction": "decompress", "level": 3, "size_bytes": 65536 },
+        { "algorithm": "lz4", "direction": "compress", "level": 1, "size_bytes": 65536 },
+        { "algorithm": "lz4", "direction": "decompress", "level": 1, "size_bytes": 65536 },
+        { "algorithm": "zstd", "direction": "compress", "level": 1, "size_bytes": 1048576 },
+        { "algorithm": "zstd", "direction": "decompress", "level": 1, "size_bytes": 1048576 },
+        { "algorithm": "zstd", "direction": "compress", "level": 3, "size_bytes": 1048576 },
+        { "algorithm": "zstd", "direction": "decompress", "level": 3, "size_bytes": 1048576 },
+        { "algorithm": "lz4", "direction": "compress", "level": 1, "size_bytes": 1048576 },
+        { "algorithm": "lz4", "direction": "decompress", "level": 1, "size_bytes": 1048576 }
+      ]
+    },
+    {
       "name": "memory_read_random",
       "builds": ["static"],
       "samples": 10,
@@ -276,6 +297,27 @@
         { "algorithm": "sha256", "size_bytes": 1048576 },
         { "algorithm": "crc32", "size_bytes": 104857600 },
         { "algorithm": "sha256", "size_bytes": 104857600 }
+      ]
+    },
+    {
+      "name": "hash",
+      "builds": ["static"],
+      "samples": 5,
+      "timeout_seconds": 120,
+      "instance_types": ["c8gn.24xlarge", "c8i.24xlarge", "c8a.24xlarge", "c8i.2xlarge", "c8g.2xlarge"],
+      "params": [
+        { "algorithm": "blake3", "size_bytes": 64 },
+        { "algorithm": "blake3", "size_bytes": 4096 },
+        { "algorithm": "blake3", "size_bytes": 65536 },
+        { "algorithm": "blake3", "size_bytes": 1048576 },
+        { "algorithm": "xxh3_64", "size_bytes": 64 },
+        { "algorithm": "xxh3_64", "size_bytes": 4096 },
+        { "algorithm": "xxh3_64", "size_bytes": 65536 },
+        { "algorithm": "xxh3_64", "size_bytes": 1048576 },
+        { "algorithm": "crc32c", "size_bytes": 64 },
+        { "algorithm": "crc32c", "size_bytes": 4096 },
+        { "algorithm": "crc32c", "size_bytes": 65536 },
+        { "algorithm": "crc32c", "size_bytes": 1048576 }
       ]
     },
     {
