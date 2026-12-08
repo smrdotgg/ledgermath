@@ -275,6 +275,18 @@ describe("schedule.json", () => {
 		for (const entry of FILE.benchmarks.filter((candidate) => candidate.name === "http_put" || candidate.name === "s3_put_throughput")) {
 			expect(["s3_scratch", "s3_express"]).toContain(entry.service as string);
 			for (const params of entry.params) expect(String(params.key_prefix)).toStartWith(`${SCRATCH_PREFIX}`);
+			if (entry.name === "s3_put_throughput") {
+				// Keep S3 Express runs strictly within 240s so credentials never expire mid-Run (5-minute session).
+				if (entry.service === "s3_express") expect(entry.timeout_seconds).toBeLessThanOrEqual(240);
+				for (const params of entry.params) {
+					if (params.mode === "mpu") {
+						const obj = Number(params.object_bytes);
+						const part = Number(params.part_bytes);
+						const numParts = Math.ceil(obj / part);
+						if (numParts > 1) expect(part).toBeGreaterThanOrEqual(5 * 1024 * 1024);
+					}
+				}
+			}
 		}
 	});
 

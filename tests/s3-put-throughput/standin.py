@@ -29,9 +29,12 @@ import sys
 import threading
 import time
 import urllib.parse
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape as xml_escape
 
 DOMAIN = "s3.lm.test"
 CANONICAL = "s3-put-r-w.lm.test"
+MIN_MPU_PART_BYTES = 5 * 1024 * 1024
 
 # ---- Castagnoli CRC32C (polynomial 0x82F63B78 reflected) ----
 
@@ -258,6 +261,8 @@ def handle_request(conn, req, log_path, scheme):
         "number": num,
         "body_len": len(req_body),
     }
+    if method == "POST" and "uploadId" in qs and req_body:
+        log_entry["body_text"] = req_body.decode("utf-8", "replace")
     if req_body and len(req_body) <= 1048576:
         log_entry["body_sha256"] = hashlib.sha256(req_body).hexdigest()
         log_entry["body_crc32c"] = crc32c_b64(req_body)
@@ -278,14 +283,32 @@ def handle_request(conn, req, log_path, scheme):
 
     # 1. CreateMultipartUpload: POST /<key>?uploads
     if method == "POST" and "uploads" in qs:
-        uid = next_upload_id()
+        if what == "create200error":
+            body = (b'<?xml version="1.0" encoding="UTF-8"?>\n'
+                    b'<Error><Code>InternalError</Code><Message>Simulated create 200 error</Message>'
+                    b'<RequestId>' + request_id.encode("ascii") + b'</RequestId></Error>')
+            head = ("HTTP/1.1 200 OK\r\nx-amz-request-id: %s\r\nDate: %s\r\n"
+                    "Content-Type: application/xml\r\nContent-Length: %d\r\n\r\n"
+                    % (request_id, http_date(), len(body))).encode("ascii")
+            conn.sendall(head + body)
+            return True
+        if what == "xmlentities":
+            global _mpu_seq
+            with _state_lock:
+                _mpu_seq += 1
+                seq = _mpu_seq
+            uid = 'LM+Upload/%06d&a<b>"\'' % seq
+            uid_xml = "LM&#43;Upload&#x2F;%06d&amp;a&lt;b&gt;&quot;&apos;" % seq
+        else:
+            uid = next_upload_id()
+            uid_xml = xml_escape(uid)
         algo = header(req, "x-amz-checksum-algorithm")
         with _state_lock:
             _uploads[uid] = {"key": path, "algo": algo, "parts": {}}
         body = ('<?xml version="1.0" encoding="UTF-8"?>\n'
                 '<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
                 '<Bucket>standin</Bucket><Key>%s</Key><UploadId>%s</UploadId>'
-                '</InitiateMultipartUploadResult>' % (path.lstrip("/"), uid)).encode("utf-8")
+                '</InitiateMultipartUploadResult>' % (xml_escape(path.lstrip("/")), uid_xml)).encode("utf-8")
         head = ("HTTP/1.1 200 OK\r\nx-amz-request-id: %s\r\nDate: %s\r\n"
                 "Content-Type: application/xml\r\n%sContent-Length: %d\r\n\r\n"
                 % (request_id, http_date(), conn_hdr, len(body))).encode("ascii")
@@ -311,42 +334,72 @@ def handle_request(conn, req, log_path, scheme):
             conn.sendall(head + body)
             return True
 
-        xml_text = req_body.decode("utf-8", "replace")
-        part_tags = re.findall(r"<Part>(.*?)</Part>", xml_text, flags=re.S)
+        if what == "completeabortreset":
+            # Drops connection WITHOUT committing the upload -> AbortMultipartUpload must clean it up.
+            return False
+
+        try:
+            root = ET.fromstring(req_body)
+        except ET.ParseError as err:
+            conn.sendall(xml_error(400, "Bad Request", "MalformedXML", str(err), request_id))
+            return True
+        if root.tag != "CompleteMultipartUpload":
+            conn.sendall(xml_error(400, "Bad Request", "MalformedXML", "Unexpected root element", request_id))
+            return True
+        part_elems = root.findall("Part")
+
         with _state_lock:
             up = _uploads.get(uid)
             if up is None or up["key"] != path:
                 conn.sendall(xml_error(404, "Not Found", "NoSuchUpload", "The specified upload does not exist", request_id))
                 return True
-            if len(part_tags) != len(up["parts"]):
+            if len(part_elems) != len(up["parts"]):
                 conn.sendall(xml_error(400, "Bad Request", "InvalidPart", "Part count mismatch", request_id))
                 return True
             total_size = 0
-            for idx, pxml in enumerate(part_tags, start=1):
-                m_num = re.search(r"<PartNumber>(\d+)</PartNumber>", pxml)
-                m_etag = re.search(r"<ETag>(.*?)</ETag>", pxml)
-                if not m_num or not m_etag or int(m_num.group(1)) != idx:
+            for idx, pelem in enumerate(part_elems, start=1):
+                el_num = pelem.find("PartNumber")
+                el_etag = pelem.find("ETag")
+                if el_num is None or el_etag is None or (el_num.text or "").strip() != str(idx):
                     conn.sendall(xml_error(400, "Bad Request", "InvalidPartOrder", "Invalid part order", request_id))
                     return True
                 stored = up["parts"].get(idx)
-                if not stored or stored["etag"] != m_etag.group(1):
+                if not stored or stored["etag"] != (el_etag.text or ""):
                     conn.sendall(xml_error(400, "Bad Request", "InvalidPart", "ETag mismatch for part %d" % idx, request_id))
                     return True
+                if len(part_elems) > 1 and idx < len(part_elems) and stored["size"] < MIN_MPU_PART_BYTES:
+                    conn.sendall(xml_error(400, "Bad Request", "EntityTooSmall", "Non-final part %d smaller than 5 MiB" % idx, request_id))
+                    return True
                 if up["algo"] == "CRC32C":
-                    m_crc = re.search(r"<ChecksumCRC32C>(.*?)</ChecksumCRC32C>", pxml)
-                    if not m_crc or m_crc.group(1) != stored["crc32c"]:
+                    el_crc = pelem.find("ChecksumCRC32C")
+                    if el_crc is None or (el_crc.text or "") != stored["crc32c"]:
                         conn.sendall(xml_error(400, "Bad Request", "InvalidPart", "CRC32C mismatch for part %d" % idx, request_id))
                         return True
                 total_size += stored["size"]
-            final_etag = '"%s-%d"' % (hashlib.md5(uid.encode("utf-8")).hexdigest(), len(part_tags))
+            final_etag = '"%s-%d"' % (hashlib.md5(uid.encode("utf-8")).hexdigest(), len(part_elems))
             del _uploads[uid]
             _objects[path] = {"etag": final_etag, "size": total_size}
+
+        if what == "completecommitreset":
+            # Committed the object in S3, then dropped the socket before replying!
+            return False
 
         body = ('<?xml version="1.0" encoding="UTF-8"?>\n'
                 '<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
                 '<Location>https://standin%s</Location><Bucket>standin</Bucket><Key>%s</Key>'
                 '<ETag>%s</ETag></CompleteMultipartUploadResult>'
-                % (path, path.lstrip("/"), final_etag)).encode("utf-8")
+                % (xml_escape(path), xml_escape(path.lstrip("/")), xml_escape(final_etag))).encode("utf-8")
+        if what == "slowcomplete":
+            # Streams periodic whitespace keepalives over 600 ms before final XML.
+            head = ("HTTP/1.1 200 OK\r\nx-amz-request-id: %s\r\nDate: %s\r\n"
+                    "Content-Type: application/xml\r\nTransfer-Encoding: chunked\r\n%s\r\n"
+                    % (request_id, http_date(), conn_hdr)).encode("ascii")
+            conn.sendall(head)
+            for _ in range(4):
+                time.sleep(0.15)
+                conn.sendall(b"4\r\n    \r\n")
+            conn.sendall((b"%x\r\n" % len(body)) + body + b"\r\n0\r\n\r\n")
+            return what != "close"
         if what == "chunkedcomplete":
             # Simulates S3 whitespace keep-alives streamed over Transfer-Encoding: chunked.
             head = ("HTTP/1.1 200 OK\r\nx-amz-request-id: %s\r\nDate: %s\r\n"
@@ -368,13 +421,21 @@ def handle_request(conn, req, log_path, scheme):
         if what == "partfail" and part_num == 2:
             conn.sendall(xml_error(500, "Internal Server Error", "InternalError", "Simulated part failure", request_id))
             return True
-        if what == "slowpart" and part_num == 4:
+        if what == "partfailall":
+            conn.sendall(xml_error(500, "Internal Server Error", "InternalError", "Simulated part failure", request_id))
+            return True
+        if what == "slowpart" and part_num == 2:
             time.sleep(0.25)
+        if what == "slowpartsdeadline":
+            time.sleep(0.45)
         err_code, err_msg = verify_payload_headers(req, req_body)
         if err_code:
             conn.sendall(xml_error(400, "Bad Request", err_code, err_msg, request_id))
             return True
-        etag = '"%s"' % hashlib.md5(req_body).hexdigest()
+        if what == "xmlentities":
+            etag = '"etag&<part%d>\'"' % part_num
+        else:
+            etag = '"%s"' % hashlib.md5(req_body).hexdigest()
         c32 = crc32c_b64(req_body) if header(req, "x-amz-checksum-crc32c") else ""
         s256 = base64.b64encode(hashlib.sha256(req_body).digest()).decode("ascii") if header(req, "x-amz-checksum-sha256") else ""
         with _state_lock:
@@ -390,6 +451,9 @@ def handle_request(conn, req, log_path, scheme):
 
     # 4. Single-object PUT: PUT /<key>
     if method == "PUT":
+        if what == "putfail":
+            conn.sendall(xml_error(500, "Internal Server Error", "InternalError", "Simulated PUT failure", request_id))
+            return True
         err_code, err_msg = verify_payload_headers(req, req_body)
         if err_code:
             conn.sendall(xml_error(400, "Bad Request", err_code, err_msg, request_id))
@@ -406,7 +470,10 @@ def handle_request(conn, req, log_path, scheme):
     if method == "DELETE" and "uploadId" in qs:
         uid = qs["uploadId"][0]
         with _state_lock:
-            _uploads.pop(uid, None)
+            existed = _uploads.pop(uid, None) is not None
+        if not existed:
+            conn.sendall(xml_error(404, "Not Found", "NoSuchUpload", "The specified upload does not exist", request_id))
+            return what != "close"
         head = ("HTTP/1.1 204 No Content\r\nx-amz-request-id: %s\r\nDate: %s\r\n%s\r\n"
                 % (request_id, http_date(), conn_hdr)).encode("ascii")
         conn.sendall(head)

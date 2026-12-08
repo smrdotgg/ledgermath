@@ -160,7 +160,7 @@ SERVICE_SETS = {
     "s3_put_throughput": [
         dict(mode="put", object_bytes=65536, key_prefix="scratch/s3_put_throughput/v1", key_mode="spread_prefix",
              concurrency=2, duration_ms=200, scheme="https", payload_hash="unsigned", auth="sigv4", **_TLS),
-        dict(mode="mpu", object_bytes=262144, part_bytes=65536, key_prefix="scratch/s3_put_throughput/v1",
+        dict(mode="mpu", object_bytes=262144, part_bytes=262144, key_prefix="scratch/s3_put_throughput/v1",
              key_mode="spread_prefix", concurrency=2, scheme="https", payload_hash="unsigned", auth="s3express", **_TLS),
     ],
     "net_region_mesh": [dict(target_region="eu-west-1", gap_mean_ms=50, budget_seconds=120, **_TLS)],

@@ -59,11 +59,14 @@
 #define CTRL_BODY_CAP 65536
 #define MAX_CONCURRENCY 512
 #define MAX_MPU_PARTS 10000
+#define MIN_MPU_PART_BYTES (5ULL * 1024ULL * 1024ULL)
 #define MAX_SAMPLE_SECS 1024
 #define MAX_DISTINCT_IPS 256
 #define DEADLINE_REPEAT_MS 5
 #define PUT_CLEANUP_BUDGET_MS 15000
-#define SEC_BUCKET_CHUNK_BYTES (4ULL * 1024ULL * 1024ULL)
+#define DEFAULT_COMPLETE_TIMEOUT_MS 120000ULL
+#define DEFAULT_CLEANUP_RESERVE_MS 20000ULL
+#define MAX_OP_TIMEOUT_MS 600000ULL
 
 #ifndef sigev_notify_thread_id
 #define sigev_notify_thread_id _sigev_un._tid
@@ -105,6 +108,9 @@ static struct {
     unsigned concurrency;
     uint64_t duration_ms;
     uint64_t timeout_ms;
+    uint64_t complete_timeout_ms;
+    uint64_t cleanup_reserve_ms;
+    uint64_t run_deadline_ms;
     scheme_mode scheme;
     payload_hash_mode payload_hash;
     bool cleanup;
@@ -133,11 +139,16 @@ static uint32_t g_distinct_ips[MAX_DISTINCT_IPS];
 static unsigned g_distinct_ip_count;
 
 /* Barrier-coordinated sample state (mutated by main between barriers). */
+static pthread_barrier_t g_ready_barrier;
 static pthread_barrier_t g_start_barrier;
 static pthread_barrier_t g_end_barrier;
 static worker_task g_task;
 static unsigned g_sample_index;
 static bool g_sample_counted;
+static uint64_t g_process_start_mono_ns;    /* CLOCK_MONOTONIC at process start */
+static uint64_t g_run_hard_deadline_ns;     /* CLOCK_MONOTONIC: overall Run hard deadline (0 if unbounded) */
+static uint64_t g_run_work_deadline_ns;     /* CLOCK_MONOTONIC: stop dispatching new work to preserve cleanup window */
+static uint64_t g_mpu_work_deadline_ns;     /* CLOCK_MONOTONIC: per-sample absolute deadline for MPU work */
 static uint64_t g_sample_start_ns;          /* lm_now_ns() at sample start (for per_second_bps) */
 static uint64_t g_sample_deadline_ns;       /* CLOCK_MONOTONIC: no PUT starts after it */
 static uint64_t g_sample_hard_deadline_ns;  /* CLOCK_MONOTONIC: hard cut-off for PUT/cleanup */
@@ -318,14 +329,18 @@ static void read_params(void) {
         if (P.object_bytes == 0 || P.object_bytes > (100ULL << 30)) {
             lm_usage("parameter object_bytes in mpu mode must be 1 to 107374182400");
         }
-        const char *default_part = lm_quick() ? "65536" : "16777216";
+        const char *default_part = lm_quick() ? "262144" : "16777216";
         P.part_bytes = lm_param_u64("part_bytes", default_part);
-        if (P.part_bytes < 1024 || P.part_bytes > (5ULL << 30)) {
-            lm_usage("parameter part_bytes must be 1024 to 5368709120");
+        if (P.part_bytes == 0 || P.part_bytes > (5ULL << 30)) {
+            lm_usage("parameter part_bytes must be 1 to 5368709120");
         }
         uint64_t np = (P.object_bytes + P.part_bytes - 1) / P.part_bytes;
         if (np == 0 || np > MAX_MPU_PARTS) {
             lm_usage("mpu part count (object_bytes / part_bytes) must be 1 to %d, got %" PRIu64, MAX_MPU_PARTS, np);
+        }
+        if (np > 1 && P.part_bytes < MIN_MPU_PART_BYTES) {
+            lm_usage("parameter part_bytes must be at least %" PRIu64 " (5 MiB) for multi-part uploads (num_parts=%" PRIu64 "), got %" PRIu64,
+                     (uint64_t)MIN_MPU_PART_BYTES, np, P.part_bytes);
         }
         P.num_parts = (uint32_t)np;
         P.last_part_bytes = P.object_bytes - (uint64_t)(P.num_parts - 1) * P.part_bytes;
@@ -360,8 +375,44 @@ static void read_params(void) {
     }
 
     P.timeout_ms = lm_param_u64("timeout_ms", "5000");
-    if (P.timeout_ms == 0 || P.timeout_ms > 600000) {
-        lm_usage("parameter timeout_ms must be 1 to 600000");
+    if (P.timeout_ms == 0 || P.timeout_ms > MAX_OP_TIMEOUT_MS) {
+        lm_usage("parameter timeout_ms must be 1 to %" PRIu64, (uint64_t)MAX_OP_TIMEOUT_MS);
+    }
+
+    bool complete_set = false;
+    uint64_t complete_ms = lm_s3_optional_u64_param("complete_timeout_ms", MAX_OP_TIMEOUT_MS, &complete_set);
+    if (complete_set) {
+        if (complete_ms == 0) lm_usage("parameter complete_timeout_ms must be 1 to %" PRIu64, (uint64_t)MAX_OP_TIMEOUT_MS);
+        P.complete_timeout_ms = complete_ms;
+    } else {
+        P.complete_timeout_ms = P.timeout_ms > DEFAULT_COMPLETE_TIMEOUT_MS ? P.timeout_ms : DEFAULT_COMPLETE_TIMEOUT_MS;
+    }
+
+    const char *run_dl_env = getenv("LM_RUN_DEADLINE_MS");
+    if (run_dl_env != NULL && run_dl_env[0] != '\0') {
+        char *end = NULL;
+        errno = 0;
+        unsigned long long v = strtoull(run_dl_env, &end, 10);
+        if (errno != 0 || end == run_dl_env || *end != '\0' || run_dl_env[0] == '-' || v < 100 || v > 3600000ULL) {
+            lm_usage("LM_RUN_DEADLINE_MS must be 100 to 3600000, got \"%s\"", run_dl_env);
+        }
+        P.run_deadline_ms = (uint64_t)v;
+    }
+
+    bool reserve_set = false;
+    uint64_t reserve_ms = lm_s3_optional_u64_param("cleanup_reserve_ms", 300000ULL, &reserve_set);
+    if (reserve_set) {
+        if (reserve_ms == 0) lm_usage("parameter cleanup_reserve_ms must be 1 to 300000");
+        P.cleanup_reserve_ms = reserve_ms;
+    } else if (P.run_deadline_ms > 0 && P.run_deadline_ms < 3ULL * DEFAULT_CLEANUP_RESERVE_MS) {
+        uint64_t scaled = P.run_deadline_ms / 3ULL;
+        P.cleanup_reserve_ms = scaled > 0 ? scaled : 1ULL;
+    } else {
+        P.cleanup_reserve_ms = DEFAULT_CLEANUP_RESERVE_MS;
+    }
+    if (P.run_deadline_ms > 0 && P.cleanup_reserve_ms >= P.run_deadline_ms) {
+        P.cleanup_reserve_ms = P.run_deadline_ms / 2ULL;
+        if (P.cleanup_reserve_ms == 0) P.cleanup_reserve_ms = 1ULL;
     }
 
     const char *scheme = lm_param("scheme", "https");
@@ -546,12 +597,42 @@ static void set_sndtimeo(worker_t *w, uint64_t ms) {
     w->sndtimeo_ms = ms;
 }
 
+static uint64_t min_deadline(uint64_t a, uint64_t b) {
+    if (a == 0) return b;
+    if (b == 0) return a;
+    return a < b ? a : b;
+}
+
+static uint64_t deadline_after_ms(uint64_t now_ns, uint64_t ms, uint64_t cap_ns) {
+    uint64_t d = now_ns + ms * 1000000ULL;
+    return min_deadline(d, cap_ns);
+}
+
 static uint64_t ms_before_deadline(uint64_t deadline_ns) {
     if (deadline_ns == 0) return P.timeout_ms;
     uint64_t now = lm_s3_monotonic_ns();
     if (now >= deadline_ns) return 0;
-    uint64_t left_ms = (deadline_ns - now + 999999) / 1000000;
-    return left_ms < P.timeout_ms ? left_ms : P.timeout_ms;
+    uint64_t left_ms = (deadline_ns - now + 999999ULL) / 1000000ULL;
+    return left_ms > MAX_OP_TIMEOUT_MS ? MAX_OP_TIMEOUT_MS : left_ms;
+}
+
+static void ensure_nofile_limit(void) {
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0) lm_die("getrlimit(RLIMIT_NOFILE): %s", strerror(errno));
+    rlim_t need_fds = (rlim_t)P.concurrency + 64;
+    if (rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < need_fds) {
+        if (rl.rlim_max == RLIM_INFINITY || rl.rlim_max >= need_fds) {
+            struct rlimit raised = rl;
+            raised.rlim_cur = need_fds;
+            if (setrlimit(RLIMIT_NOFILE, &raised) != 0) {
+                lm_die("RLIMIT_NOFILE soft limit (%llu) is below required minimum %llu (concurrency %u + 64) and could not be raised: %s",
+                       (unsigned long long)rl.rlim_cur, (unsigned long long)need_fds, P.concurrency, strerror(errno));
+            }
+        } else {
+            lm_die("RLIMIT_NOFILE hard limit (%llu) is below required minimum %llu (concurrency %u + 64); raise ulimit -n",
+                   (unsigned long long)rl.rlim_max, (unsigned long long)need_fds, P.concurrency);
+        }
+    }
 }
 
 static bool conn_check_idle(worker_t *w) {
@@ -1007,6 +1088,12 @@ static bool worker_do_put(worker_t *w,
     *out_fail_kind = -1;
     *out_late = false;
 
+    if (deadline_ns != 0 && lm_s3_monotonic_ns() >= deadline_ns) {
+        *out_fail_kind = LM_S3_F_TIMEOUT;
+        *out_late = true;
+        return false;
+    }
+
     if (w->conn.open && !conn_check_idle(w)) conn_close(w, false);
     if (!w->conn.open) {
         int fk = LM_S3_F_SYSTEM;
@@ -1058,7 +1145,6 @@ static bool worker_do_put(worker_t *w,
             return false;
         }
         uint64_t sent = 0;
-        uint64_t bucket_accum = 0;
         while (sent < body_bytes) {
             size_t chunk = (body_bytes - sent) < sizeof(w->buf) ? (size_t)(body_bytes - sent) : sizeof(w->buf);
             fill_payload_chunk(w->buf, sent, chunk);
@@ -1069,14 +1155,6 @@ static bool worker_do_put(worker_t *w,
                 return false;
             }
             sent += chunk;
-            bucket_accum += chunk;
-            if (body_bytes >= SEC_BUCKET_CHUNK_BYTES && bucket_accum >= SEC_BUCKET_CHUNK_BYTES) {
-                record_sec_bytes(w, lm_now_ns(), bucket_accum);
-                bucket_accum = 0;
-            }
-        }
-        if (body_bytes >= SEC_BUCKET_CHUNK_BYTES && bucket_accum > 0) {
-            record_sec_bytes(w, lm_now_ns(), bucket_accum);
         }
     }
 
@@ -1093,10 +1171,6 @@ static bool worker_do_put(worker_t *w,
     *out_t1 = t1;
     w->conn.requests++;
     *out_status = resp.status;
-
-    if (body_bytes < SEC_BUCKET_CHUNK_BYTES && resp.status >= 200 && resp.status < 300) {
-        record_sec_bytes(w, t1, body_bytes);
-    }
 
     size_t etag_len = 0;
     const unsigned char *etag = lm_http_get(&resp, "etag", &etag_len);
@@ -1122,6 +1196,7 @@ static bool worker_do_put(worker_t *w,
 static bool worker_do_delete(worker_t *w, const char *canonical_uri, const char *query, uint64_t deadline_ns, unsigned *out_status) {
     *out_status = 0;
     for (int attempt = 0; attempt < 2; attempt++) {
+        if (deadline_ns != 0 && lm_s3_monotonic_ns() >= deadline_ns) return false;
         if (w->conn.open && !conn_check_idle(w)) conn_close(w, false);
         bool was_reused = w->conn.open && w->conn.requests > 0;
         if (!w->conn.open) {
@@ -1157,9 +1232,22 @@ static bool worker_do_delete(worker_t *w, const char *canonical_uri, const char 
     return false;
 }
 
-/* ---- per-worker deadline timer ---- */
+/* ---- per-thread deadline timer (shared by worker threads and MPU ctrl) ---- */
 
 static void on_deadline_signal(int sig) { (void)sig; }
+
+static void worker_init_timer(worker_t *w) {
+    struct sigevent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.sigev_notify = SIGEV_THREAD_ID;
+    ev.sigev_signo = SIGRTMIN;
+    ev.sigev_notify_thread_id = (pid_t)syscall(SYS_gettid);
+    if (timer_create(CLOCK_MONOTONIC, &ev, &w->deadline_timer) != 0) lm_die("timer_create: %s", strerror(errno));
+}
+
+static void worker_destroy_timer(worker_t *w) {
+    timer_delete(w->deadline_timer);
+}
 
 static void arm_deadline_timer(worker_t *w, uint64_t at_ns) {
     struct itimerspec when;
@@ -1214,6 +1302,7 @@ static void worker_run_put_sample(worker_t *w) {
             if (status >= 200 && status < 300) {
                 w->sample_ok++;
                 w->sample_bytes += P.object_bytes;
+                record_sec_bytes(w, t1, P.object_bytes);
                 if (g_sample_counted) lm_hist_add(&w->lat, t1 >= t0 ? (t1 - t0) : 0);
             } else {
                 w->sample_failed++;
@@ -1261,6 +1350,10 @@ static void worker_run_mpu_parts(worker_t *w) {
     char query[3200];
     for (;;) {
         if (atomic_load_explicit(&g_mpu_abort, memory_order_acquire)) break;
+        if (g_mpu_work_deadline_ns != 0 && lm_s3_monotonic_ns() >= g_mpu_work_deadline_ns) {
+            atomic_store_explicit(&g_mpu_abort, true, memory_order_release);
+            break;
+        }
         uint32_t part_num = atomic_fetch_add_explicit(&g_mpu_next_part, 1, memory_order_relaxed);
         if (part_num > P.num_parts) break;
 
@@ -1269,7 +1362,7 @@ static void worker_run_mpu_parts(worker_t *w) {
         int qn = snprintf(query, sizeof(query), "partNumber=%u&uploadId=%s", part_num, g_mpu_upload_id_enc);
         if (qn < 0 || (size_t)qn >= sizeof(query)) lm_die("UploadPart query too long");
 
-        uint64_t part_deadline = lm_s3_monotonic_ns() + P.timeout_ms * 1000000ULL;
+        uint64_t part_deadline = deadline_after_ms(lm_s3_monotonic_ns(), P.timeout_ms, g_mpu_work_deadline_ns);
         arm_deadline_timer(w, part_deadline);
 
         unsigned status = 0;
@@ -1292,6 +1385,7 @@ static void worker_run_mpu_parts(worker_t *w) {
                 res->bytes = part_len;
                 w->sample_ok++;
                 w->sample_bytes += part_len;
+                record_sec_bytes(w, t1, part_len);
                 if (g_sample_counted) lm_hist_add(&w->lat, lat);
             } else {
                 w->sample_failed++;
@@ -1308,15 +1402,16 @@ static void worker_run_mpu_parts(worker_t *w) {
 
 static void *worker_main(void *arg) {
     worker_t *w = (worker_t *)arg;
-    struct sigevent ev;
-    memset(&ev, 0, sizeof(ev));
-    ev.sigev_notify = SIGEV_THREAD_ID;
-    ev.sigev_signo = SIGRTMIN;
-    ev.sigev_notify_thread_id = (pid_t)syscall(SYS_gettid);
-    if (timer_create(CLOCK_MONOTONIC, &ev, &w->deadline_timer) != 0) lm_die("timer_create: %s", strerror(errno));
+    worker_init_timer(w);
 
-    /* Pre-open initial connection before sample 0. */
-    (void)conn_open(w, NULL, 0);
+    /* Pre-open initial connection before the readiness barrier so setup
+     * handshakes never pollute sample 0's warmup clock. */
+    uint64_t preopen_dl = deadline_after_ms(lm_s3_monotonic_ns(), P.timeout_ms, g_run_work_deadline_ns);
+    arm_deadline_timer(w, preopen_dl);
+    (void)conn_open(w, NULL, preopen_dl);
+    arm_deadline_timer(w, 0);
+
+    pthread_barrier_wait(&g_ready_barrier);
 
     for (;;) {
         if (w->conn.open) {
@@ -1333,38 +1428,349 @@ static void *worker_main(void *arg) {
     }
 
     conn_close(w, true);
-    timer_delete(w->deadline_timer);
+    worker_destroy_timer(w);
     return NULL;
+}
+
+/* ---- XML parsing, entity decoding, and escaping ---- */
+
+static bool xml_is_ws(unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static bool xml_is_name_start(unsigned char c) {
+    return isalpha(c) || c == '_' || c == ':';
+}
+
+static bool xml_is_name_char(unsigned char c) {
+    return isalnum(c) || c == '_' || c == ':' || c == '-' || c == '.';
+}
+
+static bool xml_local_name_eq(const unsigned char *name, size_t len, const char *target) {
+    const unsigned char *colon = memrchr(name, ':', len);
+    if (colon != NULL) {
+        size_t skip = (size_t)(colon - name) + 1;
+        name += skip;
+        len -= skip;
+    }
+    return strlen(target) == len && memcmp(name, target, len) == 0;
+}
+
+static const unsigned char *xml_find_tag_end(const unsigned char *p, const unsigned char *end) {
+    unsigned char quote = 0;
+    while (p < end) {
+        if (quote != 0) {
+            if (*p == quote) quote = 0;
+        } else if (*p == '"' || *p == '\'') {
+            quote = *p;
+        } else if (*p == '>') {
+            return p;
+        }
+        p++;
+    }
+    return NULL;
+}
+
+/* Parses XML prolog (BOM, whitespace, processing instructions, comments,
+ * DOCTYPE) and extracts the root element's local name. */
+static bool xml_root_element_name(const unsigned char *body, size_t len, char *root_out, size_t root_cap) {
+    const unsigned char *p = body;
+    const unsigned char *end = body + len;
+    if (len >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) p += 3;
+
+    for (;;) {
+        while (p < end && xml_is_ws(*p)) p++;
+        if (p + 2 <= end && p[0] == '<' && p[1] == '?') {
+            const unsigned char *close = memmem(p + 2, (size_t)(end - (p + 2)), "?>", 2);
+            if (close == NULL) return false;
+            p = close + 2;
+            continue;
+        }
+        if (p + 4 <= end && memcmp(p, "<!--", 4) == 0) {
+            const unsigned char *close = memmem(p + 4, (size_t)(end - (p + 4)), "-->", 3);
+            if (close == NULL) return false;
+            p = close + 3;
+            continue;
+        }
+        if (p + 9 <= end && memcmp(p, "<!DOCTYPE", 9) == 0) {
+            const unsigned char *gt = xml_find_tag_end(p + 9, end);
+            if (gt == NULL) return false;
+            p = gt + 1;
+            continue;
+        }
+        break;
+    }
+
+    if (p >= end || *p != '<') return false;
+    p++;
+    if (p >= end || !xml_is_name_start(*p)) return false;
+    const unsigned char *name_start = p;
+    while (p < end && xml_is_name_char(*p)) p++;
+    size_t name_len = (size_t)(p - name_start);
+    if (p >= end || (!xml_is_ws(*p) && *p != '>' && *p != '/')) return false;
+    if (xml_find_tag_end(p, end) == NULL) return false;
+
+    const unsigned char *colon = memrchr(name_start, ':', name_len);
+    const unsigned char *local = colon != NULL ? colon + 1 : name_start;
+    size_t local_len = (size_t)((name_start + name_len) - local);
+    if (local_len == 0 || local_len >= root_cap) return false;
+    memcpy(root_out, local, local_len);
+    root_out[local_len] = '\0';
+    return true;
+}
+
+/* True if body contains an opening element with the given local name. */
+static bool xml_has_element(const unsigned char *body, size_t len, const char *local_name) {
+    const unsigned char *p = body;
+    const unsigned char *end = body + len;
+    while (p < end) {
+        const unsigned char *lt = memchr(p, '<', (size_t)(end - p));
+        if (lt == NULL) return false;
+        p = lt + 1;
+        if (p + 3 <= end && memcmp(p, "!--", 3) == 0) {
+            const unsigned char *close = memmem(p + 3, (size_t)(end - (p + 3)), "-->", 3);
+            if (close == NULL) return false;
+            p = close + 3;
+            continue;
+        }
+        if (p >= end || !xml_is_name_start(*p)) continue;
+        const unsigned char *ns = p;
+        while (p < end && xml_is_name_char(*p)) p++;
+        size_t nlen = (size_t)(p - ns);
+        if (p < end && (xml_is_ws(*p) || *p == '>' || *p == '/')) {
+            if (xml_local_name_eq(ns, nlen, local_name) && xml_find_tag_end(p, end) != NULL) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* True if body contains a closing tag </[prefix:]local_name>. */
+static bool xml_has_closing_tag(const unsigned char *body, size_t len, const char *local_name) {
+    const unsigned char *p = body;
+    const unsigned char *end = body + len;
+    while (p + 2 < end) {
+        const unsigned char *cl = memmem(p, (size_t)(end - p), "</", 2);
+        if (cl == NULL) return false;
+        p = cl + 2;
+        if (p >= end || !xml_is_name_start(*p)) continue;
+        const unsigned char *ns = p;
+        while (p < end && xml_is_name_char(*p)) p++;
+        size_t nlen = (size_t)(p - ns);
+        const unsigned char *after = p;
+        while (after < end && xml_is_ws(*after)) after++;
+        if (after < end && *after == '>' && xml_local_name_eq(ns, nlen, local_name)) return true;
+    }
+    return false;
+}
+
+static size_t utf8_encode(uint32_t cp, char *dst, size_t cap) {
+    if (cp == 0 || cp > 0x10FFFFU || (cp >= 0xD800U && cp <= 0xDFFFU)) return 0;
+    if (cp <= 0x7FU) {
+        if (cap < 1) return 0;
+        dst[0] = (char)cp;
+        return 1;
+    }
+    if (cp <= 0x7FFU) {
+        if (cap < 2) return 0;
+        dst[0] = (char)(0xC0U | (cp >> 6));
+        dst[1] = (char)(0x80U | (cp & 0x3FU));
+        return 2;
+    }
+    if (cp <= 0xFFFFU) {
+        if (cap < 3) return 0;
+        dst[0] = (char)(0xE0U | (cp >> 12));
+        dst[1] = (char)(0x80U | ((cp >> 6) & 0x3FU));
+        dst[2] = (char)(0x80U | (cp & 0x3FU));
+        return 3;
+    }
+    if (cap < 4) return 0;
+    dst[0] = (char)(0xF0U | (cp >> 18));
+    dst[1] = (char)(0x80U | ((cp >> 12) & 0x3FU));
+    dst[2] = (char)(0x80U | ((cp >> 6) & 0x3FU));
+    dst[3] = (char)(0x80U | (cp & 0x3FU));
+    return 4;
+}
+
+/* Decodes XML character & predefined entities (&amp;, &lt;, &gt;, &quot;,
+ * &apos;, &#NNN;, &#xHHH;) into dst. Returns false on unknown/malformed
+ * entity or buffer overflow. */
+static bool xml_decode_entities(const unsigned char *src, size_t src_len, char *dst, size_t dst_cap) {
+    size_t o = 0;
+    for (size_t i = 0; i < src_len; ) {
+        if (src[i] != '&') {
+            if (o + 1 >= dst_cap) return false;
+            dst[o++] = (char)src[i++];
+            continue;
+        }
+        size_t semi = i + 1;
+        while (semi < src_len && semi - i <= 12 && src[semi] != ';') semi++;
+        if (semi >= src_len || src[semi] != ';') return false;
+        const unsigned char *ent = src + i + 1;
+        size_t elen = semi - (i + 1);
+        if (elen == 3 && memcmp(ent, "amp", 3) == 0) {
+            if (o + 1 >= dst_cap) return false;
+            dst[o++] = '&';
+        } else if (elen == 2 && memcmp(ent, "lt", 2) == 0) {
+            if (o + 1 >= dst_cap) return false;
+            dst[o++] = '<';
+        } else if (elen == 2 && memcmp(ent, "gt", 2) == 0) {
+            if (o + 1 >= dst_cap) return false;
+            dst[o++] = '>';
+        } else if (elen == 4 && memcmp(ent, "quot", 4) == 0) {
+            if (o + 1 >= dst_cap) return false;
+            dst[o++] = '"';
+        } else if (elen == 4 && memcmp(ent, "apos", 4) == 0) {
+            if (o + 1 >= dst_cap) return false;
+            dst[o++] = '\'';
+        } else if (elen >= 2 && ent[0] == '#') {
+            uint32_t cp = 0;
+            if (ent[1] == 'x' || ent[1] == 'X') {
+                if (elen < 3 || elen > 8) return false;
+                for (size_t k = 2; k < elen; k++) {
+                    unsigned char h = ent[k];
+                    uint32_t d;
+                    if (h >= '0' && h <= '9') d = (uint32_t)(h - '0');
+                    else if (h >= 'a' && h <= 'f') d = (uint32_t)(h - 'a' + 10);
+                    else if (h >= 'A' && h <= 'F') d = (uint32_t)(h - 'A' + 10);
+                    else return false;
+                    cp = (cp << 4) | d;
+                }
+            } else {
+                if (elen > 8) return false;
+                for (size_t k = 1; k < elen; k++) {
+                    if (ent[k] < '0' || ent[k] > '9') return false;
+                    cp = cp * 10U + (uint32_t)(ent[k] - '0');
+                    if (cp > 0x10FFFFU) return false;
+                }
+            }
+            size_t wrote = utf8_encode(cp, dst + o, dst_cap - 1 - o);
+            if (wrote == 0) return false;
+            o += wrote;
+        } else {
+            return false;
+        }
+        i = semi + 1;
+    }
+    dst[o] = '\0';
+    return true;
+}
+
+static bool extract_xml_tag(const unsigned char *body, size_t len, const char *tag, char *out, size_t cap) {
+    const unsigned char *p = body;
+    const unsigned char *end = body + len;
+    while (p < end) {
+        const unsigned char *lt = memchr(p, '<', (size_t)(end - p));
+        if (lt == NULL) return false;
+        p = lt + 1;
+        if (p + 3 <= end && memcmp(p, "!--", 3) == 0) {
+            const unsigned char *close = memmem(p + 3, (size_t)(end - (p + 3)), "-->", 3);
+            if (close == NULL) return false;
+            p = close + 3;
+            continue;
+        }
+        if (p >= end || !xml_is_name_start(*p)) continue;
+        const unsigned char *ns = p;
+        while (p < end && xml_is_name_char(*p)) p++;
+        size_t nlen = (size_t)(p - ns);
+        if (p >= end || (!xml_is_ws(*p) && *p != '>' && *p != '/')) continue;
+        const unsigned char *gt = xml_find_tag_end(p, end);
+        if (gt == NULL) return false;
+        if (!xml_local_name_eq(ns, nlen, tag)) {
+            p = gt + 1;
+            continue;
+        }
+        /* Self-closing tag holds no text. */
+        if (gt > lt && *(gt - 1) == '/') {
+            p = gt + 1;
+            continue;
+        }
+        const unsigned char *val_start = gt + 1;
+        const unsigned char *scan = val_start;
+        while (scan + 2 < end) {
+            const unsigned char *cl = memmem(scan, (size_t)(end - scan), "</", 2);
+            if (cl == NULL) return false;
+            const unsigned char *cn = cl + 2;
+            const unsigned char *cp = cn;
+            while (cp < end && xml_is_name_char(*cp)) cp++;
+            size_t clen = (size_t)(cp - cn);
+            const unsigned char *after = cp;
+            while (after < end && xml_is_ws(*after)) after++;
+            if (after < end && *after == '>' && xml_local_name_eq(cn, clen, tag)) {
+                size_t vlen = (size_t)(cl - val_start);
+                if (vlen == 0) return false;
+                if (!xml_decode_entities(val_start, vlen, out, cap)) return false;
+                return out[0] != '\0';
+            }
+            scan = cl + 2;
+        }
+        return false;
+    }
+    return false;
+}
+
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} xml_buf;
+
+static void xml_buf_reserve(xml_buf *b, size_t extra) {
+    if (b->len + extra + 1 <= b->cap) return;
+    size_t ncap = b->cap == 0 ? 4096 : b->cap;
+    while (b->len + extra + 1 > ncap) ncap *= 2;
+    char *grown = realloc(b->data, ncap);
+    if (grown == NULL) lm_die("out of memory building CompleteMultipartUpload XML");
+    b->data = grown;
+    b->cap = ncap;
+}
+
+static void xml_buf_append_raw(xml_buf *b, const char *s, size_t slen) {
+    xml_buf_reserve(b, slen);
+    memcpy(b->data + b->len, s, slen);
+    b->len += slen;
+    b->data[b->len] = '\0';
+}
+
+static void xml_buf_append_str(xml_buf *b, const char *s) {
+    xml_buf_append_raw(b, s, strlen(s));
+}
+
+static void xml_buf_append_escaped(xml_buf *b, const char *s) {
+    for (const char *p = s; *p != '\0'; p++) {
+        switch (*p) {
+        case '&': xml_buf_append_raw(b, "&amp;", 5); break;
+        case '<': xml_buf_append_raw(b, "&lt;", 4); break;
+        case '>': xml_buf_append_raw(b, "&gt;", 4); break;
+        case '"': xml_buf_append_raw(b, "&quot;", 6); break;
+        case '\'': xml_buf_append_raw(b, "&apos;", 6); break;
+        default: xml_buf_append_raw(b, p, 1); break;
+        }
+    }
 }
 
 /* ---- MPU control-plane calls (main thread, dedicated control connection) ---- */
 
-static bool extract_xml_tag(const unsigned char *body, size_t len, const char *tag, char *out, size_t cap) {
-    char open[64], close_[64];
-    snprintf(open, sizeof(open), "<%s>", tag);
-    snprintf(close_, sizeof(close_), "</%s>", tag);
-    size_t olen = strlen(open), clen = strlen(close_);
-    const unsigned char *s = memmem(body, len, open, olen);
-    if (s == NULL) return false;
-    s += olen;
-    const unsigned char *e = memmem(s, len - (size_t)(s - body), close_, clen);
-    if (e == NULL) return false;
-    size_t vlen = (size_t)(e - s);
-    if (vlen == 0 || vlen >= cap) return false;
-    memcpy(out, s, vlen);
-    out[vlen] = '\0';
-    return true;
-}
-
 static bool ctrl_create_mpu(worker_t *ctrl, const char *canonical_uri,
+                            uint64_t deadline,
                             char *upload_id_out, size_t upload_id_cap,
                             unsigned *out_status, int *out_fail_kind) {
     *out_status = 0;
     *out_fail_kind = -1;
-    uint64_t deadline = lm_s3_monotonic_ns() + P.timeout_ms * 1000000ULL;
+    if (deadline != 0 && lm_s3_monotonic_ns() >= deadline) {
+        *out_fail_kind = LM_S3_F_TIMEOUT;
+        return false;
+    }
+
+    arm_deadline_timer(ctrl, deadline);
+    bool ok = false;
 
     if (ctrl->conn.open && !conn_check_idle(ctrl)) conn_close(ctrl, false);
-    if (!ctrl->conn.open && !conn_open(ctrl, out_fail_kind, deadline)) return false;
+    if (!ctrl->conn.open && !conn_open(ctrl, out_fail_kind, deadline)) {
+        arm_deadline_timer(ctrl, 0);
+        return false;
+    }
 
     const char *extra_name = NULL, *extra_val = NULL;
     if (P.payload_hash == HASH_CRC32C) {
@@ -1387,6 +1793,7 @@ static bool ctrl_create_mpu(worker_t *ctrl, const char *canonical_uri,
     if (!wok) {
         conn_close(ctrl, false);
         *out_fail_kind = fk;
+        arm_deadline_timer(ctrl, 0);
         return false;
     }
 
@@ -1396,58 +1803,83 @@ static bool ctrl_create_mpu(worker_t *ctrl, const char *canonical_uri,
         conn_close(ctrl, false);
         lm_http_free(&resp);
         *out_fail_kind = fk;
+        arm_deadline_timer(ctrl, 0);
         return false;
     }
+    arm_deadline_timer(ctrl, 0);
+
     ctrl->conn.requests++;
     *out_status = resp.status;
-    bool ok = (resp.status == 200) && extract_xml_tag(body, resp.body_len, "UploadId", upload_id_out, upload_id_cap);
+    if (resp.status == 200) {
+        char root[64];
+        if (xml_root_element_name(body, resp.body_len, root, sizeof(root)) &&
+            strcmp(root, "InitiateMultipartUploadResult") == 0 &&
+            !xml_has_element(body, resp.body_len, "Error") &&
+            xml_has_closing_tag(body, resp.body_len, "InitiateMultipartUploadResult") &&
+            extract_xml_tag(body, resp.body_len, "UploadId", upload_id_out, upload_id_cap)) {
+            ok = true;
+        } else {
+            *out_fail_kind = LM_S3_F_PROTOCOL;
+        }
+    }
     if (!resp.keep_alive) conn_close(ctrl, true);
     lm_http_free(&resp);
     return ok;
 }
 
 static char *build_complete_mpu_xml(size_t *out_len) {
-    /* Each part needs up to ~380 bytes; allocate cleanly for P.num_parts. */
-    size_t cap = 128 + (size_t)P.num_parts * 420;
-    char *xml = malloc(cap);
-    if (xml == NULL) lm_die("out of memory building CompleteMultipartUpload XML");
-    size_t pos = 0;
-    pos += (size_t)snprintf(xml + pos, cap - pos, "<CompleteMultipartUpload>");
+    xml_buf b = { NULL, 0, 0 };
+    xml_buf_reserve(&b, 128 + (size_t)P.num_parts * 256);
+    xml_buf_append_str(&b, "<CompleteMultipartUpload>");
     for (uint32_t i = 0; i < P.num_parts; i++) {
         const payload_digest *dig = (i + 1 == P.num_parts) ? &g_last_digest : &g_main_digest;
+        char part_hdr[64];
+        int pn = snprintf(part_hdr, sizeof(part_hdr), "<Part><PartNumber>%u</PartNumber><ETag>", i + 1);
+        xml_buf_append_raw(&b, part_hdr, (size_t)pn);
+        /* Preserve opaque ETag quotes as text and escape XML special chars. */
+        xml_buf_append_escaped(&b, g_mpu_parts[i].etag);
+        xml_buf_append_str(&b, "</ETag>");
         if (P.payload_hash == HASH_CRC32C) {
-            pos += (size_t)snprintf(xml + pos, cap - pos,
-                                    "<Part><PartNumber>%u</PartNumber><ETag>%s</ETag><ChecksumCRC32C>%s</ChecksumCRC32C></Part>",
-                                    i + 1, g_mpu_parts[i].etag, dig->crc32c_b64);
+            xml_buf_append_str(&b, "<ChecksumCRC32C>");
+            xml_buf_append_escaped(&b, dig->crc32c_b64);
+            xml_buf_append_str(&b, "</ChecksumCRC32C>");
         } else if (P.payload_hash == HASH_SHA256) {
-            pos += (size_t)snprintf(xml + pos, cap - pos,
-                                    "<Part><PartNumber>%u</PartNumber><ETag>%s</ETag><ChecksumSHA256>%s</ChecksumSHA256></Part>",
-                                    i + 1, g_mpu_parts[i].etag, dig->sha256_b64);
-        } else {
-            pos += (size_t)snprintf(xml + pos, cap - pos,
-                                    "<Part><PartNumber>%u</PartNumber><ETag>%s</ETag></Part>",
-                                    i + 1, g_mpu_parts[i].etag);
+            xml_buf_append_str(&b, "<ChecksumSHA256>");
+            xml_buf_append_escaped(&b, dig->sha256_b64);
+            xml_buf_append_str(&b, "</ChecksumSHA256>");
         }
-        if (pos + 64 >= cap) lm_die("CompleteMultipartUpload XML overflow");
+        xml_buf_append_str(&b, "</Part>");
     }
-    pos += (size_t)snprintf(xml + pos, cap - pos, "</CompleteMultipartUpload>");
-    *out_len = pos;
-    return xml;
+    xml_buf_append_str(&b, "</CompleteMultipartUpload>");
+    *out_len = b.len;
+    return b.data;
 }
 
-/* Sends CompleteMultipartUpload and verifies HTTP 200 AND XML body contains
- * <CompleteMultipartUploadResult and no <Error> (guarding against S3's
- * 200-OK-with-XML-Error quirk). */
+/* Sends CompleteMultipartUpload and verifies HTTP 200 AND XML root element is
+ * CompleteMultipartUploadResult (closed, with no <Error>), guarding against
+ * S3's 200-OK-with-XML-Error quirk and truncated responses. */
 static bool ctrl_complete_mpu(worker_t *ctrl, const char *canonical_uri, const char *upload_id_enc,
-                              unsigned *out_status, int *out_fail_kind, bool *out_xml_error,
+                              uint64_t deadline,
+                              unsigned *out_status, int *out_fail_kind,
+                              bool *out_xml_error, bool *out_sent, bool *out_ambiguous,
                               SHA256_CTX *digest_acc) {
     *out_status = 0;
     *out_fail_kind = -1;
     *out_xml_error = false;
-    uint64_t deadline = lm_s3_monotonic_ns() + P.timeout_ms * 1000000ULL;
+    *out_sent = false;
+    *out_ambiguous = false;
+    if (deadline != 0 && lm_s3_monotonic_ns() >= deadline) {
+        *out_fail_kind = LM_S3_F_TIMEOUT;
+        return false;
+    }
+
+    arm_deadline_timer(ctrl, deadline);
 
     if (ctrl->conn.open && !conn_check_idle(ctrl)) conn_close(ctrl, false);
-    if (!ctrl->conn.open && !conn_open(ctrl, out_fail_kind, deadline)) return false;
+    if (!ctrl->conn.open && !conn_open(ctrl, out_fail_kind, deadline)) {
+        arm_deadline_timer(ctrl, 0);
+        return false;
+    }
 
     size_t xml_len = 0;
     char *xml = build_complete_mpu_xml(&xml_len);
@@ -1465,6 +1897,7 @@ static bool ctrl_complete_mpu(worker_t *ctrl, const char *canonical_uri, const c
                                         NULL, NULL);
     int fk = -1;
     bool late = false;
+    *out_sent = true;
     bool wok = conn_write_all(ctrl, req_hdr, hdr_len, deadline, &fk, &late);
     OPENSSL_cleanse(req_hdr, hdr_len);
     if (wok) wok = conn_write_all(ctrl, xml, xml_len, deadline, &fk, &late);
@@ -1472,6 +1905,8 @@ static bool ctrl_complete_mpu(worker_t *ctrl, const char *canonical_uri, const c
     if (!wok) {
         conn_close(ctrl, false);
         *out_fail_kind = fk;
+        *out_ambiguous = true;
+        arm_deadline_timer(ctrl, 0);
         return false;
     }
 
@@ -1481,17 +1916,24 @@ static bool ctrl_complete_mpu(worker_t *ctrl, const char *canonical_uri, const c
         conn_close(ctrl, false);
         lm_http_free(&resp);
         *out_fail_kind = fk;
+        *out_ambiguous = true;
+        arm_deadline_timer(ctrl, 0);
         return false;
     }
+    arm_deadline_timer(ctrl, 0);
+
     ctrl->conn.requests++;
     *out_status = resp.status;
 
     bool ok = false;
     if (resp.status == 200) {
-        bool has_result = memmem(body, resp.body_len, "<CompleteMultipartUploadResult", 30) != NULL;
-        bool has_error = memmem(body, resp.body_len, "<Error>", 7) != NULL ||
-                         memmem(body, resp.body_len, "<Error ", 7) != NULL;
-        if (has_result && !has_error) {
+        char root[64];
+        bool has_root = xml_root_element_name(body, resp.body_len, root, sizeof(root));
+        bool is_result = has_root && strcmp(root, "CompleteMultipartUploadResult") == 0;
+        bool is_error_root = has_root && strcmp(root, "Error") == 0;
+        bool has_error = xml_has_element(body, resp.body_len, "Error");
+        bool has_close = is_result && xml_has_closing_tag(body, resp.body_len, "CompleteMultipartUploadResult");
+        if (is_result && has_close && !has_error) {
             ok = true;
             char final_etag[256];
             if (extract_xml_tag(body, resp.body_len, "ETag", final_etag, sizeof(final_etag))) {
@@ -1501,7 +1943,12 @@ static bool ctrl_complete_mpu(worker_t *ctrl, const char *canonical_uri, const c
             }
         } else {
             *out_xml_error = true;
+            /* A definitive <Error> root means S3 failed to complete; any other
+             * unexpected/truncated HTTP 200 body leaves commit state ambiguous. */
+            if (!is_error_root) *out_ambiguous = true;
         }
+    } else if (resp.status >= 500) {
+        *out_ambiguous = true;
     }
 
     if (!resp.keep_alive) conn_close(ctrl, true);
@@ -1509,19 +1956,25 @@ static bool ctrl_complete_mpu(worker_t *ctrl, const char *canonical_uri, const c
     return ok;
 }
 
-static bool ctrl_abort_mpu(worker_t *ctrl, const char *canonical_uri, const char *upload_id_enc) {
+static bool ctrl_abort_mpu(worker_t *ctrl, const char *canonical_uri, const char *upload_id_enc, uint64_t deadline) {
     char query[3200];
     int qn = snprintf(query, sizeof(query), "uploadId=%s", upload_id_enc);
     if (qn < 0 || (size_t)qn >= sizeof(query)) return false;
-    uint64_t deadline = lm_s3_monotonic_ns() + P.timeout_ms * 1000000ULL;
+    if (deadline != 0 && lm_s3_monotonic_ns() >= deadline) return false;
+    arm_deadline_timer(ctrl, deadline);
     unsigned status = 0;
-    return worker_do_delete(ctrl, canonical_uri, query, deadline, &status);
+    bool ok = worker_do_delete(ctrl, canonical_uri, query, deadline, &status);
+    arm_deadline_timer(ctrl, 0);
+    return ok;
 }
 
-static bool ctrl_delete_object(worker_t *ctrl, const char *canonical_uri) {
-    uint64_t deadline = lm_s3_monotonic_ns() + P.timeout_ms * 1000000ULL;
+static bool ctrl_delete_object(worker_t *ctrl, const char *canonical_uri, uint64_t deadline) {
+    if (deadline != 0 && lm_s3_monotonic_ns() >= deadline) return false;
+    arm_deadline_timer(ctrl, deadline);
     unsigned status = 0;
-    return worker_do_delete(ctrl, canonical_uri, "", deadline, &status);
+    bool ok = worker_do_delete(ctrl, canonical_uri, "", deadline, &status);
+    arm_deadline_timer(ctrl, 0);
+    return ok;
 }
 
 /* ---- helpers for per_second_bps and tail_drag_ns ---- */
@@ -1588,7 +2041,16 @@ int main(int argc, char **argv) {
     if (sigaction(SIGRTMIN, &deadline_action, NULL) != 0) lm_die("sigaction: %s", strerror(errno));
 
     lm_start(argc, argv);
+    g_process_start_mono_ns = lm_s3_monotonic_ns();
     read_params();
+    ensure_nofile_limit();
+    if (P.run_deadline_ms > 0) {
+        g_run_hard_deadline_ns = g_process_start_mono_ns + P.run_deadline_ms * 1000000ULL;
+        uint64_t reserve_ns = P.cleanup_reserve_ms * 1000000ULL;
+        g_run_work_deadline_ns = g_run_hard_deadline_ns > g_process_start_mono_ns + reserve_ns
+                                     ? (g_run_hard_deadline_ns - reserve_ns)
+                                     : g_process_start_mono_ns;
+    }
     read_service_with_scheme(&S, P.auth, P.scheme);
     init_run_nonce();
     crc32c_init_tables();
@@ -1626,11 +2088,16 @@ int main(int argc, char **argv) {
     if (P.mode == MODE_MPU) {
         lm_lines_u64(&g_out, "part_bytes", P.part_bytes);
         lm_lines_u64(&g_out, "num_parts", P.num_parts);
+        lm_lines_u64(&g_out, "complete_timeout_ms", P.complete_timeout_ms);
     } else {
         lm_lines_u64(&g_out, "duration_ms", P.duration_ms);
     }
     lm_lines_u64(&g_out, "concurrency", P.concurrency);
     lm_lines_u64(&g_out, "drain_limit_ms", P.timeout_ms);
+    lm_lines_u64(&g_out, "cleanup_reserve_ms", P.cleanup_reserve_ms);
+    if (P.run_deadline_ms > 0) {
+        lm_lines_u64(&g_out, "run_deadline_ms", P.run_deadline_ms);
+    }
     lm_lines_str(&g_out, "key_mode", key_mode_name(P.key_mode));
     lm_lines_str(&g_out, "key_prefix", P.key_prefix);
     lm_lines_str(&g_out, "run_nonce", g_run_nonce);
@@ -1659,7 +2126,8 @@ int main(int argc, char **argv) {
     worker_t *workers = calloc(P.concurrency, sizeof(worker_t));
     if (workers == NULL) lm_die("cannot allocate %u workers", P.concurrency);
 
-    if (pthread_barrier_init(&g_start_barrier, NULL, P.concurrency + 1) != 0 ||
+    if (pthread_barrier_init(&g_ready_barrier, NULL, P.concurrency + 1) != 0 ||
+        pthread_barrier_init(&g_start_barrier, NULL, P.concurrency + 1) != 0 ||
         pthread_barrier_init(&g_end_barrier, NULL, P.concurrency + 1) != 0) {
         lm_die("pthread_barrier_init failed");
     }
@@ -1674,7 +2142,8 @@ int main(int argc, char **argv) {
         }
     }
 
-    /* Dedicated control-plane connection for MPU Create/Complete/Delete/Abort. */
+    /* Dedicated control-plane connection for MPU Create/Complete/Delete/Abort,
+     * using the same per-thread SIGRTMIN deadline timer mechanism as workers. */
     worker_t *ctrl = NULL;
     if (P.mode == MODE_MPU) {
         ctrl = calloc(1, sizeof(worker_t));
@@ -1682,8 +2151,15 @@ int main(int argc, char **argv) {
         ctrl->id = P.concurrency;
         ctrl->conn.fd = -1;
         SHA256_Init(&ctrl->digest_acc);
-        (void)conn_open(ctrl, NULL, 0);
+        worker_init_timer(ctrl);
+        uint64_t ctrl_preopen_dl = deadline_after_ms(lm_s3_monotonic_ns(), P.timeout_ms, g_run_work_deadline_ns);
+        arm_deadline_timer(ctrl, ctrl_preopen_dl);
+        (void)conn_open(ctrl, NULL, ctrl_preopen_dl);
+        arm_deadline_timer(ctrl, 0);
     }
+
+    /* Wait until every worker has pre-opened its socket before sample 0 starts. */
+    pthread_barrier_wait(&g_ready_barrier);
 
     uint64_t total_ok = 0, total_failed = 0, total_cut = 0, total_bytes = 0, total_conns = 0;
     uint64_t total_cleanup_deleted = 0, total_cleanup_aborted = 0, total_cleanup_failed = 0;
@@ -1699,8 +2175,9 @@ int main(int argc, char **argv) {
 
         if (P.mode == MODE_PUT) {
             g_task = TASK_PUT_SAMPLE;
-            g_sample_deadline_ns = lm_s3_monotonic_ns() + P.duration_ms * 1000000ULL;
-            g_sample_hard_deadline_ns = g_sample_deadline_ns + P.timeout_ms * 1000000ULL;
+            uint64_t now_mono = lm_s3_monotonic_ns();
+            g_sample_deadline_ns = deadline_after_ms(now_mono, P.duration_ms, g_run_work_deadline_ns);
+            g_sample_hard_deadline_ns = deadline_after_ms(g_sample_deadline_ns, P.timeout_ms, g_run_work_deadline_ns);
 
             struct rusage ru_before, ru_after;
             getrusage(RUSAGE_SELF, &ru_before);
@@ -1765,7 +2242,7 @@ int main(int argc, char **argv) {
             if (P.cleanup) {
                 g_task = TASK_PUT_CLEANUP;
                 uint64_t budget_ms = P.timeout_ms > PUT_CLEANUP_BUDGET_MS ? P.timeout_ms : PUT_CLEANUP_BUDGET_MS;
-                g_sample_hard_deadline_ns = lm_s3_monotonic_ns() + budget_ms * 1000000ULL;
+                g_sample_hard_deadline_ns = deadline_after_ms(lm_s3_monotonic_ns(), budget_ms, g_run_hard_deadline_ns);
                 for (unsigned i = 0; i < P.concurrency; i++) {
                     workers[i].cleanup_deleted = 0;
                     workers[i].cleanup_failed = 0;
@@ -1790,6 +2267,16 @@ int main(int argc, char **argv) {
             uint64_t create_ns = 0, upload_parts_ns = 0, complete_ns = 0, tail_drag_ns = 0;
             uint64_t parts_ok = 0, parts_failed = 0, parts_cut = 0, s_conns = 0;
             bool create_ok = false, all_parts_ok = false, complete_ok = false;
+            bool complete_sent = false, complete_ambiguous = false;
+
+            /* Absolute deadline for this MPU sample's work phases, preserving
+             * cleanup_reserve_ms before the overall Run deadline / Express session. */
+            uint64_t sample_mono_start = lm_s3_monotonic_ns();
+            uint64_t default_sample_ms = P.timeout_ms * 4ULL;
+            if (default_sample_ms < P.complete_timeout_ms + P.timeout_ms) {
+                default_sample_ms = P.complete_timeout_ms + P.timeout_ms;
+            }
+            g_mpu_work_deadline_ns = deadline_after_ms(sample_mono_start, default_sample_ms, g_run_work_deadline_ns);
 
             struct rusage ru_before, ru_after;
             getrusage(RUSAGE_SELF, &ru_before);
@@ -1799,7 +2286,9 @@ int main(int argc, char **argv) {
             /* 1. CreateMultipartUpload */
             unsigned create_status = 0;
             int create_fk = -1;
-            create_ok = ctrl_create_mpu(ctrl, g_mpu_target_key, upload_id, sizeof(upload_id),
+            uint64_t create_dl = deadline_after_ms(lm_s3_monotonic_ns(), P.timeout_ms, g_mpu_work_deadline_ns);
+            create_ok = ctrl_create_mpu(ctrl, g_mpu_target_key, create_dl,
+                                        upload_id, sizeof(upload_id),
                                         &create_status, &create_fk);
             uint64_t t_create_end = lm_now_ns();
             create_ns = t_create_end >= t_start ? (t_create_end - t_start) : 0;
@@ -1836,16 +2325,25 @@ int main(int argc, char **argv) {
                         if (!g_mpu_parts[p].ok) { all_parts_ok = false; break; }
                     }
                 }
+                if (!all_parts_ok && parts_failed == 0) {
+                    /* Workers stopped dispatching parts at the absolute work deadline. */
+                    parts_cut++;
+                    failures[LM_S3_F_TIMEOUT]++;
+                }
                 if (all_parts_ok) {
                     tail_drag_ns = compute_tail_drag_ns();
 
-                    /* 3. CompleteMultipartUpload */
+                    /* 3. CompleteMultipartUpload (dedicated longer complete_timeout_ms,
+                     * bounded by the absolute sample/Run work deadline). */
                     unsigned comp_status = 0;
                     int comp_fk = -1;
                     bool xml_err = false;
+                    uint64_t comp_dl = deadline_after_ms(lm_s3_monotonic_ns(), P.complete_timeout_ms, g_mpu_work_deadline_ns);
                     uint64_t t_comp_start = lm_now_ns();
                     complete_ok = ctrl_complete_mpu(ctrl, g_mpu_target_key, g_mpu_upload_id_enc,
-                                                    &comp_status, &comp_fk, &xml_err, &ctrl->digest_acc);
+                                                    comp_dl, &comp_status, &comp_fk,
+                                                    &xml_err, &complete_sent, &complete_ambiguous,
+                                                    &ctrl->digest_acc);
                     uint64_t t_comp_end = lm_now_ns();
                     complete_ns = t_comp_end >= t_comp_start ? (t_comp_end - t_comp_start) : 0;
                     if (comp_status > 0 && comp_status < 1000) statuses[comp_status]++;
@@ -1864,12 +2362,34 @@ int main(int argc, char **argv) {
             uint64_t cpu_user_ns = rusage_user_ns(&ru_after) - rusage_user_ns(&ru_before);
             uint64_t cpu_sys_ns = rusage_sys_ns(&ru_after) - rusage_sys_ns(&ru_before);
 
-            /* 4. Cleanup OUTSIDE the timed window (never leave 10 GiB orphans or open MPUs). */
+            /* 4. Cleanup OUTSIDE the timed window within the reserved cleanup budget.
+             * After an ambiguous CompleteMultipartUpload failure (timeout/reset/5xx
+             * after sending the request), S3 may have committed the object OR left
+             * the upload open, so attempt BOTH AbortMultipartUpload and DeleteObject. */
+            uint64_t cleanup_now = lm_s3_monotonic_ns();
+            uint64_t cleanup_budget_ms = P.timeout_ms > P.cleanup_reserve_ms ? P.timeout_ms : P.cleanup_reserve_ms;
+            uint64_t cleanup_deadline = (g_run_hard_deadline_ns != 0)
+                                            ? g_run_hard_deadline_ns
+                                            : (cleanup_now + cleanup_budget_ms * 1000000ULL);
             if (complete_ok) {
-                if (ctrl_delete_object(ctrl, g_mpu_target_key)) total_cleanup_deleted++;
+                uint64_t del_dl = deadline_after_ms(cleanup_now, P.timeout_ms, cleanup_deadline);
+                if (ctrl_delete_object(ctrl, g_mpu_target_key, del_dl)) total_cleanup_deleted++;
+                else total_cleanup_failed++;
+            } else if (create_ok && complete_sent && complete_ambiguous) {
+                uint64_t rem_ns = cleanup_deadline > cleanup_now ? (cleanup_deadline - cleanup_now) : 0;
+                uint64_t abort_cap = cleanup_now + rem_ns / 2ULL;
+                if (abort_cap == cleanup_now && rem_ns > 0) abort_cap = cleanup_deadline;
+                uint64_t abort_dl = deadline_after_ms(cleanup_now, P.timeout_ms, abort_cap);
+                bool aborted = ctrl_abort_mpu(ctrl, g_mpu_target_key, g_mpu_upload_id_enc, abort_dl);
+                uint64_t del_dl = deadline_after_ms(lm_s3_monotonic_ns(), P.timeout_ms, cleanup_deadline);
+                bool deleted = ctrl_delete_object(ctrl, g_mpu_target_key, del_dl);
+                if (aborted) total_cleanup_aborted++;
+                else total_cleanup_failed++;
+                if (deleted) total_cleanup_deleted++;
                 else total_cleanup_failed++;
             } else if (create_ok) {
-                if (ctrl_abort_mpu(ctrl, g_mpu_target_key, g_mpu_upload_id_enc)) total_cleanup_aborted++;
+                uint64_t abort_dl = deadline_after_ms(cleanup_now, P.timeout_ms, cleanup_deadline);
+                if (ctrl_abort_mpu(ctrl, g_mpu_target_key, g_mpu_upload_id_enc, abort_dl)) total_cleanup_aborted++;
                 else total_cleanup_failed++;
             }
 
@@ -1927,7 +2447,10 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < P.concurrency; i++) {
         pthread_join(workers[i].thread, NULL);
     }
-    if (ctrl != NULL) conn_close(ctrl, true);
+    if (ctrl != NULL) {
+        conn_close(ctrl, true);
+        worker_destroy_timer(ctrl);
+    }
 
     uint64_t opened_seq = atomic_load_explicit(&g_conn_seq, memory_order_relaxed);
     if (opened_seq > total_conns) total_conns = opened_seq;
@@ -1995,6 +2518,7 @@ int main(int argc, char **argv) {
     lm_lines_end(&g_out);
     lm_lines_flush(&g_out);
 
+    pthread_barrier_destroy(&g_ready_barrier);
     pthread_barrier_destroy(&g_start_barrier);
     pthread_barrier_destroy(&g_end_barrier);
     free(ctrl);

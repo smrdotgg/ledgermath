@@ -95,6 +95,7 @@ type Logged = {
 	scenario: string;
 	number: number;
 	body_len: number;
+	body_text?: string;
 	body_sha256?: string;
 	body_crc32c?: string;
 };
@@ -397,21 +398,65 @@ describe.if(AVAILABLE)("s3_put_throughput: put mode", () => {
 		verifySigV4(reqs[0] as Logged, "s3");
 		expect(await standinState()).toEqual({ objects: [], uploads: [] });
 	});
+	test("failed >= 4 MiB PUT never inflates per_second_bps (consistent confirmed-response accounting)", async () => {
+		const r = runBin({
+			...baseEnv("putfail", "sigv4", "https"),
+			LM_SAMPLES: "1",
+			LM_PARAM_MODE: "put",
+			LM_PARAM_OBJECT_BYTES: String(5 * 1024 * 1024),
+			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_DURATION_MS: "100",
+			LM_PARAM_TIMEOUT_MS: "5000",
+			LM_PARAM_PAYLOAD_HASH: "unsigned",
+		});
+		expect(r.status).toBe(4);
+		checkStream(r, 1);
+		for (const s of of(r, "throughput_sample")) {
+			expect(s.requests_ok).toBe(0);
+			expect(s.requests_failed as number).toBeGreaterThan(0);
+			expect(s.bytes).toBe(0);
+			for (const bps of s.per_second_bps as number[]) {
+				expect(bps).toBe(0);
+			}
+		}
+		expect(await standinState()).toEqual({ objects: [], uploads: [] });
+	});
 });
 
 describe.if(AVAILABLE)("s3_put_throughput: mpu mode", () => {
-	test("end-to-end Multipart Upload (5 parts with uneven final part) signs, completes, measures phases, and deletes object", async () => {
+	test("rejects multi-part MPU with part_bytes < 5 MiB (real S3 minimum part size)", () => {
+		const done = spawnSync(BIN, [], {
+			encoding: "utf8",
+			env: {
+				...baseEnv("ok", "sigv4", "https"),
+				LM_SAMPLES: "1",
+				LM_PARAM_MODE: "mpu",
+				LM_PARAM_OBJECT_BYTES: "300000",
+				LM_PARAM_PART_BYTES: "65536",
+				LM_PARAM_CONCURRENCY: "2",
+				LM_PARAM_TIMEOUT_MS: "5000",
+			},
+			timeout: RUN_TIMEOUT_MS,
+		});
+		expect(done.status).toBe(2);
+		expect(done.stderr).toContain("5242880");
+	});
+
+	test("end-to-end legal uneven multi-part upload (5 MiB + 128 KiB) signs, completes, measures phases, and deletes object", async () => {
 		const before = standinLog().length;
+		const partBytes = 5 * 1024 * 1024;
+		const tailBytes = 128 * 1024;
+		const objectBytes = partBytes + tailBytes;
 		const r = runBin({
 			...baseEnv("ok", "sigv4", "https"),
 			LM_SAMPLES: "2",
 			LM_PARAM_MODE: "mpu",
-			LM_PARAM_OBJECT_BYTES: "300000", // 4 * 65536 + 37856 = 5 parts
-			LM_PARAM_PART_BYTES: "65536",
+			LM_PARAM_OBJECT_BYTES: String(objectBytes),
+			LM_PARAM_PART_BYTES: String(partBytes),
 			LM_PARAM_KEY_PREFIX: "scratch/s3_put_throughput/v1",
 			LM_PARAM_KEY_MODE: "spread_prefix",
-			LM_PARAM_CONCURRENCY: "4",
-			LM_PARAM_TIMEOUT_MS: "5000",
+			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_TIMEOUT_MS: "10000",
 			LM_PARAM_PAYLOAD_HASH: "unsigned",
 		});
 		expect(r.status).toBe(0);
@@ -419,18 +464,19 @@ describe.if(AVAILABLE)("s3_put_throughput: mpu mode", () => {
 
 		const obs0 = opening(r);
 		expect(obs0.mode).toBe("mpu");
-		expect(obs0.bytes_per_repetition).toBe(300000);
-		expect(obs0.part_bytes).toBe(65536);
-		expect(obs0.num_parts).toBe(5);
+		expect(obs0.bytes_per_repetition).toBe(objectBytes);
+		expect(obs0.part_bytes).toBe(partBytes);
+		expect(obs0.num_parts).toBe(2);
+		expect(obs0.complete_timeout_ms).toBe(120000);
 
 		const samples = of(r, "throughput_sample");
 		expect(samples.length).toBe(3); // 1 warmup + 2 counted
 		for (const s of samples) {
 			expect(s.mode).toBe("mpu");
 			expect(s.complete_ok).toBe(true);
-			expect(s.parts_ok).toBe(5);
+			expect(s.parts_ok).toBe(2);
 			expect(s.parts_failed).toBe(0);
-			expect(s.bytes).toBe(300000);
+			expect(s.bytes).toBe(objectBytes);
 			expect(s.throughput_bps as number).toBeGreaterThan(0);
 			expect(s.create_ns as number).toBeGreaterThan(0);
 			expect(s.upload_parts_ns as number).toBeGreaterThan(0);
@@ -445,7 +491,7 @@ describe.if(AVAILABLE)("s3_put_throughput: mpu mode", () => {
 		expect(hists.length).toBe(1);
 		const h = checkOpHistogram(hists[0] as Record<string, unknown>);
 		expect(h.metric).toBe("part_latency");
-		expect(h.count).toBe(2 * 5); // 2 counted samples * 5 parts
+		expect(h.count).toBe(2 * 2); // 2 counted samples * 2 parts
 
 		const obs1 = closing(r);
 		expect(obs1.requests_ok).toBe(3);
@@ -461,17 +507,26 @@ describe.if(AVAILABLE)("s3_put_throughput: mpu mode", () => {
 		const completes = reqs.filter((x) => x.method === "POST" && x.query.startsWith("uploadId="));
 		const deletes = reqs.filter((x) => x.method === "DELETE" && x.query === "");
 		expect(creates.length).toBe(3);
-		expect(parts.length).toBe(15);
+		expect(parts.length).toBe(6);
 		expect(completes.length).toBe(3);
 		expect(deletes.length).toBe(3);
+		expect(parts.map((p) => p.body_len).sort((a, b) => a - b)).toEqual([
+			tailBytes,
+			tailBytes,
+			tailBytes,
+			partBytes,
+			partBytes,
+			partBytes,
+		]);
 
 		// Verify SigV4 on every MPU lifecycle verb (including percent-encoded special chars in UploadId!).
-		for (const req of [...creates, ...parts.slice(0, 5), ...completes, ...deletes]) {
+		for (const req of [...creates, ...parts, ...completes, ...deletes]) {
 			verifySigV4(req, "s3");
 		}
 		expect(parts[0]?.query).toContain("%2B"); // '+' in UploadId percent-encoded
 		expect(parts[0]?.query).toContain("%2F"); // '/' in UploadId percent-encoded
 		expect(parts[0]?.query).toContain("%3D"); // '=' in UploadId percent-encoded
+		expect(completes[0]?.body_text).toContain("<ETag>&quot;"); // opaque ETag quotes XML-escaped
 
 		// Zero orphan objects or incomplete uploads!
 		expect(await standinState()).toEqual({ objects: [], uploads: [] });
@@ -489,9 +544,9 @@ describe.if(AVAILABLE)("s3_put_throughput: mpu mode", () => {
 			...baseEnv("chunkedcomplete", "s3express", "https"),
 			LM_SAMPLES: "1",
 			LM_PARAM_MODE: "mpu",
-			LM_PARAM_OBJECT_BYTES: "196608", // 3 * 65536
-			LM_PARAM_PART_BYTES: "65536",
-			LM_PARAM_CONCURRENCY: "3",
+			LM_PARAM_OBJECT_BYTES: "262144", // legal 1-part MPU
+			LM_PARAM_PART_BYTES: "262144",
+			LM_PARAM_CONCURRENCY: "2",
 			LM_PARAM_TIMEOUT_MS: "5000",
 			LM_PARAM_PAYLOAD_HASH: "crc32c",
 		});
@@ -506,6 +561,54 @@ describe.if(AVAILABLE)("s3_put_throughput: mpu mode", () => {
 		expect(await standinState()).toEqual({ objects: [], uploads: [] });
 	});
 
+	test("XML entity decoding in UploadId and XML escaping of opaque ETag in CompleteMultipartUpload", async () => {
+		const before = standinLog().length;
+		const r = runBin({
+			...baseEnv("xmlentities", "sigv4", "https"),
+			LM_SAMPLES: "1",
+			LM_PARAM_MODE: "mpu",
+			LM_PARAM_OBJECT_BYTES: "131072", // legal 1-part MPU
+			LM_PARAM_PART_BYTES: "131072",
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_TIMEOUT_MS: "5000",
+			LM_PARAM_PAYLOAD_HASH: "unsigned",
+		});
+		expect(r.status).toBe(0);
+		checkStream(r, 1);
+		const reqs = standinLog().slice(before);
+		const parts = reqs.filter((x) => x.method === "PUT" && x.query.includes("partNumber="));
+		const completes = reqs.filter((x) => x.method === "POST" && x.query.startsWith("uploadId="));
+		expect(parts.length).toBe(2);
+		expect(completes.length).toBe(2);
+		// Decoded UploadId contained '+', '/', '&', '<', '>', '"', '\'' and must be percent-encoded cleanly:
+		expect(parts[0]?.query).toContain("%2B");
+		expect(parts[0]?.query).toContain("%2F");
+		expect(parts[0]?.query).toContain("%26a%3Cb%3E%22%27");
+		// ETag `"etag&<part1>'"` must be XML-escaped in CompleteMultipartUpload XML body:
+		expect(completes[0]?.body_text).toContain("<ETag>&quot;etag&amp;&lt;part1&gt;&apos;&quot;</ETag>");
+		for (const req of reqs) verifySigV4(req, "s3");
+		expect(await standinState()).toEqual({ objects: [], uploads: [] });
+	});
+
+	test("CreateMultipartUpload returning HTTP 200 with XML <Error> is rejected cleanly", async () => {
+		const before = standinLog().length;
+		const r = runBin({
+			...baseEnv("create200error", "sigv4", "https"),
+			LM_SAMPLES: "1",
+			LM_PARAM_MODE: "mpu",
+			LM_PARAM_OBJECT_BYTES: "131072",
+			LM_PARAM_PART_BYTES: "131072",
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_TIMEOUT_MS: "5000",
+			LM_PARAM_PAYLOAD_HASH: "unsigned",
+		});
+		expect(r.status).toBe(4);
+		checkStream(r, 1);
+		const reqs = standinLog().slice(before);
+		expect(reqs.filter((x) => x.method === "PUT").length).toBe(0);
+		expect(await standinState()).toEqual({ objects: [], uploads: [] });
+	});
+
 	test("S3 HTTP 200 CompleteMultipartUpload with XML <Error> fails sample, exits 4, and calls AbortMultipartUpload", async () => {
 		const before = standinLog().length;
 		const r = runBin({
@@ -513,8 +616,8 @@ describe.if(AVAILABLE)("s3_put_throughput: mpu mode", () => {
 			LM_SAMPLES: "1",
 			LM_PARAM_MODE: "mpu",
 			LM_PARAM_OBJECT_BYTES: "131072",
-			LM_PARAM_PART_BYTES: "65536",
-			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_PART_BYTES: "131072",
+			LM_PARAM_CONCURRENCY: "1",
 			LM_PARAM_TIMEOUT_MS: "5000",
 			LM_PARAM_PAYLOAD_HASH: "unsigned",
 		});
@@ -539,16 +642,111 @@ describe.if(AVAILABLE)("s3_put_throughput: mpu mode", () => {
 		expect(await standinState()).toEqual({ objects: [], uploads: [] });
 	});
 
+	test("ambiguous CompleteMultipartUpload failure (committed then socket reset) attempts BOTH AbortMultipartUpload and DeleteObject", async () => {
+		const before = standinLog().length;
+		const r = runBin({
+			...baseEnv("completecommitreset", "sigv4", "https"),
+			LM_SAMPLES: "1",
+			LM_PARAM_MODE: "mpu",
+			LM_PARAM_OBJECT_BYTES: "131072",
+			LM_PARAM_PART_BYTES: "131072",
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_TIMEOUT_MS: "5000",
+			LM_PARAM_PAYLOAD_HASH: "unsigned",
+		});
+		expect(r.status).toBe(4);
+		checkStream(r, 1);
+
+		const reqs = standinLog().slice(before);
+		const aborts = reqs.filter((x) => x.method === "DELETE" && x.query.startsWith("uploadId="));
+		const deletes = reqs.filter((x) => x.method === "DELETE" && x.query === "");
+		expect(aborts.length).toBe(2);
+		expect(deletes.length).toBe(2);
+		expect(closing(r).cleanup_failed).toBe(0);
+		// Committed orphan object was deleted!
+		expect(await standinState()).toEqual({ objects: [], uploads: [] });
+	});
+
+	test("ambiguous CompleteMultipartUpload failure (uncommitted then socket reset) attempts BOTH AbortMultipartUpload and DeleteObject", async () => {
+		const before = standinLog().length;
+		const r = runBin({
+			...baseEnv("completeabortreset", "sigv4", "https"),
+			LM_SAMPLES: "1",
+			LM_PARAM_MODE: "mpu",
+			LM_PARAM_OBJECT_BYTES: "131072",
+			LM_PARAM_PART_BYTES: "131072",
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_TIMEOUT_MS: "5000",
+			LM_PARAM_PAYLOAD_HASH: "unsigned",
+		});
+		expect(r.status).toBe(4);
+		checkStream(r, 1);
+
+		const reqs = standinLog().slice(before);
+		const aborts = reqs.filter((x) => x.method === "DELETE" && x.query.startsWith("uploadId="));
+		const deletes = reqs.filter((x) => x.method === "DELETE" && x.query === "");
+		expect(aborts.length).toBe(2);
+		expect(deletes.length).toBe(2);
+		expect(closing(r).cleanup_failed).toBe(0);
+		// Open multipart upload was aborted!
+		expect(await standinState()).toEqual({ objects: [], uploads: [] });
+	});
+
+	test("CompleteMultipartUpload honors dedicated complete_timeout_ms longer than timeout_ms with whitespace keepalives", async () => {
+		const r = runBin({
+			...baseEnv("slowcomplete", "sigv4", "https"),
+			LM_SAMPLES: "1",
+			LM_PARAM_MODE: "mpu",
+			LM_PARAM_OBJECT_BYTES: "131072",
+			LM_PARAM_PART_BYTES: "131072",
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_TIMEOUT_MS: "250", // shorter than 600ms slowcomplete!
+			LM_PARAM_COMPLETE_TIMEOUT_MS: "3000",
+			LM_PARAM_PAYLOAD_HASH: "unsigned",
+		});
+		expect(r.status).toBe(0);
+		checkStream(r, 1);
+		expect(opening(r).complete_timeout_ms).toBe(3000);
+		for (const s of of(r, "throughput_sample")) {
+			expect(s.complete_ok).toBe(true);
+			expect(s.complete_ns as number).toBeGreaterThan(400_000_000);
+		}
+		expect(await standinState()).toEqual({ objects: [], uploads: [] });
+	});
+
+	test("absolute LM_RUN_DEADLINE_MS reserves cleanup window so workers stop and AbortMultipartUpload runs before expiry", async () => {
+		const r = runBin({
+			...baseEnv("slowpartsdeadline", "sigv4", "https"),
+			LM_SAMPLES: "1",
+			LM_RUN_DEADLINE_MS: "900",
+			LM_PARAM_CLEANUP_RESERVE_MS: "400",
+			LM_PARAM_MODE: "mpu",
+			LM_PARAM_OBJECT_BYTES: String(5 * 1024 * 1024 + 128 * 1024),
+			LM_PARAM_PART_BYTES: String(5 * 1024 * 1024),
+			LM_PARAM_CONCURRENCY: "1", // 2 sequential parts * 450ms = 900ms > 500ms work deadline!
+			LM_PARAM_TIMEOUT_MS: "5000",
+			LM_PARAM_PAYLOAD_HASH: "unsigned",
+		});
+		expect(r.status).toBe(4);
+		checkStream(r, 1);
+		expect(opening(r).run_deadline_ms).toBe(900);
+		expect(opening(r).cleanup_reserve_ms).toBe(400);
+		expect(closing(r).cleanup_aborted as number).toBeGreaterThanOrEqual(1);
+		expect(closing(r).cleanup_failed).toBe(0);
+		// Reserved cleanup window aborted open uploads cleanly before deadline!
+		expect(await standinState()).toEqual({ objects: [], uploads: [] });
+	});
+
 	test("part failure in MPU exits 4 and calls AbortMultipartUpload leaving zero incomplete MPUs", async () => {
 		const before = standinLog().length;
 		const r = runBin({
 			...baseEnv("partfail", "sigv4", "https"),
 			LM_SAMPLES: "1",
 			LM_PARAM_MODE: "mpu",
-			LM_PARAM_OBJECT_BYTES: "262144",
-			LM_PARAM_PART_BYTES: "65536",
-			LM_PARAM_CONCURRENCY: "4",
-			LM_PARAM_TIMEOUT_MS: "5000",
+			LM_PARAM_OBJECT_BYTES: String(5 * 1024 * 1024 + 128 * 1024),
+			LM_PARAM_PART_BYTES: String(5 * 1024 * 1024),
+			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_TIMEOUT_MS: "10000",
 			LM_PARAM_PAYLOAD_HASH: "unsigned",
 		});
 		expect(r.status).toBe(4);
@@ -565,15 +763,15 @@ describe.if(AVAILABLE)("s3_put_throughput: mpu mode", () => {
 		expect(await standinState()).toEqual({ objects: [], uploads: [] });
 	});
 
-	test("tail_drag_ns captures straggler part delay in MPU", async () => {
+	test("tail_drag_ns captures straggler part delay in legal 2-part MPU", async () => {
 		const r = runBin({
 			...baseEnv("slowpart", "none", "https"),
 			LM_SAMPLES: "1",
 			LM_PARAM_MODE: "mpu",
-			LM_PARAM_OBJECT_BYTES: "262144", // 4 parts; part #4 sleeps 250 ms
-			LM_PARAM_PART_BYTES: "65536",
-			LM_PARAM_CONCURRENCY: "4",
-			LM_PARAM_TIMEOUT_MS: "5000",
+			LM_PARAM_OBJECT_BYTES: String(5 * 1024 * 1024 + 128 * 1024), // 2 parts; part #2 sleeps 250 ms
+			LM_PARAM_PART_BYTES: String(5 * 1024 * 1024),
+			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_TIMEOUT_MS: "10000",
 			LM_PARAM_PAYLOAD_HASH: "unsigned",
 		});
 		expect(r.status).toBe(0);
@@ -586,7 +784,7 @@ describe.if(AVAILABLE)("s3_put_throughput: mpu mode", () => {
 	});
 });
 
-describe.if(AVAILABLE)("s3_put_throughput: secrets, reconnects & --quick", () => {
+describe.if(AVAILABLE)("s3_put_throughput: secrets, limits & --quick", () => {
 	test("leaks no secrets even when server echoes credentials in 403 error body", () => {
 		const r = runBin({
 			...baseEnv("echo", "s3express", "https"),
@@ -601,7 +799,26 @@ describe.if(AVAILABLE)("s3_put_throughput: secrets, reconnects & --quick", () =>
 		checkStream(r, 1);
 	});
 
-	test("--quick mode passes check-events.py --quick for both put and mpu", async () => {
+	test("fails early with clear RLIMIT_NOFILE message when OS hard cap is below concurrency + 64", () => {
+		const done = spawnSync("bash", ["-c", `ulimit -S -n 64 && ulimit -H -n 64 && exec "${BIN}"`], {
+			encoding: "utf8",
+			env: {
+				...baseEnv("ok", "none", "http"),
+				LM_SAMPLES: "1",
+				LM_PARAM_MODE: "put",
+				LM_PARAM_OBJECT_BYTES: "4096",
+				LM_PARAM_CONCURRENCY: "16", // requires 16 + 64 = 80 > 64 FDs
+				LM_PARAM_DURATION_MS: "50",
+				LM_PARAM_TIMEOUT_MS: "5000",
+			},
+			timeout: RUN_TIMEOUT_MS,
+		});
+		expect(done.status).toBe(1);
+		expect(done.stderr).toContain("RLIMIT_NOFILE");
+		expect(done.stderr).toContain("80");
+	});
+
+	test("--quick mode passes check-events.py --quick for both put and legal 1-part mpu", async () => {
 		const qPut = runBin({ ...baseEnv("ok", "sigv4", "https"), LM_PARAM_MODE: "put" }, ["--quick"]);
 		expect(qPut.status).toBe(0);
 		checkStream(qPut, null, true);
@@ -609,6 +826,9 @@ describe.if(AVAILABLE)("s3_put_throughput: secrets, reconnects & --quick", () =>
 		const qMpu = runBin({ ...baseEnv("ok", "sigv4", "https"), LM_PARAM_MODE: "mpu" }, ["--quick"]);
 		expect(qMpu.status).toBe(0);
 		checkStream(qMpu, null, true);
+		expect(opening(qMpu).num_parts).toBe(1);
+		expect(opening(qMpu).object_bytes).toBe(262144);
+		expect(opening(qMpu).part_bytes).toBe(262144);
 		expect(await standinState()).toEqual({ objects: [], uploads: [] });
 	});
 });
