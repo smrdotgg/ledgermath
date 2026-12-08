@@ -1520,6 +1520,8 @@ static bool xml_root_element_name(const unsigned char *body, size_t len, char *r
 }
 
 /* True if body contains an opening element with the given local name. */
+/* True if body contains an element opening tag <[prefix:]local_name ...>,
+ * skipping XML comments, CDATA sections, and processing instructions. */
 static bool xml_has_element(const unsigned char *body, size_t len, const char *local_name) {
     const unsigned char *p = body;
     const unsigned char *end = body + len;
@@ -1533,34 +1535,80 @@ static bool xml_has_element(const unsigned char *body, size_t len, const char *l
             p = close + 3;
             continue;
         }
+        if (p + 8 <= end && memcmp(p, "![CDATA[", 8) == 0) {
+            const unsigned char *close = memmem(p + 8, (size_t)(end - (p + 8)), "]]>", 3);
+            if (close == NULL) return false;
+            p = close + 3;
+            continue;
+        }
+        if (p < end && *p == '?') {
+            const unsigned char *close = memmem(p + 1, (size_t)(end - (p + 1)), "?>", 2);
+            if (close == NULL) return false;
+            p = close + 2;
+            continue;
+        }
         if (p >= end || !xml_is_name_start(*p)) continue;
         const unsigned char *ns = p;
         while (p < end && xml_is_name_char(*p)) p++;
         size_t nlen = (size_t)(p - ns);
         if (p < end && (xml_is_ws(*p) || *p == '>' || *p == '/')) {
-            if (xml_local_name_eq(ns, nlen, local_name) && xml_find_tag_end(p, end) != NULL) {
+            const unsigned char *tag_end = xml_find_tag_end(p, end);
+            if (tag_end == NULL) return false;
+            if (xml_local_name_eq(ns, nlen, local_name)) {
                 return true;
             }
+            p = tag_end + 1;
         }
     }
     return false;
 }
 
-/* True if body contains a closing tag </[prefix:]local_name>. */
+/* True if body contains a real closing tag </[prefix:]local_name>, skipping
+ * XML comments, CDATA sections, processing instructions, and attribute strings. */
 static bool xml_has_closing_tag(const unsigned char *body, size_t len, const char *local_name) {
     const unsigned char *p = body;
     const unsigned char *end = body + len;
-    while (p + 2 < end) {
-        const unsigned char *cl = memmem(p, (size_t)(end - p), "</", 2);
-        if (cl == NULL) return false;
-        p = cl + 2;
-        if (p >= end || !xml_is_name_start(*p)) continue;
-        const unsigned char *ns = p;
-        while (p < end && xml_is_name_char(*p)) p++;
-        size_t nlen = (size_t)(p - ns);
-        const unsigned char *after = p;
-        while (after < end && xml_is_ws(*after)) after++;
-        if (after < end && *after == '>' && xml_local_name_eq(ns, nlen, local_name)) return true;
+    while (p < end) {
+        const unsigned char *lt = memchr(p, '<', (size_t)(end - p));
+        if (lt == NULL) return false;
+        p = lt + 1;
+        if (p + 3 <= end && memcmp(p, "!--", 3) == 0) {
+            const unsigned char *close = memmem(p + 3, (size_t)(end - (p + 3)), "-->", 3);
+            if (close == NULL) return false;
+            p = close + 3;
+            continue;
+        }
+        if (p + 8 <= end && memcmp(p, "![CDATA[", 8) == 0) {
+            const unsigned char *close = memmem(p + 8, (size_t)(end - (p + 8)), "]]>", 3);
+            if (close == NULL) return false;
+            p = close + 3;
+            continue;
+        }
+        if (p < end && *p == '?') {
+            const unsigned char *close = memmem(p + 1, (size_t)(end - (p + 1)), "?>", 2);
+            if (close == NULL) return false;
+            p = close + 2;
+            continue;
+        }
+        if (p < end && *p == '/') {
+            p++;
+            if (p >= end || !xml_is_name_start(*p)) continue;
+            const unsigned char *ns = p;
+            while (p < end && xml_is_name_char(*p)) p++;
+            size_t nlen = (size_t)(p - ns);
+            const unsigned char *after = p;
+            while (after < end && xml_is_ws(*after)) after++;
+            if (after < end && *after == '>') {
+                if (xml_local_name_eq(ns, nlen, local_name)) return true;
+                p = after + 1;
+            }
+            continue;
+        }
+        if (p < end && xml_is_name_start(*p)) {
+            const unsigned char *tag_end = xml_find_tag_end(p, end);
+            if (tag_end == NULL) return false;
+            p = tag_end + 1;
+        }
     }
     return false;
 }
@@ -2045,7 +2093,13 @@ int main(int argc, char **argv) {
     read_params();
     ensure_nofile_limit();
     if (P.run_deadline_ms > 0) {
-        g_run_hard_deadline_ns = g_process_start_mono_ns + P.run_deadline_ms * 1000000ULL;
+        /* Reserve an exit/emit margin before the runner's SIGKILL alarm fires
+         * so cleanup always yields in time to emit stdout events and exit. */
+        uint64_t exit_margin_ms = P.run_deadline_ms / 10ULL;
+        if (exit_margin_ms > 3000ULL) exit_margin_ms = 3000ULL;
+        if (exit_margin_ms < 500ULL && P.run_deadline_ms >= 2000ULL) exit_margin_ms = 500ULL;
+        uint64_t effective_hard_ms = P.run_deadline_ms > exit_margin_ms ? (P.run_deadline_ms - exit_margin_ms) : 0;
+        g_run_hard_deadline_ns = g_process_start_mono_ns + effective_hard_ms * 1000000ULL;
         uint64_t reserve_ns = P.cleanup_reserve_ms * 1000000ULL;
         g_run_work_deadline_ns = g_run_hard_deadline_ns > g_process_start_mono_ns + reserve_ns
                                      ? (g_run_hard_deadline_ns - reserve_ns)

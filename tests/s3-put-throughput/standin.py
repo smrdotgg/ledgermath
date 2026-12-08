@@ -338,6 +338,17 @@ def handle_request(conn, req, log_path, scheme):
             # Drops connection WITHOUT committing the upload -> AbortMultipartUpload must clean it up.
             return False
 
+        if what == "completecommentclose":
+            # Malformed HTTP 200: unclosed result root with closing tag hidden inside an XML comment!
+            body = (b'<?xml version="1.0" encoding="UTF-8"?>\n'
+                    b'<CompleteMultipartUploadResult><Key>k</Key>'
+                    b'<!-- </CompleteMultipartUploadResult> -->')
+            head = ("HTTP/1.1 200 OK\r\nx-amz-request-id: %s\r\nDate: %s\r\n"
+                    "Content-Type: application/xml\r\nContent-Length: %d\r\n\r\n"
+                    % (request_id, http_date(), len(body))).encode("ascii")
+            conn.sendall(head + body)
+            return True
+
         try:
             root = ET.fromstring(req_body)
         except ET.ParseError as err:
@@ -380,7 +391,7 @@ def handle_request(conn, req, log_path, scheme):
             del _uploads[uid]
             _objects[path] = {"etag": final_etag, "size": total_size}
 
-        if what == "completecommitreset":
+        if what == "completecommitreset" or what == "stalleddelete":
             # Committed the object in S3, then dropped the socket before replying!
             return False
 
@@ -483,6 +494,8 @@ def handle_request(conn, req, log_path, scheme):
     if method == "DELETE":
         with _state_lock:
             _objects.pop(path, None)
+        if what == "stalleddelete":
+            time.sleep(5.0)
         head = ("HTTP/1.1 204 No Content\r\nx-amz-request-id: %s\r\nDate: %s\r\n%s\r\n"
                 % (request_id, http_date(), conn_hdr)).encode("ascii")
         conn.sendall(head)

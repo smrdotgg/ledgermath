@@ -782,6 +782,45 @@ describe.if(AVAILABLE)("s3_put_throughput: mpu mode", () => {
 		}
 		expect(await standinState()).toEqual({ objects: [], uploads: [] });
 	});
+	test("rejects malformed HTTP 200 completion XML when closing tag is hidden inside an XML comment", async () => {
+		const r = runBin({
+			...baseEnv("completecommentclose", "sigv4", "https"),
+			LM_SAMPLES: "1",
+			LM_PARAM_MODE: "mpu",
+			LM_PARAM_OBJECT_BYTES: "262144",
+			LM_PARAM_PART_BYTES: "262144",
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_TIMEOUT_MS: "5000",
+			LM_PARAM_PAYLOAD_HASH: "unsigned",
+		});
+		expect(r.status).toBe(4);
+		checkStream(r, 1);
+		expect(closing(r).complete_xml_errors).toBe(2);
+		expect(closing(r).total_bytes).toBe(0);
+		expect(closing(r).requests_ok).toBe(0);
+		expect(await standinState()).toEqual({ objects: [], uploads: [] });
+	});
+
+	test("stalled DeleteObject during ambiguous cleanup yields before LM_RUN_DEADLINE_MS so results still emit", () => {
+		const t0 = Date.now();
+		const r = runBin({
+			...baseEnv("stalleddelete", "sigv4", "https"),
+			LM_SAMPLES: "1",
+			LM_RUN_DEADLINE_MS: "2000",
+			LM_PARAM_CLEANUP_RESERVE_MS: "800",
+			LM_PARAM_MODE: "mpu",
+			LM_PARAM_OBJECT_BYTES: "262144",
+			LM_PARAM_PART_BYTES: "262144",
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_TIMEOUT_MS: "5000",
+			LM_PARAM_PAYLOAD_HASH: "unsigned",
+		});
+		const elapsedMs = Date.now() - t0;
+		expect(r.status).toBe(4);
+		expect(elapsedMs).toBeLessThan(2000);
+		checkStream(r, 1);
+		expect((closing(r).cleanup_failed as number)).toBeGreaterThanOrEqual(1);
+	});
 });
 
 describe.if(AVAILABLE)("s3_put_throughput: secrets, limits & --quick", () => {
