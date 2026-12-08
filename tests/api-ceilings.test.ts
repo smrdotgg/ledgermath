@@ -56,6 +56,7 @@ import {
 	FINDINGS_LISTED,
 	FINDINGS_LISTED_BYTES,
 	FINDINGS_V2,
+	LAYOUT,
 	LIST_PATH,
 	METRIC_NAME_CHARACTERS,
 	MONTHS,
@@ -68,6 +69,7 @@ import {
 	ROW_ECONOMICS,
 	ROW_METRICS,
 	ROW_UNIT_ECONOMICS,
+	SCHEMA_IDS,
 	SERIES_FILES,
 	seriesPath,
 	VERSIONING,
@@ -126,7 +128,7 @@ const FIGURES_BEFORE_METHODS = FIGURES.replace(
 /** The layout-3 ceilings: what the check refused before the four Methods of 2026-12-02. */
 const LAYOUT_3 = { index: 123_000, list: 1_155_000, series: 1_470_000 };
 /** The layout-3 ceilings after the four Methods + probes v1 + core-aware economics, before layout 4 (sliding windows + findings v2). */
-const LAYOUT_3_METHODS = { index: 150_000, list: 7_417_000, series: 1_470_000 };
+const LAYOUT_3_METHODS = { index: 150_000, list: 8_857_000, series: 1_470_000 };
 
 describe("each ceiling layout 2 raised rose by the most layout 2 can add, derived from the writer", () => {
 	test("the list of Series: a row gains at most its boots, against the least a layout-1 row takes", () => {
@@ -262,16 +264,34 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
 });
 
 /**
- * The Series schedule.json made on 2026-12-02, when the four Methods were first published: in all, those of a benchmark whose stream tallies
- * op_histograms (the disk latency and io_uring benchmarks, s3_throughput, net_rtt, net_region_mesh, ec2_launch_probe), and those whose
- * requests end in http_op_ended (http_head, http_put). The list's ceiling is derived for these. Raised since with schedule.json: by #130's
- * 7x7 meshes to 967, and on 2026-12-03 by 74 more (hash, memory_write, sort, http_put and 256 KiB disk_read_io_uring variants) to 1,041.
+ * The Series schedule.json makes today (held to schedule.json by the test below), plus RETAINED_HISTORICAL:
+ * retired Series identities still retained in published v1/series.json and v1/windows/*.json alongside active
+ * schedule.json entries. Upgrading the 7x7 AWS Regions matrix from c8i.2xlarge to c8gn.8xlarge retired 438
+ * c8i.2xlarge matrix Series identities (196 s3_throughput, 42 net_region_mesh, 6 remote ec2_launch_probe,
+ * 194 http_get; 0 requests_v2, 0 EBS volume specs) while adding 497 c8gn.8xlarge identities (2,109 active
+ * scheduled + 438 retained historical = 2,547 published Series identities total).
  */
 const SCHEDULED = {
 	series: 2109,
+	requestsV1: { benchmarks: ["http_get"], series: 328 },
 	ops: { benchmarks: ["disk_read_io_uring", "disk_read_latency", "disk_write_io_uring", "disk_write_latency", "ec2_launch_probe", "net_region_mesh", "net_rtt", "s3_put_throughput", "s3_throughput"], series: 891 },
 	requestsV2: { benchmarks: ["http_head", "http_put"], series: 95 },
 	probes: { benchmarks: ["ec2_launch_probe"], series: 25 },
+};
+const RETAINED_HISTORICAL = {
+	series: 438,
+	requestsV1: 194,
+	ops: 244,
+	requestsV2: 0,
+	probes: 6,
+	volumes: 0,
+};
+const PUBLISHED = {
+	series: SCHEDULED.series + RETAINED_HISTORICAL.series,
+	requestsV1: SCHEDULED.requestsV1.series + RETAINED_HISTORICAL.requestsV1,
+	ops: SCHEDULED.ops.series + RETAINED_HISTORICAL.ops,
+	requestsV2: SCHEDULED.requestsV2.series + RETAINED_HISTORICAL.requestsV2,
+	probes: SCHEDULED.probes.series + RETAINED_HISTORICAL.probes,
 };
 
 describe("each ceiling the four Methods raised rose by the most they can add, derived from the writer", () => {
@@ -387,11 +407,13 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		};
 		expect({
 			series: count(() => true) <= SCHEDULED.series,
+			requestsV1: count((name) => SCHEDULED.requestsV1.benchmarks.includes(name)) <= SCHEDULED.requestsV1.series,
 			ops: count((name) => SCHEDULED.ops.benchmarks.includes(name)) <= SCHEDULED.ops.series,
 			requestsV2: count((name) => SCHEDULED.requestsV2.benchmarks.includes(name)) <= SCHEDULED.requestsV2.series,
 			probes: count((name) => SCHEDULED.probes.benchmarks.includes(name)) <= SCHEDULED.probes.series,
 		}).toEqual({
 			series: true,
+			requestsV1: true,
 			ops: true,
 			requestsV2: true,
 			probes: true,
@@ -440,7 +462,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 				),
 		);
 		const volumes = [...primaryVolumes, ...azVolumes];
-		expect(volumes.length).toBe(263);
+		expect(volumes.length + RETAINED_HISTORICAL.volumes).toBe(263);
 		const regions = scheduledRegions.map((region) => JSON.parse(JSON.stringify(fixture.economics.regions[0]).replaceAll("us-east-2", region)));
 		const words = {
 			ops_v1: { method: fixture.ops.method, definitions: fixture.ops.definitions, percentiles: fixture.ops.percentiles, histogram: fixture.ops.histogram, split_on: fixture.ops.split_on, left_out: fixture.ops.left_out },
@@ -464,12 +486,12 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		const perRow = adds({ economics_v1: summaries.economics_v1 }) + adds({ findings_v1: summaries.findings_v1 });
 		const bound =
 			LAYOUT_3.list +
-			SCHEDULED.series * perRow +
-			SCHEDULED.ops.series * adds({ ops_v1: summaries.ops_v1 }) +
-			SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) +
-			SCHEDULED.probes.series * adds({ probes_v1: summaries.probes_v1 }) +
+			PUBLISHED.series * perRow +
+			PUBLISHED.ops * adds({ ops_v1: summaries.ops_v1 }) +
+			PUBLISHED.requestsV2 * adds({ requests_v2: summaries.requests_v2 }) +
+			PUBLISHED.probes * adds({ probes_v1: summaries.probes_v1 }) +
 			headers;
-		expect(bound).toBe(7_416_961);
+		expect(bound).toBe(8_856_145);
 		expect([LAYOUT_3_METHODS.list >= bound, LAYOUT_3_METHODS.list - bound < 2_000]).toEqual([true, true]);
 	});
 
@@ -563,16 +585,83 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 				},
 				shapes["series-list"],
 			) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
-		const findingsV2Row = adds({
-			findings_v2: {
-				method: FINDINGS_V2_METHOD,
-				count: MAX,
-				by_severity: { high: MAX, medium: MAX, info: MAX },
-				by_kind: Object.fromEntries(FINDINGS_V2_KINDS.map((k) => [k, MAX])),
-			},
-		});
-		const listBound = LAYOUT_3_METHODS.list + findingsV2Header + SCHEDULED.series * findingsV2Row;
+		const findingsV2Summary = {
+			method: FINDINGS_V2_METHOD,
+			count: MAX,
+			by_severity: { high: MAX, medium: MAX, info: MAX },
+			by_kind: Object.fromEntries(FINDINGS_V2_KINDS.map((k) => [k, MAX])),
+		};
+		const findingsV2Row = adds({ findings_v2: findingsV2Summary });
+		const listBound = LAYOUT_3_METHODS.list + findingsV2Header + PUBLISHED.series * findingsV2Row;
+		expect(listBound).toBe(9_850_119);
 		expect([ceiling("the list of Series") >= listBound, ceiling("the list of Series") - listBound < 2_000]).toEqual([true, true]);
+
+		// Sliding-window catalog (v1/windows/*.json): derived directly from the window writer's header and compact row
+		// shapes for the same PUBLISHED Series counts (2,109 active scheduled + 438 retained historical = 2,547 total),
+		// with up to 8 distinct group IDs per window, omitting v1/series.json's method headers and findings_v1 summaries.
+		const windowGroups = ["A", "B", "C", "D", "E", "F", "G", "H"];
+		const windowHeader = written(
+			{
+				schema: SCHEMA_IDS.window,
+				schema_url: `${DEFAULT_BASE}/v1/schemas/window.schema.json`,
+				index: `${DEFAULT_BASE}/v1/index.json`,
+				url: `${DEFAULT_BASE}/v1/windows/365d.json`,
+				layout: LAYOUT,
+				generated_at: TIME,
+				window: "365d",
+				start: TIME,
+				end: TIME,
+				series_count: MAX,
+				series: [],
+			},
+			shapes.window,
+		);
+		const seriesBaseRow = {
+			id: "000000000000",
+			url: `${DEFAULT_BASE}/v1/series/000000000000.json`,
+			benchmark: "a",
+			params: {},
+			build: "",
+			target: { provider: "aws", instance_type: null, availability_zone_id: null },
+			service: null,
+			runs: MAX,
+			boots: MAX,
+			oldest_run_started_at: TIME,
+			newest_run_started_at: TIME,
+			derivations: { runs_v1: { method: { name: "runs", version: 1 }, counted_runs: MAX, failed_runs: MAX, groups: MAX, percentiles: { time_per_repetition_ns: null, bytes_per_second: null } } },
+		};
+		const windowBaseRow = {
+			id: "000000000000",
+			url: `${DEFAULT_BASE}/v1/series/000000000000.json`,
+			benchmark: "a",
+			params: {},
+			build: "",
+			target: { provider: "aws", instance_type: null, availability_zone_id: null },
+			service: null,
+			runs: MAX,
+			counted_runs: MAX,
+			failed_runs: MAX,
+			groups: windowGroups,
+			derivations: { runs_v1: { method: { name: "runs", version: 1 }, runs: MAX, counted_runs: MAX, failed_runs: MAX, groups: windowGroups, percentiles: { time_per_repetition_ns: null, bytes_per_second: null } } },
+		};
+		const windowBaseDelta = bytes(windowBaseRow) - bytes(seriesBaseRow);
+		const seriesReqV1 = { method: { name: "requests", version: 1 }, counted_runs: MAX, failed_runs: MAX, groups: MAX, pool: summaries.requests_v2.pool };
+		const windowReqV1 = { method: { name: "requests", version: 1 }, runs: MAX, counted_runs: MAX, failed_runs: MAX, groups: windowGroups, pool: summaries.requests_v2.pool };
+		const windowReqV1Delta = adds({ requests_v1: windowReqV1 }) - adds({ requests_v1: seriesReqV1 });
+		const windowOps = { ...summaries.ops_v1, runs: MAX, groups: windowGroups };
+		const windowReqV2 = { ...summaries.requests_v2, runs: MAX, groups: windowGroups };
+		const windowProbes = { ...summaries.probes_v1, runs: MAX, groups: windowGroups };
+		const windowEcon = { ...summaries.economics_v1, basis_runs: MAX };
+		const windowBound =
+			LAYOUT_3.list +
+			windowHeader +
+			PUBLISHED.series * (Math.max(windowBaseDelta, 0) + adds({ economics_v1: windowEcon }) + findingsV2Row) +
+			PUBLISHED.requestsV1 * Math.max(windowReqV1Delta, 0) +
+			PUBLISHED.ops * adds({ ops_v1: windowOps }) +
+			PUBLISHED.requestsV2 * adds({ requests_v2: windowReqV2 }) +
+			PUBLISHED.probes * adds({ probes_v1: windowProbes });
+		expect(windowBound).toBe(9_117_216);
+		expect([ceiling("a sliding-window catalog") >= windowBound, ceiling("a sliding-window catalog") - windowBound < 2_000]).toEqual([true, true]);
 	});
 
 	test("a Series file and a month file of the four Methods stay far under their ceilings: a month of four Runs a day of the largest points is under a fifth of its ceiling", async () => {

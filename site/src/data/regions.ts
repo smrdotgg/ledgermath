@@ -17,7 +17,7 @@ import type { SeriesRow } from "./tree";
 export const MATRIX_MACHINE = "c8gn.8xlarge";
 export const MATRIX_MACHINES = ["c8gn.8xlarge", "c8i.2xlarge"] as const;
 
-const CORE_MATRIX_KEYS: readonly MatrixKey[] = ["s3-throughput-16", "s3-throughput-64", "s3-get-reused", "tcp-rtt"];
+const READY_MATRIX_KEYS: readonly MatrixKey[] = ["s3-throughput-16", "s3-throughput-64", "s3-get-reused", "tcp-rtt"];
 
 export type MatrixKey = "s3-throughput-16" | "s3-throughput-64" | "s3-get-reused" | "s3-get-new" | "s3-get-aged-reused" | "s3-get-aged-new" | "tcp-rtt" | "tls-rtt";
 
@@ -194,37 +194,58 @@ function matrixDefAt(def: RowDef, to: (destination: string) => Partial<RowDef>, 
 	return at;
 }
 
+function isCountedMatrixCell(def: RowDef, to: (destination: string) => Partial<RowDef>, series: readonly SeriesRow[], machine: string, origin: string, destination: string): boolean {
+	const at = matrixDefAt(def, to, destination);
+	const found = candidates(at, series, machine, origin);
+	if (found.length === 0) return false;
+	const cell = cellOf(at, found[0]!);
+	return cell.counted > 0 && cell.absent === null;
+}
+
 /**
  * Picks the machine type for `/regions` matrices so switching hardware rolls out with zero downtime:
- * 1. The first candidate in `MATRIX_MACHINES` that has counted Runs from all 7 `AWS_REGIONS` across
- *    the core non-aged matrices (`s3-throughput-16`, `s3-throughput-64`, `s3-get-reused`, `tcp-rtt`).
- * 2. Otherwise (e.g. small test fixtures that do not span all 7 Regions), the first candidate in
- *    `MATRIX_MACHINES` that has any matching matrix Series.
- * 3. Otherwise `MATRIX_MACHINE`.
+ * 1. The first candidate in `MATRIX_MACHINES` that has counted cells (`counted > 0 && absent === null`)
+ *    across all 49 of 49 origin×destination pairs in every core non-aged matrix (`READY_MATRIX_KEYS`:
+ *    `s3-throughput-16`, `s3-throughput-64`, `s3-get-reused`, `tcp-rtt`).
+ * 2. Otherwise (e.g. partial `1d` rollout or small unit-test fixtures that do not span all 49 cells),
+ *    the candidate in `MATRIX_MACHINES` with the most counted cells across `READY_MATRIX_KEYS`,
+ *    breaking ties by total matched cells across `MATRICES`, then by `MATRIX_MACHINES` preference order.
+ * 3. Otherwise (no candidate matches any matrix Series), `MATRIX_MACHINE`.
  */
 export function pickMatrixMachine(series: readonly SeriesRow[]): string {
-	const core = MATRICES.filter((m) => CORE_MATRIX_KEYS.includes(m.key));
+	const ready = MATRICES.filter((m) => READY_MATRIX_KEYS.includes(m.key));
 	for (const machine of MATRIX_MACHINES) {
-		const complete = core.every(({ def, to }) =>
+		const complete = ready.every(({ def, to }) =>
 			AWS_REGIONS.every((origin) =>
-				AWS_REGIONS.some((destination) => {
-					const at = matrixDefAt(def, to, destination);
-					const found = candidates(at, series, machine, origin);
-					return found.length > 0 && cellOf(at, found[0]!).counted > 0;
-				}),
+				AWS_REGIONS.every((destination) => isCountedMatrixCell(def, to, series, machine, origin, destination)),
 			),
 		);
 		if (complete) return machine;
 	}
+	let best: { machine: string; counted: number; matched: number } | null = null;
 	for (const machine of MATRIX_MACHINES) {
-		const any = MATRICES.some(({ def, to }) =>
-			AWS_REGIONS.some((origin) =>
-				AWS_REGIONS.some((destination) => candidates(matrixDefAt(def, to, destination), series, machine, origin).length > 0),
-			),
-		);
-		if (any) return machine;
+		let counted = 0;
+		for (const { def, to } of ready) {
+			for (const origin of AWS_REGIONS) {
+				for (const destination of AWS_REGIONS) {
+					if (isCountedMatrixCell(def, to, series, machine, origin, destination)) counted++;
+				}
+			}
+		}
+		let matched = 0;
+		for (const { def, to } of MATRICES) {
+			for (const origin of AWS_REGIONS) {
+				for (const destination of AWS_REGIONS) {
+					if (candidates(matrixDefAt(def, to, destination), series, machine, origin).length > 0) matched++;
+				}
+			}
+		}
+		if (counted === 0 && matched === 0) continue;
+		if (best === null || counted > best.counted || (counted === best.counted && matched > best.matched)) {
+			best = { machine, counted, matched };
+		}
 	}
-	return MATRIX_MACHINE;
+	return best?.machine ?? MATRIX_MACHINE;
 }
 
 /** Every matrix, from every Series of the tree, and the card within REGION (the home one by default). */
