@@ -95,6 +95,20 @@ const DATA: Readonly<Record<Kind, readonly string[]>> = {
 		// Method findings v1's findings: each names its Series' benchmark and params, as its Runs give them.
 		"/findings",
 	],
+	"findings-v2": [
+		// Method findings v2's dated findings: each names its Series' benchmark and params, as its Runs give them.
+		"/findings",
+	],
+	window: [
+		// One compact entry per Series in the window: its identity, params, pooled/derived window figures, and overlapping finding kinds.
+		"/series/*/id",
+		"/series/*/benchmark",
+		"/series/*/params",
+		"/series/*/build",
+		"/series/*/target",
+		"/series/*/service",
+		"/series/*/derivations",
+	],
 	series: [
 		"/id",
 		"/benchmark",
@@ -111,6 +125,8 @@ const DATA: Readonly<Record<Kind, readonly string[]>> = {
 		"/derivations/*/recorded",
 		// Pooled figures, broken down by the values the requests recorded.
 		"/derivations/*/pool",
+		// Per-window × Group stratified slices derived from the Series' Runs and prices.
+		"/derivations/*/windows",
 		// Each Run's point: what the Method derived from that Run, its reasons for not counting it included.
 		"/derivations/*/newest_points",
 		// economics v1's figures of this Series: each formula and reason names its instance type, Region and volume, read from its Runs and params.

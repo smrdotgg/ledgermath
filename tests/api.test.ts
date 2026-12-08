@@ -107,14 +107,20 @@ describe("the tree", () => {
 			"v1/prices/2026-11-12.json",
 			"v1/schemas/benchmark.schema.json",
 			"v1/schemas/events.schema.json",
+			"v1/schemas/findings-v2.schema.json",
 			"v1/schemas/findings.schema.json",
 			"v1/schemas/index.schema.json",
 			"v1/schemas/prices.schema.json",
 			"v1/schemas/series-list.schema.json",
 			"v1/schemas/series-month.schema.json",
 			"v1/schemas/series.schema.json",
+			"v1/schemas/window.schema.json",
 			"v1/series.json",
 			...[fixture.http, fixture.memory, fixture.syscall].sort().flatMap((id) => [seriesPath(id), november(id)]),
+			"v1/windows/1d.json",
+			"v1/windows/30d.json",
+			"v1/windows/365d.json",
+			"v1/windows/7d.json",
 		]);
 		// The price files and their schema, byte for byte; and the schema of one line of a Run's stdout, which the Methods' definitions name.
 		expect(Buffer.from(tree.get("v1/prices/2026-11-12.json") as Uint8Array).equals(readFileSync(join(fixture.runs, "prices/2026/11/12/aws.json")))).toBe(true);
@@ -151,7 +157,7 @@ describe("the tree", () => {
 		for (const row of json(tree, "v1/series.json").series) expect(index.series.series_file_url_template.replace("{id}", row.id)).toBe(row.url);
 		expect(index.prices.files.map((file: Json) => file.date)).toEqual(["2026-11-11", "2026-11-12"]);
 		expect(index.prices.newest).toEqual({ date: "2026-11-12", path: "prices/2026/11/12/aws.json", url: `${DEFAULT_BASE}/v1/prices/2026-11-12.json` });
-		expect(index.schemas.map((schema: Json) => schema.name)).toEqual(["index", "series-list", "benchmark", "findings", "series", "series-month", "prices", "events"]);
+		expect(index.schemas.map((schema: Json) => schema.name)).toEqual(["index", "series-list", "benchmark", "findings", "findings-v2", "window", "series", "series-month", "prices", "events"]);
 		// The events schema describes no file of the tree, and says what it does describe.
 		expect(index.schemas.at(-1)).toEqual({ name: "events", describes: "one line of a Run's stdout: the blob at blobs/sha256/<hex> that the Run file's stdout names", url: `${DEFAULT_BASE}/v1/schemas/events.schema.json` });
 		expect(index.schemas.find((schema: Json) => schema.name === "series-month").describes).toBe("v1/series/<id>/<yyyy-mm>.json");
@@ -224,13 +230,20 @@ describe("the same inputs give the same bytes", () => {
 		expect(Object.keys(json(tree, seriesPath(fixture.memory)).derivations.runs_v1.newest_points[0]).slice(0, 6)).toEqual(["run", "path", "sha256", "evidence", "boot_summary", "started_at"]);
 	});
 
-	test("and a Series that gained no Run keeps its file byte for byte, while the list and the table of contents move on", async () => {
+	test("and a Series that gained no Run keeps its month file and non-window fields byte for byte, while sliding windows, the list and the table of contents move on", async () => {
 		const later = await makeApiFixture({ extraSyscallRun: true });
 		const next = buildApi(sourcesOf(later));
+		const stripWindows = (s: Json): Json => ({
+			...s,
+			derivations: Object.fromEntries(Object.entries(s.derivations).map(([k, v]: [string, any]) => [k, (({ windows: _w, ...rest }) => rest)(v)])),
+		});
 		for (const id of [fixture.memory, fixture.http]) {
-			expect(text(next, seriesPath(id))).toBe(text(tree, seriesPath(id)));
+			expect(stripWindows(json(next, seriesPath(id)))).toEqual(stripWindows(json(tree, seriesPath(id))));
 			expect(text(next, november(id))).toBe(text(tree, november(id)));
 		}
+		// When generatedAt is pinned to the earlier anchor, unchanged Series files are byte for byte identical.
+		const pinned = buildApi({ ...sourcesOf(later), generatedAt: json(tree, "v1/index.json").newest_run_started_at });
+		for (const id of [fixture.memory, fixture.http]) expect(text(pinned, seriesPath(id))).toBe(text(tree, seriesPath(id)));
 		// The syscall Series gained a Run in the same month: its Series file and that month's file change.
 		expect(text(next, seriesPath(fixture.syscall))).not.toBe(text(tree, seriesPath(fixture.syscall)));
 		expect(text(next, november(fixture.syscall))).not.toBe(text(tree, november(fixture.syscall)));
@@ -932,14 +945,25 @@ describe("the check fails loudly", () => {
 		];
 		// Its benchmark's list still leads to the Series file.
 		expect(url).toEqual(wrongInList);
-		// The same in its benchmark's list too: nothing else leads to the Series file, nor so to its month.
+		// The same in its benchmark's list and window catalogs too: nothing else leads to the Series file, nor so to its month.
 		const both = check((copy) => {
 			edit("v1/series.json", (list) => elsewhere(rowOf(list, fixture.memory)))(copy);
 			edit("v1/benchmarks/memory_read.json", (list) => elsewhere(rowOf(list, fixture.memory)))(copy);
+			for (const w of ["1d", "7d", "30d", "365d"]) edit(`v1/windows/${w}.json`, (cat) => elsewhere(rowOf(cat, fixture.memory)))(copy);
+			edit("v1/index.json", (index) => {
+				for (const w of ["1d", "7d", "30d", "365d"]) {
+					const raw = readFileSync(join(copy, `v1/windows/${w}.json`));
+					index.windows[w].sha256 = createHash("sha256").update(raw).digest("hex");
+					index.windows[w].bytes = raw.length;
+				}
+			})(copy);
 		});
 		expect(both).toEqual([
 			...wrongInList,
 			`v1/benchmarks/memory_read.json: the row of Series ${fixture.memory} is not the one its file ${seriesPath(fixture.memory)} makes, as v1/series.json holds it: /url is "${DEFAULT_BASE}/${seriesPath(fixture.syscall)}", not "${DEFAULT_BASE}/${seriesPath(fixture.memory)}"`,
+			...["1d", "7d", "30d", "365d"].map(
+				(w) => `v1/windows/${w}.json: /series/1/url is "${DEFAULT_BASE}/${seriesPath(fixture.syscall)}", not "${DEFAULT_BASE}/${seriesPath(fixture.memory)}", as the Derivations and sliding window bounds make it`,
+			),
 			`${seriesPath(fixture.memory)} is in the tree, but no link leads to it from v1/index.json`,
 			`${november(fixture.memory)} is in the tree, but no link leads to it from v1/index.json`,
 		]);
@@ -1001,7 +1025,7 @@ describe("the check fails loudly", () => {
 			}),
 		);
 		expect(emptied.slice(0, 3)).toEqual([
-			"v1/index.json: /schemas has 0 items, not 8, as the tree and the Derivations make it",
+			"v1/index.json: /schemas has 0 items, not 10, as the tree and the Derivations make it",
 			"v1/index.json: prices: /files has 0 items, not 2, as the price files in the tree make it",
 			`v1/index.json: prices: /newest is null, not {"date":"2026-11-12","path":"prices/2026/11/12/aws.json","url":"${DEFAULT_BASE}/v1/prices/2026-11-12.json"}, as the price files in the tree make it`,
 		]);
@@ -1010,7 +1034,9 @@ describe("the check fails loudly", () => {
 		expect(emptied.slice(3).filter((problem) => problem.endsWith("is of no kind of file a schema listed in v1/index.json describes")).length).toBe(tree.size - schemas.length);
 		expect(emptied.filter((problem) => problem.endsWith("is a schema, but v1/index.json does not list it"))).toEqual(schemas.map((path) => `${path} is a schema, but v1/index.json does not list it`));
 		expect(emptied.filter((problem) => problem.includes("no link leads to it"))).toEqual(
-			["v1/prices/2026-11-11.json", "v1/prices/2026-11-12.json", "v1/schemas/events.schema.json", "v1/schemas/findings.schema.json"].map((path) => `${path} is in the tree, but no link leads to it from v1/index.json`),
+			["v1/prices/2026-11-11.json", "v1/prices/2026-11-12.json", "v1/schemas/events.schema.json", "v1/schemas/findings-v2.schema.json", "v1/schemas/findings.schema.json"].map(
+				(path) => `${path} is in the tree, but no link leads to it from v1/index.json`,
+			),
 		);
 		const count = check(edit("v1/index.json", (index) => (index.series.count = 2)));
 		expect(count).toEqual(["v1/index.json: /series/count is 2, not 3, as the tree and the Derivations make it"]);
@@ -1155,7 +1181,7 @@ describe("the commands", () => {
 		const build = Bun.spawnSync([bun, "scripts/build-api.ts", "--derivations", fixture.derivationsPath, "--requests-derivations", fixture.requestsPath, "--runs", fixture.runs, "--out", out], { cwd: ROOT });
 		expect(build.stderr.toString()).toBe("");
 		expect(build.exitCode).toBe(0);
-		expect(build.stdout.toString()).toContain("3 Series, 3 benchmark lists, 3 month files, 2 price files, 8 schemas");
+		expect(build.stdout.toString()).toContain("3 Series, 3 benchmark lists, 3 month files, 2 price files, 10 schemas");
 		const written = readdirSync(join(out, "v1", "series"), { recursive: true }).map(String).sort();
 		expect(written).toEqual([fixture.http, fixture.memory, fixture.syscall].sort().flatMap((id) => [id, `${id}.json`, join(id, `${NOVEMBER}.json`)]).sort());
 		for (const [path, bytes] of tree) {

@@ -38,6 +38,7 @@ import {
 	writerForm,
 } from "../scripts/lib/api";
 import { CEILINGS, checkApi, checkStability, NOT_ESTABLISHED } from "../scripts/lib/api-check";
+import { readWindowRecords } from "../scripts/lib/api-windows";
 import { type ApiFixture, type LongFixture, makeApiFixture, makeLongFixture } from "./api-fixtures";
 
 setDefaultTimeout(120_000);
@@ -49,12 +50,15 @@ type Json = Record<string, any>;
 /** The address of a summary of the fixture's second day's boot that arrives (cause (b)): of a shape the API serves, as a point's link must be. */
 const ARRIVING = "boots/2026/11/13/2e3f4a5b-6c7d-4e8f-9a0b-1c2d3e4f5a6b.json";
 
-function sourcesOf(fixture: { runsV1: RunsFile; requests: RequestsFile; runs: string }, boots?: Map<string, string>): ApiSources {
+function sourcesOf(fixture: { runsV1: RunsFile; requests: RequestsFile; runs: string; recordsDir?: string }, boots?: Map<string, string>): ApiSources {
+	const runsV1 = structuredClone(fixture.runsV1);
+	const requests = structuredClone(fixture.requests);
 	return {
 		base: DEFAULT_BASE,
 		docs: "https://example.test/docs",
-		runsV1: structuredClone(fixture.runsV1),
-		requests: structuredClone(fixture.requests),
+		runsV1,
+		requests,
+		records: fixture.recordsDir ? readWindowRecords(fixture.runs, fixture.recordsDir, { requestsV1: requests.derivations }) : null,
 		prices: readPriceFiles(fixture.runs),
 		boots: boots ?? readBootSummaries(fixture.runs),
 		bootFiles: readBootFiles(fixture.runs),
@@ -235,10 +239,14 @@ describe("a month file's bytes change only for the four causes", () => {
 		expect(earlier.length).toBe(3);
 		expect(changed(beforeTree, tree)).toEqual([]);
 		expect(json(tree, seriesPath(fixture.http)).derivations.requests_v1.groups.map((group: Json) => group.id)).toEqual(["A", "B"]);
-		// The Series files of the two Series that gained a Run change; the third's does not.
+		// The Series files of the two Series that gained a Run change their derivations; for the third, only its sliding window anchor moves with generated_at while its non-window fields and month file stay identical.
 		expect(text(tree, seriesPath(fixture.memory))).not.toBe(text(beforeTree, seriesPath(fixture.memory)));
 		expect(text(tree, seriesPath(fixture.http))).not.toBe(text(beforeTree, seriesPath(fixture.http)));
-		expect(text(tree, seriesPath(fixture.syscall))).toBe(text(beforeTree, seriesPath(fixture.syscall)));
+		const stripWindows = (s: Json): Json => ({
+			...s,
+			derivations: Object.fromEntries(Object.entries(s.derivations).map(([k, v]: [string, any]) => [k, (({ windows: _w, ...rest }) => rest)(v)])),
+		});
+		expect(stripWindows(json(tree, seriesPath(fixture.syscall)))).toEqual(stripWindows(json(beforeTree, seriesPath(fixture.syscall))));
 		const result = checkStability(writeTree(beforeTree), directory);
 		expect([result.problems, result.compared, result.inBoth, result.unchanged, result.added, result.explained]).toEqual([[], true, 3, 3, 2, []]);
 	});
@@ -612,7 +620,7 @@ describe("a Series file does not grow with its Runs", () => {
 			const points = months.flatMap((entry) => json(t, monthPath(long.http, entry.month)).derivations[key].points);
 			expect(json(t, seriesPath(long.http)).derivations[key].newest_points).toEqual(points.slice(-12));
 		}
-		const result = checkApi({ tree: writeTree(t), runs: long.runs, base: DEFAULT_BASE, runsV1: long.runsV1, requests: long.requests });
+		const result = checkApi({ tree: writeTree(t), runs: long.runs, base: DEFAULT_BASE, runsV1: long.runsV1, requests: long.requests, records: readWindowRecords(long.runs, long.recordsDir, { requestsV1: long.requests.derivations }) });
 		expect(result.problems).toEqual([]);
 	});
 });
@@ -755,10 +763,12 @@ describe("the check keeps up with the months", () => {
 
 	test("when a file is over its kind's ceiling, saying what to do", () => {
 		expect(CEILINGS.map((ceiling) => [ceiling.kind, ceiling.bytes])).toEqual([
-			["the table of contents", 150_000],
-			["the list of Series", 5_250_000],
+			["the table of contents", 153_000],
+			["the list of Series", 5_887_000],
 			["a benchmark's list of Series", 1_024_000],
 			["the list of findings", 1_000_000],
+			["the list of findings v2", 1_000_000],
+			["a sliding-window catalog", 6_000_000],
 			["a Series file", 1_470_000],
 			["a month file", 5_000_000],
 			["a price file", 1_000_000],
@@ -767,9 +777,9 @@ describe("the check keeps up with the months", () => {
 		// White space after the value: still the same JSON, and as many bytes as wanted; and no longer what the build writes for it.
 		const pad = (path: string, bytes: number) => (copy: string) => writeFileSync(join(copy, path), Buffer.concat([readFileSync(join(copy, path)), Buffer.alloc(bytes, 0x20)]));
 		const notWritten = (path: string) => expect.stringMatching(new RegExp(`^${path.replaceAll(".", "\\.")} is not what the build writes for its own values`));
-		const index = check(pad("v1/index.json", 150_000));
-		const size = (tree.get("v1/index.json") as Uint8Array).length + 150_000;
-		expect(index).toEqual([`v1/index.json is ${size} bytes, over the ceiling of 150000 for the table of contents: ${CEILINGS[0]?.whenHit}`, notWritten("v1/index.json")]);
+		const index = check(pad("v1/index.json", 153_000));
+		const size = (tree.get("v1/index.json") as Uint8Array).length + 153_000;
+		expect(index).toEqual([`v1/index.json is ${size} bytes, over the ceiling of 153000 for the table of contents: ${CEILINGS[0]?.whenHit}`, notWritten("v1/index.json")]);
 		const series = check(pad(seriesPath(fixture.memory), 1_470_000));
 		expect(series).toEqual([
 			expect.stringMatching(new RegExp(`^${seriesPath(fixture.memory)} is [0-9]+ bytes, over the ceiling of 1470000 for a Series file: 1,000,000 at layout 1, raised by the 47% at most`)),
@@ -907,6 +917,7 @@ describe("the schemas of the split", () => {
 			"bytes_per_second_summary",
 			"method_economics",
 			"method_findings",
+			"method_findings_v2",
 			"method_ops",
 			"method_probes",
 			"method_requests",

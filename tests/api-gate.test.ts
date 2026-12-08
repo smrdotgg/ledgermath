@@ -279,13 +279,18 @@ describe("3. the previous tree is whole, and its history is honoured across a ch
 		const later = copyOf(directory);
 		writeFileSync(join(later, "v1/index.json"), written("v1/index.json", { ...readJson(later, "v1/index.json"), layout: LAYOUT + 1 }));
 		expect(checkStability(later, directory).problems).toEqual([expect.stringContaining(`${later} is a tree of layout ${LAYOUT + 1}, this tree of layout ${LAYOUT}`)]);
-		// A tree of the layout before, as the first run after a raise of layout finds the tree the run before kept: refused, unless declared;
-		// declared, its Runs are all still here. Its month files are not compared: layout 3 writes them otherwise (MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT).
+		// A tree of the layout before (layout 3 -> layout 4): refused unless declared; declared, layout 3 writes month files alike
+		// (MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT = 3), so every month file is still compared across the layout raise.
 		const earlier = copyOf(directory);
 		writeFileSync(join(earlier, "v1/index.json"), written("v1/index.json", { ...readJson(earlier, "v1/index.json"), layout: LAYOUT - 1 }));
 		expect(checkStability(earlier, directory).problems).toEqual([expect.stringContaining(`${earlier} is a tree of layout ${LAYOUT - 1}, this tree of layout ${LAYOUT}`)]);
 		const raised = checkStability(earlier, directory, { newBaseline: true });
-		expect([raised.compared, raised.rekeyed, raised.problems, raised.published]).toEqual([false, true, [], { series: 3, runs: 9, monthFiles: 5, seriesFilesWithPoints: 0, unread: 0 }]);
+		expect([raised.compared, raised.acrossLayouts, raised.rekeyed, raised.problems, raised.inBoth, raised.unchanged]).toEqual([true, true, undefined, [], 5, 5]);
+		// A tree from before MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT (layout 2): month files are not compared and Series ids were rekeyed at layout 3.
+		const preRekey = copyOf(directory);
+		writeFileSync(join(preRekey, "v1/index.json"), written("v1/index.json", { ...readJson(preRekey, "v1/index.json"), layout: MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT - 1 }));
+		const raisedFrom2 = checkStability(preRekey, directory, { newBaseline: true });
+		expect([raisedFrom2.compared, raisedFrom2.rekeyed, raisedFrom2.problems, raisedFrom2.published]).toEqual([false, true, [], { series: 3, runs: 9, monthFiles: 5, seriesFilesWithPoints: 0, unread: 0 }]);
 		// The layout on main before the split: no layout in the index, every point in the Series file, no month file.
 		const before = writeTree(tree, (path) => !/^v1\/series\//.test(path));
 		const index = readJson(before, "v1/index.json");
@@ -340,9 +345,10 @@ describe("3. the previous tree is whole, and its history is honoured across a ch
 	});
 
 	test("a previous tree of an earlier layout that writes month files alike, with a new baseline declared: every month file is still compared by the four causes, and only the rest of the tree may change", () => {
-		// Layout 3 changed every month file (each Series' id, its target and service), so no layout before it writes month files as it does: the
-		// mechanism is shown across a later layout that writes them as this one does, the tree of this layout the one before.
-		expect(MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT).toBe(LAYOUT);
+		// Layout 4 keeps layout 3's month files unchanged (MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT = 3 < LAYOUT = 4), so both layout 3 -> 4 and
+		// layout 4 -> 5 compare every month file by the four causes across the layout raise.
+		expect(MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT).toBe(3);
+		expect(LAYOUT).toBe(4);
 		const nov = monthPath(fixture.syscall, "2026-11");
 		const asLayout = (from: string, layout: number): string => {
 			const copy = copyOf(from);
@@ -429,17 +435,17 @@ describe("3. the previous tree is whole, and its history is honoured across a ch
 		};
 
 		test("declared: no Series id it published need be here, every Run it published is, and the summary says so", () => {
-			const { tree: earlier, ids } = keyedBefore(directory, LAYOUT - 1);
+			const { tree: earlier, ids } = keyedBefore(directory, 2);
 			expect([...ids.values()].every((old) => !existsSync(join(directory, seriesPath(old))))).toBe(true);
 			const result = checkStability(earlier, directory, { newBaseline: true });
 			expect([result.compared, result.rekeyed, result.problems, result.published]).toEqual([false, true, [], { series: 3, runs: 9, monthFiles: 5, seriesFilesWithPoints: 0, unread: 0 }]);
 			expect(describeStability(result, earlier).join("\n")).toContain("its Series ids are not held, and every one of its Runs is in this tree");
 			// Not declared: refused, as any change of layout is.
-			expect(checkStability(earlier, directory).problems).toEqual([expect.stringContaining(`${earlier} is a tree of layout ${LAYOUT - 1}, this tree of layout ${LAYOUT}`)]);
+			expect(checkStability(earlier, directory).problems).toEqual([expect.stringContaining(`${earlier} is a tree of layout 2, this tree of layout ${LAYOUT}`)]);
 		});
 
 		test("declared: a single Run it published that this tree lacks fails the check, whatever Series it was in", () => {
-			const { tree: earlier, ids } = keyedBefore(directory, LAYOUT - 1);
+			const { tree: earlier, ids } = keyedBefore(directory, 2);
 			const old = ids.get(fixture.memory) as string;
 			const month = monthPath(old, "2026-11");
 			const ghost = readJson(earlier, month);
@@ -447,7 +453,7 @@ describe("3. the previous tree is whole, and its history is honoured across a ch
 			writeFileSync(join(earlier, month), heldOrder(ghost));
 			const result = checkStability(earlier, directory, { newBaseline: true });
 			expect(result.problems).toEqual([
-				`1 Run published in the previous tree ${earlier} is in no month file of this one (ghost-run): the Series were keyed anew at layout ${LAYOUT}, so a Series id published before it may go, but a published Run never disappears, a new baseline or not`,
+				`1 Run published in the previous tree ${earlier} is in no month file of this one (ghost-run): the Series were keyed anew at layout 3, so a Series id published before it may go, but a published Run never disappears, a new baseline or not`,
 			]);
 			expect(describeStability(result, earlier).join("\n")).toContain("not every one of its Runs is in this tree");
 			// A whole Series' Runs gone, and its id: each of its Runs is named.

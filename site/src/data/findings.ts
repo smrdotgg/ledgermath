@@ -30,9 +30,11 @@ export const FINDINGS_DOCS = "/docs/methods#method-findings-version-1";
 
 /** The kinds, in the order of the page's tabs, each with its tab's name and what its rule finds. */
 export const KIND_TABS: readonly { kind: FindingKind; tab: string; rule: string }[] = [
+	{ kind: "cloud_step", tab: "Cloud Steps", rule: "within one group, every split fact unchanged, a permanent contiguous step-change between two regimes" },
 	{ kind: "cloud_drift", tab: "Cloud Drift", rule: "within one group, every split fact unchanged, the newest Runs moved away from the Runs before them" },
+	{ kind: "transient_spike", tab: "Transient Spikes", rule: "within one group, an isolated anomalous burst that subsequently recovered back to baseline" },
 	{ kind: "code_or_kernel_shift", tab: "Code / Kernel Shifts", rule: "the median moved where the binary or the kernel changed" },
-	{ kind: "multimodal_levels", tab: "Multimodal Hosts", rule: "one group's Runs sit at levels no recorded fact tells apart" },
+	{ kind: "multimodal_levels", tab: "Multimodal Hosts", rule: "one group's Runs sit at interleaved levels no recorded fact tells apart" },
 	{ kind: "best_value", tab: "Best Value", rule: "the instance type with the lowest economics v1 price per unit of work" },
 ];
 /** The severities, in the Method's order. */
@@ -124,6 +126,22 @@ export function figuresOf(finding: Loose): FindingFigure[] {
 	const out: (FindingFigure | null)[] = [];
 	const pct = () => (isNum(finding.pct_change) ? fixed("Change", finding.pct_change, 3, " %", true) : null);
 	switch (finding.kind) {
+		case "cloud_step":
+			out.push(
+				pct(),
+				word("Direction", finding.direction),
+				word("Group", finding.group),
+				groupFigure("Before", finding.before),
+				groupFigure("After", finding.after),
+				isNum(finding.variance_explained)
+					? (() => {
+							const full = shift(plain(finding.variance_explained), 2);
+							const short = roundSignificant(full, 3);
+							return { label: "Variance explained", text: `${short} %`, title: short === full ? null : `${full} %` };
+						})()
+					: null,
+			);
+			break;
 		case "cloud_drift":
 			out.push(
 				pct(),
@@ -133,6 +151,17 @@ export function figuresOf(finding: Loose): FindingFigure[] {
 				word("Window", finding.window),
 				word("Group", finding.group),
 				groupFigure("Recent", isObj(finding.recent) ? { runs: finding.recent.runs, median_ns: finding.recent.median_ns } : null),
+				groupFigure("Baseline", isObj(finding.baseline) ? { runs: finding.baseline.runs, median_ns: finding.baseline.median_ns } : null),
+			);
+			break;
+		case "transient_spike":
+			out.push(
+				pct(),
+				word("Direction", finding.direction),
+				isNum(finding.z_score) ? fixed("z", finding.z_score, 3) : null,
+				isNum(finding.robust_z_score) ? fixed("Robust z", finding.robust_z_score, 3) : null,
+				word("Group", finding.group),
+				groupFigure("Spike", isObj(finding.spike) ? { runs: finding.spike.runs, median_ns: finding.spike.median_ns } : null),
 				groupFigure("Baseline", isObj(finding.baseline) ? { runs: finding.baseline.runs, median_ns: finding.baseline.median_ns } : null),
 			);
 			break;
@@ -205,6 +234,11 @@ export function citedRunIds(finding: Loose, evidence: ReadonlyMap<string, string
 	if (finding.kind === "cloud_drift") {
 		if (isObj(finding.recent)) add(strings(finding.recent.run_ids));
 		if (isObj(finding.baseline)) add([finding.baseline.first_run, finding.baseline.last_run].filter(isStr));
+	} else if (finding.kind === "cloud_step") {
+		if (isObj(finding.before)) add([finding.before.first_run, finding.before.last_run].filter(isStr));
+		if (isObj(finding.after)) add([finding.after.first_run, finding.after.last_run].filter(isStr));
+	} else if (finding.kind === "transient_spike") {
+		if (isObj(finding.spike)) add(strings(finding.spike.run_ids));
 	} else if (finding.kind === "multimodal_levels" && Array.isArray(finding.levels)) {
 		for (const level of finding.levels) if (isObj(level)) add(strings(level.run_ids), RUNS_PER_LEVEL);
 	}

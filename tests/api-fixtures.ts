@@ -94,6 +94,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { directoryRecords } from "../methods/records";
 import * as requests from "../methods/requests/v1";
 import type { DerivationsFile as RequestsFile } from "../methods/requests/v1/output";
 import type { Run, RunFile } from "../methods/run";
@@ -335,6 +336,7 @@ export async function makeManyFixture(
 
 export interface LongFixture {
 	runs: string;
+	recordsDir: string;
 	runsV1: RunsFile;
 	requests: RequestsFile;
 	/** The syscall Series and the http_get Series, of both Methods. */
@@ -364,8 +366,9 @@ export async function makeLongFixture(count: number): Promise<LongFixture> {
 		requestRun(made, { startedAt: startedAt.replace(":13:", ":20:"), stream: { connection: "new", requests: rampRequests(100, 20_000_000, 50_000) } });
 	}
 	const files = [...made.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+	const recordsDir = mkdtempSync(join(tmpdir(), "api-long-records-"));
 	const runsFile = runsMethod.derive(files, await runsMethod.gather(files, made.fetch));
-	const requestsFile = requests.derive(files, await requests.gather(files, made.fetch));
+	const requestsFile = requests.derive(files, await requests.gather(files, made.fetch, { records: directoryRecords(recordsDir) }));
 	const runs = mkdtempSync(join(tmpdir(), "api-long-runs-"));
 	for (const file of made.files) {
 		mkdirSync(dirname(join(runs, file.path)), { recursive: true });
@@ -374,6 +377,7 @@ export async function makeLongFixture(count: number): Promise<LongFixture> {
 	const id = (benchmark: string): string => (runsFile.derivations.find((d) => d.series.benchmark === benchmark) as RunsFile["derivations"][number]).series.id;
 	return {
 		runs,
+		recordsDir,
 		runsV1: JSON.parse(runsMethod.serialize(runsFile)) as RunsFile,
 		requests: JSON.parse(requests.serialize(requestsFile)) as RequestsFile,
 		syscall: id("syscall"),

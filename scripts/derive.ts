@@ -84,6 +84,7 @@ import { parseArgs } from "node:util";
 
 import * as economics from "../methods/economics/v1";
 import * as findings from "../methods/findings/v1";
+import * as findingsV2 from "../methods/findings/v2";
 import * as ops from "../methods/ops/v1";
 import { OPS_RECORD } from "../methods/ops/v1/record";
 import * as probes from "../methods/probes/v1";
@@ -107,7 +108,7 @@ import { RUNS_BUCKET_REGION } from "./lib/runs-repository";
 
 const USAGE =
 	"usage: bun scripts/derive.ts --runs DIR [--out FILE] [--requests-out FILE] [--ops-out FILE] [--requests-v2-out FILE] " +
-	"[--probes-out FILE] [--economics-out FILE [--prices-dir DIR]] [--findings-out FILE] [--blobs DIR]... " +
+	"[--probes-out FILE] [--economics-out FILE [--prices-dir DIR]] [--findings-out FILE] [--findings-v2-out FILE] [--blobs DIR]... " +
 	"[--bucket NAME | --blobs-url URL [--blobs-per-second N]] [--cache DIR] [--records DIR] [--region R]";
 
 /** Streams read at once by the first pass, and reads from the bucket in flight at once, at most. */
@@ -204,6 +205,7 @@ async function main(): Promise<void> {
 			"probes-out": { type: "string" },
 			"economics-out": { type: "string" },
 			"findings-out": { type: "string" },
+			"findings-v2-out": { type: "string" },
 			"prices-dir": { type: "string" },
 			blobs: { type: "string", multiple: true },
 			bucket: { type: "string" },
@@ -214,11 +216,11 @@ async function main(): Promise<void> {
 			region: { type: "string" },
 		},
 	});
-	const outputs = [values.out, values["requests-out"], values["ops-out"], values["requests-v2-out"], values["probes-out"], values["economics-out"], values["findings-out"]];
+	const outputs = [values.out, values["requests-out"], values["ops-out"], values["requests-v2-out"], values["probes-out"], values["economics-out"], values["findings-out"], values["findings-v2-out"]];
 	if (
 		!values.runs ||
 		outputs.every((out) => !out) ||
-		((values["economics-out"] || values["findings-out"]) && !values.out) ||
+		((values["economics-out"] || values["findings-out"] || values["findings-v2-out"]) && !values.out) ||
 		(values["prices-dir"] !== undefined && !values["economics-out"]) ||
 		(!values.blobs?.length && !values.bucket && !values["blobs-url"]) ||
 		(values.bucket && values["blobs-url"]) ||
@@ -411,6 +413,22 @@ async function main(): Promise<void> {
 				const severities = (["high", "medium", "info"] as const).map((severity) => `${file.findings.filter((finding) => finding.severity === severity).length} ${severity}`).join(", ");
 				return {
 					text: findings.serialize(file),
+					summary: `method ${file.method.name} v${file.method.version}: ${file.findings.length} findings (${severities}) across ${Object.keys(file.by_series).length} Series -> ${out}`,
+				};
+			})) && ok;
+	}
+	if (values["findings-v2-out"]) {
+		const out = values["findings-v2-out"];
+		ok =
+			(await runMethod(findingsV2.METHOD, out, async () => {
+				const runs = runsFile as RunsFile | null;
+				if (runs === null) throw new Error(`it is made from Method runs v1's Derivations, which failed (${failurePath(values.out as string)})`);
+				const priced = economicsFile as economics.EconomicsFile | null;
+				if (values["economics-out"] && priced === null) throw new Error(`it is made from Method economics v1's Derivations too, which failed (${failurePath(values["economics-out"])})`);
+				const file = findingsV2.derive({ runs, economics: priced, others });
+				const severities = (["high", "medium", "info"] as const).map((severity) => `${file.findings.filter((finding) => finding.severity === severity).length} ${severity}`).join(", ");
+				return {
+					text: findingsV2.serialize(file),
 					summary: `method ${file.method.name} v${file.method.version}: ${file.findings.length} findings (${severities}) across ${Object.keys(file.by_series).length} Series -> ${out}`,
 				};
 			})) && ok;

@@ -157,6 +157,7 @@ import Ajv2020, { type ValidateFunction } from "ajv/dist/2020";
 import { isServedKey } from "../../infra/runs/public-blobs";
 import type { EconomicsFile } from "../../methods/economics/v1";
 import type { FindingsFile } from "../../methods/findings/v1";
+import type { FindingsFile as FindingsV2File } from "../../methods/findings/v2";
 import type { DerivationsFile as OpsFile } from "../../methods/ops/v1";
 import type { DerivationsFile as ProbesFile } from "../../methods/probes/v1";
 import type { DerivationsFile as RequestsFile } from "../../methods/requests/v1/output";
@@ -164,6 +165,18 @@ import type { DerivationsFile as RequestsV2File } from "../../methods/requests/v
 import type { DerivationsFile as RunsFile } from "../../methods/runs/v1/output";
 import { SERIES_DEFINITION, TARGET_FIELDS } from "../../methods/series";
 import { CORE_SERIES_SINCE_LAYOUT, LAYOUT, MONTH_FILES_WRITTEN_SO_SINCE_LAYOUT, writerForm, writtenSchemaOf } from "./api";
+import {
+	buildEconomicsWindows,
+	buildOpsWindows,
+	buildProbesWindows,
+	buildRequestsWindows,
+	buildRunsWindows,
+	summarizeWindowFindingsV2,
+	WINDOW_NAMES,
+	windowBounds,
+	type WindowName,
+	type WindowRecords,
+} from "./api-windows";
 import { PRICE_FILE_PATH } from "./prices";
 import { parseStrictJson } from "./strict-json";
 
@@ -187,6 +200,12 @@ export interface CheckSources {
 	economics?: EconomicsFile | null;
 	/** Method findings v1's, likewise. */
 	findings?: FindingsFile | null;
+	/** Method findings v2's, likewise. */
+	findingsV2?: FindingsV2File | null;
+	/** Optional reduced stream records (by Run id) when checking a tree built with --records. */
+	records?: WindowRecords | null;
+	/** Optional ISO-8601 UTC anchor for sliding windows; defaults to newest_run_started_at. */
+	generatedAt?: string | null;
 }
 
 export interface CheckResult {
@@ -207,6 +226,8 @@ const ROOT = resolve(import.meta.dir, "..", "..");
 const INDEX = "v1/index.json";
 const LIST = "v1/series.json";
 const FINDINGS_FILE = "v1/findings.json";
+const FINDINGS_V2_FILE = "v1/findings-v2.json";
+const windowFile = (window: WindowName): string => `v1/windows/${window}.json`;
 const benchmarkFile = (name: string): string => `v1/benchmarks/${name}.json`;
 const seriesFile = (id: string): string => `v1/series/${id}.json`;
 const monthFile = (id: string, month: string): string => `v1/series/${id}/${month}.json`;
@@ -223,6 +244,8 @@ const SCHEMAS = [
 	{ name: "series-list", describes: "v1/series.json", source: "schemas/api/v1/series-list.schema.json", closed: true },
 	{ name: "benchmark", describes: "v1/benchmarks/<benchmark>.json", source: "schemas/api/v1/benchmark.schema.json", closed: true },
 	{ name: "findings", describes: "v1/findings.json", source: "schemas/api/v1/findings.schema.json", closed: true },
+	{ name: "findings-v2", describes: "v1/findings-v2.json", source: "schemas/api/v1/findings-v2.schema.json", closed: true },
+	{ name: "window", describes: "v1/windows/<window>.json", source: "schemas/api/v1/window.schema.json", closed: true },
 	{ name: "series", describes: "v1/series/<id>.json", source: "schemas/api/v1/series.schema.json", closed: true },
 	{ name: "series-month", describes: "v1/series/<id>/<yyyy-mm>.json", source: "schemas/api/v1/series-month.schema.json", closed: true },
 	{ name: "prices", describes: "v1/prices/<yyyy-mm-dd>.json", source: "schemas/prices.schema.json", closed: false },
@@ -232,6 +255,8 @@ type SchemaName = (typeof SCHEMAS)[number]["name"];
 const SERIES_PATH = /^v1\/series\/([^/]+)\.json$/;
 const BENCHMARK_PATH = /^v1\/benchmarks\/([^/]+)\.json$/;
 const FINDINGS_PATH = /^v1\/findings\.json$/;
+const FINDINGS_V2_PATH = /^v1\/findings-v2\.json$/;
+const WINDOW_PATH = /^v1\/windows\/(?:1d|7d|30d|365d)\.json$/;
 /** By the design: a benchmark has a list of its own when its name is 1 to 64 characters, a lower-case letter, then lower-case letters, digits and underscores. */
 const BENCHMARK_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 /** By the design: a Series can be in its benchmark's list only when its row takes at most this many bytes written as JSON with no white space. */
@@ -348,16 +373,16 @@ export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number
 	{
 		kind: "the table of contents",
 		path: /^v1\/index\.json$/,
-		bytes: 150_000,
+		bytes: 153_000,
 		whenHit:
-			"it was 6.3 KB with 9 price files on 2026-11-19, and 23.6 KB with 14 on 2026-11-24, once it gave the newest rounds of boots (13.3 KB for 8 rounds of five boots, about 300 bytes a boot: it grows with the boots a round holds, not with time; the summaries left out are at most 8 listed, each with one of a fixed few sentences); 30.7 KB with 15 on 2026-11-25, once it listed each benchmark's list (2.5 KB for 14 benchmarks, held to at most 16,000 bytes whatever the Runs hold, and 3.6 KB of words), when this ceiling rose from 100,000 by the 19,851 bytes layout 2 can add at most, on 2026-11-30 to 123,000 by the 2,028 layout 3 can add (what a Series is, and longer words), and on 2026-12-02 to 150,000 by the 25,768 the four Methods can add (the Methods, the first findings, held to at most 24,000 bytes of entries whatever the Runs hold, and longer words); each day's price file adds 124 bytes to its list, which brings it here about two years on; listing the price files by month, as the Series are, changes v1's shape (v2), so decide that with the maintainer; if the rounds grew, ask why a round holds so many boots before giving fewer",
+			"it was 6.3 KB with 9 price files on 2026-11-19, and 23.6 KB with 14 on 2026-11-24, once it gave the newest rounds of boots (13.3 KB for 8 rounds of five boots, about 300 bytes a boot: it grows with the boots a round holds, not with time; the summaries left out are at most 8 listed, each with one of a fixed few sentences); 30.7 KB with 15 on 2026-11-25, once it listed each benchmark's list (2.5 KB for 14 benchmarks, held to at most 16,000 bytes whatever the Runs hold, and 3.6 KB of words), when this ceiling rose from 100,000 by the 19,851 bytes layout 2 can add at most, on 2026-11-30 to 123,000 by the 2,028 layout 3 can add (what a Series is, and longer words), on 2026-12-02 to 150,000 by the 25,768 the four Methods can add (the Methods, the first findings, held to at most 24,000 bytes of entries whatever the Runs hold, and longer words), and at layout 4 to 153,000 by the 2,004 bytes sliding windows, findings v2 links and schemas add; each day's price file adds 124 bytes to its list, which brings it here about two years on; listing the price files by month, as the Series are, changes v1's shape (v2), so decide that with the maintainer; if the rounds grew, ask why a round holds so many boots before giving fewer",
 	},
 	{
 		kind: "the list of Series",
 		path: /^v1\/series\.json$/,
-		bytes: 5_250_000,
+		bytes: 5_887_000,
 		whenHit:
-			"a row is about 1 KB, so this is about 1,000 Series (1,000,000 at layout 1, raised by the 4.9% at most a row's boots add, and by the 9.8% a row's target and service add, for aws and s3_fixtures, and what a Series is, once, at layout 3; a longer provider's or Service's name adds its extra length to each of its rows); on 2026-12-02 raised by the 1,103,518 bytes the four Methods' summaries can add at most to the 504 Series schedule.json made then, and their words, once, again by the 13,808 bytes economics v1's words can add once it read each EBS volume from the Runs (longer definitions, and its volumes, each distinct spec once: as many as one for each Series of the schedule on an EBS disk, 122 then, since two Series' newest groups can come from different boots, each spec at its widest), and again by 1,333,921 bytes for the full 7x7 global mesh (net_region_mesh) and 7x7 S3 mesh (s3_throughput and warm + aged read-once http_get across all 7 Regions: 967 scheduled Series total, 432 ops_v1), and on 2026-12-03 by 119,769 bytes for 74 more (hash at 1 MiB and 100 MiB, memory_write on every CPU, sort of 64 MiB, http_put of 16 MiB, and 256 KiB sequential disk_read_io_uring, whose 11 EBS Series add as many volume specs: 1,041 scheduled Series total, 446 ops_v1, 34 requests v2), and again by 4,706 bytes for economics v1's Regions, one for each of the 7 Regions the schedule's targets are in (us-east-2, and the remote targets' six), and on 2026-12-04 by 1,235,453 bytes for the six v2 targets running alongside v1 during the soak (c8gn.24xlarge with gp3/io2 EBS and c=128/256 S3 sweeps, c8i.24xlarge, c8a.24xlarge, c8gn.16xlarge with 16/32-stream peers, i8g.4xlarge, i7i.4xlarge, and i4g/i7i/i8g S3 throughput sweeps: 1,553 scheduled Series total, 641 ops_v1, 73 requests v2, 244 EBS volume specs), and on 2026-12-07 by 162,748 bytes for the us-east-2a and us-east-2b multi-AZ probes (c8i.2xlarge S3 Express, S3 Standard, and root EBS latency probes across all 3 AZs: 1,603 scheduled Series total, 657 ops_v1, 93 requests v2, 248 EBS volume specs), and on 2026-12-07 by 119,424 bytes for Method probes v1 (862 bytes per row at most across 24 ec2_launch_probe Series covering every measured (instance_type, zone), its words once at 5,475 bytes, plus the 21 added Spot probe Series: 1,624 scheduled Series total, 678 ops_v1, 93 requests v2, 24 probes v1); a schedule that makes more Series fails tests/api-ceilings.test.ts before it brings the list here; one Run's long params can bring it here sooner, which #81 is to bound; splitting the list (by benchmark, say) changes what v1/series.json holds, a v2 change, so decide it with the maintainer; each benchmark's list already holds its rows, so a reader seldom needs this one",
+			"a row is about 1 KB, so this is about 1,000 Series (1,000,000 at layout 1, raised by the 4.9% at most a row's boots add, and by the 9.8% a row's target and service add, for aws and s3_fixtures, and what a Series is, once, at layout 3; a longer provider's or Service's name adds its extra length to each of its rows); on 2026-12-02 raised by the 1,103,518 bytes the four Methods' summaries can add at most to the 504 Series schedule.json made then, and their words, once, again by the 13,808 bytes economics v1's words can add once it read each EBS volume from the Runs (longer definitions, and its volumes, each distinct spec once: as many as one for each Series of the schedule on an EBS disk, 122 then, since two Series' newest groups can come from different boots, each spec at its widest), and again by 1,333,921 bytes for the full 7x7 global mesh (net_region_mesh) and 7x7 S3 mesh (s3_throughput and warm + aged read-once http_get across all 7 Regions: 967 scheduled Series total, 432 ops_v1), and on 2026-12-03 by 119,769 bytes for 74 more (hash at 1 MiB and 100 MiB, memory_write on every CPU, sort of 64 MiB, http_put of 16 MiB, and 256 KiB sequential disk_read_io_uring, whose 11 EBS Series add as many volume specs: 1,041 scheduled Series total, 446 ops_v1, 34 requests v2), and again by 4,706 bytes for economics v1's Regions, one for each of the 7 Regions the schedule's targets are in (us-east-2, and the remote targets' six), and on 2026-12-04 by 1,235,453 bytes for the six v2 targets running alongside v1 during the soak (c8gn.24xlarge with gp3/io2 EBS and c=128/256 S3 sweeps, c8i.24xlarge, c8a.24xlarge, c8gn.16xlarge with 16/32-stream peers, i8g.4xlarge, i7i.4xlarge, and i4g/i7i/i8g S3 throughput sweeps: 1,553 scheduled Series total, 641 ops_v1, 73 requests v2, 244 EBS volume specs), and on 2026-12-07 by 162,748 bytes for the us-east-2a and us-east-2b multi-AZ probes (c8i.2xlarge S3 Express, S3 Standard, and root EBS latency probes across all 3 AZs: 1,603 scheduled Series total, 657 ops_v1, 93 requests v2, 248 EBS volume specs), on 2026-12-07 by 119,424 bytes for Method probes v1 (862 bytes per row at most across 24 ec2_launch_probe Series covering every measured (instance_type, zone), its words once at 5,475 bytes, plus the 21 added Spot probe Series: 1,624 scheduled Series total, 678 ops_v1, 93 requests v2, 24 probes v1), and at layout 4 by 635,792 bytes for Method findings v2 (387 bytes per row at most across 1,624 Series plus its words once at 7,304 bytes); a schedule that makes more Series fails tests/api-ceilings.test.ts before it brings the list here; one Run's long params can bring it here sooner, which #81 is to bound; splitting the list (by benchmark, say) changes what v1/series.json holds, a v2 change, so decide it with the maintainer; each benchmark's list already holds its rows, so a reader seldom needs this one",
 	},
 	{
 		kind: "a benchmark's list of Series",
@@ -372,6 +397,20 @@ export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number
 		bytes: 1_000_000,
 		whenHit:
 			"the build gives v1/findings.json's findings at most 950,000 bytes (FINDINGS_FILE_BYTES in scripts/lib/api.ts), leaving out and counting what does not fit, and its head and Method words take a few kilobytes, so no Runs bring it here: the build, its budget or its base address changed",
+	},
+	{
+		kind: "the list of findings v2",
+		path: FINDINGS_V2_PATH,
+		bytes: 1_000_000,
+		whenHit:
+			"the build gives v1/findings-v2.json's findings at most 950,000 bytes (FINDINGS_FILE_BYTES in scripts/lib/api.ts), leaving out and counting what does not fit, and its head and Method words take a few kilobytes, so no Runs bring it here: the build, its budget or its base address changed",
+	},
+	{
+		kind: "a sliding-window catalog",
+		path: WINDOW_PATH,
+		bytes: 6_000_000,
+		whenHit:
+			"each sliding-window catalog file holds one compact row per Series (without histograms or per-group breakdowns), roughly the same size as v1/series.json",
 	},
 	{
 		kind: "a Series file",
@@ -522,13 +561,14 @@ type RequestsV2Derivation = RequestsV2File["derivations"][number];
 type ProbesDerivation = ProbesFile["derivations"][number];
 type SeriesEconomics = EconomicsFile["derivations"][number];
 type Finding = FindingsFile["findings"][number];
+type FindingV2 = FindingsV2File["findings"][number];
 type PointDerivation = RunsDerivation | RequestsDerivation | OpsDerivation | RequestsV2Derivation | ProbesDerivation;
 type CitedRun = RunsDerivation["runs"][number];
 type AnyPoint = PointDerivation["points"][number];
 /** The Methods whose Derivations hold a point per Run, by key, in the order the files give them, with their names in words. */
 const POINT_KEYS = ["runs_v1", "requests_v1", "ops_v1", "requests_v2", "probes_v1"] as const;
 type PointKey = (typeof POINT_KEYS)[number];
-const WORDS: Readonly<Record<PointKey | "economics_v1" | "findings_v1", string>> = {
+const WORDS: Readonly<Record<PointKey | "economics_v1" | "findings_v1" | "findings_v2", string>> = {
 	runs_v1: "runs v1",
 	requests_v1: "requests v1",
 	ops_v1: "ops v1",
@@ -536,6 +576,7 @@ const WORDS: Readonly<Record<PointKey | "economics_v1" | "findings_v1", string>>
 	probes_v1: "probes v1",
 	economics_v1: "economics v1",
 	findings_v1: "findings v1",
+	findings_v2: "findings v2",
 };
 /** By the design: the most metrics of ops v1 a row gives, of names of at most this many characters, in name order; the rest counted. */
 const ROW_METRICS = 8;
@@ -545,6 +586,7 @@ const ROW_ECONOMICS = ["usd_per_hour", "total_usd_per_hour", "usd_per_gb_s", "us
 /** By the design: what a row counts a Series' findings by. */
 const FINDING_SEVERITIES = ["high", "medium", "info"] as const;
 const FINDING_KINDS = ["code_or_kernel_shift", "cloud_drift", "multimodal_levels", "best_value"] as const;
+const FINDING_V2_KINDS = ["code_or_kernel_shift", "cloud_step", "cloud_drift", "transient_spike", "multimodal_levels", "best_value"] as const;
 /** By the design: the table of contents lists, of the findings whose entry takes at most FINDING_BYTES, in rank order, as many as fit in FINDINGS_LISTED_BYTES (each counted as its bytes and 6 more), FINDINGS_LISTED at most. */
 const FINDINGS_LISTED = 50;
 const FINDINGS_LISTED_BYTES = 24_000;
@@ -708,6 +750,26 @@ export function checkApi(sources: CheckSources): CheckResult {
 			);
 		}
 	}
+	const findingsV2 = new Map<string, FindingV2[]>();
+	if (sources.findingsV2) {
+		const byId = new Map<string, FindingV2>();
+		for (const finding of sources.findingsV2.findings) {
+			if (byId.has(finding.id)) problems.push(`findings v2 holds the finding ${finding.id} twice`);
+			byId.set(finding.id, finding);
+		}
+		for (const id of runsV1.keys()) findingsV2.set(id, []);
+		for (const [id, listed] of Object.entries(sources.findingsV2.by_series)) {
+			if (!runsV1.has(id)) problems.push(`findings v2 lists findings of Series ${id}, which runs v1 does not derive`);
+			findingsV2.set(
+				id,
+				listed.flatMap((one) => {
+					const finding = byId.get(one);
+					if (finding === undefined) problems.push(`findings v2 lists the finding ${one} under Series ${id}, and holds no such finding`);
+					return finding === undefined ? [] : [finding];
+				}),
+			);
+		}
+	}
 	const span = new Map<string, { oldest: string; newest: string }>();
 	/** Each Series' months, in order: each the indexes of the Derivation's points whose Run started that month, in the Derivation's order. */
 	const monthsOf = new Map<string, Map<string, number[]>>();
@@ -760,11 +822,16 @@ export function checkApi(sources: CheckSources): CheckResult {
 		byBenchmark.set(name, [...(byBenchmark.get(name) ?? []), id]);
 	}
 	const benchmarkNames = [...byBenchmark.keys()].sort(byText);
+	const generatedAt = sources.generatedAt ?? newest;
+	const boundsMap = windowBounds(generatedAt);
+
 	const expected = new Map<string, string>([
 		[INDEX, "the table of contents"],
 		[LIST, "the list of Series"],
 		...benchmarkNames.map((name) => [benchmarkFile(name), `the list of benchmark ${name}`] as [string, string]),
 		...(sources.findings ? ([[FINDINGS_FILE, "the list of findings"]] as Array<[string, string]>) : []),
+		...(sources.findingsV2 ? ([[FINDINGS_V2_FILE, "the list of findings v2"]] as Array<[string, string]>) : []),
+		...WINDOW_NAMES.map((w) => [windowFile(w), `the sliding-window catalog ${w}`] as [string, string]),
 		...SCHEMAS.map(({ name }) => [schemaFile(name), `the schema ${name}`] as [string, string]),
 		...ids.map((id) => [seriesFile(id), `Series ${id} of ${ofWhich(id)}`] as [string, string]),
 		...ids.flatMap((id) => [...(monthsOf.get(id)?.keys() ?? [])].map((month) => [monthFile(id, month), `the month ${month} of Series ${id}`] as [string, string])),
@@ -777,6 +844,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 		const month = MONTH_PATH.exec(path);
 		const benchmark = BENCHMARK_PATH.exec(path);
 		if (path === FINDINGS_FILE) problems.push(`${path} is in the tree, but the check was given no file of findings v1's Derivations`);
+		else if (path === FINDINGS_V2_FILE) problems.push(`${path} is in the tree, but the check was given no file of findings v2's Derivations`);
 		else if (benchmark) problems.push(`${path} is in the tree, but no Series of either file of Derivations is of a benchmark named ${benchmark[1]} that the address takes`);
 		else if (series) problems.push(`${path} is in the tree, but Series ${series[1]} is in neither file of Derivations`);
 		else if (month && monthsOf.has(month[1] as string)) problems.push(`${path} is in the tree, but no Run of Series ${month[1]} started in ${month[2]}`);
@@ -1003,15 +1071,70 @@ export function checkApi(sources: CheckSources): CheckResult {
 			for (const entry of Array.isArray(ofPrices.files) ? ofPrices.files : []) if (isObject(entry)) link(INDEX, entry.url);
 			listedSchemas = (Array.isArray(value.schemas) ? value.schemas : []).filter(isObject);
 			for (const entry of listedSchemas) link(INDEX, entry.url);
-			// The Methods the tree is cut from, each with how many Series it derives; and findings v1's findings, as many as the design lets it list.
+			// The Methods the tree is cut from, each with how many Series it derives; the sliding windows; and findings (v2 when present, else v1).
+			const ofWindows = ofIndex("windows");
+			const expectedWindows: Json = { schema_url: address(schemaFile("window")), generated_at: generatedAt };
+			for (const w of WINDOW_NAMES) {
+				const wPath = windowFile(w);
+				if (held.has(wPath)) {
+					const wBytes = read(wPath);
+					expectedWindows[w] = { url: address(wPath), sha256: createHash("sha256").update(wBytes).digest("hex"), bytes: wBytes.length };
+				}
+			}
+			compare(`${INDEX}: windows`, ofWindows, expectedWindows, "the sliding-window catalog files in the tree make it");
+			if (typeof ofWindows.about !== "string") problems.push(`${INDEX}: windows.about is ${show(ofWindows.about)}, not the words of what the sliding-window catalogs hold`);
+			link(INDEX, ofWindows.schema_url);
+			for (const w of WINDOW_NAMES) if (isObject(ofWindows[w])) link(INDEX, (ofWindows[w] as Json).url);
+
 			const seriesOf = (map: ReadonlyMap<string, unknown>): number => map.size;
 			const expectedMethods: Json[] = [
 				...pointFiles.map(({ key, file }) => ({ key, method: file.method, series: seriesOf(byKey[key]) })),
 				...(sources.economics ? [{ key: "economics_v1", method: sources.economics.method, series: economicsV1.size }] : []),
 				...(sources.findings ? [{ key: "findings_v1", method: sources.findings.method, series: runsV1.size }] : []),
+				...(sources.findingsV2 ? [{ key: "findings_v2", method: sources.findingsV2.method, series: runsV1.size }] : []),
 			];
 			compare(INDEX, value, { methods: expectedMethods }, "the files of Derivations make it");
-			if (sources.findings) {
+			if (sources.findingsV2) {
+				const list: Json[] = [];
+				let used = 0;
+				let full = false;
+				for (const finding of sources.findingsV2.findings) {
+					const entry = {
+						id: finding.id,
+						kind: finding.kind,
+						severity: finding.severity,
+						started_at: finding.started_at,
+						ended_at: finding.ended_at,
+						series_id: finding.series_id,
+						url: address(seriesFile(finding.series_id)),
+						summary: finding.summary,
+					};
+					if (new TextEncoder().encode(JSON.stringify(entry)).length > FINDING_BYTES) continue;
+					if (full || list.length >= FINDINGS_LISTED || used + budgeted(entry) > FINDINGS_LISTED_BYTES) {
+						full = true;
+						continue;
+					}
+					used += budgeted(entry);
+					list.push(entry);
+				}
+				const ofFindings = ofIndex("findings");
+				compare(
+					`${INDEX}: findings`,
+					ofFindings,
+					{
+						url: address(FINDINGS_V2_FILE),
+						schema_url: address(schemaFile("findings-v2")),
+						...(sources.findings ? { v1_url: address(FINDINGS_FILE), v1_schema_url: address(schemaFile("findings")) } : {}),
+						count: sources.findingsV2.findings.length,
+						unlisted: sources.findingsV2.findings.length - list.length,
+						list,
+					},
+					"findings v2's file of Derivations makes it",
+				);
+				if (typeof ofFindings.about !== "string") problems.push(`${INDEX}: findings.about is ${show(ofFindings.about)}, not the words of what the findings listed are`);
+				for (const url of [ofFindings.url, ofFindings.schema_url, ...(sources.findings ? [ofFindings.v1_url, ofFindings.v1_schema_url] : [])]) link(INDEX, url);
+				for (const entry of Array.isArray(ofFindings.list) ? ofFindings.list : []) if (isObject(entry)) link(INDEX, entry.url);
+			} else if (sources.findings) {
 				const list: Json[] = [];
 				let used = 0;
 				let full = false;
@@ -1035,7 +1158,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 				if (typeof ofFindings.about !== "string") problems.push(`${INDEX}: findings.about is ${show(ofFindings.about)}, not the words of what the findings listed are`);
 				for (const url of [ofFindings.url, ofFindings.schema_url]) link(INDEX, url);
 				for (const entry of Array.isArray(ofFindings.list) ? ofFindings.list : []) if (isObject(entry)) link(INDEX, entry.url);
-			} else if (value.findings !== undefined) problems.push(`${INDEX} holds findings, but the check was given no file of findings v1's Derivations`);
+			} else if (value.findings !== undefined) problems.push(`${INDEX} holds findings, but the check was given no file of findings Derivations`);
 			// The schema's pattern says what an address for the docs is written as; WHATWG's URL parser must read it as https with a host too.
 			if (!isHttpsAddress(value.docs)) problems.push(`${INDEX}: docs is ${show(value.docs)}, not an absolute https address with a host`);
 			link(INDEX, value.docs, { mustBeUnderBase: false });
@@ -1116,6 +1239,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 
 	// The month files and the Series files, each against its Derivations; and what its row should say, read from the Series file.
 	const rowsOfFiles = new Map<string, Json>();
+	const expectedWindowRowsBySeries = new Map<string, Record<WindowName, Json>>();
 	let seriesFiles = 0;
 	let monthFiles = 0;
 	for (const id of ids) {
@@ -1127,6 +1251,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 		const ofProbes = probesV1.get(id);
 		const ofEconomics = economicsV1.get(id);
 		const ofFindings = findingsV1.get(id);
+		const ofFindingsV2 = findingsV2.get(id);
 		const months = monthsOf.get(id) ?? new Map<string, number[]>();
 		const methods: Array<{ key: PointKey; name: string; method: PointDerivation }> = POINT_KEYS.flatMap((key) => {
 			const method = byKey[key].get(id);
@@ -1336,7 +1461,124 @@ export function checkApi(sources: CheckSources): CheckResult {
 			...methods.map(({ key }) => key),
 			...(ofEconomics !== undefined && sources.economics ? ["economics_v1"] : []),
 			...(ofFindings !== undefined && sources.findings ? ["findings_v1"] : []),
+			...(ofFindingsV2 !== undefined && sources.findingsV2 ? ["findings_v2"] : []),
 		]);
+		const runsWindows = ofRuns === undefined ? undefined : buildRunsWindows(ofRuns, boundsMap);
+		const requestsWindows = ofRequests === undefined ? undefined : buildRequestsWindows(ofRequests, boundsMap, sources.records?.requestsV1);
+		const opsWindows = ofOps === undefined || !sources.ops ? undefined : buildOpsWindows(ofOps, boundsMap, sources.records);
+		const requestsV2Windows = ofRequestsV2 === undefined || !sources.requestsV2 ? undefined : buildRequestsWindows(ofRequestsV2, boundsMap, sources.records?.requestsV2);
+		const probesWindows = ofProbes === undefined || !sources.probes ? undefined : buildProbesWindows(ofProbes, boundsMap, sources.records);
+		const economicsWindows = ofEconomics === undefined || !sources.economics || runsWindows === undefined ? undefined : buildEconomicsWindows(ofEconomics, runsWindows);
+
+		const seriesWindowRows = {} as Record<WindowName, Json>;
+		for (const w of WINDOW_NAMES) {
+			const leadW = runsWindows?.[w] ?? requestsWindows?.[w] ?? opsWindows?.[w] ?? requestsV2Windows?.[w] ?? probesWindows?.[w];
+			if (leadW === undefined) continue;
+			const opsCompactPool = (pool: NonNullable<typeof opsWindows>[WindowName]["pool"]): Json => {
+				const names = Object.keys(pool.metrics);
+				const listedMetrics = names.filter((name) => name.length <= METRIC_NAME_CHARACTERS).sort(byText).slice(0, ROW_METRICS);
+				return {
+					runs: pool.runs,
+					metrics: Object.fromEntries(listedMetrics.map((name) => [name, pool.metrics[name]])),
+					metrics_left_out: names.length - listedMetrics.length,
+					bytes_per_second: pool.bytes_per_second,
+				};
+			};
+			seriesWindowRows[w] = {
+				id,
+				url: address(path),
+				...identity,
+				runs: leadW.runs,
+				counted_runs: leadW.counted_runs,
+				failed_runs: leadW.failed_runs,
+				groups: leadW.groups,
+				derivations: {
+					...(runsWindows === undefined
+						? {}
+						: {
+								runs_v1: {
+									method: sources.runsV1.method,
+									runs: runsWindows[w].runs,
+									counted_runs: runsWindows[w].counted_runs,
+									failed_runs: runsWindows[w].failed_runs,
+									groups: runsWindows[w].groups,
+									percentiles: runsWindows[w].percentiles,
+								},
+							}),
+					...(requestsWindows === undefined
+						? {}
+						: {
+								requests_v1: {
+									method: sources.requests.method,
+									runs: requestsWindows[w].runs,
+									counted_runs: requestsWindows[w].counted_runs,
+									failed_runs: requestsWindows[w].failed_runs,
+									groups: requestsWindows[w].groups,
+									pool: {
+										runs: requestsWindows[w].pool.runs,
+										requests: requestsWindows[w].pool.requests,
+										failed: requestsWindows[w].pool.failed,
+										phases: requestsWindows[w].pool.phases,
+									},
+								},
+							}),
+					...(opsWindows === undefined || !sources.ops
+						? {}
+						: {
+								ops_v1: {
+									method: sources.ops.method,
+									runs: opsWindows[w].runs,
+									counted_runs: opsWindows[w].counted_runs,
+									failed_runs: opsWindows[w].failed_runs,
+									groups: opsWindows[w].groups,
+									pool: opsCompactPool(opsWindows[w].pool),
+								},
+							}),
+					...(requestsV2Windows === undefined || !sources.requestsV2
+						? {}
+						: {
+								requests_v2: {
+									method: sources.requestsV2.method,
+									runs: requestsV2Windows[w].runs,
+									counted_runs: requestsV2Windows[w].counted_runs,
+									failed_runs: requestsV2Windows[w].failed_runs,
+									groups: requestsV2Windows[w].groups,
+									pool: {
+										runs: requestsV2Windows[w].pool.runs,
+										requests: requestsV2Windows[w].pool.requests,
+										failed: requestsV2Windows[w].pool.failed,
+										phases: requestsV2Windows[w].pool.phases,
+									},
+								},
+							}),
+					...(probesWindows === undefined || !sources.probes
+						? {}
+						: {
+								probes_v1: {
+									method: sources.probes.method,
+									runs: probesWindows[w].runs,
+									counted_runs: probesWindows[w].counted_runs,
+									failed_runs: probesWindows[w].failed_runs,
+									groups: probesWindows[w].groups,
+									pool: probesWindows[w].pool,
+								},
+							}),
+					...(economicsWindows === undefined || !sources.economics
+						? {}
+						: {
+								economics_v1: {
+									method: sources.economics.method,
+									covered: economicsWindows[w].covered,
+									basis_runs: economicsWindows[w].basis_runs,
+									figures: economicsWindows[w].figures,
+								},
+							}),
+					...(ofFindingsV2 === undefined || !sources.findingsV2 ? {} : { findings_v2: summarizeWindowFindingsV2(ofFindingsV2, boundsMap[w]) }),
+				},
+			};
+		}
+		expectedWindowRowsBySeries.set(id, seriesWindowRows);
+
 		/** What a group's figures rest on, from the Method's points of its letter: its Runs counted and not, and the starts of its oldest and newest. */
 		const restsOn = (name: string, points: readonly AnyPoint[], letter: string): Json => {
 			const ofGroup = points.filter((point) => point.group === letter);
@@ -1358,6 +1600,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 							percentiles: percentileSummaries(ofRuns.percentiles),
 							groups: ofRuns.groups.map((group) => ({ id: group.id, facts: group.facts, ...restsOn("runs v1", ofRuns.points, group.id), percentiles: percentileSummaries(group.percentiles) })),
 							sections: ofRuns.sections,
+							windows: runsWindows,
 						},
 					}),
 			...(ofRequests === undefined
@@ -1376,6 +1619,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 							recorded: ofRequests.recorded,
 							pool: ofRequests.pool,
 							groups: ofRequests.groups.map((group) => ({ id: group.id, facts: group.facts, ...restsOn("requests v1", ofRequests.points, group.id), pool: group.pool })),
+							windows: requestsWindows,
 						},
 					}),
 			...(ofOps === undefined || !sources.ops
@@ -1391,6 +1635,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 							...counts(ofOps.points),
 							pool: ofOps.pool,
 							groups: ofOps.groups.map((group) => ({ id: group.id, facts: group.facts, ...restsOn("ops v1", ofOps.points, group.id), pool: group.pool })),
+							windows: opsWindows,
 						},
 					}),
 			...(ofRequestsV2 === undefined || !sources.requestsV2
@@ -1409,6 +1654,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 							recorded: ofRequestsV2.recorded,
 							pool: ofRequestsV2.pool,
 							groups: ofRequestsV2.groups.map((group) => ({ id: group.id, facts: group.facts, ...restsOn("requests v2", ofRequestsV2.points, group.id), pool: group.pool })),
+							windows: requestsV2Windows,
 						},
 					}),
 			...(ofProbes === undefined || !sources.probes
@@ -1422,6 +1668,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 							...counts(ofProbes.points),
 							pool: ofProbes.pool,
 							groups: ofProbes.groups.map((group) => ({ id: group.id, facts: group.facts, ...restsOn("probes v1", ofProbes.points, group.id), pool: group.pool })),
+							windows: probesWindows,
 						},
 					}),
 		};
@@ -1467,6 +1714,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 							covered: ofEconomics.covered,
 							reason: ofEconomics.reason,
 							ratios: ofEconomics.ratios,
+							...(economicsWindows === undefined ? {} : { windows: economicsWindows }),
 						},
 				"economics v1's Derivation of the Series holds it",
 			],
@@ -1476,6 +1724,13 @@ export function checkApi(sources: CheckSources): CheckResult {
 					? undefined
 					: { method: sources.findings.method, definitions: sources.findings.definitions, thresholds: sources.findings.thresholds, inputs: sources.findings.inputs, findings: ofFindings },
 				"findings v1's file lists them under the Series",
+			],
+			[
+				"findings_v2",
+				ofFindingsV2 === undefined || !sources.findingsV2
+					? undefined
+					: { method: sources.findingsV2.method, definitions: sources.findingsV2.definitions, thresholds: sources.findingsV2.thresholds, inputs: sources.findingsV2.inputs, findings: ofFindingsV2 },
+				"findings v2's file lists them under the Series",
 			],
 		];
 		for (const [key, expectedBlock, against] of judged) {
@@ -1542,6 +1797,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 				...(sources.probes ? ["probes_v1"] : []),
 				...(sources.economics ? ["economics_v1"] : []),
 				...(sources.findings ? ["findings_v1"] : []),
+				...(sources.findingsV2 ? ["findings_v2"] : []),
 			]);
 			const words: Array<[string, Json, string]> = [
 				[
@@ -1600,6 +1856,9 @@ export function checkApi(sources: CheckSources): CheckResult {
 					: []),
 				...(sources.findings
 					? ([["findings_v1", { method: sources.findings.method, definitions: sources.findings.definitions, thresholds: sources.findings.thresholds, inputs: sources.findings.inputs }, "findings v1's file of Derivations"]] as Array<[string, Json, string]>)
+					: []),
+				...(sources.findingsV2
+					? ([["findings_v2", { method: sources.findingsV2.method, definitions: sources.findingsV2.definitions, thresholds: sources.findingsV2.thresholds, inputs: sources.findingsV2.inputs }, "findings v2's file of Derivations"]] as Array<[string, Json, string]>)
 					: []),
 			];
 			for (const [key, expectedWords, against] of words) {
@@ -1775,6 +2034,87 @@ export function checkApi(sources: CheckSources): CheckResult {
 			for (const url of [value.schema_url, value.index, value.url]) link(FINDINGS_FILE, url);
 			for (const entry of Array.isArray(value.findings) ? value.findings : []) if (isObject(entry)) link(FINDINGS_FILE, entry.url);
 		}
+	}
+
+	// The list of findings v2: Method findings v2's dated findings in full, in rank order, with each finding's Series' file url.
+	if (sources.findingsV2 && held.has(FINDINGS_V2_FILE)) {
+		const file = parse(FINDINGS_V2_FILE);
+		if (file !== undefined) {
+			validate(FINDINGS_V2_FILE, file, "findings-v2");
+			const value = isObject(file) ? file : {};
+			const listed: Json[] = [];
+			let used = 0;
+			let full = false;
+			for (const finding of sources.findingsV2.findings) {
+				const entry: Json = { ...finding, url: address(seriesFile(finding.series_id)) };
+				if (new TextEncoder().encode(JSON.stringify(entry)).length > FINDINGS_FILE_FINDING_BYTES) continue;
+				const bytes = budgeted(entry);
+				if (full || used + bytes > FINDINGS_FILE_BYTES) {
+					full = true;
+					continue;
+				}
+				used += bytes;
+				listed.push(entry);
+			}
+			const tally = (keys: readonly string[], field: string): Json => Object.fromEntries(keys.map((key) => [key, listed.filter((finding) => finding[field] === key).length]));
+			compare(
+				FINDINGS_V2_FILE,
+				value,
+				{
+					schema: "ledgermath.api.findings/2",
+					schema_url: address(schemaFile("findings-v2")),
+					index: address(INDEX),
+					url: address(FINDINGS_V2_FILE),
+					method: sources.findingsV2.method,
+					definitions: sources.findingsV2.definitions,
+					thresholds: sources.findingsV2.thresholds,
+					inputs: sources.findingsV2.inputs,
+					count: listed.length,
+					left_out: sources.findingsV2.findings.length - listed.length,
+					by_severity: tally(FINDING_SEVERITIES, "severity"),
+					by_kind: tally(FINDING_V2_KINDS, "kind"),
+					findings: listed,
+				},
+				"findings v2's file of Derivations makes it",
+			);
+			for (const url of [value.schema_url, value.index, value.url]) link(FINDINGS_V2_FILE, url);
+			for (const entry of Array.isArray(value.findings) ? value.findings : []) if (isObject(entry)) link(FINDINGS_V2_FILE, entry.url);
+		}
+	}
+
+	// The four sliding-window catalog files (v1/windows/1d.json, 7d.json, 30d.json, 365d.json).
+	const orderedIds = [...ids].sort(byListOrder);
+	for (const w of WINDOW_NAMES) {
+		const path = windowFile(w);
+		if (!held.has(path)) continue;
+		const file = parse(path);
+		if (file === undefined) continue;
+		validate(path, file, "window");
+		const value = isObject(file) ? file : {};
+		const bounds = boundsMap[w];
+		if (expectedWindowRowsBySeries.size === orderedIds.length) {
+			const expectedSeriesRows = orderedIds.map((id) => expectedWindowRowsBySeries.get(id)?.[w]).filter((row): row is Json => row !== undefined);
+			compare(
+				path,
+				value,
+				{
+					schema: "ledgermath.api.window/1",
+					schema_url: address(schemaFile("window")),
+					index: address(INDEX),
+					url: address(path),
+					layout: LAYOUT,
+					generated_at: generatedAt,
+					window: w,
+					start: bounds.start,
+					end: bounds.end,
+					series_count: expectedSeriesRows.length,
+					series: expectedSeriesRows,
+				},
+				"the Derivations and sliding window bounds make it",
+			);
+		}
+		for (const url of [value.schema_url, value.index, value.url]) link(path, url);
+		for (const entry of Array.isArray(value.series) ? value.series : []) if (isObject(entry)) link(path, entry.url);
 	}
 
 	const readByEconomics = sources.economics ? new Map(sources.economics.price_files.map((file) => [file.path, file.sha256])) : null;
@@ -2145,6 +2485,13 @@ function rowOf(file: Json): Json {
 		const list = (findings.findings as Json[]).filter(isObject);
 		const counted = (keys: readonly string[], member: string): Json => Object.fromEntries(keys.map((key) => [key, list.filter((finding) => finding[member] === key).length]));
 		(row.derivations as Json).findings_v1 = { method: findings.method, count: list.length, by_severity: counted(FINDING_SEVERITIES, "severity"), by_kind: counted(FINDING_KINDS, "kind") };
+	}
+	// findings v2: how many, by severity and by kind.
+	const findingsV2Block = derivations.findings_v2 as Json | undefined;
+	if (findingsV2Block !== undefined) {
+		const list = (findingsV2Block.findings as Json[]).filter(isObject);
+		const counted = (keys: readonly string[], member: string): Json => Object.fromEntries(keys.map((key) => [key, list.filter((finding) => finding[member] === key).length]));
+		(row.derivations as Json).findings_v2 = { method: findingsV2Block.method, count: list.length, by_severity: counted(FINDING_SEVERITIES, "severity"), by_kind: counted(FINDING_V2_KINDS, "kind") };
 	}
 	return row;
 }

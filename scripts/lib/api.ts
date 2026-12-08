@@ -76,6 +76,7 @@ import { join, relative, resolve, sep } from "node:path";
 
 import type { EconomicsFile, Figure, SeriesEconomics } from "../../methods/economics/v1";
 import type { Finding, FindingsFile } from "../../methods/findings/v1";
+import type { Finding as FindingV2, FindingsFile as FindingsV2File } from "../../methods/findings/v2";
 import type { MetricSummary, DerivationsFile as OpsFile, SeriesDerivation as OpsDerivation, Point as OpsPoint, Pool as OpsPool } from "../../methods/ops/v1";
 import type { DerivationsFile as ProbesFile, SeriesDerivation as ProbesDerivation, Point as ProbesPoint, Pool as ProbesPool } from "../../methods/probes/v1";
 import type { DerivationsFile as RequestsFile, SeriesDerivation as RequestsDerivation, Point as RequestsPoint, Stats } from "../../methods/requests/v1/output";
@@ -86,6 +87,20 @@ import { canonicalJson, compareText } from "../../methods/run";
 import type { DerivationsFile as RunsFile, SeriesDerivation as RunsDerivation, Point as RunsPoint, Stat } from "../../methods/runs/v1/output";
 import { type CitedRun, compareSeries, SERIES_DEFINITION, type SeriesIdentity, seriesId, type UnreadableRun } from "../../methods/series";
 import { API_SCHEMAS } from "./api-schemas";
+import {
+	buildEconomicsWindows,
+	buildOpsWindows,
+	buildProbesWindows,
+	buildRequestsWindows,
+	buildRunsWindows,
+	type CompactOpMetric,
+	type OpsWindowPool,
+	summarizeWindowFindingsV2,
+	WINDOW_NAMES,
+	windowBounds,
+	type WindowName,
+	type WindowRecords,
+} from "./api-windows";
 import { PRICE_FILE_PATH } from "./prices";
 import { parseStrictJson } from "./strict-json";
 
@@ -142,8 +157,15 @@ export const NEWEST_RUNS = 12;
  * layout 2 and one of layout 3 share no Series id, and the check of a new
  * baseline across that change holds every published Run, not every Series
  * (scripts/lib/api-check.ts, checkStability).
+ * 4, since 2026-12-08: every Series file gains sliding-window × group
+ * stratification (windows: 1d, 7d, 30d, 365d with by_group) across every
+ * Method, the tree publishes compact per-window catalog files
+ * (v1/windows/<window>.json) linked with sha256 and bytes from v1/index.json,
+ * and Method findings v2 (dated full-timeline findings) is published at
+ * v1/findings-v2.json and under derivations.findings_v2 beside findings_v1.
+ * No month file's bytes changed.
  */
-export const LAYOUT = 3;
+export const LAYOUT = 4;
 
 /**
  * The earliest layout whose month files this build writes byte for byte as it
@@ -212,6 +234,8 @@ export const SCHEMA_IDS = {
 	"series-list": "ledgermath.api.series-list/1",
 	benchmark: "ledgermath.api.benchmark/1",
 	findings: "ledgermath.api.findings/1",
+	"findings-v2": "ledgermath.api.findings/2",
+	window: "ledgermath.api.window/1",
 	series: "ledgermath.api.series/1",
 	"series-month": "ledgermath.api.series-month/1",
 } as const;
@@ -312,6 +336,8 @@ export const pricePath = (date: string): string => `v1/prices/${date}.json`;
 export const INDEX_PATH = "v1/index.json";
 export const LIST_PATH = "v1/series.json";
 export const FINDINGS_PATH = "v1/findings.json";
+export const FINDINGS_V2_PATH = "v1/findings-v2.json";
+export const windowPath = (window: WindowName): string => `v1/windows/${window}.json`;
 
 /** A Series id as LedgerMath makes it (methods/series.ts, seriesId()): the first 12 hex digits of the sha256 of its key. */
 export const SERIES_ID = /^[0-9a-f]{12}$/;
@@ -331,7 +357,7 @@ export function monthOf(startedAt: string): string {
 
 export const VERSIONING =
 	"Version 1 only ever gains fields. A field, once in a v1 file, keeps its name, its type and its meaning, and a reader ignores any field it does not know: " +
-	"that is why no object in the schemas index, series-list, benchmark, findings, series and series-month forbids members it does not list. A new Method, or a new version of one, is a new key beside the old ones. " +
+	"that is why no object in the schemas index, series-list, benchmark, findings, findings-v2, window, series and series-month forbids members it does not list. A new Method, or a new version of one, is a new key beside the old ones. " +
 	"A change that would break a reader is published as v2, beside v1. The price files are the exception: each is the day's price file as LedgerMath keeps it, byte for byte, " +
 	"and follows its own schema, ledgermath.prices/1, whose root and LedgerMath's own objects are closed (AWS's objects within it are open).";
 export const FIGURES =
@@ -418,6 +444,17 @@ export const FINDINGS =
 	`each counted as those bytes and 6 more, and ${FINDINGS_LISTED} at most: each with its id, kind, severity, Series and the address of the Series' file (url), and its summary. ` +
 	"count is how many findings there are, and unlisted how many list does not give. " +
 	"url gives the full ranked list of findings (v1/findings.json), and each Series' file gives its own findings in full, under derivations.findings_v1, with the figures each was read from and the rule's thresholds.";
+/** What the table of contents lists of Method findings v2's findings, in the API's own words: v1/index.json's findings.about when findings v2 is published. */
+export const FINDINGS_V2 =
+	"Method findings v2 reads the figures of every Series and emits dated full-timeline findings (each with started_at and ended_at in UTC from its underlying Runs), ranked by severity, kind and size. " +
+	`list gives, in that order, of the findings whose entry takes at most ${FINDING_BYTES} bytes written as JSON with no white space, as many as fit in ${FINDINGS_LISTED_BYTES} bytes, ` +
+	`each counted as those bytes and 6 more, and ${FINDINGS_LISTED} at most: each with its id, kind, severity, started_at, ended_at, Series and the address of the Series' file (url), and its summary. ` +
+	"count is how many findings there are, and unlisted how many list does not give. " +
+	"url gives the full ranked list of findings (v1/findings-v2.json), and each Series' file gives its own findings in full, under derivations.findings_v2, with the figures each was read from and the rule's thresholds.";
+/** What the sliding-window catalog files hold, in the API's own words: v1/index.json's windows.about. */
+export const WINDOWS_ABOUT =
+	"Four fixed sliding windows (1d, 7d, 30d and 365d) anchored to generated_at: a Run belongs to a window when its start time lies between generated_at minus the window length and generated_at, inclusive. " +
+	"Each file (v1/windows/<window>.json) lists compact per-Method summaries for every Series in that window (without histograms or per-group breakdowns); each Series' file holds the full window and by_group stratification under every derivation's windows object.";
 /** Where the Series are listed, and what a Series' id is and where a reader finds one, in the API's own words: v1/index.json's series.about. */
 export const SERIES_FILES =
 	"The list of every Series (url) gives one row per Series, and each benchmark's list (benchmarks) that benchmark's rows; a row gives the Series' identity, " +
@@ -492,6 +529,12 @@ export interface ApiSources {
 	economics?: EconomicsFile | null;
 	/** Method findings v1's, when it is given: the findings read from runs v1's and economics v1's figures. */
 	findings?: FindingsFile | null;
+	/** Method findings v2's, when it is given: full-timeline dated findings read from runs v1's and economics v1's figures. */
+	findingsV2?: FindingsV2File | null;
+	/** Optional reduced stream records (by Run id) for exact histogram and probe pooling across arbitrary sliding windows and groups. */
+	records?: WindowRecords | null;
+	/** Optional ISO-8601 UTC anchor for sliding windows; defaults deterministically to newest_run_started_at. */
+	generatedAt?: string | null;
 	prices: readonly PriceSource[];
 	/** Each boot summary in the Runs repository, by boot id: its path, which each point links. */
 	boots: ReadonlyMap<string, string>;
@@ -624,7 +667,16 @@ export function apiShapes(schemas: ReadonlyMap<SchemaName, Uint8Array>): Shapes 
 		if (!isJson(schema)) throw new Error(`the schema ${name} is not a JSON object`);
 		return schema;
 	};
-	return { index: shape("index"), "series-list": shape("series-list"), benchmark: shape("benchmark"), findings: shape("findings"), series: shape("series"), "series-month": shape("series-month") };
+	return {
+		index: shape("index"),
+		"series-list": shape("series-list"),
+		benchmark: shape("benchmark"),
+		findings: shape("findings"),
+		"findings-v2": shape("findings-v2"),
+		window: shape("window"),
+		series: shape("series"),
+		"series-month": shape("series-month"),
+	};
 }
 
 /** The schema a file of the tree is written by, from its path; undefined for a file the build copies (a price file, a schema) or no file of the tree. */
@@ -632,6 +684,8 @@ export function writtenSchemaOf(path: string): WrittenSchema | undefined {
 	if (path === INDEX_PATH) return "index";
 	if (path === LIST_PATH) return "series-list";
 	if (path === FINDINGS_PATH) return "findings";
+	if (path === FINDINGS_V2_PATH) return "findings-v2";
+	if (/^v1\/windows\/(?:1d|7d|30d|365d)\.json$/.test(path)) return "window";
 	if (/^v1\/benchmarks\/[^/]+\.json$/.test(path)) return "benchmark";
 	if (/^v1\/series\/[^/]+\.json$/.test(path)) return "series";
 	if (/^v1\/series\/[^/]+\/[^/]+\.json$/.test(path)) return "series-month";
@@ -761,15 +815,23 @@ interface RowEconomicsV1 {
 	figures: Record<(typeof ROW_ECONOMICS)[number], number | null>;
 }
 
-/** The severities and kinds of Method findings v1, in its order: what a row counts a Series' findings by. */
+/** The severities and kinds of Method findings v1 and v2, in their order: what a row counts a Series' findings by. */
 export const FINDING_SEVERITIES = ["high", "medium", "info"] as const;
 export const FINDING_KINDS = ["code_or_kernel_shift", "cloud_drift", "multimodal_levels", "best_value"] as const;
+export const FINDING_V2_KINDS = ["code_or_kernel_shift", "cloud_step", "cloud_drift", "transient_spike", "multimodal_levels", "best_value"] as const;
 
 interface RowFindingsV1 {
 	method: FindingsFile["method"];
 	count: number;
 	by_severity: Record<(typeof FINDING_SEVERITIES)[number], number>;
 	by_kind: Record<(typeof FINDING_KINDS)[number], number>;
+}
+
+interface RowFindingsV2 {
+	method: FindingsV2File["method"];
+	count: number;
+	by_severity: Record<(typeof FINDING_SEVERITIES)[number], number>;
+	by_kind: Record<(typeof FINDING_V2_KINDS)[number], number>;
 }
 
 export interface Row extends SeriesIdentity {
@@ -779,8 +841,17 @@ export interface Row extends SeriesIdentity {
 	boots: number;
 	oldest_run_started_at: string;
 	newest_run_started_at: string;
-	/** Each Method that derives the Series: runs v1 derives every one, requests v1 and v2 the Series of requests, ops v1 those of operations, probes v1 those of ec2_probe events, economics v1 and findings v1 every Series of runs v1. */
-	derivations: { runs_v1?: RowRunsV1; requests_v1?: RowRequestsV1; ops_v1?: RowOpsV1; requests_v2?: RowRequestsV2; probes_v1?: RowProbesV1; economics_v1?: RowEconomicsV1; findings_v1?: RowFindingsV1 };
+	/** Each Method that derives the Series: runs v1 derives every one, requests v1 and v2 the Series of requests, ops v1 those of operations, probes v1 those of ec2_probe events, economics v1, findings v1 and findings v2 every Series of runs v1. */
+	derivations: {
+		runs_v1?: RowRunsV1;
+		requests_v1?: RowRequestsV1;
+		ops_v1?: RowOpsV1;
+		requests_v2?: RowRequestsV2;
+		probes_v1?: RowProbesV1;
+		economics_v1?: RowEconomicsV1;
+		findings_v1?: RowFindingsV1;
+		findings_v2?: RowFindingsV2;
+	};
 }
 
 /** What a point gains in the API: the Run file's sha256 and the addresses of its evidence. */
@@ -1205,6 +1276,7 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 	const read = runFilesRead(sources);
 	const economicsOf = economicsBySeries(sources, series);
 	const findingsOf = findingsBySeries(sources, series);
+	const findingsV2Of = findingsV2BySeries(sources, series);
 
 	const evidence = (path: string): string => {
 		if (!RUN_PATH.test(path)) throw new Error(`${path} is not a Run file's path, runs/<yyyy>/<mm>/<dd>/<id>.json`);
@@ -1225,8 +1297,15 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 		});
 
 	const ordered = [...series.values()].sort((a, b) => compareSeries(a.identity, b.identity));
-	const rows: Row[] = [];
 	let newest: string | null = null;
+	for (const derived of ordered) {
+		const latest = derived.points[derived.points.length - 1]?.started_at;
+		if (latest !== undefined && (newest === null || compareText(latest, newest) > 0)) newest = latest;
+	}
+	const generatedAt = sources.generatedAt ?? newest;
+	const boundsMap = windowBounds(generatedAt);
+	const windowRows: Record<WindowName, Json[]> = { "1d": [], "7d": [], "30d": [], "365d": [] };
+	const rows: Row[] = [];
 	for (const derived of ordered) {
 		const id = derived.identity.id;
 		const points = derived.points;
@@ -1244,15 +1323,15 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 		});
 		const oldest = (points[0] as (typeof points)[number]).started_at;
 		const latest = (points[points.length - 1] as (typeof points)[number]).started_at;
-		if (newest === null || compareText(latest, newest) > 0) newest = latest;
 		const ofRuns = derived.runs_v1;
 		const ofRequests = derived.requests_v1;
 		const ofOps = derived.ops_v1;
 		const ofRequestsV2 = derived.requests_v2;
 		const ofProbes = derived.probes_v1;
 		const ofEconomics = economicsOf.get(id);
-		// Findings v1 reads every Series of runs v1: one with no finding has an empty list.
+		// Findings v1 and v2 read every Series of runs v1: one with no finding has an empty list.
 		const ofFindings = sources.findings && ofRuns !== undefined ? (findingsOf.get(id) ?? []) : undefined;
+		const ofFindingsV2 = sources.findingsV2 && ofRuns !== undefined ? (findingsV2Of.get(id) ?? []) : undefined;
 		recoverable(id, ofRuns, ofRequests);
 		recoverableToo(id, ofRuns, ofOps, ofRequestsV2, ofProbes, ofEconomics);
 		// The Series' identity, its address right after its id, and its Runs' count and span: the same at the head of its row and of its file.
@@ -1338,6 +1417,7 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 					: { probes_v1: { method: sources.probes.method, ...(probesCounts as { counted_runs: number; failed_runs: number }), groups: ofProbes.groups.length, pool: ofProbes.pool } }),
 				...(ofEconomics === undefined || !sources.economics ? {} : { economics_v1: economicsRow(sources.economics.method, ofEconomics) }),
 				...(ofFindings === undefined || !sources.findings ? {} : { findings_v1: findingsRow(sources.findings.method, ofFindings) }),
+				...(ofFindingsV2 === undefined || !sources.findingsV2 ? {} : { findings_v2: findingsV2Row(sources.findingsV2.method, ofFindingsV2) }),
 			},
 		});
 
@@ -1380,6 +1460,110 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 			entries.push({ month, url, ...span, sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length });
 		}
 
+		const runsWindows = ofRuns === undefined ? undefined : buildRunsWindows(ofRuns, boundsMap);
+		const requestsWindows = ofRequests === undefined ? undefined : buildRequestsWindows(ofRequests, boundsMap, sources.records?.requestsV1);
+		const opsWindows = ofOps === undefined || !sources.ops ? undefined : buildOpsWindows(ofOps, boundsMap, sources.records);
+		const requestsV2Windows = ofRequestsV2 === undefined || !sources.requestsV2 ? undefined : buildRequestsWindows(ofRequestsV2, boundsMap, sources.records?.requestsV2);
+		const probesWindows = ofProbes === undefined || !sources.probes ? undefined : buildProbesWindows(ofProbes, boundsMap, sources.records);
+		const economicsWindows = ofEconomics === undefined || !sources.economics || runsWindows === undefined ? undefined : buildEconomicsWindows(ofEconomics, runsWindows);
+
+		for (const w of WINDOW_NAMES) {
+			const leadW = runsWindows?.[w] ?? requestsWindows?.[w] ?? opsWindows?.[w] ?? requestsV2Windows?.[w] ?? probesWindows?.[w];
+			if (leadW === undefined) continue;
+			windowRows[w].push({
+				id,
+				url: head.url,
+				...identity,
+				runs: leadW.runs,
+				counted_runs: leadW.counted_runs,
+				failed_runs: leadW.failed_runs,
+				groups: leadW.groups,
+				derivations: {
+					...(runsWindows === undefined
+						? {}
+						: {
+								runs_v1: {
+									method: sources.runsV1.method,
+									runs: runsWindows[w].runs,
+									counted_runs: runsWindows[w].counted_runs,
+									failed_runs: runsWindows[w].failed_runs,
+									groups: runsWindows[w].groups,
+									percentiles: runsWindows[w].percentiles,
+								},
+							}),
+					...(requestsWindows === undefined
+						? {}
+						: {
+								requests_v1: {
+									method: sources.requests.method,
+									runs: requestsWindows[w].runs,
+									counted_runs: requestsWindows[w].counted_runs,
+									failed_runs: requestsWindows[w].failed_runs,
+									groups: requestsWindows[w].groups,
+									pool: {
+										runs: requestsWindows[w].pool.runs,
+										requests: requestsWindows[w].pool.requests,
+										failed: requestsWindows[w].pool.failed,
+										phases: requestsWindows[w].pool.phases,
+									},
+								},
+							}),
+					...(opsWindows === undefined || !sources.ops
+						? {}
+						: {
+								ops_v1: {
+									method: sources.ops.method,
+									runs: opsWindows[w].runs,
+									counted_runs: opsWindows[w].counted_runs,
+									failed_runs: opsWindows[w].failed_runs,
+									groups: opsWindows[w].groups,
+									pool: opsWindowRowPool(opsWindows[w].pool),
+								},
+							}),
+					...(requestsV2Windows === undefined || !sources.requestsV2
+						? {}
+						: {
+								requests_v2: {
+									method: sources.requestsV2.method,
+									runs: requestsV2Windows[w].runs,
+									counted_runs: requestsV2Windows[w].counted_runs,
+									failed_runs: requestsV2Windows[w].failed_runs,
+									groups: requestsV2Windows[w].groups,
+									pool: {
+										runs: requestsV2Windows[w].pool.runs,
+										requests: requestsV2Windows[w].pool.requests,
+										failed: requestsV2Windows[w].pool.failed,
+										phases: requestsV2Windows[w].pool.phases,
+									},
+								},
+							}),
+					...(probesWindows === undefined || !sources.probes
+						? {}
+						: {
+								probes_v1: {
+									method: sources.probes.method,
+									runs: probesWindows[w].runs,
+									counted_runs: probesWindows[w].counted_runs,
+									failed_runs: probesWindows[w].failed_runs,
+									groups: probesWindows[w].groups,
+									pool: probesWindows[w].pool,
+								},
+							}),
+					...(economicsWindows === undefined || !sources.economics
+						? {}
+						: {
+								economics_v1: {
+									method: sources.economics.method,
+									covered: economicsWindows[w].covered,
+									basis_runs: economicsWindows[w].basis_runs,
+									figures: economicsWindows[w].figures,
+								},
+							}),
+					...(ofFindingsV2 === undefined || !sources.findingsV2 ? {} : { findings_v2: summarizeWindowFindingsV2(ofFindingsV2, boundsMap[w]) }),
+				},
+			});
+		}
+
 		const runsV1 =
 			ofRuns === undefined
 				? undefined
@@ -1399,6 +1583,7 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 						})),
 						sections: ofRuns.sections,
 						newest_points: (runsPoints as ApiRunsPoint[]).slice(-NEWEST_RUNS),
+						windows: runsWindows,
 					};
 		const requestsV1 =
 			ofRequests === undefined
@@ -1422,6 +1607,7 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 							pool: group.pool,
 						})),
 						newest_points: (requestsPoints as ApiRequestsPoint[]).slice(-NEWEST_RUNS),
+						windows: requestsWindows,
 					};
 		const opsV1 =
 			ofOps === undefined || !sources.ops
@@ -1442,6 +1628,7 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 							pool: group.pool,
 						})),
 						newest_points: (opsPoints as ApiOpsPoint[]).slice(-NEWEST_RUNS),
+						windows: opsWindows,
 					};
 		const requestsV2 =
 			ofRequestsV2 === undefined || !sources.requestsV2
@@ -1465,6 +1652,7 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 							pool: group.pool,
 						})),
 						newest_points: (requestsV2Points as NonNullable<typeof requestsV2Points>).slice(-NEWEST_RUNS),
+						windows: requestsV2Windows,
 					};
 		const probesV1 =
 			ofProbes === undefined || !sources.probes
@@ -1483,12 +1671,20 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 							pool: group.pool,
 						})),
 						newest_points: (probesPoints as ApiProbesPoint[]).slice(-NEWEST_RUNS),
+						windows: probesWindows,
 					};
-		const economicsV1 = ofEconomics === undefined || !sources.economics ? undefined : economicsBlock(sources.economics, ofEconomics);
+		const economicsV1 =
+			ofEconomics === undefined || !sources.economics
+				? undefined
+				: { ...economicsBlock(sources.economics, ofEconomics), ...(economicsWindows === undefined ? {} : { windows: economicsWindows }) };
 		const findingsV1 =
 			ofFindings === undefined || !sources.findings
 				? undefined
 				: { method: sources.findings.method, definitions: sources.findings.definitions, thresholds: sources.findings.thresholds, inputs: sources.findings.inputs, findings: ofFindings };
+		const findingsV2 =
+			ofFindingsV2 === undefined || !sources.findingsV2
+				? undefined
+				: { method: sources.findingsV2.method, definitions: sources.findingsV2.definitions, thresholds: sources.findingsV2.thresholds, inputs: sources.findingsV2.inputs, findings: ofFindingsV2 };
 		files.set(
 			seriesPath(id),
 			apiJson(
@@ -1507,6 +1703,7 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 						...(probesV1 === undefined ? {} : { probes_v1: probesV1 }),
 						...(economicsV1 === undefined ? {} : { economics_v1: economicsV1 }),
 						...(findingsV1 === undefined ? {} : { findings_v1: findingsV1 }),
+						...(findingsV2 === undefined ? {} : { findings_v2: findingsV2 }),
 					},
 				},
 				shapes.series,
@@ -1613,9 +1810,40 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 		benchmarksListed.push(entry);
 	}
 
-	// The list of findings: Method findings v1's findings in full, in rank order, with each finding's Series' file url, bounded by FINDINGS_FILE_FINDING_BYTES and FINDINGS_FILE_BYTES.
+	// The list of findings: Method findings v1 (v1/findings.json) and Method findings v2 (v1/findings-v2.json), bounded by FINDINGS_FILE_FINDING_BYTES and FINDINGS_FILE_BYTES.
 	if (sources.findings) {
 		files.set(FINDINGS_PATH, apiJson(findingsDocument(sources.findings, series, at), shapes.findings));
+	}
+	if (sources.findingsV2) {
+		files.set(FINDINGS_V2_PATH, apiJson(findingsV2Document(sources.findingsV2, series, at), shapes["findings-v2"]));
+	}
+
+	// Compact per-window catalog files (v1/windows/1d.json, 7d.json, 30d.json, 365d.json).
+	const windowLinks: Record<WindowName, { url: string; sha256: string; bytes: number }> = {} as Record<WindowName, { url: string; sha256: string; bytes: number }>;
+	for (const w of WINDOW_NAMES) {
+		const path = windowPath(w);
+		const url = at(path);
+		const bounds = boundsMap[w];
+		const bytes = encoder.encode(
+			apiJson(
+				{
+					schema: SCHEMA_IDS.window,
+					schema_url: at(schemaPath("window")),
+					index: at(INDEX_PATH),
+					url,
+					layout: LAYOUT,
+					generated_at: generatedAt,
+					window: w,
+					start: bounds.start,
+					end: bounds.end,
+					series_count: windowRows[w].length,
+					series: windowRows[w],
+				},
+				shapes.window,
+			),
+		);
+		files.set(path, bytes);
+		windowLinks[w] = { url, sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length };
 	}
 
 	const prices = [...sources.prices].sort((a, b) => compareText(a.path, b.path));
@@ -1674,9 +1902,30 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 				files: priceEntries,
 			},
 			schemas: API_SCHEMAS.map(({ name, describes }) => ({ name, describes, url: at(schemaPath(name)) })),
+			windows: {
+				about: WINDOWS_ABOUT,
+				schema_url: at(schemaPath("window")),
+				generated_at: generatedAt,
+				"1d": windowLinks["1d"],
+				"7d": windowLinks["7d"],
+				"30d": windowLinks["30d"],
+				"365d": windowLinks["365d"],
+			},
 			evidence: { about: EVIDENCE, blob_url_template: `${base}/blobs/sha256/{hex}` },
 			methods: methodEntries(sources, series, economicsOf),
-			...(sources.findings ? { findings: findingsFeed(sources.findings, series, at) } : {}),
+			...(sources.findingsV2
+				? {
+						findings: findingsFeedV2(
+							sources.findingsV2,
+							series,
+							at,
+							sources.findings ? at(FINDINGS_PATH) : undefined,
+							sources.findings ? at(schemaPath("findings")) : undefined,
+						),
+					}
+				: sources.findings
+					? { findings: findingsFeed(sources.findings, series, at) }
+					: {}),
 		}, shapes.index),
 	);
 
@@ -1871,6 +2120,50 @@ function findingsBySeries(sources: Pick<ApiSources, "findings">, series: Readonl
 	return out;
 }
 
+/** Findings v2's findings of each Series, by id, in its rank order. */
+function findingsV2BySeries(sources: Pick<ApiSources, "findingsV2">, series: ReadonlyMap<string, DerivedSeries>): Map<string, FindingV2[]> {
+	const out = new Map<string, FindingV2[]>();
+	const file = sources.findingsV2;
+	if (!file) return out;
+	const byId = new Map<string, FindingV2>();
+	for (const finding of file.findings) {
+		if (byId.has(finding.id)) throw new Error(`findings v2 holds the finding ${finding.id} twice`);
+		byId.set(finding.id, finding);
+	}
+	for (const [id, listed] of Object.entries(file.by_series)) {
+		if (series.get(id)?.runs_v1 === undefined) throw new Error(`findings v2 lists findings of Series ${JSON.stringify(id)}, which runs v1 does not derive`);
+		out.set(
+			id,
+			listed.map((one) => {
+				const finding = byId.get(one);
+				if (finding === undefined) throw new Error(`findings v2 lists the finding ${JSON.stringify(one)} under Series ${id}, and holds no such finding`);
+				return finding;
+			}),
+		);
+	}
+	for (const finding of file.findings) {
+		for (const id of [finding.series_id, ...(finding.kind === "best_value" ? [finding.runner_up.series_id] : [])]) {
+			if (!(file.by_series[id] ?? []).includes(finding.id)) throw new Error(`findings v2 does not list its finding ${finding.id} under Series ${id}, which it is of`);
+		}
+	}
+	return out;
+}
+
+/** Method ops v1's window pool as a compact window-catalog row gives it: at most ROW_METRICS metrics of at most METRIC_NAME_CHARACTERS, in name order, plus metrics_left_out. */
+function opsWindowRowPool(pool: OpsWindowPool): { runs: number; metrics: Record<string, CompactOpMetric>; metrics_left_out: number; bytes_per_second: OpsPool["bytes_per_second"] } {
+	const names = Object.keys(pool.metrics);
+	const listed = names
+		.filter((name) => name.length <= METRIC_NAME_CHARACTERS)
+		.sort(compareText)
+		.slice(0, ROW_METRICS);
+	return {
+		runs: pool.runs,
+		metrics: Object.fromEntries(listed.map((name) => [name, pool.metrics[name] as CompactOpMetric])),
+		metrics_left_out: names.length - listed.length,
+		bytes_per_second: pool.bytes_per_second,
+	};
+}
+
 /** Method ops v1's pool as a row gives it: its counts, at most ROW_METRICS metrics without their histograms (those of names of at most METRIC_NAME_CHARACTERS, in name order), how many it leaves out, and the bytes per second. */
 function opsRowPool(pool: OpsPool): RowOpsV1["pool"] {
 	const names = Object.keys(pool.metrics);
@@ -1901,6 +2194,13 @@ function findingsRow(method: FindingsFile["method"], of: readonly Finding[]): Ro
 	return { method, count: of.length, by_severity: count(FINDING_SEVERITIES, (finding) => finding.severity), by_kind: count(FINDING_KINDS, (finding) => finding.kind) };
 }
 
+/** A Series' findings v2 as a row gives them: how many, by severity and by kind. */
+function findingsV2Row(method: FindingsV2File["method"], of: readonly FindingV2[]): RowFindingsV2 {
+	const count = <K extends string>(keys: readonly K[], of_: (finding: FindingV2) => string): Record<K, number> =>
+		Object.fromEntries(keys.map((key) => [key, of.filter((finding) => of_(finding) === key).length])) as Record<K, number>;
+	return { method, count: of.length, by_severity: count(FINDING_SEVERITIES, (finding) => finding.severity), by_kind: count(FINDING_V2_KINDS, (finding) => finding.kind) };
+}
+
 /** Method economics v1's Derivation of a Series as its file gives it: the Method's words and constants, then the Derivation without its Series (the file's own) and the Runs behind its basis (recoverableToo()). */
 function economicsBlock(file: EconomicsFile, of: SeriesEconomics) {
 	const { method: _method, series: _series, runs: _runs, ...rest } = of;
@@ -1908,8 +2208,8 @@ function economicsBlock(file: EconomicsFile, of: SeriesEconomics) {
 }
 
 /** The words of each Method given beside runs v1 and requests v1, as the list of every Series gives them: economics v1's without the price files it read (the table of contents lists them, economicsBySeries()). */
-function methodHeaders(sources: Pick<ApiSources, "ops" | "requestsV2" | "probes" | "economics" | "findings">) {
-	const { ops, requestsV2, probes, economics, findings } = sources;
+function methodHeaders(sources: Pick<ApiSources, "ops" | "requestsV2" | "probes" | "economics" | "findings" | "findingsV2">) {
+	const { ops, requestsV2, probes, economics, findings, findingsV2 } = sources;
 	return {
 		...(ops ? { ops_v1: { method: ops.method, definitions: ops.definitions, percentiles: ops.percentiles, histogram: ops.histogram, split_on: ops.split_on, left_out: ops.left_out } } : {}),
 		...(requestsV2
@@ -1929,6 +2229,7 @@ function methodHeaders(sources: Pick<ApiSources, "ops" | "requestsV2" | "probes"
 		...(probes ? { probes_v1: { method: probes.method, definitions: probes.definitions, split_on: probes.split_on, left_out: probes.left_out } } : {}),
 		...(economics ? { economics_v1: { method: economics.method, definitions: economics.definitions, constants: economics.constants, volumes: economics.volumes, regions: economics.regions } } : {}),
 		...(findings ? { findings_v1: { method: findings.method, definitions: findings.definitions, thresholds: findings.thresholds, inputs: findings.inputs } } : {}),
+		...(findingsV2 ? { findings_v2: { method: findingsV2.method, definitions: findingsV2.definitions, thresholds: findingsV2.thresholds, inputs: findingsV2.inputs } } : {}),
 	};
 }
 
@@ -1943,6 +2244,7 @@ function methodEntries(sources: ApiSources, series: ReadonlyMap<string, DerivedS
 		...(sources.probes ? [{ key: "probes_v1", method: sources.probes.method, series: count("probes_v1") }] : []),
 		...(sources.economics ? [{ key: "economics_v1", method: sources.economics.method, series: economicsOf.size }] : []),
 		...(sources.findings ? [{ key: "findings_v1", method: sources.findings.method, series: count("runs_v1") }] : []),
+		...(sources.findingsV2 ? [{ key: "findings_v2", method: sources.findingsV2.method, series: count("runs_v1") }] : []),
 	];
 }
 
@@ -1965,6 +2267,51 @@ function findingsFeed(file: FindingsFile, series: ReadonlyMap<string, DerivedSer
 		list.push(entry);
 	}
 	return { about: FINDINGS, url: at(FINDINGS_PATH), schema_url: at(schemaPath("findings")), count: file.findings.length, unlisted: file.findings.length - list.length, list };
+}
+
+/** v1/index.json's findings when Method findings v2 is published: points url to v1/findings-v2.json and keeps v1_url when findings v1 is also published. */
+function findingsFeedV2(
+	file: FindingsV2File,
+	series: ReadonlyMap<string, DerivedSeries>,
+	at: (path: string) => string,
+	v1Url?: string,
+	v1SchemaUrl?: string,
+) {
+	const encoder = new TextEncoder();
+	const list: Array<{ id: string; kind: string; severity: string; started_at: string; ended_at: string; series_id: string; url: string; summary: string }> = [];
+	let used = 0;
+	let full = false;
+	for (const finding of file.findings) {
+		if (!series.has(finding.series_id)) throw new Error(`findings v2's finding ${finding.id} is of Series ${finding.series_id}, which no Method derives`);
+		const entry = {
+			id: finding.id,
+			kind: finding.kind,
+			severity: finding.severity,
+			started_at: finding.started_at,
+			ended_at: finding.ended_at,
+			series_id: finding.series_id,
+			url: at(seriesPath(finding.series_id)),
+			summary: finding.summary,
+		};
+		if (encoder.encode(JSON.stringify(entry)).length > FINDING_BYTES) continue;
+		const bytes = listedBytes(entry);
+		if (full || list.length >= FINDINGS_LISTED || used + bytes > FINDINGS_LISTED_BYTES) {
+			full = true;
+			continue;
+		}
+		used += bytes;
+		list.push(entry);
+	}
+	return {
+		about: FINDINGS_V2,
+		url: at(FINDINGS_V2_PATH),
+		schema_url: at(schemaPath("findings-v2")),
+		...(v1Url !== undefined ? { v1_url: v1Url } : {}),
+		...(v1SchemaUrl !== undefined ? { v1_schema_url: v1SchemaUrl } : {}),
+		count: file.findings.length,
+		unlisted: file.findings.length - list.length,
+		list,
+	};
 }
 
 /** v1/findings.json: the full ranked list of Method findings v1's findings, each with its Series' file url, bounded by FINDINGS_FILE_FINDING_BYTES and FINDINGS_FILE_BYTES. */
@@ -2000,6 +2347,43 @@ function findingsDocument(file: FindingsFile, series: ReadonlyMap<string, Derive
 		left_out: file.findings.length - listed.length,
 		by_severity: tally(FINDING_SEVERITIES, (finding) => finding.severity),
 		by_kind: tally(FINDING_KINDS, (finding) => finding.kind),
+		findings: listed,
+	};
+}
+
+/** v1/findings-v2.json: the full ranked list of Method findings v2's dated findings, each with its Series' file url, bounded by FINDINGS_FILE_FINDING_BYTES and FINDINGS_FILE_BYTES. */
+function findingsV2Document(file: FindingsV2File, series: ReadonlyMap<string, DerivedSeries>, at: (path: string) => string) {
+	const encoder = new TextEncoder();
+	const listed: Array<FindingV2 & { url: string }> = [];
+	let used = 0;
+	let full = false;
+	for (const finding of file.findings) {
+		if (!series.has(finding.series_id)) throw new Error(`findings v2's finding ${finding.id} is of Series ${finding.series_id}, which no Method derives`);
+		const entry: FindingV2 & { url: string } = { ...finding, url: at(seriesPath(finding.series_id)) };
+		if (encoder.encode(JSON.stringify(entry)).length > FINDINGS_FILE_FINDING_BYTES) continue;
+		const bytes = listedBytes(entry);
+		if (full || used + bytes > FINDINGS_FILE_BYTES) {
+			full = true;
+			continue;
+		}
+		used += bytes;
+		listed.push(entry);
+	}
+	const tally = <K extends string>(keys: readonly K[], of_: (finding: FindingV2) => string): Record<K, number> =>
+		Object.fromEntries(keys.map((key) => [key, listed.filter((finding) => of_(finding) === key).length])) as Record<K, number>;
+	return {
+		schema: SCHEMA_IDS["findings-v2"],
+		schema_url: at(schemaPath("findings-v2")),
+		index: at(INDEX_PATH),
+		url: at(FINDINGS_V2_PATH),
+		method: file.method,
+		definitions: file.definitions,
+		thresholds: file.thresholds,
+		inputs: file.inputs,
+		count: listed.length,
+		left_out: file.findings.length - listed.length,
+		by_severity: tally(FINDING_SEVERITIES, (finding) => finding.severity),
+		by_kind: tally(FINDING_V2_KINDS, (finding) => finding.kind),
 		findings: listed,
 	};
 }

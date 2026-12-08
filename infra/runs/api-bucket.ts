@@ -136,6 +136,8 @@ export const TREE_KINDS: readonly TreeKind[] = [
 	{ kind: "the list of Series", path: /^v1\/series\.json$/, phase: 4 },
 	{ kind: "a benchmark's list of Series", path: new RegExp(`^v1\\/benchmarks\\/${BENCHMARK_NAME}\\.json$`), phase: 3 },
 	{ kind: "the list of findings", path: /^v1\/findings\.json$/, phase: 3 },
+	{ kind: "the list of findings v2", path: /^v1\/findings-v2\.json$/, phase: 3 },
+	{ kind: "a sliding-window catalog", path: /^v1\/windows\/(?:1d|7d|30d|365d)\.json$/, phase: 3 },
 	{ kind: "the table of contents", path: /^v1\/index\.json$/, phase: 5 },
 ];
 

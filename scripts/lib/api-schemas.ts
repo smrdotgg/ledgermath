@@ -18,6 +18,8 @@ export const API_SCHEMAS = [
 	{ name: "series-list", describes: "v1/series.json", source: "schemas/api/v1/series-list.schema.json" },
 	{ name: "benchmark", describes: "v1/benchmarks/<benchmark>.json", source: "schemas/api/v1/benchmark.schema.json" },
 	{ name: "findings", describes: "v1/findings.json", source: "schemas/api/v1/findings.schema.json" },
+	{ name: "findings-v2", describes: "v1/findings-v2.json", source: "schemas/api/v1/findings-v2.schema.json" },
+	{ name: "window", describes: "v1/windows/<window>.json", source: "schemas/api/v1/window.schema.json" },
 	{ name: "series", describes: "v1/series/<id>.json", source: "schemas/api/v1/series.schema.json" },
 	{ name: "series-month", describes: "v1/series/<id>/<yyyy-mm>.json", source: "schemas/api/v1/series-month.schema.json" },
 	{ name: "prices", describes: "v1/prices/<yyyy-mm-dd>.json", source: "schemas/prices.schema.json" },

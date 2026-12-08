@@ -984,13 +984,15 @@ path: the API has one host, and a wrong host gets the same answer everywhere. Th
 this list to it, and others hold the samples' and the built tree's every address to it.
 The addresses, as the request function matches them:
 
-- a schema: `^\/v1\/schemas\/(?:index|series-list|benchmark|findings|series|series-month|prices|events)\.schema\.json$`
+- a schema: `^\/v1\/schemas\/(?:index|series-list|benchmark|findings|findings-v2|window|series|series-month|prices|events)\.schema\.json$`
 - a month file: `^\/v1\/series\/[0-9a-f]{12}\/[0-9]{4}-(?:0[1-9]|1[0-2])\.json$`
 - a price file: `^\/v1\/prices\/(?:[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|1[0-9]|2[0-8])|[0-9]{4}-(?:0[13-9]|1[0-2])-(?:29|30)|[0-9]{4}-(?:0[13578]|1[02])-31|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)-02-29)\.json$`
 - a Series file: `^\/v1\/series\/[0-9a-f]{12}\.json$`
 - the list of Series: `^\/v1\/series\.json$`
 - a benchmark's list of Series: `^\/v1\/benchmarks\/[a-z][a-z0-9_]{0,63}\.json$`
 - the list of findings: `^\/v1\/findings\.json$`
+- the list of findings v2: `^\/v1\/findings-v2\.json$`
+- a sliding-window catalog: `^\/v1\/windows\/(?:1d|7d|30d|365d)\.json$`
 - the table of contents: `^\/v1\/index\.json$`
 - a Run file: `^\/runs\/(?:[0-9]{4}\/(?:0[1-9]|1[0-2])\/(?:0[1-9]|1[0-9]|2[0-8])|[0-9]{4}\/(?:0[13-9]|1[0-2])\/(?:29|30)|[0-9]{4}\/(?:0[13578]|1[02])\/31|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)\/02\/29)\/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$`
 - a boot summary: `^\/boots\/(?:[0-9]{4}\/(?:0[1-9]|1[0-2])\/(?:0[1-9]|1[0-9]|2[0-8])|[0-9]{4}\/(?:0[13-9]|1[0-2])\/(?:29|30)|[0-9]{4}\/(?:0[13578]|1[02])\/31|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)\/02\/29)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$`

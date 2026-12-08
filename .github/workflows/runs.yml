@@ -230,7 +230,7 @@ jobs:
       # the job itself is out of time) and for the page and the alarm. A cold
       # rebuild of 11,758 streams took under two minutes from inside AWS on
       # 2026-11-27, and the retries of one read pause 31.5 seconds at most.
-      - name: Derive every Series with each Method (runs v1, requests v1, ops v1, requests v2, probes v1, economics v1, findings v1)
+      - name: Derive every Series with each Method (runs v1, requests v1, ops v1, requests v2, probes v1, economics v1, findings v1, findings v2)
         id: derive
         timeout-minutes: 40
         run: >-
@@ -240,6 +240,7 @@ jobs:
           --ops-out page/ops-derivations.json --requests-v2-out page/requests-v2-derivations.json
           --probes-out page/probes-derivations.json
           --economics-out page/economics-derivations.json --findings-out page/findings-derivations.json
+          --findings-v2-out page/findings-v2-derivations.json
 
       # What the derive step fetched and reduced, saved as soon as it ends,
       # however it ended: succeeded, failed, stopped at its own 40 minutes, or
@@ -294,6 +295,7 @@ jobs:
           --ops page/ops-derivations.json --requests-v2 page/requests-v2-derivations.json
           --probes page/probes-derivations.json
           --economics page/economics-derivations.json --findings page/findings-derivations.json
+          --findings-v2 page/findings-v2-derivations.json --records .cache/records
 
       # The artifact api of the latest run on main created before this one
       # that kept one, which a run does only when its tree passed the check:
@@ -327,6 +329,7 @@ jobs:
           --ops page/ops-derivations.json --requests-v2 page/requests-v2-derivations.json
           --probes page/probes-derivations.json
           --economics page/economics-derivations.json --findings page/findings-derivations.json
+          --findings-v2 page/findings-v2-derivations.json --records .cache/records
           --previous api-previous ${{ inputs.new_baseline == true && '--allow-no-previous' || '' }}
 
       - name: Keep the data API's files

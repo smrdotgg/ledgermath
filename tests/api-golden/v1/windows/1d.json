@@ -1,0 +1,16 @@
+{
+  "schema": "ledgermath.api.window/1",
+  "schema_url": "https://api.ledgermath.com/v1/schemas/window.schema.json",
+  "index": "https://api.ledgermath.com/v1/index.json",
+  "url": "https://api.ledgermath.com/v1/windows/1d.json",
+  "layout": 4,
+  "generated_at": "2026-12-01T22:20:00.000000000Z",
+  "window": "1d",
+  "start": "2026-11-30T22:20:00.000Z",
+  "end": "2026-12-01T22:20:00.000000000Z",
+  "series_count": 2,
+  "series": [
+    {"id":"7aaf07119b75","url":"https://api.ledgermath.com/v1/series/7aaf07119b75.json","benchmark":"http_get","params":{"auth":"sigv4","budget_seconds":240,"ca_file":"/etc/pki/tls/certs/ca-bundle.crt","connection":"new","gap_mean_ms":200,"key":"http_get/v1/4096","object_bytes":4096,"resolv_conf":"/etc/resolv.conf","timeout_ms":10000},"build":"static","target":{"provider":"aws","instance_type":"c6i.8xlarge","availability_zone_id":"use2-az3"},"service":"s3_fixtures","runs":1,"counted_runs":1,"failed_runs":0,"groups":["B"],"derivations":{"runs_v1":{"method":{"name":"runs","version":1},"runs":1,"counted_runs":1,"failed_runs":0,"groups":["B"],"percentiles":{"time_per_repetition_ns":{"count":1,"p5":19090000,"p50":19090000,"p95":19090000},"bytes_per_second":null}},"requests_v1":{"method":{"name":"requests","version":1},"runs":1,"counted_runs":1,"failed_runs":0,"groups":["B"],"pool":{"runs":1,"requests":4,"failed":0,"phases":{"dns":{"count":4,"min":200000,"max":200000,"p50":200000,"p90":null,"p95":null,"p99":null,"p99.9":null,"at_or_above":{"p50":2}},"connect":{"count":4,"min":900000,"max":900000,"p50":900000,"p90":null,"p95":null,"p99":null,"p99.9":null,"at_or_above":{"p50":2}},"tls":{"count":4,"min":2200000,"max":2200000,"p50":2200000,"p90":null,"p95":null,"p99":null,"p99.9":null,"at_or_above":{"p50":2}},"send":{"count":4,"min":10000,"max":10000,"p50":10000,"p90":null,"p95":null,"p99":null,"p99.9":null,"at_or_above":{"p50":2}},"first_byte":{"count":4,"min":15670000,"max":15850000,"p50":15760000,"p90":null,"p95":null,"p99":null,"p99.9":null,"at_or_above":{"p50":2}},"headers":{"count":4,"min":8000,"max":8000,"p50":8000,"p90":null,"p95":null,"p99":null,"p99.9":null,"at_or_above":{"p50":2}},"body":{"count":4,"min":12000,"max":12000,"p50":12000,"p90":null,"p95":null,"p99":null,"p99.9":null,"at_or_above":{"p50":2}},"total":{"count":4,"min":19000000,"max":19180000,"p50":19090000,"p90":null,"p95":null,"p99":null,"p99.9":null,"at_or_above":{"p50":2}}}}}}},
+    {"id":"fc7a6dc0f0f1","url":"https://api.ledgermath.com/v1/series/fc7a6dc0f0f1.json","benchmark":"memory_read","params":{"path":"scalar","size_bytes":1073741824,"threads":1},"build":"static","target":{"provider":"aws","instance_type":"c6i.8xlarge","availability_zone_id":"use2-az3"},"service":null,"runs":1,"counted_runs":1,"failed_runs":0,"groups":["A"],"derivations":{"runs_v1":{"method":{"name":"runs","version":1},"runs":1,"counted_runs":1,"failed_runs":0,"groups":["A"],"percentiles":{"time_per_repetition_ns":{"count":1,"p5":75010,"p50":75010,"p95":75010},"bytes_per_second":{"count":1,"p5":14314649033462.205,"p50":14314649033462.205,"p95":14314649033462.205}}}}}
+  ]
+}

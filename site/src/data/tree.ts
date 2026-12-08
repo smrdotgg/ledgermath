@@ -36,6 +36,10 @@ export const INDEX_SCHEMA = "ledgermath.api.index/1";
 export const SERIES_LIST_SCHEMA = "ledgermath.api.series-list/1";
 export const PRICES_SCHEMA = "ledgermath.prices/1";
 export const FINDINGS_SCHEMA = "ledgermath.api.findings/1";
+export const FINDINGS_V2_SCHEMA = "ledgermath.api.findings/2";
+export const WINDOW_SCHEMA = "ledgermath.api.window/1";
+export const WINDOW_NAMES = ["1d", "7d", "30d", "365d"] as const;
+export type WindowName = (typeof WINDOW_NAMES)[number];
 /** The table of contents' place in a tree, and the end of its own address. */
 export const INDEX_PATH = "v1/index.json";
 
@@ -168,6 +172,8 @@ export type RecentRound = {
 	[more: string]: unknown;
 };
 
+export type WindowLink = { url: string; sha256: string; bytes: number; [more: string]: unknown };
+
 export type ApiIndex = {
 	schema: string;
 	/** The table of contents' own address: the tree's base followed by "v1/index.json". */
@@ -183,28 +189,31 @@ export type ApiIndex = {
 	 * that. A table of contents written before the API gave its layout has none.
 	 */
 	layout?: number;
+	/** Links to the four fixed sliding-window catalog files, written since layout 4. */
+	windows?: { generated_at: string | null; "1d": WindowLink; "7d": WindowLink; "30d": WindowLink; "365d": WindowLink; [more: string]: unknown };
 	/**
-	 * Method findings v1's findings, as the table of contents lists them: how many there are, the
+	 * Method findings' findings, as the table of contents lists them: how many there are, the
 	 * first few (each with its id, kind, severity, Series and summary), and the address of the full
-	 * list, v1/findings.json. A table of contents written before the API gave findings has none.
+	 * list (v1/findings-v2.json or v1/findings.json). A table of contents written before the API gave findings has none.
 	 */
 	findings?: { url: string; count: number; unlisted?: number; list?: IndexFinding[]; [more: string]: unknown };
 	[more: string]: unknown;
 };
 
-/** The four kinds of finding, as findings.schema.json names them. */
-export const FINDING_KINDS = ["code_or_kernel_shift", "cloud_drift", "multimodal_levels", "best_value"] as const;
+/** The kinds of finding supported across findings v1 and v2. */
+export const FINDING_KINDS_V1 = ["code_or_kernel_shift", "cloud_drift", "multimodal_levels", "best_value"] as const;
+export const FINDING_KINDS = ["code_or_kernel_shift", "cloud_step", "cloud_drift", "transient_spike", "multimodal_levels", "best_value"] as const;
 export type FindingKind = (typeof FINDING_KINDS)[number];
 /** The three severities, as findings.schema.json names them, in the Method's order. */
 export const SEVERITIES = ["high", "medium", "info"] as const;
 export type Severity = (typeof SEVERITIES)[number];
 
 /** A finding as the table of contents' findings.list gives it: what it is of, and its summary. */
-export type IndexFinding = { id: string; kind: FindingKind; severity: Severity; series_id: string; url: string; summary: string; [more: string]: unknown };
+export type IndexFinding = { id: string; kind: FindingKind; severity: Severity; started_at?: string; ended_at?: string; series_id: string; url: string; summary: string; [more: string]: unknown };
 
 /**
- * A finding as v1/findings.json gives it: an IndexFinding with its Series' identity, and the
- * figures it was read from, which differ by kind (findings.schema.json); the site reads them
+ * A finding as v1/findings.json or v1/findings-v2.json gives it: an IndexFinding with its Series' identity, and the
+ * figures it was read from, which differ by kind; the site reads them
  * where they have the type the schema gives, and shows nothing of one that does not.
  */
 export type Finding = IndexFinding & {
@@ -215,7 +224,7 @@ export type Finding = IndexFinding & {
 	target: SeriesTarget;
 };
 
-/** v1/findings.json, as far as the site reads it. */
+/** v1/findings.json or v1/findings-v2.json, as far as the site reads it. */
 export type FindingsFile = {
 	schema: string;
 	/** The table of contents' address, and this file's own. */
@@ -224,8 +233,23 @@ export type FindingsFile = {
 	count: number;
 	left_out: number;
 	by_severity: Record<Severity, number>;
-	by_kind: Record<FindingKind, number>;
+	by_kind: Partial<Record<FindingKind, number>>;
 	findings: Finding[];
+	[more: string]: unknown;
+};
+
+/** One sliding-window catalog file (v1/windows/<window>.json), as far as the site reads it. */
+export type WindowCatalog = {
+	schema: string;
+	index: string;
+	url: string;
+	layout: number;
+	generated_at: string | null;
+	window: WindowName;
+	start: string | null;
+	end: string | null;
+	series_count: number;
+	series: Array<{ id: string; url: string; runs: number; counted_runs: number; groups: string[]; derivations: Record<string, unknown>; [more: string]: unknown }>;
 	[more: string]: unknown;
 };
 
@@ -260,6 +284,8 @@ export type Tree = {
 	prices: PriceFile;
 	/** The list of findings, when the table of contents links it and the tree holds it; null otherwise. */
 	findings?: FindingsFile | null;
+	/** Sliding-window catalog files held in the tree, keyed by window name (1d, 7d, 30d, 365d). */
+	windows?: Partial<Record<WindowName, WindowCatalog>>;
 	/** Each of the three files' place in the directory. */
 	paths: { index: string; seriesList: string; prices: string };
 	/** The list of findings' place in the directory; null, or absent, when the tree holds none. */
@@ -413,6 +439,18 @@ export function parseIndex(json: unknown, file = INDEX_PATH): ApiIndex {
 	const date = string(newest.date, at(at(at(where, "prices"), "newest"), "date"));
 	if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(at(at(at(where, "prices"), "newest"), "date"), `is not a date: ${JSON.stringify(date)}`);
 	string(newest.url, at(at(at(where, "prices"), "newest"), "url"));
+	if (index.windows !== undefined) {
+		const w = at(where, "windows");
+		const windows = object(index.windows, w);
+		momentOrNull(windows.generated_at, at(w, "generated_at"));
+		for (const name of WINDOW_NAMES) {
+			const wn = at(w, name);
+			const link = object(windows[name], wn);
+			string(link.url, at(wn, "url"));
+			string(link.sha256, at(wn, "sha256"));
+			count(link.bytes, at(wn, "bytes"));
+		}
+	}
 	if (index.findings !== undefined) {
 		const f = at(where, "findings");
 		const findings = object(index.findings, f);
@@ -557,6 +595,8 @@ function indexFinding(value: unknown, where: Where): IndexFinding {
 	if (!(FINDING_KINDS as readonly string[]).includes(kind)) fail(at(where, "kind"), `is ${JSON.stringify(kind)}, not one of ${FINDING_KINDS.join(", ")}`);
 	const severity = string(finding.severity, at(where, "severity"));
 	if (!(SEVERITIES as readonly string[]).includes(severity)) fail(at(where, "severity"), `is ${JSON.stringify(severity)}, not one of ${SEVERITIES.join(", ")}`);
+	if (finding.started_at !== undefined) moment(finding.started_at, at(where, "started_at"));
+	if (finding.ended_at !== undefined) moment(finding.ended_at, at(where, "ended_at"));
 	return finding as IndexFinding;
 }
 
@@ -610,6 +650,20 @@ function kindFields(finding: Record<string, unknown>, where: Where): void {
 			findingGroup(finding.after, w("after"));
 			strings(finding.changed_facts, w("changed_facts"));
 			break;
+		case "cloud_step": {
+			string(finding.group, w("group"));
+			oneOf(finding.direction, ["faster", "slower"], w("direction"));
+			for (const key of ["pct_change", "variance_explained"]) finite(finding[key], w(key));
+			for (const side of ["before", "after"] as const) {
+				const sw = w(side);
+				const seg = object(finding[side], sw);
+				count(seg.runs, at(sw, "runs"));
+				for (const key of ["median_ns", "mad_ns"]) finite(seg[key], at(sw, key));
+				for (const key of ["first_run", "last_run"]) string(seg[key], at(sw, key));
+				for (const key of ["first_run_started_at", "newest_run_started_at"]) moment(seg[key], at(sw, key));
+			}
+			break;
+		}
 		case "cloud_drift": {
 			string(finding.group, w("group"));
 			oneOf(finding.window, ["tail", "newest_run"], w("window"));
@@ -623,6 +677,19 @@ function kindFields(finding: Record<string, unknown>, where: Where): void {
 			count(baseline.runs, at(w("baseline"), "runs"));
 			for (const key of ["median_ns", "mad_ns", "stddev_ns"]) finite(baseline[key], at(w("baseline"), key));
 			for (const key of ["first_run", "last_run"]) string(baseline[key], at(w("baseline"), key));
+			break;
+		}
+		case "transient_spike": {
+			string(finding.group, w("group"));
+			oneOf(finding.direction, ["faster", "slower"], w("direction"));
+			for (const key of ["pct_change", "z_score", "robust_z_score"]) finite(finding[key], w(key));
+			const spike = object(finding.spike, w("spike"));
+			count(spike.runs, at(w("spike"), "runs"));
+			finite(spike.median_ns, at(w("spike"), "median_ns"));
+			strings(spike.run_ids, at(w("spike"), "run_ids"));
+			const baseline = object(finding.baseline, w("baseline"));
+			count(baseline.runs, at(w("baseline"), "runs"));
+			for (const key of ["median_ns", "mad_ns", "stddev_ns"]) finite(baseline[key], at(w("baseline"), key));
 			break;
 		}
 		case "multimodal_levels":
@@ -659,7 +726,11 @@ function kindFields(finding: Record<string, unknown>, where: Where): void {
 export function parseFindings(json: unknown, file: string): FindingsFile {
 	const where: Where = { file, path: "" };
 	const list = object(json, where);
-	schema(list, FINDINGS_SCHEMA, where);
+	const foundSchema = list.schema;
+	if (foundSchema !== FINDINGS_SCHEMA && foundSchema !== FINDINGS_V2_SCHEMA) {
+		fail(at(where, "schema"), `is ${JSON.stringify(foundSchema)}, not ${JSON.stringify(FINDINGS_SCHEMA)} or ${JSON.stringify(FINDINGS_V2_SCHEMA)}`);
+	}
+	const isV2 = foundSchema === FINDINGS_V2_SCHEMA;
 	string(list.index, at(where, "index"));
 	string(list.url, at(where, "url"));
 	const total = count(list.count, at(where, "count"));
@@ -667,10 +738,17 @@ export function parseFindings(json: unknown, file: string): FindingsFile {
 	const bySeverity = object(list.by_severity, at(where, "by_severity"));
 	for (const key of SEVERITIES) count(bySeverity[key], at(at(where, "by_severity"), key));
 	const byKind = object(list.by_kind, at(where, "by_kind"));
-	for (const key of FINDING_KINDS) count(byKind[key], at(at(where, "by_kind"), key));
+	const expectedKinds = isV2 ? FINDING_KINDS : FINDING_KINDS_V1;
+	for (const key of expectedKinds) count(byKind[key], at(at(where, "by_kind"), key));
 	const findings = array(list.findings, at(where, "findings")).map((value, i) => {
 		const r = at(at(where, "findings"), i);
 		const finding = indexFinding(value, r) as Record<string, unknown>;
+		if (isV2) {
+			moment(finding.started_at, at(r, "started_at"));
+			moment(finding.ended_at, at(r, "ended_at"));
+		} else if (!(FINDING_KINDS_V1 as readonly string[]).includes(String(finding.kind))) {
+			fail(at(r, "kind"), `is ${JSON.stringify(finding.kind)}, not one of ${FINDING_KINDS_V1.join(", ")}`);
+		}
 		for (const key of ["benchmark", "build"]) string(finding[key], at(r, key));
 		stringOrNull(finding.service, at(r, "service"));
 		const params = object(finding.params, at(r, "params"));
@@ -688,6 +766,64 @@ export function parseFindings(json: unknown, file: string): FindingsFile {
 	if (sum(bySeverity) !== total) fail(at(where, "by_severity"), `adds up to ${sum(bySeverity)}, not the ${total} findings listed`);
 	if (sum(byKind) !== total) fail(at(where, "by_kind"), `adds up to ${sum(byKind)}, not the ${total} findings listed`);
 	return list as FindingsFile;
+}
+
+/** Checks one sliding-window catalog file (v1/windows/<window>.json). */
+export function parseWindow(json: unknown, file: string): WindowCatalog {
+	const where: Where = { file, path: "" };
+	const doc = object(json, where);
+	schema(doc, WINDOW_SCHEMA, where);
+	string(doc.index, at(where, "index"));
+	string(doc.url, at(where, "url"));
+	if (count(doc.layout, at(where, "layout")) < 1) fail(at(where, "layout"), "is 0, not a whole number from 1");
+	momentOrNull(doc.generated_at, at(where, "generated_at"));
+	oneOf(doc.window, WINDOW_NAMES, at(where, "window"));
+	momentOrNull(doc.start, at(where, "start"));
+	momentOrNull(doc.end, at(where, "end"));
+	const total = count(doc.series_count, at(where, "series_count"));
+	const rows = array(doc.series, at(where, "series")).map((value, i) => {
+		const r = at(at(where, "series"), i);
+		const row = object(value, r);
+		for (const key of ["id", "url"]) string(row[key], at(r, key));
+		count(row.runs, at(r, "runs"));
+		count(row.counted_runs, at(r, "counted_runs"));
+		strings(row.groups, at(r, "groups"));
+		object(row.derivations, at(r, "derivations"));
+		return row;
+	});
+	if (rows.length !== total) fail(at(where, "series_count"), `is ${total}, but the file lists ${rows.length} Series`);
+	return doc as WindowCatalog;
+}
+
+/** The sliding-window catalog files linked by INDEX (empty when index.windows is absent). */
+export function windowFiles(index: ApiIndex, file = INDEX_PATH): Array<{ kind: "window"; window: WindowName; url: string; path: string; sha256: string; bytes: number }> {
+	if (index.windows === undefined) return [];
+	const base = baseOf(index.url, file);
+	return WINDOW_NAMES.map((window) => {
+		const link = index.windows![window];
+		return {
+			kind: "window" as const,
+			window,
+			url: link.url,
+			path: treePath(link.url, base, { file, path: `windows.${window}.url` }),
+			sha256: link.sha256,
+			bytes: link.bytes,
+		};
+	});
+}
+
+/** Where a sliding-window catalog disagrees with INDEX about which publication of the API it is. */
+export function windowMismatches(index: ApiIndex, catalog: WindowCatalog): string[] {
+	const found: string[] = [];
+	const differ = (what: string, a: unknown, b: unknown) => {
+		if (a !== b) found.push(`${what}: ${JSON.stringify(a)} and ${JSON.stringify(b)}`);
+	};
+	const link = index.windows?.[catalog.window];
+	differ(`the table of contents' address, as itself and as window ${catalog.window} gives it`, index.url, catalog.index);
+	differ(`window ${catalog.window}'s address, as the table of contents and the file itself give it`, link?.url, catalog.url);
+	differ(`window ${catalog.window}'s generated_at, as the table of contents and the file itself give it`, index.windows?.generated_at, catalog.generated_at);
+	differ(`the count of Series, in the table of contents and in window ${catalog.window}`, index.series.count, catalog.series_count);
+	return found;
 }
 
 /**
@@ -753,7 +889,19 @@ export function findingsMismatches(index: ApiIndex, findings: FindingsFile): str
 	} else if (positions.length > 0) {
 		// Every finding the list ranks among them is listed, or too long for the table of contents.
 		const encoder = new TextEncoder();
-		const size = (f: IndexFinding) => encoder.encode(JSON.stringify({ id: f.id, kind: f.kind, severity: f.severity, series_id: f.series_id, url: f.url, summary: f.summary })).length;
+		const size = (f: IndexFinding) =>
+			encoder.encode(
+				JSON.stringify({
+					id: f.id,
+					kind: f.kind,
+					severity: f.severity,
+					...(f.started_at !== undefined ? { started_at: f.started_at } : {}),
+					...(f.ended_at !== undefined ? { ended_at: f.ended_at } : {}),
+					series_id: f.series_id,
+					url: f.url,
+					summary: f.summary,
+				}),
+			).length;
 		const longest = Math.max(...listed.map(size));
 		const named = new Set(listed.map((b) => b.id));
 		for (let p = 0; p < positions[positions.length - 1]!; p++) {
@@ -852,7 +1000,16 @@ export function readTree(dir: string): Tree {
 	const linked = findingsFile(index);
 	const findingsPath = linked && existsSync(join(root, linked.path)) ? linked.path : null;
 	const findings = findingsPath ? parseFindings(readJson(root, findingsPath), findingsPath) : null;
-	const mismatches = [...publicationMismatches(index, seriesList, prices), ...(findings ? findingsMismatches(index, findings) : [])];
+	// Sliding-window catalogs, when the table of contents links them and the tree holds them.
+	const windows: Partial<Record<WindowName, WindowCatalog>> = {};
+	const winMismatches: string[] = [];
+	for (const wFile of windowFiles(index)) {
+		if (!existsSync(join(root, wFile.path))) continue;
+		const catalog = parseWindow(readJson(root, wFile.path), wFile.path);
+		windows[wFile.window] = catalog;
+		winMismatches.push(...windowMismatches(index, catalog));
+	}
+	const mismatches = [...publicationMismatches(index, seriesList, prices), ...(findings ? findingsMismatches(index, findings) : []), ...winMismatches];
 	if (mismatches.length > 0) {
 		throw new TwoPublications(`the tree at ${dir} holds files of two publications of the API, and the site is never built from such a tree (fetch a new one)`, mismatches);
 	}
@@ -863,6 +1020,7 @@ export function readTree(dir: string): Tree {
 		seriesList,
 		prices,
 		findings,
+		...(Object.keys(windows).length > 0 ? { windows } : {}),
 		paths: { index: INDEX_PATH, seriesList: seriesFile!.path, prices: pricesFile!.path },
 		findingsPath,
 	};

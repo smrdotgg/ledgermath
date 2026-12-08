@@ -41,6 +41,7 @@ import { dirname, join } from "node:path";
 
 import { readFileSync } from "node:fs";
 
+import { DEFINITIONS as FINDINGS_V2_DEFINITIONS, KINDS as FINDINGS_V2_KINDS, METHOD as FINDINGS_V2_METHOD, THRESHOLDS as FINDINGS_V2_THRESHOLDS } from "../methods/findings/v2";
 import { SERIES_DEFINITION } from "../methods/series";
 import {
 	ABOUT,
@@ -54,6 +55,7 @@ import {
 	FINDINGS,
 	FINDINGS_LISTED,
 	FINDINGS_LISTED_BYTES,
+	FINDINGS_V2,
 	LIST_PATH,
 	METRIC_NAME_CHARACTERS,
 	MONTHS,
@@ -68,6 +70,7 @@ import {
 	SERIES_FILES,
 	seriesPath,
 	VERSIONING,
+	WINDOWS_ABOUT,
 	writerForm,
 } from "../scripts/lib/api";
 import { CEILINGS, checkApi } from "../scripts/lib/api-check";
@@ -110,8 +113,10 @@ const LAYOUT_2_ABOUT =
 const LAYOUT_2 = { index: 120_000, list: 1_050_000, series: 1_470_000 };
 /** The table of contents' benchmarks.about as layout 2 wrote it before LIST_BYTES rose from 250,000 to 1,000,000. */
 const BENCHMARKS_BEFORE_1MB = BENCHMARKS.replace("1000000 bytes", "250000 bytes");
+/** The table of contents' versioning at layout 3 (before layout 4 added findings-v2 and window). */
+const VERSIONING_BEFORE_LAYOUT_4 = VERSIONING.replace("benchmark, findings, findings-v2, window, series", "benchmark, findings, series");
 /** The table of contents' versioning as layouts 2 and 3 wrote it before v1/findings.json was published. */
-const VERSIONING_BEFORE_FINDINGS = VERSIONING.replace("benchmark, findings, series", "benchmark, series");
+const VERSIONING_BEFORE_FINDINGS = VERSIONING_BEFORE_LAYOUT_4.replace("benchmark, findings, series", "benchmark, series");
 /** The table of contents' figures as layouts 2 and 3 wrote them: the four Methods of 2026-12-02 made them longer. */
 const FIGURES_BEFORE_METHODS = FIGURES.replace(
 	"; a row of a list and the table of contents give some of a Method's figures and words again, chosen (a few metrics, a few prices, the first findings), never changed, and count a Series' findings. ",
@@ -119,6 +124,8 @@ const FIGURES_BEFORE_METHODS = FIGURES.replace(
 );
 /** The layout-3 ceilings: what the check refused before the four Methods of 2026-12-02. */
 const LAYOUT_3 = { index: 123_000, list: 1_155_000, series: 1_470_000 };
+/** The layout-3 ceilings after the four Methods + probes v1, before layout 4 (sliding windows + findings v2). */
+const LAYOUT_3_METHODS = { index: 150_000, list: 5_250_000, series: 1_470_000 };
 
 describe("each ceiling layout 2 raised rose by the most layout 2 can add, derived from the writer", () => {
 	test("the list of Series: a row gains at most its boots, against the least a layout-1 row takes", () => {
@@ -455,7 +462,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			SCHEDULED.probes.series * adds({ probes_v1: summaries.probes_v1 }) +
 			headers;
 		expect(bound).toBe(5_248_347);
-		expect([ceiling("the list of Series") >= bound, ceiling("the list of Series") - bound < 2_000]).toEqual([true, true]);
+		expect([LAYOUT_3_METHODS.list >= bound, LAYOUT_3_METHODS.list - bound < 2_000]).toEqual([true, true]);
 	});
 
 	test("the table of contents: the Methods, the first findings at their budget, v1/findings.json links and schema, and the longer words", () => {
@@ -472,7 +479,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 				).replace("is failed only when that Method does not count it", "is failed only when requests v1 does not count it"),
 			},
 		};
-		expect([before.versioning !== VERSIONING, before.figures !== FIGURES, before.benchmarks.about !== BENCHMARKS, before.months !== MONTHS, before.recent_rounds.about !== ROUNDS]).toEqual([true, true, true, true, true]);
+		expect([before.versioning !== VERSIONING_BEFORE_LAYOUT_4, before.figures !== FIGURES, before.benchmarks.about !== BENCHMARKS, before.months !== MONTHS, before.recent_rounds.about !== ROUNDS]).toEqual([true, true, true, true, true]);
 		// Seven Methods at most, each with a count of 16 digits.
 		const methods = ["runs_v1", "requests_v1", "ops_v1", "requests_v2", "probes_v1", "economics_v1", "findings_v1"].map((key) => ({ key, method: { name: key.replace(/_v[0-9]+$/, ""), version: 1 }, series: MAX }));
 		// The most entries the budget lets the list give, each written on a line of its own with 8 bytes more than its JSON (6 of indentation, a comma and a line break),
@@ -484,7 +491,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		const findingsSchema = `    {"name":"findings","describes":"v1/findings.json","url":"${DEFAULT_BASE}/v1/schemas/findings.schema.json"},\n`.length;
 		const after = {
 			...before,
-			versioning: VERSIONING,
+			versioning: VERSIONING_BEFORE_LAYOUT_4,
 			figures: FIGURES,
 			benchmarks: { about: BENCHMARKS },
 			months: MONTHS,
@@ -494,7 +501,70 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		};
 		const added = written(after, shapes.index) - written(before, shapes.index) + findingsSchema;
 		const bound = LAYOUT_3.index + added;
-		expect([ceiling("the table of contents") >= bound, ceiling("the table of contents") - bound < 2_000]).toEqual([true, true]);
+		expect([LAYOUT_3_METHODS.index >= bound, LAYOUT_3_METHODS.index - bound < 2_000]).toEqual([true, true]);
+	});
+
+	test("layout 4: sliding windows and findings v2 raise the table of contents and Series list ceilings by the most they can add", () => {
+		const HASH_HEX = "0".repeat(64);
+		const indexBefore = {
+			versioning: VERSIONING_BEFORE_LAYOUT_4,
+			findings: { about: FINDINGS, url: `${DEFAULT_BASE}/v1/findings.json`, schema_url: `${DEFAULT_BASE}/v1/schemas/findings.schema.json` },
+			methods: Array.from({ length: 7 }, (_, i) => ({ key: `m${i}`, method: { name: "m", version: 1 }, series: MAX })),
+		};
+		const indexAfter = {
+			versioning: VERSIONING,
+			findings: {
+				about: FINDINGS_V2,
+				url: `${DEFAULT_BASE}/v1/findings-v2.json`,
+				schema_url: `${DEFAULT_BASE}/v1/schemas/findings-v2.schema.json`,
+				v1_url: `${DEFAULT_BASE}/v1/findings.json`,
+				v1_schema_url: `${DEFAULT_BASE}/v1/schemas/findings.schema.json`,
+			},
+			windows: {
+				about: WINDOWS_ABOUT,
+				schema_url: `${DEFAULT_BASE}/v1/schemas/window.schema.json`,
+				generated_at: TIME,
+				"1d": { url: `${DEFAULT_BASE}/v1/windows/1d.json`, sha256: HASH_HEX, bytes: MAX },
+				"7d": { url: `${DEFAULT_BASE}/v1/windows/7d.json`, sha256: HASH_HEX, bytes: MAX },
+				"30d": { url: `${DEFAULT_BASE}/v1/windows/30d.json`, sha256: HASH_HEX, bytes: MAX },
+				"365d": { url: `${DEFAULT_BASE}/v1/windows/365d.json`, sha256: HASH_HEX, bytes: MAX },
+			},
+			methods: [...indexBefore.methods, { key: "findings_v2", method: FINDINGS_V2_METHOD, series: MAX }],
+		};
+		const extraSchemas =
+			`    {"name":"findings-v2","describes":"v1/findings-v2.json","url":"${DEFAULT_BASE}/v1/schemas/findings-v2.schema.json"},\n`.length +
+			`    {"name":"window","describes":"v1/windows/<window>.json","url":"${DEFAULT_BASE}/v1/schemas/window.schema.json"},\n`.length;
+		const indexBound = LAYOUT_3_METHODS.index + written(indexAfter, shapes.index) - written(indexBefore, shapes.index) + extraSchemas;
+		expect([ceiling("the table of contents") >= indexBound, ceiling("the table of contents") - indexBound < 2_000]).toEqual([true, true]);
+
+		const findingsV2Header =
+			written(
+				{
+					methods: {
+						runs_v1: {},
+						findings_v2: {
+							method: FINDINGS_V2_METHOD,
+							definitions: FINDINGS_V2_DEFINITIONS,
+							thresholds: FINDINGS_V2_THRESHOLDS,
+							inputs: {
+								runs_v1: { method: { name: "runs", version: 1 }, runs_read: MAX, newest_run_started_at: TIME },
+								economics_v1: { method: { name: "economics", version: 1 }, runs_read: MAX, newest_run_started_at: TIME },
+							},
+						},
+					},
+				},
+				shapes["series-list"],
+			) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
+		const findingsV2Row = adds({
+			findings_v2: {
+				method: FINDINGS_V2_METHOD,
+				count: MAX,
+				by_severity: { high: MAX, medium: MAX, info: MAX },
+				by_kind: Object.fromEntries(FINDINGS_V2_KINDS.map((k) => [k, MAX])),
+			},
+		});
+		const listBound = LAYOUT_3_METHODS.list + findingsV2Header + SCHEDULED.series * findingsV2Row;
+		expect([ceiling("the list of Series") >= listBound, ceiling("the list of Series") - listBound < 2_000]).toEqual([true, true]);
 	});
 
 	test("a Series file and a month file of the four Methods stay far under their ceilings: a month of four Runs a day of the largest points is under a fifth of its ceiling", async () => {

@@ -44,6 +44,14 @@ export const SCHEMAS_WITHOUT_A_PAGE: ReadonlyArray<{ schema: string; why: string
 		schema: "schemas/api/v1/findings.schema.json",
 		why: "v1/findings.json is not yet in the fixed sample under docs/api-sample/; once published live and re-sampled, give it a reference page of its own",
 	},
+	{
+		schema: "schemas/api/v1/findings-v2.schema.json",
+		why: "v1/findings-v2.json is not yet in the fixed sample under docs/api-sample/; once published live and re-sampled, give it a reference page of its own",
+	},
+	{
+		schema: "schemas/api/v1/window.schema.json",
+		why: "v1/windows/<window>.json is not yet in the fixed sample under docs/api-sample/; once published live and re-sampled, give it a reference page of its own",
+	},
 ];
 
 /** A description longer than this, of more than one sentence, folds behind its first sentence. */

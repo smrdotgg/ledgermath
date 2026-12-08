@@ -42,7 +42,8 @@
         "requests_v2": { "$ref": "#/$defs/requests_v2" },
         "probes_v1": { "$ref": "#/$defs/probes_v1" },
         "economics_v1": { "$ref": "#/$defs/economics_v1" },
-        "findings_v1": { "$ref": "#/$defs/findings_v1" }
+        "findings_v1": { "$ref": "#/$defs/findings_v1" },
+        "findings_v2": { "$ref": "#/$defs/findings_v2" }
       }
     }
   },
@@ -141,7 +142,8 @@
         "percentiles": { "description": "Across every counted Run of the Series, whatever its group.", "$ref": "#/$defs/series_percentiles" },
         "groups": { "description": "The groups its split facts make of the Series' Runs, in the order each first appears.", "type": "array", "items": { "$ref": "#/$defs/series_group" } },
         "sections": { "description": "How often each dump section's hash changed in this Series.", "type": "array", "items": { "$ref": "#/$defs/section_counts" } },
-        "newest_points": { "description": "The points of the Series' newest Runs (newest_runs of them, or all when there are fewer), in time order: the same points, value for value, as their month's file holds.", "type": "array", "items": { "$ref": "#/$defs/series_point" } }
+        "newest_points": { "description": "The points of the Series' newest Runs (newest_runs of them, or all when there are fewer), in time order: the same points, value for value, as their month's file holds.", "type": "array", "items": { "$ref": "#/$defs/series_point" } },
+        "windows": { "description": "Sliding-window × group stratification (1d, 7d, 30d and 365d). Written since layout 4.", "$ref": "#/$defs/runs_windows" }
       }
     },
     "series_point": {
@@ -285,7 +287,8 @@
             }
           }
         },
-        "newest_points": { "description": "The points of the Series' newest Runs (newest_runs of them, or all when there are fewer), in time order: the same points, value for value, as their month's file holds.", "type": "array", "items": { "$ref": "#/$defs/requests_point" } }
+        "newest_points": { "description": "The points of the Series' newest Runs (newest_runs of them, or all when there are fewer), in time order: the same points, value for value, as their month's file holds.", "type": "array", "items": { "$ref": "#/$defs/requests_point" } },
+        "windows": { "description": "Sliding-window × group stratification (1d, 7d, 30d and 365d). Written since layout 4.", "$ref": "#/$defs/requests_windows" }
       }
     },
     "recorded": {
@@ -687,7 +690,8 @@
             }
           }
         },
-        "newest_points": { "description": "The points of the Series' newest Runs (newest_runs of them, or all when there are fewer), in time order: the same points, value for value, as their month's file holds.", "type": "array", "items": { "$ref": "#/$defs/ops_point" } }
+        "newest_points": { "description": "The points of the Series' newest Runs (newest_runs of them, or all when there are fewer), in time order: the same points, value for value, as their month's file holds.", "type": "array", "items": { "$ref": "#/$defs/ops_point" } },
+        "windows": { "description": "Sliding-window × group stratification (1d, 7d, 30d and 365d). Written since layout 4.", "$ref": "#/$defs/ops_windows" }
       }
     },
     "method_requests_v2": {
@@ -830,7 +834,8 @@
             }
           }
         },
-        "newest_points": { "description": "The points of the Series' newest Runs (newest_runs of them, or all when there are fewer), in time order: the same points, value for value, as their month's file holds.", "type": "array", "items": { "$ref": "#/$defs/requests_v2_point" } }
+        "newest_points": { "description": "The points of the Series' newest Runs (newest_runs of them, or all when there are fewer), in time order: the same points, value for value, as their month's file holds.", "type": "array", "items": { "$ref": "#/$defs/requests_v2_point" } },
+        "windows": { "description": "Sliding-window × group stratification (1d, 7d, 30d and 365d). Written since layout 4.", "$ref": "#/$defs/requests_windows" }
       }
     },
     "method_probes": {
@@ -967,7 +972,8 @@
             }
           }
         },
-        "newest_points": { "description": "The points of the Series' newest Runs (newest_runs of them, or all when there are fewer), in time order: the same points, value for value, as their month's file holds.", "type": "array", "items": { "$ref": "#/$defs/probes_point" } }
+        "newest_points": { "description": "The points of the Series' newest Runs (newest_runs of them, or all when there are fewer), in time order: the same points, value for value, as their month's file holds.", "type": "array", "items": { "$ref": "#/$defs/probes_point" } },
+        "windows": { "description": "Sliding-window × group stratification (1d, 7d, 30d and 365d). Written since layout 4.", "$ref": "#/$defs/probes_windows" }
       }
     },
     "method_economics": {
@@ -1129,7 +1135,8 @@
             "transfer_usd_per_gb": { "description": "What AWS charges per GB for the bytes the benchmark moves; null where no such charge applies.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
             "internet_egress_usd_per_gb": { "description": "For reference, beside a benchmark that moves data over a network: the first paid tier of data out of the Region to the internet; null for any other.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] }
           }
-        }
+        },
+        "windows": { "description": "Sliding-window × group stratification (1d, 7d, 30d and 365d) of unit-economics ratios and figures. Written since layout 4.", "$ref": "#/$defs/economics_windows" }
       }
     },
     "method_findings": {
@@ -1303,6 +1310,495 @@
         "thresholds": { "description": "The fixed numbers of the rules, by name.", "type": "object", "additionalProperties": { "description": "One threshold, under its name.", "type": "number" } },
         "inputs": { "description": "The Methods whose files the findings were read from, by name and version.", "type": "array", "items": { "$ref": "#/$defs/method_name" } },
         "findings": { "description": "The Series' findings, in rank order: by severity, kind and size.", "type": "array", "items": { "$ref": "#/$defs/finding" } }
+      }
+    },
+    "window_time_or_null": { "description": "UTC timestamp, or null when there is no Series.", "anyOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] },
+    "window_group_ids": { "description": "Distinct split-fact group IDs present among Runs in this window, in order of first appearance.", "type": "array", "items": { "description": "A group's letter.", "type": "string" } },
+    "runs_window_group": {
+      "description": "One group's runs v1 figures within a sliding window.",
+      "type": "object",
+      "required": ["runs", "counted_runs", "failed_runs", "first_run_started_at", "newest_run_started_at", "percentiles"],
+      "properties": {
+        "runs": { "description": "Runs of this group in this window.", "type": "integer", "minimum": 0 },
+        "counted_runs": { "description": "Counted Runs of this group in this window.", "type": "integer", "minimum": 0 },
+        "failed_runs": { "description": "Failed Runs of this group in this window.", "type": "integer", "minimum": 0 },
+        "first_run_started_at": { "description": "When the first Run of this group in this window started.", "$ref": "#/$defs/time" },
+        "newest_run_started_at": { "description": "When the newest Run of this group in this window started.", "$ref": "#/$defs/time" },
+        "percentiles": { "$ref": "#/$defs/series_percentiles" }
+      }
+    },
+    "runs_window": {
+      "description": "Method runs v1 figures restricted to one sliding window, overall and by group.",
+      "type": "object",
+      "required": ["start", "end", "runs", "counted_runs", "failed_runs", "groups", "percentiles", "by_group"],
+      "properties": {
+        "start": { "description": "Inclusive UTC start of the window.", "$ref": "#/$defs/window_time_or_null" },
+        "end": { "description": "Inclusive UTC end of the window.", "$ref": "#/$defs/window_time_or_null" },
+        "runs": { "description": "Runs in this window.", "type": "integer", "minimum": 0 },
+        "counted_runs": { "description": "Counted Runs in this window.", "type": "integer", "minimum": 0 },
+        "failed_runs": { "description": "Failed Runs in this window.", "type": "integer", "minimum": 0 },
+        "groups": { "$ref": "#/$defs/window_group_ids" },
+        "percentiles": { "$ref": "#/$defs/series_percentiles" },
+        "by_group": { "description": "Per-group figures for every group ID in groups.", "type": "object", "additionalProperties": { "description": "One group's window figures.", "$ref": "#/$defs/runs_window_group" } }
+      }
+    },
+    "runs_windows": {
+      "description": "Method runs v1 across the four fixed sliding windows.",
+      "type": "object",
+      "required": ["1d", "7d", "30d", "365d"],
+      "properties": {
+        "1d": { "description": "1-day sliding window.", "$ref": "#/$defs/runs_window" },
+        "7d": { "description": "7-day sliding window.", "$ref": "#/$defs/runs_window" },
+        "30d": { "description": "30-day sliding window.", "$ref": "#/$defs/runs_window" },
+        "365d": { "description": "365-day sliding window.", "$ref": "#/$defs/runs_window" }
+      }
+    },
+    "ops_window_metric": {
+      "description": "One ops metric pooled over a window or window-group, without its histogram.",
+      "type": "object",
+      "required": ["runs", "count", "overflow", "min_ns", "max_ns", "mean_ns", "p50_ns", "p90_ns", "p95_ns", "p99_ns", "p99_9_ns"],
+      "properties": {
+        "runs": { "description": "Counted Runs giving the metric.", "type": "integer", "minimum": 0 },
+        "count": { "description": "Every time tallied.", "type": "integer", "minimum": 0 },
+        "overflow": { "description": "Times past the last bin.", "type": "integer", "minimum": 0 },
+        "min_ns": { "description": "Least time, in nanoseconds.", "$ref": "#/$defs/number_or_null" },
+        "max_ns": { "description": "Greatest time, in nanoseconds.", "$ref": "#/$defs/number_or_null" },
+        "mean_ns": { "description": "Mean time, in nanoseconds.", "$ref": "#/$defs/number_or_null" },
+        "p50_ns": { "description": "50th percentile, in nanoseconds.", "$ref": "#/$defs/number_or_null" },
+        "p90_ns": { "description": "90th percentile, in nanoseconds.", "$ref": "#/$defs/number_or_null" },
+        "p95_ns": { "description": "95th percentile, in nanoseconds.", "$ref": "#/$defs/number_or_null" },
+        "p99_ns": { "description": "99th percentile, in nanoseconds.", "$ref": "#/$defs/number_or_null" },
+        "p99_9_ns": { "description": "99.9th percentile, in nanoseconds.", "$ref": "#/$defs/number_or_null" }
+      }
+    },
+    "ops_window_pool": {
+      "description": "Pooled ops metrics over a window or window-group, without histograms.",
+      "type": "object",
+      "required": ["runs", "metrics", "bytes_per_second"],
+      "properties": {
+        "runs": { "description": "Counted Runs pooled.", "type": "integer", "minimum": 0 },
+        "metrics": { "description": "Each metric pooled, by name.", "type": "object", "additionalProperties": { "description": "One pooled metric.", "$ref": "#/$defs/ops_window_metric" } },
+        "bytes_per_second": { "$ref": "#/$defs/ops_bytes_per_second" }
+      }
+    },
+    "ops_window_group": {
+      "description": "One group's ops v1 figures within a sliding window.",
+      "type": "object",
+      "required": ["runs", "counted_runs", "failed_runs", "first_run_started_at", "newest_run_started_at", "pool"],
+      "properties": {
+        "runs": { "description": "Runs of this group in this window.", "type": "integer", "minimum": 0 },
+        "counted_runs": { "description": "Counted Runs of this group in this window.", "type": "integer", "minimum": 0 },
+        "failed_runs": { "description": "Failed Runs of this group in this window.", "type": "integer", "minimum": 0 },
+        "first_run_started_at": { "description": "When the first Run of this group in this window started.", "$ref": "#/$defs/time" },
+        "newest_run_started_at": { "description": "When the newest Run of this group in this window started.", "$ref": "#/$defs/time" },
+        "pool": { "$ref": "#/$defs/ops_window_pool" }
+      }
+    },
+    "ops_window": {
+      "description": "Method ops v1 figures restricted to one sliding window, overall and by group.",
+      "type": "object",
+      "required": ["start", "end", "runs", "counted_runs", "failed_runs", "groups", "pool", "by_group"],
+      "properties": {
+        "start": { "description": "Inclusive UTC start of the window.", "$ref": "#/$defs/window_time_or_null" },
+        "end": { "description": "Inclusive UTC end of the window.", "$ref": "#/$defs/window_time_or_null" },
+        "runs": { "description": "Runs in this window.", "type": "integer", "minimum": 0 },
+        "counted_runs": { "description": "Counted Runs in this window.", "type": "integer", "minimum": 0 },
+        "failed_runs": { "description": "Failed Runs in this window.", "type": "integer", "minimum": 0 },
+        "groups": { "$ref": "#/$defs/window_group_ids" },
+        "pool": { "$ref": "#/$defs/ops_window_pool" },
+        "by_group": { "description": "Per-group figures for every group ID in groups.", "type": "object", "additionalProperties": { "description": "One group's window figures.", "$ref": "#/$defs/ops_window_group" } }
+      }
+    },
+    "ops_windows": {
+      "description": "Method ops v1 across the four fixed sliding windows.",
+      "type": "object",
+      "required": ["1d", "7d", "30d", "365d"],
+      "properties": {
+        "1d": { "description": "1-day sliding window.", "$ref": "#/$defs/ops_window" },
+        "7d": { "description": "7-day sliding window.", "$ref": "#/$defs/ops_window" },
+        "30d": { "description": "30-day sliding window.", "$ref": "#/$defs/ops_window" },
+        "365d": { "description": "365-day sliding window.", "$ref": "#/$defs/ops_window" }
+      }
+    },
+    "requests_window_pool": {
+      "description": "Pooled request statistics over a window or window-group, without histograms or per-fact breakdowns.",
+      "type": "object",
+      "required": ["runs", "requests", "failed", "phases", "failures"],
+      "properties": {
+        "runs": { "description": "Counted Runs pooled.", "type": "integer", "minimum": 0 },
+        "requests": { "description": "Succeeded requests.", "type": "integer", "minimum": 0 },
+        "failed": { "description": "Failed requests.", "type": "integer", "minimum": 0 },
+        "phases": { "$ref": "#/$defs/phase_stats" },
+        "failures": { "$ref": "#/$defs/failures" }
+      }
+    },
+    "requests_window_group": {
+      "description": "One group's request figures within a sliding window.",
+      "type": "object",
+      "required": ["runs", "counted_runs", "failed_runs", "first_run_started_at", "newest_run_started_at", "pool"],
+      "properties": {
+        "runs": { "description": "Runs of this group in this window.", "type": "integer", "minimum": 0 },
+        "counted_runs": { "description": "Counted Runs of this group in this window.", "type": "integer", "minimum": 0 },
+        "failed_runs": { "description": "Failed Runs of this group in this window.", "type": "integer", "minimum": 0 },
+        "first_run_started_at": { "description": "When the first Run of this group in this window started.", "$ref": "#/$defs/time" },
+        "newest_run_started_at": { "description": "When the newest Run of this group in this window started.", "$ref": "#/$defs/time" },
+        "pool": { "$ref": "#/$defs/requests_window_pool" }
+      }
+    },
+    "requests_window": {
+      "description": "Request figures restricted to one sliding window, overall and by group.",
+      "type": "object",
+      "required": ["start", "end", "runs", "counted_runs", "failed_runs", "groups", "pool", "by_group"],
+      "properties": {
+        "start": { "description": "Inclusive UTC start of the window.", "$ref": "#/$defs/window_time_or_null" },
+        "end": { "description": "Inclusive UTC end of the window.", "$ref": "#/$defs/window_time_or_null" },
+        "runs": { "description": "Runs in this window.", "type": "integer", "minimum": 0 },
+        "counted_runs": { "description": "Counted Runs in this window.", "type": "integer", "minimum": 0 },
+        "failed_runs": { "description": "Failed Runs in this window.", "type": "integer", "minimum": 0 },
+        "groups": { "$ref": "#/$defs/window_group_ids" },
+        "pool": { "$ref": "#/$defs/requests_window_pool" },
+        "by_group": { "description": "Per-group figures for every group ID in groups.", "type": "object", "additionalProperties": { "description": "One group's window figures.", "$ref": "#/$defs/requests_window_group" } }
+      }
+    },
+    "requests_windows": {
+      "description": "Request figures across the four fixed sliding windows.",
+      "type": "object",
+      "required": ["1d", "7d", "30d", "365d"],
+      "properties": {
+        "1d": { "description": "1-day sliding window.", "$ref": "#/$defs/requests_window" },
+        "7d": { "description": "7-day sliding window.", "$ref": "#/$defs/requests_window" },
+        "30d": { "description": "30-day sliding window.", "$ref": "#/$defs/requests_window" },
+        "365d": { "description": "365-day sliding window.", "$ref": "#/$defs/requests_window" }
+      }
+    },
+    "probes_window_group": {
+      "description": "One group's probes v1 figures within a sliding window.",
+      "type": "object",
+      "required": ["runs", "counted_runs", "failed_runs", "first_run_started_at", "newest_run_started_at", "pool"],
+      "properties": {
+        "runs": { "description": "Runs of this group in this window.", "type": "integer", "minimum": 0 },
+        "counted_runs": { "description": "Counted Runs of this group in this window.", "type": "integer", "minimum": 0 },
+        "failed_runs": { "description": "Failed Runs of this group in this window.", "type": "integer", "minimum": 0 },
+        "first_run_started_at": { "description": "When the first Run of this group in this window started.", "$ref": "#/$defs/time" },
+        "newest_run_started_at": { "description": "When the newest Run of this group in this window started.", "$ref": "#/$defs/time" },
+        "pool": { "$ref": "#/$defs/probes_pool" }
+      }
+    },
+    "probes_window": {
+      "description": "Method probes v1 figures restricted to one sliding window, overall and by group.",
+      "type": "object",
+      "required": ["start", "end", "runs", "counted_runs", "failed_runs", "groups", "pool", "by_group"],
+      "properties": {
+        "start": { "description": "Inclusive UTC start of the window.", "$ref": "#/$defs/window_time_or_null" },
+        "end": { "description": "Inclusive UTC end of the window.", "$ref": "#/$defs/window_time_or_null" },
+        "runs": { "description": "Runs in this window.", "type": "integer", "minimum": 0 },
+        "counted_runs": { "description": "Counted Runs in this window.", "type": "integer", "minimum": 0 },
+        "failed_runs": { "description": "Failed Runs in this window.", "type": "integer", "minimum": 0 },
+        "groups": { "$ref": "#/$defs/window_group_ids" },
+        "pool": { "$ref": "#/$defs/probes_pool" },
+        "by_group": { "description": "Per-group figures for every group ID in groups.", "type": "object", "additionalProperties": { "description": "One group's window figures.", "$ref": "#/$defs/probes_window_group" } }
+      }
+    },
+    "probes_windows": {
+      "description": "Method probes v1 across the four fixed sliding windows.",
+      "type": "object",
+      "required": ["1d", "7d", "30d", "365d"],
+      "properties": {
+        "1d": { "description": "1-day sliding window.", "$ref": "#/$defs/probes_window" },
+        "7d": { "description": "7-day sliding window.", "$ref": "#/$defs/probes_window" },
+        "30d": { "description": "30-day sliding window.", "$ref": "#/$defs/probes_window" },
+        "365d": { "description": "365-day sliding window.", "$ref": "#/$defs/probes_window" }
+      }
+    },
+    "economics_window_figures": {
+      "description": "Compact summary values for a window or window-group's economics ratios, each null when not covered or not applicable.",
+      "type": "object",
+      "required": ["usd_per_hour", "total_usd_per_hour", "usd_per_gb_s", "usd_per_10k_iops", "usd_per_1m_ops", "compute_usd_per_1m_ops", "transfer_usd_per_gb"],
+      "properties": {
+        "usd_per_hour": { "description": "On-Demand hourly price of the instance type, in USD.", "$ref": "#/$defs/number_or_null" },
+        "total_usd_per_hour": { "description": "Total hourly price of the box plus measured EBS volume, in USD.", "$ref": "#/$defs/number_or_null" },
+        "usd_per_gb_s": { "description": "Hourly price per GB/s of sustained rate, in USD.", "$ref": "#/$defs/number_or_null" },
+        "usd_per_10k_iops": { "description": "Hourly price per 10,000 IOPS, in USD.", "$ref": "#/$defs/number_or_null" },
+        "usd_per_1m_ops": { "description": "Price per million operations, in USD.", "$ref": "#/$defs/number_or_null" },
+        "compute_usd_per_1m_ops": { "description": "Box time cost per million operations, in USD.", "$ref": "#/$defs/number_or_null" },
+        "transfer_usd_per_gb": { "description": "AWS data transfer price per GB, in USD.", "$ref": "#/$defs/number_or_null" }
+      }
+    },
+    "economics_window_ratios": {
+      "description": "Full unit-economics ratios computed from a window or window-group's medians.",
+      "type": "object",
+      "required": ["usd_per_hour", "volume_usd_per_month", "volume_usd_per_hour", "total_usd_per_hour", "usd_per_gb_s", "usd_per_tb_transferred", "usd_per_10k_iops", "usd_per_10k_iops_month", "usd_per_1m_ops", "compute_usd_per_1m_ops", "transfer_usd_per_gb", "internet_egress_usd_per_gb"],
+      "properties": {
+        "usd_per_hour": { "description": "On-Demand hourly price of the instance type.", "$ref": "#/$defs/figure" },
+        "volume_usd_per_month": { "description": "Monthly price of the measured EBS volume; null when none.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+        "volume_usd_per_hour": { "description": "Hourly price of the measured EBS volume; null when none.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+        "total_usd_per_hour": { "description": "Total hourly price of the box plus measured EBS volume.", "$ref": "#/$defs/figure" },
+        "usd_per_gb_s": { "description": "Hourly price per GB/s of sustained rate; null when not applicable.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+        "usd_per_tb_transferred": { "description": "Box time cost per 10^12 bytes transferred; null when not applicable.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+        "usd_per_10k_iops": { "description": "Hourly price per 10,000 IOPS; null when not applicable.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+        "usd_per_10k_iops_month": { "description": "Monthly price per 10,000 IOPS; null when not applicable.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+        "usd_per_1m_ops": { "description": "Price per million operations; null when not applicable.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+        "compute_usd_per_1m_ops": { "description": "Box time cost per million operations; null when not applicable.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+        "transfer_usd_per_gb": { "description": "AWS data transfer price per GB; null when not applicable.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+        "internet_egress_usd_per_gb": { "description": "Reference internet egress price per GB; null when not applicable.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] }
+      }
+    },
+    "economics_window_group": {
+      "description": "One group's economics v1 figures within a sliding window.",
+      "type": "object",
+      "required": ["covered", "reason", "basis_runs", "first_run_started_at", "newest_run_started_at", "figures", "ratios"],
+      "properties": {
+        "covered": { "description": "Whether this group is priced in this window.", "type": "boolean" },
+        "reason": { "description": "Why not covered; null when covered.", "$ref": "#/$defs/string_or_null" },
+        "basis_runs": { "description": "Counted Runs of this group in this window behind the medians.", "type": "integer", "minimum": 0 },
+        "first_run_started_at": { "description": "When the first Run of this group in this window started.", "$ref": "#/$defs/time" },
+        "newest_run_started_at": { "description": "When the newest Run of this group in this window started.", "$ref": "#/$defs/time" },
+        "figures": { "$ref": "#/$defs/economics_window_figures" },
+        "ratios": { "$ref": "#/$defs/economics_window_ratios" }
+      }
+    },
+    "economics_window": {
+      "description": "Method economics v1 figures restricted to one sliding window, overall and by group.",
+      "type": "object",
+      "required": ["start", "end", "covered", "reason", "groups", "basis_runs", "figures", "ratios", "by_group"],
+      "properties": {
+        "start": { "description": "Inclusive UTC start of the window.", "$ref": "#/$defs/window_time_or_null" },
+        "end": { "description": "Inclusive UTC end of the window.", "$ref": "#/$defs/window_time_or_null" },
+        "covered": { "description": "Whether the Series is priced in this window.", "type": "boolean" },
+        "reason": { "description": "Why not covered; null when covered.", "$ref": "#/$defs/string_or_null" },
+        "groups": { "$ref": "#/$defs/window_group_ids" },
+        "basis_runs": { "description": "Counted Runs in this window behind the medians.", "type": "integer", "minimum": 0 },
+        "figures": { "$ref": "#/$defs/economics_window_figures" },
+        "ratios": { "$ref": "#/$defs/economics_window_ratios" },
+        "by_group": { "description": "Per-group economics for every group ID in groups.", "type": "object", "additionalProperties": { "description": "One group's window economics.", "$ref": "#/$defs/economics_window_group" } }
+      }
+    },
+    "economics_windows": {
+      "description": "Method economics v1 across the four fixed sliding windows.",
+      "type": "object",
+      "required": ["1d", "7d", "30d", "365d"],
+      "properties": {
+        "1d": { "description": "1-day sliding window.", "$ref": "#/$defs/economics_window" },
+        "7d": { "description": "7-day sliding window.", "$ref": "#/$defs/economics_window" },
+        "30d": { "description": "30-day sliding window.", "$ref": "#/$defs/economics_window" },
+        "365d": { "description": "365-day sliding window.", "$ref": "#/$defs/economics_window" }
+      }
+    },
+    "method_findings_v2": {
+      "description": "The Method, by name and version: findings, version 2.",
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": { "name": { "description": "The Method's name: findings.", "const": "findings" }, "version": { "description": "The Method's version: 2.", "const": 2 } }
+    },
+    "finding_v2_group": {
+      "description": "A group's counted Runs and time span.",
+      "type": "object",
+      "required": ["group", "runs", "median_ns", "mad_ns", "first_run_started_at", "newest_run_started_at"],
+      "properties": {
+        "group": { "description": "Its letter.", "type": "string" },
+        "runs": { "$ref": "#/$defs/finding_count" },
+        "median_ns": { "description": "Their median time per repetition.", "type": "number" },
+        "mad_ns": { "description": "Their median absolute deviation.", "type": "number" },
+        "first_run_started_at": { "description": "When the first counted Run of this group started.", "$ref": "#/$defs/time" },
+        "newest_run_started_at": { "description": "When the newest counted Run of this group started.", "$ref": "#/$defs/time" }
+      }
+    },
+    "finding_v2_step_segment": {
+      "description": "One contiguous regime of a cloud_step finding.",
+      "type": "object",
+      "required": ["runs", "median_ns", "mad_ns", "first_run", "last_run", "first_run_started_at", "newest_run_started_at"],
+      "properties": {
+        "runs": { "$ref": "#/$defs/finding_count" },
+        "median_ns": { "description": "Their median time per repetition.", "type": "number" },
+        "mad_ns": { "description": "Their median absolute deviation.", "type": "number" },
+        "first_run": { "description": "The first Run's id.", "type": "string" },
+        "last_run": { "description": "The last Run's id.", "type": "string" },
+        "first_run_started_at": { "description": "When the first Run of this regime started.", "$ref": "#/$defs/time" },
+        "newest_run_started_at": { "description": "When the newest Run of this regime started.", "$ref": "#/$defs/time" }
+      }
+    },
+    "finding_v2": {
+      "description": "One dated finding of Method findings v2: its Series' identity, kind, severity, started_at and ended_at UTC timestamps, summary, and kind-specific figures.",
+      "type": "object",
+      "required": ["id", "kind", "severity", "started_at", "ended_at", "series_id", "benchmark", "params", "build", "service", "target", "summary"],
+      "properties": {
+        "id": { "description": "12 lower-case hex digits identifying the finding.", "type": "string" },
+        "kind": { "description": "Which rule found it.", "enum": ["code_or_kernel_shift", "cloud_step", "cloud_drift", "transient_spike", "multimodal_levels", "best_value"] },
+        "severity": { "description": "How much a reader should mind it.", "enum": ["high", "medium", "info"] },
+        "started_at": { "description": "When the finding began (UTC timestamp from underlying Run points).", "$ref": "#/$defs/time" },
+        "ended_at": { "description": "When the finding ended or was most recently observed (UTC timestamp from underlying Run points).", "$ref": "#/$defs/time" },
+        "series_id": { "description": "The id of the Series it is of; for best_value, the leader's.", "type": "string" },
+        "benchmark": { "description": "The Series' benchmark.", "type": "string" },
+        "params": { "description": "The Series' parameter set.", "type": "object", "additionalProperties": { "description": "One parameter's value, under its name.", "anyOf": [{ "type": "string" }, { "type": "number" }, { "type": "boolean" }] } },
+        "build": { "description": "The Series' build.", "type": "string" },
+        "service": { "$ref": "#/$defs/service" },
+        "target": { "$ref": "#/$defs/target" },
+        "summary": { "description": "The finding in words a reader of the data alone can follow.", "type": "string" }
+      },
+      "additionalProperties": { "description": "A figure the finding was read from, by its kind." },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "code_or_kernel_shift" } }, "required": ["kind"] },
+          "then": {
+            "description": "A shift across a change of binary or kernel.",
+            "required": ["cause", "direction", "pct_change", "before", "after", "changed_facts"],
+            "properties": {
+              "id": true, "kind": true, "severity": true, "started_at": true, "ended_at": true, "series_id": true, "benchmark": true, "params": true, "build": true, "service": true, "target": true, "summary": true,
+              "cause": { "description": "What changed.", "enum": ["binary", "kernel", "binary_and_kernel"] },
+              "direction": { "$ref": "#/$defs/finding_direction" },
+              "pct_change": { "$ref": "#/$defs/finding_pct_change" },
+              "before": { "description": "The group before.", "$ref": "#/$defs/finding_v2_group" },
+              "after": { "description": "The group after.", "$ref": "#/$defs/finding_v2_group" },
+              "changed_facts": { "description": "The split facts that differ between the two.", "type": "array", "items": { "description": "A split fact's name.", "type": "string" } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "cloud_step" } }, "required": ["kind"] },
+          "then": {
+            "description": "A permanent contiguous mid-group step-change.",
+            "required": ["group", "direction", "pct_change", "variance_explained", "before", "after"],
+            "properties": {
+              "id": true, "kind": true, "severity": true, "started_at": true, "ended_at": true, "series_id": true, "benchmark": true, "params": true, "build": true, "service": true, "target": true, "summary": true,
+              "group": { "description": "The group's letter.", "type": "string" },
+              "direction": { "$ref": "#/$defs/finding_direction" },
+              "pct_change": { "$ref": "#/$defs/finding_pct_change" },
+              "variance_explained": { "description": "The share of the group's variance explained by the contiguous two-regime split.", "type": "number" },
+              "before": { "description": "The pre-step regime.", "$ref": "#/$defs/finding_v2_step_segment" },
+              "after": { "description": "The post-step regime.", "$ref": "#/$defs/finding_v2_step_segment" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "cloud_drift" } }, "required": ["kind"] },
+          "then": {
+            "description": "Recent tail drift within one group.",
+            "required": ["group", "window", "direction", "pct_change", "z_score", "robust_z_score", "recent", "baseline"],
+            "properties": {
+              "id": true, "kind": true, "severity": true, "started_at": true, "ended_at": true, "series_id": true, "benchmark": true, "params": true, "build": true, "service": true, "target": true, "summary": true,
+              "group": { "description": "The group's letter.", "type": "string" },
+              "window": { "description": "tail: the newest Runs; newest_run: the newest alone.", "enum": ["tail", "newest_run"] },
+              "direction": { "$ref": "#/$defs/finding_direction" },
+              "pct_change": { "$ref": "#/$defs/finding_pct_change" },
+              "z_score": { "description": "The change in baseline standard deviations.", "type": "number" },
+              "robust_z_score": { "description": "The change in baseline median absolute deviations × 1.4826.", "type": "number" },
+              "recent": {
+                "description": "The recent Runs.",
+                "type": "object",
+                "required": ["runs", "median_ns", "run_ids"],
+                "properties": { "runs": { "$ref": "#/$defs/finding_count" }, "median_ns": { "description": "Their median time per repetition.", "type": "number" }, "run_ids": { "$ref": "#/$defs/finding_run_ids" } }
+              },
+              "baseline": {
+                "description": "The Runs before them.",
+                "type": "object",
+                "required": ["runs", "median_ns", "mad_ns", "stddev_ns", "first_run", "last_run"],
+                "properties": {
+                  "runs": { "$ref": "#/$defs/finding_count" },
+                  "median_ns": { "description": "Their median time per repetition.", "type": "number" },
+                  "mad_ns": { "description": "Their median absolute deviation.", "type": "number" },
+                  "stddev_ns": { "description": "Their standard deviation.", "type": "number" },
+                  "first_run": { "description": "The first Run's id.", "type": "string" },
+                  "last_run": { "description": "The last Run's id.", "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "transient_spike" } }, "required": ["kind"] },
+          "then": {
+            "description": "A recovered transient burst within one group.",
+            "required": ["group", "direction", "pct_change", "z_score", "robust_z_score", "spike", "baseline"],
+            "properties": {
+              "id": true, "kind": true, "severity": true, "started_at": true, "ended_at": true, "series_id": true, "benchmark": true, "params": true, "build": true, "service": true, "target": true, "summary": true,
+              "group": { "description": "The group's letter.", "type": "string" },
+              "direction": { "$ref": "#/$defs/finding_direction" },
+              "pct_change": { "$ref": "#/$defs/finding_pct_change" },
+              "z_score": { "description": "The burst median's change in baseline standard deviations.", "type": "number" },
+              "robust_z_score": { "description": "The burst median's change in baseline median absolute deviations × 1.4826.", "type": "number" },
+              "spike": {
+                "description": "The anomalous contiguous burst Runs.",
+                "type": "object",
+                "required": ["runs", "median_ns", "run_ids"],
+                "properties": { "runs": { "$ref": "#/$defs/finding_count" }, "median_ns": { "description": "Their median time per repetition.", "type": "number" }, "run_ids": { "$ref": "#/$defs/finding_run_ids" } }
+              },
+              "baseline": {
+                "description": "The surrounding baseline Runs outside detected bursts.",
+                "type": "object",
+                "required": ["runs", "median_ns", "mad_ns", "stddev_ns"],
+                "properties": {
+                  "runs": { "$ref": "#/$defs/finding_count" },
+                  "median_ns": { "description": "Their median time per repetition.", "type": "number" },
+                  "mad_ns": { "description": "Their median absolute deviation.", "type": "number" },
+                  "stddev_ns": { "description": "Their standard deviation.", "type": "number" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "multimodal_levels" } }, "required": ["kind"] },
+          "then": {
+            "description": "Interleaved levels within one group.",
+            "required": ["group", "runs", "k", "levels", "variance_explained", "variance_explained_two", "interleaved"],
+            "properties": {
+              "id": true, "kind": true, "severity": true, "started_at": true, "ended_at": true, "series_id": true, "benchmark": true, "params": true, "build": true, "service": true, "target": true, "summary": true,
+              "group": { "description": "The group's letter.", "type": "string" },
+              "runs": { "$ref": "#/$defs/finding_count" },
+              "k": { "description": "How many levels.", "enum": [2, 3] },
+              "levels": {
+                "description": "The levels, lowest first.",
+                "type": "array",
+                "items": {
+                  "description": "One level.",
+                  "type": "object",
+                  "required": ["median_ns", "min_ns", "max_ns", "runs", "share", "mad_ns", "run_ids"],
+                  "properties": {
+                    "median_ns": { "description": "Its median time per repetition.", "type": "number" },
+                    "min_ns": { "description": "Its least.", "type": "number" },
+                    "max_ns": { "description": "Its greatest.", "type": "number" },
+                    "runs": { "$ref": "#/$defs/finding_count" },
+                    "share": { "description": "Its share of the group's Runs.", "type": "number" },
+                    "mad_ns": { "description": "Its median absolute deviation.", "type": "number" },
+                    "run_ids": { "$ref": "#/$defs/finding_run_ids" }
+                  }
+                }
+              },
+              "variance_explained": { "description": "The share of the variance the levels explain.", "type": "number" },
+              "variance_explained_two": { "description": "What two levels explain.", "type": "number" },
+              "interleaved": { "description": "Always true in version 2.", "const": true }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "best_value" } }, "required": ["kind"] },
+          "then": {
+            "description": "The best value among instance types.",
+            "required": ["metric", "unit", "leader", "runner_up", "advantage", "candidates", "instance_types"],
+            "properties": {
+              "id": true, "kind": true, "severity": true, "started_at": true, "ended_at": true, "series_id": true, "benchmark": true, "params": true, "build": true, "service": true, "target": true, "summary": true,
+              "metric": { "description": "The economics v1 figure compared.", "enum": ["usd_per_gb_s", "usd_per_10k_iops", "compute_usd_per_1m_ops"] },
+              "unit": { "description": "Its unit.", "type": "string" },
+              "leader": { "description": "The lowest value.", "$ref": "#/$defs/finding_value_side" },
+              "runner_up": { "description": "The lowest on another instance type.", "$ref": "#/$defs/finding_value_side" },
+              "advantage": { "description": "The runner-up's value / the leader's.", "type": "number" },
+              "candidates": { "$ref": "#/$defs/finding_count" },
+              "instance_types": { "description": "The instance types compared.", "type": "array", "items": { "description": "An instance type.", "type": "string" } }
+            }
+          }
+        }
+      ]
+    },
+    "findings_v2": {
+      "description": "Method findings, version 2: full-timeline dated findings for this Series (including best_value where it is the runner-up), in rank order. Empty when there is none.",
+      "type": "object",
+      "required": ["method", "definitions", "thresholds", "inputs", "findings"],
+      "properties": {
+        "method": { "$ref": "#/$defs/method_findings_v2" },
+        "definitions": { "$ref": "#/$defs/definitions" },
+        "thresholds": { "description": "The fixed numbers of the rules, by name.", "type": "object", "additionalProperties": { "description": "One threshold, under its name.", "type": "number" } },
+        "inputs": { "description": "The Methods whose files the findings were read from, by name and version.", "type": "array", "items": { "$ref": "#/$defs/method_name" } },
+        "findings": { "description": "The Series' dated findings, in rank order: by severity, kind and size.", "type": "array", "items": { "$ref": "#/$defs/finding_v2" } }
       }
     }
   }
