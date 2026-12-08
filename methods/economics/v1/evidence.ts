@@ -315,6 +315,11 @@ function isPositiveSafeInt(value: unknown): value is number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 
+/** Strip backticks and trailing periods from raw `lscpu` field values before interpolating into plain-text UI reasons. */
+function plainReasonValue(raw: string): string {
+	return raw.replace(/`/g, "").replace(/\.+$/, "");
+}
+
 /** Collects lscpu -J topology fields recursively across flat and nested (`children`) entries. Returns a conflict reason if any topology field disagrees with itself. */
 function collectLscpuFields(items: readonly unknown[], out: Map<string, string>): string | null {
 	for (const item of items) {
@@ -325,7 +330,7 @@ function collectLscpuFields(items: readonly unknown[], out: Map<string, string>)
 				const value = item.data.trim();
 				const existing = out.get(name);
 				if (existing !== undefined && existing !== value) {
-					return `lscpu -J in the section lscpu gives conflicting values for ${name}: ${existing} and ${value}`;
+					return `lscpu -J in the section lscpu gives conflicting values for ${name}: ${plainReasonValue(existing)} and ${plainReasonValue(value)}`;
 				}
 				out.set(name, value);
 			}
@@ -412,7 +417,7 @@ function lscpuTopology(section: unknown): LscpuRead {
 		const raw = fields.get(name);
 		if (raw === undefined || raw === "-") return { value: null, error: null };
 		const parsed = parsePositiveIntText(raw);
-		if (parsed === null) return { value: null, error: `lscpu -J in the section lscpu gives invalid ${name} ${JSON.stringify(raw)}` };
+		if (parsed === null) return { value: null, error: `lscpu -J in the section lscpu gives invalid ${name} ${JSON.stringify(raw.replace(/`/g, ""))}` };
 		return { value: parsed, error: null };
 	};
 
@@ -671,7 +676,7 @@ export async function gather(files: readonly RunFile[], runs: RunsFile, fetchBlo
 				const disagreement = ec2AgreesWithPartialLscpu(fromEc2.cpu, partial);
 				cpuEvidence[id] = disagreement !== null ? { cpu: null, reason: disagreement } : fromEc2;
 			} else {
-				cpuEvidence[id] = { cpu: null, reason: `${lscpuReason}. ${fromEc2.reason}` };
+				cpuEvidence[id] = { cpu: null, reason: `${lscpuReason.replace(/\.+$/, "")}. ${fromEc2.reason.replace(/\.+$/, "")}` };
 			}
 		}
 	}
@@ -707,7 +712,7 @@ export function volumeOfGroup(disk: string, runIds: readonly string[], evidence:
 	const missing = recorded.flatMap(([id, one]) => (one.volume === null ? [{ id, reason: one.reason }] : []));
 	if (missing.length > 0) {
 		const ids = listed(missing.map(({ id }) => id).sort(compareText), 5, ", ");
-		const reasons = listed([...new Set(missing.map(({ reason }) => reason))].sort(compareText), 3, ". ");
+		const reasons = listed([...new Set(missing.map(({ reason }) => reason.replace(/\.+$/, "")))].sort(compareText), 3, ". ");
 		return {
 			volume: null,
 			reason: `${missing.length} of the ${runIds.length} counted Runs of the newest group recorded no complete provisioning of volume ${disk}. Affected Run${missing.length === 1 ? "" : "s"}: ${ids}. Reason: ${reasons}. Every counted Run must record it, and no other source is read`,
@@ -761,7 +766,7 @@ export function cpuOfGroup(runIds: readonly string[], evidence: VolumeEvidence |
 	const missing = recorded.flatMap(([id, one]) => (one.cpu === null ? [{ id, reason: one.reason }] : []));
 	if (missing.length > 0) {
 		const ids = listed(missing.map(({ id }) => id).sort(compareText), 5, ", ");
-		const reasons = listed([...new Set(missing.map(({ reason }) => reason))].sort(compareText), 3, ". ");
+		const reasons = listed([...new Set(missing.map(({ reason }) => reason.replace(/\.+$/, "")))].sort(compareText), 3, ". ");
 		return {
 			cpu: null,
 			reason: `${missing.length} of the ${runIds.length} counted Runs of ${groupLabel} recorded no complete CPU topology. Affected Run${missing.length === 1 ? "" : "s"}: ${ids}. Reason: ${reasons}. Every counted Run must record it, and no other source is read`,

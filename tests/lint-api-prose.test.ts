@@ -357,6 +357,40 @@ describe("API prose extraction", () => {
 		expect(proseToMarkdown("The Method's split_on list and point's boot_summary.")).toBe(
 			"The Method's split_on list and point's boot_summary.",
 		);
+		// A lone unmatched backtick beside a machine token is escaped so it cannot pair with the generated code span.
+		expect(proseToMarkdown("` foo_bar aws, s3, sigv4; then continue.")).toBe(
+			"\\` `foo_bar` aws, s3, sigv4; then continue.",
+		);
+		expect(proseToMarkdown("foo_bar ` bar_baz aws; then continue.")).toBe(
+			"`foo_bar` \\` `bar_baz` aws; then continue.",
+		);
+	});
+
+	test("regression: conflicting lscpu values with backticks and trailing periods emit clean plain-text economics reasons", () => {
+		const conflict = cpuOfRun(
+			{
+				"$ lscpu -J": {
+					exit: 0,
+					stdout: JSON.stringify({
+						lscpu: [
+							{ field: "CPU(s):", data: "8" },
+							{ field: "CPU(s):", data: "`unknown`." },
+						],
+					}),
+				},
+			},
+			undefined,
+		);
+		expect(conflict.cpu).toBeNull();
+		expect(conflict.reason).not.toContain("`");
+		expect(conflict.reason).not.toMatch(/\.$/);
+		expect(conflict.reason).not.toContain("..");
+
+		const grouped = cpuOfGroup(["run-1"], { runs: {}, cpu: { "run-1": conflict } });
+		expect(grouped.cpu).toBeNull();
+		expect(grouped.reason).not.toContain("`");
+		expect(grouped.reason).not.toMatch(/\.$/);
+		expect(grouped.reason).not.toContain("..");
 	});
 });
 
@@ -432,6 +466,26 @@ describe("Vale lint execution", () => {
 		expect(findingErrors.has("LedgerMath.Casing")).toBe(true);
 		expect(findingErrors.has("LedgerMath.NoSemicolons")).toBe(true);
 		expect(findingErrors.has("LedgerMath.SentenceLengthError")).toBe(true);
+
+		// A lone backtick beside foo_bar must NOT hide subsequent aws, s3, sigv4, semicolon, or sentence-length errors.
+		const loneBacktick = runValeOnEntries(
+			[
+				{
+					file: "v1/findings-v2.json",
+					pointer: "/findings/1/summary",
+					text: "` foo_bar on aws against s3 with sigv4; this synthetic sentence intentionally keeps going on and on and on with plenty of extra plain English words well past the thirty word sentence limit without ever splitting.",
+				},
+			],
+			{ valeBin: VALE_BIN as string },
+		);
+		const loneErrors = loneBacktick.alerts.filter((a) => a.severity === "error");
+		const loneChecks = new Set(loneErrors.map((a) => a.check));
+		const loneCasingMatches = new Set(loneErrors.filter((a) => a.check === "LedgerMath.Casing").map((a) => a.match));
+		expect(loneCasingMatches.has("aws")).toBe(true);
+		expect(loneCasingMatches.has("s3")).toBe(true);
+		expect(loneCasingMatches.has("sigv4")).toBe(true);
+		expect(loneChecks.has("LedgerMath.NoSemicolons")).toBe(true);
+		expect(loneChecks.has("LedgerMath.SentenceLengthError")).toBe(true);
 	});
 
 	valeTest("every schedule.json benchmark and param set produces clean plain-text findings (v1 & v2) with zero Vale errors", () => {

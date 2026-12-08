@@ -34,7 +34,6 @@ import {
 	writtenSchemaOf,
 	type WrittenSchema,
 } from "./api";
-import { markdownText } from "./api-reference";
 
 const ROOT = resolve(import.meta.dir, "..", "..");
 
@@ -931,21 +930,52 @@ function findCodeSpanEnd(text: string, start: number): number {
 	}
 }
 
-/**
- * Wrap unmistakable machine tokens outside existing backtick code spans in
- * inline code for Vale. Leaves bare `snake_case` tokens immediately after a
- * possessive (`Method's split_on`) unwrapped so `LedgerMath.StackedPossessiveCode`
- * does not false-positive on plain-text prose that contains no backticks.
- */
-function wrapMachineTokens(line: string): string {
-	const wrapPlain = (segment: string): string =>
-		segment.replace(MACHINE_TOKEN_PATTERN, (match, offset: number) => {
-			if (SNAKE_CASE_ONLY.test(match) && POSSESSIVE_BEFORE.test(segment.slice(0, offset))) {
-				return match;
-			}
-			return `\`${match}\``;
-		});
+const INLINE_LETTER_OR_DIGIT = /[A-Za-z0-9]/;
 
+/** Escape literal Markdown markup in a plain segment that contains no backticks. */
+function escapePlainMarkdown(text: string): string {
+	let out = "";
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i] as string;
+		if ("\\*<>[]~|".includes(c)) out += `\\${c}`;
+		else if (c === "_" && !(INLINE_LETTER_OR_DIGIT.test(text[i - 1] ?? "") && INLINE_LETTER_OR_DIGIT.test(text[i + 1] ?? ""))) out += "\\_";
+		else if (c === "&" && /^&#?[A-Za-z0-9]+;/.test(text.slice(i))) out += "\\&";
+		else out += c;
+	}
+	return out;
+}
+
+/**
+ * Format one backtick-free plain segment: wrap unmistakable machine tokens in
+ * inline code for Vale and escape other Markdown syntax. Leaves bare
+ * `snake_case` tokens immediately after a possessive (`Method's split_on`)
+ * unwrapped so `LedgerMath.StackedPossessiveCode` does not false-positive.
+ */
+function formatPlainSegment(segment: string): string {
+	let out = "";
+	let last = 0;
+	MACHINE_TOKEN_PATTERN.lastIndex = 0;
+	for (let m = MACHINE_TOKEN_PATTERN.exec(segment); m !== null; m = MACHINE_TOKEN_PATTERN.exec(segment)) {
+		const match = m[0];
+		const offset = m.index;
+		if (SNAKE_CASE_ONLY.test(match) && POSSESSIVE_BEFORE.test(segment.slice(0, offset))) {
+			continue;
+		}
+		out += escapePlainMarkdown(segment.slice(last, offset));
+		out += `\`${match}\``;
+		last = offset + match.length;
+	}
+	out += escapePlainMarkdown(segment.slice(last));
+	return out;
+}
+
+/**
+ * Format one line for Vale in a single pass: preserve matched code spans,
+ * escape unmatched lone backticks as `\`` (so they can never pair with
+ * backticks added around machine tokens), wrap unmistakable machine tokens,
+ * and escape leading list/heading markers.
+ */
+function formatLineForVale(line: string): string {
 	let out = "";
 	let plainStart = 0;
 	for (let i = 0; i < line.length; i++) {
@@ -953,16 +983,19 @@ function wrapMachineTokens(line: string): string {
 		const end = findCodeSpanEnd(line, i);
 		if (end === -1) {
 			const run = (/^`+/.exec(line.slice(i)) as RegExpExecArray)[0].length;
+			out += formatPlainSegment(line.slice(plainStart, i));
+			out += "\\`".repeat(run);
+			plainStart = i + run;
 			i += run - 1;
 			continue;
 		}
-		out += wrapPlain(line.slice(plainStart, i));
+		out += formatPlainSegment(line.slice(plainStart, i));
 		out += line.slice(i, end);
 		plainStart = end;
 		i = end - 1;
 	}
-	out += wrapPlain(line.slice(plainStart));
-	return out;
+	out += formatPlainSegment(line.slice(plainStart));
+	return out.replace(/^(\d+)([.)])(?=\s|$)/, "$1\\$2").replace(/^([#+=-])(?=\s|$)/, "\\$1");
 }
 
 /**
@@ -972,12 +1005,13 @@ function wrapMachineTokens(line: string): string {
  * `c8gn.8xlarge`, `us-east-2c`, `s3_throughput`, Run IDs, `CPU(s)`) are
  * formatted as inline code spans for Vale without mutating published JSON.
  * Leading indentation is stripped per line so indented prose is never misparsed
- * as a Markdown indented code block. Existing backtick code spans are preserved.
+ * as a Markdown indented code block. Existing backtick code spans are preserved
+ * and unmatched lone backticks are escaped so they cannot swallow prose.
  */
 export function proseToMarkdown(text: string): string {
 	return text
 		.split("\n")
-		.map((line) => markdownText(wrapMachineTokens(line.trimStart())))
+		.map((line) => formatLineForVale(line.trimStart()))
 		.join("\n");
 }
 
