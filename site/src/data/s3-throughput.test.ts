@@ -266,7 +266,7 @@ describe("/op/s3_throughput and /op/s3_put_throughput", () => {
 		expect(values("service")).toEqual(["S3 Express One Zone", "S3 Standard, scratch"]);
 		expect(values("mode")).toEqual(["multipart upload", "PUT"]);
 		expect(values("part_bytes")).toEqual(["one PUT", "16 MiB parts", "64 MiB parts"]);
-		expect(values("payload_hash")).toEqual(["CRC32C payload", "unsigned payload"]);
+		expect(values("payload_hash")).toEqual(["CRC32C payload", "SHA-256 payload", "unsigned payload"]);
 		expect(values("key_mode")).toEqual(["one prefix", "spread prefixes"]);
 		expect(put.defaults).toMatchObject({ service: "s3_scratch", mode: "put", object_bytes: 16777216, part_bytes: null, key_mode: "spread_prefix", scheme: "https", payload_hash: "unsigned", concurrency: "*" });
 		const mpu = put.rows.find((r) => r.p.mode === "mpu")!;

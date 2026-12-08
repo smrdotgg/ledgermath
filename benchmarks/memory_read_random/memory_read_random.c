@@ -3,12 +3,13 @@
  *
  * Parameters:
  *   LM_PARAM_SIZE_BYTES  bytes of the buffer read from; a multiple of 64
- *   LM_PARAM_THREADS     "1" reads on the main thread, unpinned; the only value
+ *   LM_PARAM_THREADS     "1" reads on the main thread, pinned to the first allowed CPU; the only value
  *
  * Observed:
  *   bytes_per_repetition  bytes of the elements one repetition reads from, 64 per read
  *   reads_per_repetition  elements one repetition reads, each once
  *   threads_used          threads that read
+ *   pinned_cpu            Linux CPU number the main thread pinned itself to
  *
  * The read loop, the element layout, the shuffle and its seed are the ones the
  * July 2026 proof of concept ran, unchanged. The reads are independent of each
@@ -23,6 +24,7 @@
 #include "lm.h"
 
 #include <errno.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -104,6 +106,14 @@ int main(int argc, char **argv) {
     }
     if (strcmp(threads, "1") != 0) lm_usage("parameter threads must be \"1\", the only value implemented, got \"%s\"", threads);
 
+    int cpus[CPU_SETSIZE];
+    int ncpus = lm_allowed_cpus(cpus, CPU_SETSIZE);
+    int pinned_cpu = -1;
+    if (ncpus > 0) {
+        lm_pin_to_cpu(cpus[0]);
+        pinned_cpu = cpus[0];
+    }
+
     size_t elements = (size_t)(size_bytes / ELEMENT_BYTES);
     size_t order_bytes = elements * sizeof(size_t);
     size_t alignment = page_alignment();
@@ -125,6 +135,7 @@ int main(int argc, char **argv) {
     lm_observe_u64("bytes_per_repetition", (uint64_t)elements * ELEMENT_BYTES);
     lm_observe_u64("reads_per_repetition", (uint64_t)elements);
     lm_observe_u64("threads_used", 1);
+    if (pinned_cpu >= 0) lm_observe_u64("pinned_cpu", (uint64_t)pinned_cpu);
     lm_observed();
 
     lm_measure(memory_read_random_run, &ctx);

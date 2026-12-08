@@ -4,12 +4,14 @@
  * Parameters:
  *   LM_PARAM_SIZE_BYTES  bytes of keys sorted per repetition; a multiple of 8
  *   LM_PARAM_THREADS     optional; "1" (default when unset) sorts on the main
- *                        thread, unpinned; "all" runs a parallel 8-pass LSD
- *                        radix sort across one pinned thread per allowed CPU
+ *                        thread, pinned to the first allowed CPU; "all" runs a
+ *                        parallel 8-pass LSD radix sort across one pinned
+ *                        thread per allowed CPU
  *
  * Observed:
  *   bytes_per_repetition  bytes of keys one repetition copies and sorts
  *   threads_used          threads that sorted (1, or one per allowed CPU)
+ *   pinned_cpu            for threads="1" (or unset): Linux CPU number pinned to
  *
  * The input (xorshift64* from a fixed seed), the copy, the single-threaded
  * radix sort and the checksum are the ones the July 2026 proof of concept ran,
@@ -334,6 +336,14 @@ int main(int argc, char **argv) {
     size_t len = (size_t)(size_bytes / sizeof(uint64_t));
 
     if (!all_threads) {
+        int cpus[CPU_SETSIZE];
+        int ncpus = lm_allowed_cpus(cpus, CPU_SETSIZE);
+        int pinned_cpu = -1;
+        if (ncpus > 0) {
+            lm_pin_to_cpu(cpus[0]);
+            pinned_cpu = cpus[0];
+        }
+
         uint64_t *input = (uint64_t *)lm_alloc(64, (size_t)size_bytes);
         uint64_t *scratch = (uint64_t *)lm_alloc(64, (size_t)size_bytes);
         uint64_t *tmp = (uint64_t *)lm_alloc(64, (size_t)size_bytes);
@@ -348,6 +358,7 @@ int main(int argc, char **argv) {
 
         lm_observe_u64("bytes_per_repetition", (uint64_t)len * sizeof(uint64_t));
         lm_observe_u64("threads_used", 1);
+        if (pinned_cpu >= 0) lm_observe_u64("pinned_cpu", (uint64_t)pinned_cpu);
         lm_observed();
 
         lm_measure(sort_run, &ctx);

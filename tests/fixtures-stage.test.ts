@@ -551,6 +551,7 @@ describe("s3_throughput large fixtures, multi-prefix pools, and idempotent seede
 		expect(S3_THROUGHPUT_POOLS.map((p) => [p.name, p.mode, p.bytes, p.size])).toEqual([
 			["single_64m", "single_prefix", 67_108_864, 256],
 			["spread_64m", "spread_prefix", 67_108_864, 256],
+			["spread_16m", "spread_prefix", 16_777_216, 256],
 			["single_4k", "single_prefix", 4_096, 256],
 			["spread_4k", "spread_prefix", 4_096, 256],
 		]);
@@ -561,6 +562,9 @@ describe("s3_throughput large fixtures, multi-prefix pools, and idempotent seede
 		expect(spreadKeys[0]).toBe("00/s3_throughput/v1/pool/67108864");
 		expect(spreadKeys[255]).toBe("ff/s3_throughput/v1/pool/67108864");
 		expect(new Set(spreadKeys.map((k) => k.slice(0, 2))).size).toBe(256);
+		const spread16mKeys = s3ThroughputPoolKeys(S3_THROUGHPUT_POOLS[2]!);
+		expect(spread16mKeys[0]).toBe("00/s3_throughput/v1/pool/16777216");
+		expect(spread16mKeys[255]).toBe("ff/s3_throughput/v1/pool/16777216");
 		expect(() => s3ThroughputPoolKey("spread_prefix", "s3_throughput/v1/pool/4096", 256)).toThrow("0..255");
 	});
 
@@ -569,6 +573,7 @@ describe("s3_throughput large fixtures, multi-prefix pools, and idempotent seede
 		const eArn = "arn:aws:s3express:us-east-2:123456789012:bucket/lm-stage-123456789012--use2-az2--x-s3";
 		const policy = s3ThroughputSeederPolicy(fArn, eArn);
 		expect(policy.Statement).toHaveLength(2);
+		expect(policy.Statement[0]?.Resource).toContain(`${fArn}/http_get/v1/16777216`);
 		expect(policy.Statement[0]?.Resource).toContain(`${fArn}/http_get/v1/10737418240`);
 		expect(policy.Statement[0]?.Resource).toContain(`${fArn}/${S3_THROUGHPUT_POOL_PREFIX}/*`);
 		expect(policy.Statement[0]?.Resource).toContain(`${fArn}/??/${S3_THROUGHPUT_POOL_PREFIX}/*`);
@@ -577,7 +582,7 @@ describe("s3_throughput large fixtures, multi-prefix pools, and idempotent seede
 		expect(STACK).toContain("seedS3ThroughputFixturesFunction: seedThroughputFixtures.name");
 	});
 
-	test("S3 VPC Gateway Endpoint and FixturesBucket policy scope plaintext HTTP strictly to non-aged http_get/* GETs via the VPCE", () => {
+	test("S3 VPC Gateway Endpoint and FixturesBucket policy scope plaintext HTTP strictly to non-aged http_get/* GETs and scratch/* writes via the VPCE", () => {
 		expect(STACK).toContain("const vpcRouteTables = aws.ec2.getRouteTablesOutput({ vpcId: vpc.id });");
 		expect(STACK).toContain('const s3GatewayEndpoint = new aws.ec2.VpcEndpoint("S3GatewayEndpoint", {');
 		expect(STACK).toContain("vpcId: vpc.id,");
@@ -591,8 +596,14 @@ describe("s3_throughput large fixtures, multi-prefix pools, and idempotent seede
 		const bucketArn = "arn:aws:s3:::ledgermath-production-runs-fixturesbucket";
 		const vpceId = "vpce-0123456789abcdef0";
 		const doc = fixturesBucketPolicy(bucketArn, vpceId);
+		const scratchHttpActions = [
+			"s3:PutObject",
+			"s3:DeleteObject",
+			"s3:AbortMultipartUpload",
+			"s3:ListMultipartUploadParts",
+		];
 		expect(doc.Version).toBe("2012-10-17");
-		expect(doc.Statement).toHaveLength(4);
+		expect(doc.Statement).toHaveLength(5);
 
 		// (a) Blocks ALL non-VPCE plaintext (public internet or any other VPCE).
 		expect(doc.Statement[0]).toEqual({
@@ -606,12 +617,12 @@ describe("s3_throughput large fixtures, multi-prefix pools, and idempotent seede
 				StringNotEqualsIfExists: { "aws:SourceVpce": vpceId },
 			},
 		});
-		// (b) Blocks ALL non-GET plaintext, even via the VPC Gateway Endpoint.
+		// (b) Blocks all other plaintext actions (e.g., ListBucket, PutObjectAcl), even via the VPCE.
 		expect(doc.Statement[1]).toEqual({
-			Sid: "DenyInsecureNonGetObject",
+			Sid: "DenyInsecureDisallowedActions",
 			Effect: "Deny",
 			Principal: "*",
-			NotAction: "s3:GetObject",
+			NotAction: ["s3:GetObject", ...scratchHttpActions],
 			Resource: [bucketArn, `${bucketArn}/*`],
 			Condition: { Bool: { "aws:SecureTransport": "false" } },
 		});
@@ -632,8 +643,17 @@ describe("s3_throughput large fixtures, multi-prefix pools, and idempotent seede
 			Resource: `${bucketArn}/${AGED_PREFIX}/*`,
 			Condition: { Bool: { "aws:SecureTransport": "false" } },
 		});
+		// (d) Blocks plaintext write/delete/MPU actions anywhere outside scratch/*.
+		expect(doc.Statement[4]).toEqual({
+			Sid: "DenyInsecureNonScratchWrite",
+			Effect: "Deny",
+			Principal: "*",
+			Action: scratchHttpActions,
+			NotResource: `${bucketArn}/${SCRATCH_PREFIX}*`,
+			Condition: { Bool: { "aws:SecureTransport": "false" } },
+		});
 
-		// Evaluate all four Deny statements directly across representative request contexts.
+		// Evaluate all five Deny statements directly across representative request contexts.
 		const wildcardMatch = (pattern: string, value: string): boolean => {
 			const re = new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`);
 			return re.test(value);
@@ -666,16 +686,29 @@ describe("s3_throughput large fixtures, multi-prefix pools, and idempotent seede
 			return false;
 		};
 
-		// Plaintext GET on fixture via our VPCE: allowed by bucket policy.
+		// Plaintext GET on non-aged fixture via our VPCE: ALLOWED.
 		expect(isDenied({ action: "s3:GetObject", resource: `${bucketArn}/http_get/v1/16777216`, secureTransport: false, sourceVpce: vpceId })).toBe(false);
-		// Plaintext GET on fixture without VPCE (public internet) or wrong VPCE: DENIED.
+		// Plaintext scratch write/delete/MPU actions under scratch/* via our VPCE: ALLOWED.
+		for (const action of scratchHttpActions) {
+			expect(isDenied({ action, resource: `${bucketArn}/scratch/s3_put_throughput/v1/00/obj`, secureTransport: false, sourceVpce: vpceId })).toBe(false);
+		}
+		// Plaintext GET or scratch write without VPCE (public internet) or wrong VPCE: DENIED.
 		expect(isDenied({ action: "s3:GetObject", resource: `${bucketArn}/http_get/v1/16777216`, secureTransport: false })).toBe(true);
 		expect(isDenied({ action: "s3:GetObject", resource: `${bucketArn}/http_get/v1/16777216`, secureTransport: false, sourceVpce: "vpce-other" })).toBe(true);
-		// Plaintext PUT / DELETE / ListBucket even via our VPCE: DENIED.
-		expect(isDenied({ action: "s3:PutObject", resource: `${bucketArn}/scratch/x`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
-		expect(isDenied({ action: "s3:PutObject", resource: `${bucketArn}/http_get/v1/16777216`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
-		expect(isDenied({ action: "s3:DeleteObject", resource: `${bucketArn}/scratch/x`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
+		for (const action of scratchHttpActions) {
+			expect(isDenied({ action, resource: `${bucketArn}/scratch/x`, secureTransport: false })).toBe(true);
+			expect(isDenied({ action, resource: `${bucketArn}/scratch/x`, secureTransport: false, sourceVpce: "vpce-other" })).toBe(true);
+		}
+		// Plaintext write/delete/MPU actions on http_get/*, aged/*, pools, or bucket root even via our VPCE: DENIED.
+		for (const action of scratchHttpActions) {
+			expect(isDenied({ action, resource: `${bucketArn}/http_get/v1/16777216`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
+			expect(isDenied({ action, resource: `${bucketArn}/${AGED_PREFIX}/2026-12-08/slot/0000`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
+			expect(isDenied({ action, resource: `${bucketArn}/00/${S3_THROUGHPUT_POOL_PREFIX}/16777216`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
+		}
+		// Plaintext disallowed actions (ListBucket, PutObjectAcl, GetBucketPolicy) even via our VPCE: DENIED.
 		expect(isDenied({ action: "s3:ListBucket", resource: bucketArn, secureTransport: false, sourceVpce: vpceId })).toBe(true);
+		expect(isDenied({ action: "s3:PutObjectAcl", resource: `${bucketArn}/scratch/x`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
+		expect(isDenied({ action: "s3:GetBucketPolicy", resource: bucketArn, secureTransport: false, sourceVpce: vpceId })).toBe(true);
 		// Plaintext GET on scratch/*, aged/*, or pool keys even via our VPCE: DENIED.
 		expect(isDenied({ action: "s3:GetObject", resource: `${bucketArn}/scratch/http_put/v1/abc`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
 		expect(isDenied({ action: "s3:GetObject", resource: `${bucketArn}/${AGED_PREFIX}/2026-12-08/us-east-2-reused-r0/0000`, secureTransport: false, sourceVpce: vpceId })).toBe(true);
@@ -683,6 +716,7 @@ describe("s3_throughput large fixtures, multi-prefix pools, and idempotent seede
 		// HTTPS on any key/action (with or without VPCE): NOT denied.
 		expect(isDenied({ action: "s3:PutObject", resource: `${bucketArn}/scratch/x`, secureTransport: true })).toBe(false);
 		expect(isDenied({ action: "s3:GetObject", resource: `${bucketArn}/http_get/v1/16777216`, secureTransport: true })).toBe(false);
+		expect(isDenied({ action: "s3:ListBucket", resource: bucketArn, secureTransport: true })).toBe(false);
 	});
 
 	test("seedS3ThroughputFixtures exercises Express IAM-signed CopyObject & UploadPartCopy, HEAD identity verification, and idempotency", async () => {

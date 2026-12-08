@@ -41,7 +41,7 @@ In `us-east-2`, the schedule runs `s3_put_throughput` on `c8gn.24xlarge`, `c8i.2
 | `LM_PARAM_COMPLETE_TIMEOUT_MS` | optional (`120000`) | Dedicated timeout in milliseconds for `CompleteMultipartUpload` (handles S3 whitespace keepalives) |
 | `LM_PARAM_CLEANUP_RESERVE_MS` | optional (`20000`) | Reserved cleanup window before `LM_RUN_DEADLINE_MS` so aborts and deletes finish cleanly |
 | `LM_PARAM_SCHEME` | `https` | `https` (AWS-LC TLS 1.2/1.3) or `http` (plaintext TCP, port 80 by default) |
-| `LM_PARAM_PAYLOAD_HASH` | `unsigned` | `unsigned` (`UNSIGNED-PAYLOAD`), `crc32c` (`x-amz-checksum-crc32c`), or `sha256` |
+| `LM_PARAM_PAYLOAD_HASH` | `unsigned` | `unsigned` (`UNSIGNED-PAYLOAD`), `crc32c` (`x-amz-checksum-crc32c`), or `sha256` (required for signed `http`) |
 | `LM_PARAM_CLEANUP` | `true` | Delete uploaded objects outside timed windows (`mpu` always cleans up or aborts) |
 | `LM_PARAM_CA_FILE` | `/etc/pki/tls/certs/ca-bundle.crt` | PEM CA bundle for TLS certificate verification in `https` mode |
 | `LM_PARAM_RESOLV_CONF` | `/etc/resolv.conf` | Resolver file (first IPv4 `nameserver`, optional `:port`) |

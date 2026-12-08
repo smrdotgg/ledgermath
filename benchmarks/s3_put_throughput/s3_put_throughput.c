@@ -444,6 +444,11 @@ static void read_params(void) {
     }
     P.resolv_conf = lm_param("resolv_conf", "/etc/resolv.conf");
     P.auth = lm_s3_parse_auth(lm_param("auth", "sigv4"));
+
+    if (P.scheme == SCHEME_HTTP && P.auth != LM_S3_AUTH_NONE && P.payload_hash != HASH_SHA256) {
+        lm_usage("parameter payload_hash must be sha256 when scheme=http and auth=%s (AWS S3 rejects UNSIGNED-PAYLOAD over plaintext HTTP)",
+                 lm_s3_auth_service(P.auth));
+    }
 }
 
 static const char *env_required_local(const char *name) {

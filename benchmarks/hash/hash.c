@@ -16,6 +16,7 @@
  *                         or "sha-ni" (sha256 with them)
  *   input_handling        "fixed_64" (64 bytes: the July 2026 function) or
  *                         "streaming" (any other size)
+ *   pinned_cpu            Linux CPU number the main thread pinned itself to
  *
  * The input is size_bytes bytes, byte i holding i mod 256, allocated and
  * written once before measuring. Each repetition hashes the whole input,
@@ -46,6 +47,7 @@
 #define HWCAP_CRC32 (1UL << 7)
 #endif
 #endif
+#include <sched.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -770,6 +772,14 @@ int main(int argc, char **argv) {
         lm_usage("parameter size_bytes must be 1 to %llu, got %llu", MAX_SIZE_BYTES, (unsigned long long)size_bytes);
     }
 
+    int cpus[CPU_SETSIZE];
+    int ncpus = lm_allowed_cpus(cpus, CPU_SETSIZE);
+    int pinned_cpu = -1;
+    if (ncpus > 0) {
+        lm_pin_to_cpu(cpus[0]);
+        pinned_cpu = cpus[0];
+    }
+
     uint8_t *input = (uint8_t *)lm_alloc(64, (size_t)size_bytes);
     for (size_t i = 0; i < (size_t)size_bytes; i++) input[i] = (uint8_t)i;
     hash_ctx_t ctx = { input, (size_t)size_bytes };
@@ -803,7 +813,7 @@ int main(int argc, char **argv) {
             reference = NULL;
         }
         answer64 = 0x8c447cd1d9151108ULL;
-    } else if (run_modern_hash_if_matched(algorithm, &ctx)) {
+    } else if (run_modern_hash_if_matched(algorithm, &ctx, pinned_cpu)) {
         free(input); lm_finish(); return 0;
     } else { lm_usage("parameter algorithm must be \"crc32\", \"siphash\", \"sha256\", \"blake3\", \"xxh3_64\", \"xxh64\" or \"crc32c\", got \"%s\"", algorithm); }
 #elif defined(__aarch64__)
@@ -835,7 +845,7 @@ int main(int argc, char **argv) {
             reference = NULL;
         }
         answer64 = 0x8c447cd1d9151108ULL;
-    } else if (run_modern_hash_if_matched(algorithm, &ctx)) {
+    } else if (run_modern_hash_if_matched(algorithm, &ctx, pinned_cpu)) {
         free(input); lm_finish(); return 0;
     } else { lm_usage("parameter algorithm must be \"crc32\", \"siphash\", \"sha256\", \"blake3\", \"xxh3_64\", \"xxh64\" or \"crc32c\", got \"%s\"", algorithm); }
 #endif
@@ -858,6 +868,7 @@ int main(int argc, char **argv) {
     lm_observe_str("algorithm_run", algorithm_run);
     lm_observe_str("path_taken", p.path);
     lm_observe_str("input_handling", fixed ? "fixed_64" : "streaming");
+    if (pinned_cpu >= 0) lm_observe_u64("pinned_cpu", (uint64_t)pinned_cpu);
     lm_observed();
 
     lm_measure(run, &ctx);

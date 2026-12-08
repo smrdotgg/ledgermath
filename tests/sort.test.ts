@@ -60,8 +60,9 @@ describe("sort single-threaded and parallel modes", () => {
 			expect(checked.status, `${checked.stdout}${checked.stderr}`).toBe(0);
 		}
 
-		expect(observedOf(omitted)).toEqual({ bytes_per_repetition: Number(sizeBytes), threads_used: 1 });
-		expect(observedOf(one)).toEqual({ bytes_per_repetition: Number(sizeBytes), threads_used: 1 });
+		const firstCpu = Number(spawnSync("python3", ["-c", "import os; print(sorted(os.sched_getaffinity(0))[0])"], { encoding: "utf8" }).stdout.trim());
+		expect(observedOf(omitted)).toEqual({ bytes_per_repetition: Number(sizeBytes), threads_used: 1, pinned_cpu: firstCpu });
+		expect(observedOf(one)).toEqual({ bytes_per_repetition: Number(sizeBytes), threads_used: 1, pinned_cpu: firstCpu });
 		expect(observedOf(all)).toEqual({ bytes_per_repetition: Number(sizeBytes), threads_used: allowedCpus() });
 
 		expect(checksumOf(omitted)).toMatch(/^0x[0-9a-f]{16}$/);

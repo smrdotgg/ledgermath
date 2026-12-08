@@ -54,6 +54,7 @@ The longest Run is `sha256` of 100 MiB on `m5.large`, which lacks SHA extensions
 | `algorithm_run` | The function the measured loop calls: `crc32c` (legacy `crc32`), `crc32c-iscsi` (standard `crc32c`), `siphash-1-3`, `sha256`, `blake3`, `xxh3-64`, or `xxh64` |
 | `path_taken` | Execution path for this CPU and input size: `sse4.2`, `armv8-crc`, or `software` (`crc32` / `crc32c`), `scalar` (`siphash`, `xxh64`, short `xxh3_64`, or scalar `sha256`), `sha-ni` or `sha2-ce` (`sha256`), `avx512`, `avx2`, `sse4.1`, `sse2`, `neon`, or `portable` (`blake3`), and `avx512`, `avx2`, `sse2`, `neon`, or `scalar` (`xxh3_64`) |
 | `input_handling` | `fixed_64` for 64-byte runs of the July 2026 functions (`crc32`, `siphash`, `sha256`), or `streaming` for all other sizes and modern algorithms |
+| `pinned_cpu` | Linux CPU number the main thread pinned itself to |
 
 The input is allocated once, 64-byte aligned, `size_bytes` long. A repetition allocates nothing. Peak memory is about `size_bytes`.
 

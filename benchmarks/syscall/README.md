@@ -63,6 +63,7 @@ which says in `left_out` how many it leaves out.
 |---|---|
 | `call_made` | The call the measured loop makes |
 | `path_fs_type` | With `stat` only: `statfs()`'s `f_type` for the path, in hex. `0x1021994` is tmpfs, `0x58465342` XFS, `0xef53` ext4, `0x794c7630` overlayfs. The cost of `stat()` depends on the filesystem that answers it |
+| `pinned_cpu` | Linux CPU number the main thread pinned itself to |
 
 Whether `gettimeofday` went through the vDSO is not observed by the binary; the dump
 records the clock source (`current_clocksource`).

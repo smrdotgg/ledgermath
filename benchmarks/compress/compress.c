@@ -17,6 +17,7 @@
  *   level                 compression level used
  *   corpus                "structured_json_v1"
  *   library_version       upstream library version string (e.g. "zstd-1.6.0")
+ *   pinned_cpu            Linux CPU number the main thread pinned itself to
  *
  * Every run generates the exact same deterministic structured JSON log corpus
  * in memory (no external files), compresses it once, decompresses it back and
@@ -37,6 +38,7 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <sched.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -422,6 +424,14 @@ int main(int argc, char **argv) {
                  (unsigned long long)size_bytes);
     }
 
+    int cpus[CPU_SETSIZE];
+    int ncpus = lm_allowed_cpus(cpus, CPU_SETSIZE);
+    int pinned_cpu = -1;
+    if (ncpus > 0) {
+        lm_pin_to_cpu(cpus[0]);
+        pinned_cpu = cpus[0];
+    }
+
     size_t raw_len = (size_t)size_bytes;
     uint8_t *corpus = (uint8_t *)lm_alloc(64, raw_len);
     generate_structured_json_corpus(corpus, raw_len);
@@ -503,6 +513,7 @@ int main(int argc, char **argv) {
     lm_observe_u64("level", level);
     lm_observe_str("corpus", "structured_json_v1");
     lm_observe_str("library_version", lib_ver);
+    if (pinned_cpu >= 0) lm_observe_u64("pinned_cpu", (uint64_t)pinned_cpu);
     lm_observed();
     emit_observed_ratio(ratio);
 

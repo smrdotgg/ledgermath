@@ -861,6 +861,7 @@ describe.if(AVAILABLE)("s3_throughput", () => {
 			LM_PARAM_OBJECT_BYTES: String(2 * MiB),
 			LM_PARAM_KEY: `http_get/v1/${2 * MiB}`,
 			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_WARMUP_MS: "1500",
 			LM_PARAM_DURATION_MS: "300",
 			LM_PARAM_TIMEOUT_MS: "5000",
 		});
@@ -879,6 +880,37 @@ describe.if(AVAILABLE)("s3_throughput", () => {
 				expect(expectTrace(e, 2 * MiB).map(([, bytes]) => bytes).at(-1)).toBe(2 * MiB);
 			}
 		});
+	});
+
+	test("sustained 503 SlowDown triggers exponential jittered backoff without tight-looping or overrunning the deadline", () => {
+		const before = standinLog().length;
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("always503", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: "65536",
+			LM_PARAM_KEY: "http_get/v1/65536",
+			LM_PARAM_CONCURRENCY: "4",
+			LM_PARAM_DURATION_MS: "300",
+			LM_PARAM_TIMEOUT_MS: "2000",
+		});
+		expect(r.status).toBe(4);
+		checkStream(r, 1);
+		const samples = of(r, "throughput_sample");
+		expect(samples.length).toBe(2); // 1 warmup + 1 counted
+		for (const s of samples) {
+			expect(s.requests_ok).toBe(0);
+			expect(s.requests_failed as number).toBeGreaterThanOrEqual(4);
+			// Backoff must clamp cleanly to the 300 ms sample deadline (never overrun by a full backoff or timeout).
+			expect(s.duration_ns as number).toBeLessThan(650_000_000);
+		}
+		const obs1 = closing(r);
+		const count503 = (obs1.statuses as Record<string, number>)["503"] ?? 0;
+		expect(count503).toBe(obs1.requests_failed);
+		// With exponential jittered backoff (2 ms -> 50 ms cap), 4 workers over 2 x 300 ms
+		// send ~80-150 requests total instead of tight-looping thousands per second.
+		expect(count503).toBeGreaterThanOrEqual(8);
+		expect(count503).toBeLessThan(250);
+		expect(standinLog().slice(before).length).toBe(count503);
 	});
 
 	test("a traced request cut off at the hard deadline is written with the points it reached (none) and outcome cut", () => {

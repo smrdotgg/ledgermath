@@ -52,6 +52,7 @@ Under `--quick`, unset variables default to `zstd`, `compress`, level `1`, and `
 | `level` | Compression level used |
 | `corpus` | Deterministic corpus identifier: `structured_json_v1` |
 | `library_version` | Exact vendored library version (for example `zstd-1.6.0` or `lz4-1.11.1`) |
+| `pinned_cpu` | Linux CPU number the main thread pinned itself to |
 
 All buffers and contexts are allocated once before measuring. Peak memory is roughly three times `size_bytes` plus the library context.
 

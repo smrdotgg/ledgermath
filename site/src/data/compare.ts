@@ -362,7 +362,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 			{
 				key: "get-put",
 				title: "GET against PUT, 16 MiB objects",
-				note: "Parallel 16 MiB GETs of one object against PUTs of new keys spread across prefixes, HTTPS with an unsigned payload, on c8gn.24xlarge; P50 and P99 are per request",
+				note: "Parallel 16 MiB GETs (one object, except Express at 256 connections which spreads across 256 prefixes) against PUTs of new keys spread across prefixes, HTTPS with an unsigned payload, on c8gn.24xlarge; P50 and P99 are per request",
 				columns: ["p50", "p99", "rate", "cost"],
 				entries: [
 					s3Get("Standard GET, 64 connections", "s3_fixtures", { object_bytes: 16 * MIB, concurrency: 64 }, C8GN_24, ["Standard", "GET", "64 conns"]),
@@ -371,7 +371,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 					s3Put("Standard PUT, 256 connections", "s3_scratch", { object_bytes: 16 * MIB, concurrency: 256 }, C8GN_24, ["Standard", "PUT", "256 conns"]),
 					s3Get("Express GET, 64 connections", "s3_express", { object_bytes: 16 * MIB, concurrency: 64 }, C8GN_24, ["One Zone", "GET", "64 conns"]),
 					s3Put("Express PUT, 64 connections", "s3_express", { object_bytes: 16 * MIB, concurrency: 64 }, C8GN_24, ["One Zone", "PUT", "64 conns"]),
-					s3Get("Express GET, 256 connections", "s3_express", { object_bytes: 16 * MIB, concurrency: 256 }, C8GN_24, ["One Zone", "GET", "256 conns"]),
+					s3Get("Express GET, 256 connections", "s3_express", { object_bytes: 16 * MIB, key_mode: "spread_prefix", key_pool_size: 256, concurrency: 256 }, C8GN_24, ["One Zone", "GET", "spread prefixes", "256 conns"]),
 					s3Put("Express PUT, 256 connections", "s3_express", { object_bytes: 16 * MIB, concurrency: 256 }, C8GN_24, ["One Zone", "PUT", "256 conns"]),
 				],
 				charts: ["histogram"],
@@ -419,7 +419,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 			{
 				key: "tls",
 				title: "HTTPS against HTTP, and the checksum",
-				note: "S3 Standard, 16 MiB objects; HTTP is plaintext inside the VPC through its S3 gateway endpoint, still SigV4-signed. GETs verify each body with SHA-256 or CRC32C. The HTTPS, SHA-256 GET warms up for 3 s and counts five samples; the other three GETs warm up for 1.5 s and count three. Both PUT payloads are signed as UNSIGNED-PAYLOAD; the CRC32C one adds an x-amz-checksum-crc32c header",
+				note: "S3 Standard, 16 MiB objects; HTTP is plaintext inside the VPC through its S3 gateway endpoint, still SigV4-signed. GETs verify each body with SHA-256 or CRC32C. The HTTPS, SHA-256 GET warms up for 3 s and counts five samples; the other three GETs warm up for 1.5 s and count three. Plaintext HTTP PUTs sign with a full SHA-256 payload hash (AWS S3 rejects UNSIGNED-PAYLOAD over HTTP); HTTPS PUTs compare UNSIGNED-PAYLOAD with and without an x-amz-checksum-crc32c header",
 				columns: ["p50", "p99", "rate", "cost"],
 				entries: [
 					s3Get("GET, HTTPS, SHA-256", "s3_fixtures", { object_bytes: 16 * MIB, concurrency: 256 }, C8GN_24, ["Standard", "GET", "HTTPS", "SHA-256", "256 conns"]),
@@ -427,7 +427,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 					s3Get("GET, HTTP, CRC32C", "s3_fixtures", { object_bytes: 16 * MIB, concurrency: 256, scheme: "http", checksum: "crc32c" }, C8GN_24, ["Standard", "GET", "HTTP", "CRC32C", "256 conns"], ["range_bytes", "key_mode"]),
 					s3Get("GET, HTTP, SHA-256", "s3_fixtures", { object_bytes: 16 * MIB, concurrency: 256, scheme: "http", checksum: "sha256" }, C8GN_24, ["Standard", "GET", "HTTP", "SHA-256", "256 conns"], ["range_bytes", "key_mode"]),
 					s3Put("PUT, HTTPS", "s3_scratch", { object_bytes: 16 * MIB, concurrency: 128 }, C8I_24, ["Standard", "PUT", "HTTPS", "unsigned payload", "128 conns"]),
-					s3Put("PUT, HTTP", "s3_scratch", { object_bytes: 16 * MIB, concurrency: 128, scheme: "http" }, C8I_24, ["Standard", "PUT", "HTTP", "unsigned payload", "128 conns"]),
+					s3Put("PUT, HTTP", "s3_scratch", { object_bytes: 16 * MIB, concurrency: 128, scheme: "http", payload_hash: "sha256" }, C8I_24, ["Standard", "PUT", "HTTP", "SHA-256 payload", "128 conns"]),
 					s3Put("PUT, HTTPS, unsigned payload", "s3_scratch", { object_bytes: 16 * MIB, concurrency: 64 }, C8GN_24, ["Standard", "PUT", "HTTPS", "unsigned payload", "64 conns"]),
 					s3Put("PUT, HTTPS, CRC32C payload", "s3_scratch", { object_bytes: 16 * MIB, concurrency: 64, payload_hash: "crc32c" }, C8GN_24, ["Standard", "PUT", "HTTPS", "CRC32C payload", "64 conns"]),
 				],
@@ -733,14 +733,14 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 			{
 				key: "s3-express",
 				title: "S3 Express GET throughput, 16 MiB objects",
-				note: "Parallel GETs of one 16 MiB object from the S3 Express One Zone directory bucket, from 1 to 256 connections; each entry's sample window is shown on its row",
+				note: "Parallel GETs of 16 MiB objects from the S3 Express One Zone directory bucket, from 1 to 256 connections (256 connections spreads across a 256-prefix pool); each entry's sample window is shown on its row",
 				columns: ["p50", "p99", "rate", "cost"],
 				entries: [
 					s3Throughput("c8gn.24xlarge, 1 connection", "s3_express", 1, C8GN_24, ["One Zone", "300 Gigabit"]),
 					s3Throughput("c8gn.24xlarge, 16 connections", "s3_express", 16, C8GN_24, ["One Zone", "300 Gigabit"]),
 					s3Throughput("c8gn.24xlarge, 64 connections", "s3_express", 64, C8GN_24, ["One Zone", "300 Gigabit"]),
 					s3Throughput("c8gn.24xlarge, 128 connections", "s3_express", 128, C8GN_24, ["One Zone", "300 Gigabit"]),
-					s3Throughput("c8gn.24xlarge, 256 connections", "s3_express", 256, C8GN_24, ["One Zone", "300 Gigabit"]),
+					{ ...s3Get("c8gn.24xlarge, 256 connections", "s3_express", { concurrency: 256, object_bytes: 16 * MIB, key_mode: "spread_prefix", key_pool_size: 256 }, C8GN_24, ["One Zone", "300 Gigabit", "256 conns", "spread prefixes"]), show: ["duration_ms"] },
 					s3Throughput("c8i.24xlarge, 64 connections", "s3_express", 64, C8I_24, ["One Zone", "40000 Megabit"]),
 					s3Throughput("c8g.2xlarge, 64 connections", "s3_express", 64, C8G_2, ["One Zone", "up to 15 Gigabit"]),
 				],

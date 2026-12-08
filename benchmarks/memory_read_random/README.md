@@ -27,7 +27,7 @@ The benchmark's Series and figures are listed at [https://api.ledgermath.com/v1/
 | Variable | Scheduled | Meaning |
 |---|---|---|
 | `LM_PARAM_SIZE_BYTES` | `1073741824` (all), `4294967296` (`4xlarge`, `8xlarge`), `8589934592` (`16xlarge`, `24xlarge`) | Bytes of the buffer (multiple of 64, at least 128) |
-| `LM_PARAM_THREADS` | `1` | `1` reads on the main thread, unpinned. This is the only value implemented, and any other exits 2 |
+| `LM_PARAM_THREADS` | `1` | `1` reads on the main thread, pinned to the first allowed CPU. This is the only value implemented, and any other exits 2 |
 
 `--quick` uses 64 MiB when `LM_PARAM_SIZE_BYTES` is unset, which may fit in a large processor cache.
 
@@ -38,6 +38,7 @@ The benchmark's Series and figures are listed at [https://api.ledgermath.com/v1/
 | `bytes_per_repetition` | Bytes of the elements one repetition reads from: 64 per read, the cache line the read lands in |
 | `reads_per_repetition` | Elements one repetition reads, each exactly once |
 | `threads_used` | Threads that read: 1 |
+| `pinned_cpu` | Linux CPU number the main thread pinned itself to |
 
 The program also holds the shuffled order: 8 bytes per element (128 MiB per 1 GiB of buffer), read front to back during each repetition. Peak memory is about `1.13 * size_bytes`.
 

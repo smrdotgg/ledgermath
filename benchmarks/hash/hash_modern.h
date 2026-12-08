@@ -332,7 +332,7 @@ static uint64_t hash_modern_calibrate(lm_fn fn, void *ctx, uint64_t target_ns) {
 /* Returns true and runs the full benchmark (observed + lm_measure_fixed) when
  * `algorithm` is one of the modern hashing algorithms; returns false otherwise
  * so the caller falls through to the legacy algorithms or lm_usage(). */
-static bool run_modern_hash_if_matched(const char *algorithm, hash_ctx_t *ctx) {
+static bool run_modern_hash_if_matched(const char *algorithm, hash_ctx_t *ctx, int pinned_cpu) {
     const char *algorithm_run = NULL;
     const char *path_taken = NULL;
     lm_fn run = NULL;
@@ -389,6 +389,7 @@ static bool run_modern_hash_if_matched(const char *algorithm, hash_ctx_t *ctx) {
     lm_observe_str("algorithm_run", algorithm_run);
     lm_observe_str("path_taken", path_taken);
     lm_observe_str("input_handling", "streaming");
+    if (pinned_cpu >= 0) lm_observe_u64("pinned_cpu", (uint64_t)pinned_cpu);
     lm_observed();
 
     lm_measure_fixed(run, NULL, ctx, reps, 1);

@@ -372,6 +372,7 @@ function answers(label: string, command: () => string[], paths: Record<LegacyAlg
 					algorithm_run: { crc32: "crc32c", siphash: "siphash-1-3", sha256: "sha256" }[algorithm],
 					path_taken: paths[algorithm],
 					input_handling: size === 64 ? "fixed_64" : "streaming",
+					pinned_cpu: expect.any(Number),
 				});
 			}, RUN_TIMEOUT_MS);
 		}
@@ -383,6 +384,8 @@ function answers(label: string, command: () => string[], paths: Record<LegacyAlg
 				const obs = observedOf(ran);
 				expect(obs.bytes_per_repetition).toBe(size);
 				expect(obs.input_handling).toBe("streaming");
+				expect(typeof obs.pinned_cpu).toBe("number");
+				expect(obs.pinned_cpu).toBeGreaterThanOrEqual(0);
 				if (algorithm === "crc32c") expect(checksumOf(ran)).toBe(expected("crc32c", size));
 				else if (algorithm === "blake3") expect(checksumOf(ran)).toBe(BLAKE3_PATTERN_GOLDEN.find((v) => v.size === size)?.checksum);
 				else if (algorithm === "xxh3_64") expect(checksumOf(ran)).toBe(XXH3_PATTERN_GOLDEN.find((v) => v.size === size)?.checksum);

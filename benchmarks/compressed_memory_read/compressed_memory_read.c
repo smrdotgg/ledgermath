@@ -10,6 +10,7 @@
  *   compressed_bytes_per_repetition  compressed bytes one repetition reads
  *   blocks_verified                  blocks in the pool, each unpacked and checked at startup
  *   bits_per_value                   bits the largest value of a block needs, from the data
+ *   pinned_cpu                       Linux CPU number the main thread pinned itself to
  *
  * The unpack loop is the one the July 2026 proof of concept ran, unchanged.
  */
@@ -20,6 +21,7 @@
 
 #include "lm.h"
 
+#include <sched.h>
 #include <stdlib.h>
 
 #define BLOCK_LEN 256U
@@ -69,6 +71,14 @@ int main(int argc, char **argv) {
     if (blocks == 0) lm_usage("parameter blocks must be at least 1");
     if (bits != 8) lm_usage("parameter bits must be 8, the only width implemented, got %llu", (unsigned long long)bits);
 
+    int cpus[CPU_SETSIZE];
+    int ncpus = lm_allowed_cpus(cpus, CPU_SETSIZE);
+    int pinned_cpu = -1;
+    if (ncpus > 0) {
+        lm_pin_to_cpu(cpus[0]);
+        pinned_cpu = cpus[0];
+    }
+
     /* The block before packing: 0..255, as napkin-math's benchmark has it. */
     uint32_t source[BLOCK_LEN];
     for (uint32_t i = 0; i < BLOCK_LEN; i++) source[i] = i;
@@ -101,6 +111,7 @@ int main(int argc, char **argv) {
     lm_observe_u64("compressed_bytes_per_repetition", COMPRESSED_BYTES_PER_BLOCK);
     lm_observe_u64("blocks_verified", verified);
     lm_observe_u64("bits_per_value", unpacked_bits);
+    if (pinned_cpu >= 0) lm_observe_u64("pinned_cpu", (uint64_t)pinned_cpu);
     lm_observed();
 
     lm_measure(compressed_run, &ctx);

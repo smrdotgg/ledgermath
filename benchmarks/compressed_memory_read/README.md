@@ -67,6 +67,7 @@ which says in `left_out` how many it leaves out.
 | `compressed_bytes_per_repetition` | Bytes one repetition reads: 256 |
 | `blocks_verified` | Blocks in the pool, each unpacked and compared value by value with the source block at startup |
 | `bits_per_value` | The bits the largest unpacked value needs, computed from the unpacked data the way `bitpacking`'s `num_bits` does |
+| `pinned_cpu` | Linux CPU number the main thread pinned itself to |
 
 ## Findings
 

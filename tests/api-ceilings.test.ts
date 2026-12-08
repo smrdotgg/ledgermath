@@ -30,8 +30,8 @@
  * rose by the most its additions can add, whatever the Runs hold. A Series
  * file and a month file stay under their ceilings.
  *
- * For the current published catalog (PUBLISHED: 2,161 active scheduled + 438
- * retained historical = 2,599 Series, 522 of requests v1), the ceilings for
+ * For the current published catalog (PUBLISHED: 2,161 active scheduled + 442
+ * retained historical = 2,603 Series, 522 of requests v1), the ceilings for
  * v1/series.json (the list of Series) and v1/windows/*.json (a sliding-window
  * catalog) are derived directly from the writer (`apiJson` with
  * `shapes["series-list"]` and `shapes.window`): full base rows (`runs_v1` +
@@ -302,8 +302,9 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
  * retired Series identities still retained in published v1/series.json and v1/windows/*.json alongside active
  * schedule.json entries. Upgrading the 7x7 AWS Regions matrix from c8i.2xlarge to c8gn.8xlarge retired 438
  * c8i.2xlarge matrix Series identities (196 s3_throughput, 42 net_region_mesh, 6 remote ec2_launch_probe,
- * 194 http_get; 0 requests_v2, 0 EBS volume specs) while adding 497 c8gn.8xlarge identities (2,161 active
- * scheduled + 438 retained historical = 2,599 published Series identities total).
+ * 194 http_get; 0 requests_v2, 0 EBS volume specs) while adding 497 c8gn.8xlarge identities, and fixing the
+ * S3 HTTP payload hash and S3 Express 16 MiB spread pool replaced 4 more S3 ops Series identities (2,161 active
+ * scheduled + 442 retained historical = 2,603 published Series identities total).
  */
 const SCHEDULED = {
 	series: 2161,
@@ -313,9 +314,9 @@ const SCHEDULED = {
 	probes: { benchmarks: ["ec2_launch_probe"], series: 25 },
 };
 const RETAINED_HISTORICAL = {
-	series: 438,
+	series: 442,
 	requestsV1: 194,
-	ops: 244,
+	ops: 248,
 	requestsV2: 0,
 	probes: 6,
 	volumes: 0,
@@ -685,7 +686,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			headerBytes: 102_323,
 			firstRowDelta: 1_223,
 			eachRowDelta: 1_221,
-			baseRowsBound: 3_173_381,
+			baseRowsBound: 3_178_265,
 		});
 		const listBound =
 			headerBytes +
@@ -695,7 +696,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			PUBLISHED.requestsV2 * rowAdd({ requests_v2: summaries.requests_v2 }) +
 			PUBLISHED.probes * rowAdd({ probes_v1: summaries.probes_v1 }) +
 			PUBLISHED.series * (rowAdd({ economics_v1: summaries.economics_v1 }) + rowAdd({ findings_v1: summaries.findings_v1 }) + rowAdd({ findings_v2: summaries.findings_v2 }));
-		expect(listBound).toBe(13_715_275);
+		expect(listBound).toBe(13_741_399);
 		expect([ceiling("the list of Series") >= listBound, ceiling("the list of Series") - listBound < 2_000]).toEqual([true, true]);
 	});
 
@@ -772,8 +773,8 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		expect([ceiling("the table of contents") >= indexBound, ceiling("the table of contents") - indexBound < 2_000]).toEqual([true, true]);
 
 		// Sliding-window catalog (v1/windows/*.json): derived directly from the window writer (`apiJson` with
-		// `shapes.window`) for all PUBLISHED Series (2,161 active scheduled + 438 retained historical = 2,599 total:
-		// 522 requests_v1, 1,135 ops_v1, 95 requests_v2, 31 probes_v1), with worst-case schedule.json identity/params,
+		// `shapes.window`) for all PUBLISHED Series (2,161 active scheduled + 442 retained historical = 2,603 total:
+		// 522 requests_v1, 1,139 ops_v1, 95 requests_v2, 31 probes_v1), with worst-case schedule.json identity/params,
 		// full base rows and full requests_v1 / ops_v1 / requests_v2 / probes_v1 / economics_v1 / findings_v2 summaries,
 		// and up to WINDOW_GROUPS_MAX (32) distinct two-letter group IDs per window row ("AA".."BF", accounting for
 		// historical group IDs preserved across window filtering).
@@ -820,7 +821,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			windowHeaderBytes: 460,
 			windowFirstRowDelta: 1_487,
 			windowEachRowDelta: 1_485,
-			windowBaseRowsBound: 3_859_517,
+			windowBaseRowsBound: 3_865_457,
 		});
 		const windowReqV1 = { ...summaries.requests_v1, runs: MAX, groups: windowGroups };
 		const windowOps = { ...summaries.ops_v1, runs: MAX, groups: windowGroups };
@@ -835,7 +836,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			PUBLISHED.requestsV2 * windowRowAdd({ requests_v2: windowReqV2 }) +
 			PUBLISHED.probes * windowRowAdd({ probes_v1: windowProbes }) +
 			PUBLISHED.series * (windowRowAdd({ economics_v1: windowEcon }) + windowRowAdd({ findings_v2: summaries.findings_v2 }));
-		expect(windowBound).toBe(13_841_967);
+		expect(windowBound).toBe(13_868_655);
 		expect([ceiling("a sliding-window catalog") >= windowBound, ceiling("a sliding-window catalog") - windowBound < 2_000]).toEqual([true, true]);
 	});
 
