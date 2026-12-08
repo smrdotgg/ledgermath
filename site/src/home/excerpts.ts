@@ -1138,6 +1138,90 @@ const S3_THROUGHPUT: Excerpt = {
 	],
 };
 
+/**
+ * s3_put_throughput's timed PUT: from t0, the request to t1 after the response; a 2xx goes into the
+ * histogram. An object of at most 64 KiB (a 4 KiB PUT) goes in one write with its headers; a
+ * larger one sends its headers, then its body streamed 64 KiB at a time from the Fixture pattern.
+ */
+const S3_PUT_THROUGHPUT: Excerpt = {
+	path: "benchmarks/s3_put_throughput/s3_put_throughput.c",
+	from: 1119,
+	to: 1306,
+	lines: [
+		{ line: 1119, text: "    uint64_t t0 = lm_now_ns();" },
+		{ line: 1120, text: "    *out_t0 = t0;" },
+		GAP,
+		{ line: 1125, text: "    /* Fast path for small objects (<= 64 KiB): coalesce headers + body into a" },
+		{ line: 1126, text: "     * single write so 4 KiB PUTs fit in one TLS record / TCP burst. */" },
+		{ line: 1127, text: "    if (body_bytes <= STREAM_BUF_BYTES && hdr_len + (size_t)body_bytes <= sizeof(req_hdr)) {" },
+		{ line: 1128, text: "        fill_payload_chunk((unsigned char *)w->buf, 0, (size_t)body_bytes);" },
+		{ line: 1129, text: "        memcpy(req_hdr + hdr_len, w->buf, (size_t)body_bytes);" },
+		{ line: 1130, text: "        bool wok = conn_write_all(w, req_hdr, hdr_len + (size_t)body_bytes, deadline_ns, &fk, &late);" },
+		GAP,
+		{ line: 1138, text: "    } else {" },
+		{ line: 1139, text: "        bool wok = conn_write_all(w, req_hdr, hdr_len, deadline_ns, &fk, &late);" },
+		GAP,
+		{ line: 1147, text: "        uint64_t sent = 0;" },
+		{ line: 1148, text: "        while (sent < body_bytes) {" },
+		{ line: 1149, text: "            size_t chunk = (body_bytes - sent) < sizeof(w->buf) ? (size_t)(body_bytes - sent) : sizeof(w->buf);" },
+		{ line: 1150, text: "            fill_payload_chunk(w->buf, sent, chunk);" },
+		{ line: 1151, text: "            if (!conn_write_all(w, w->buf, chunk, deadline_ns, &fk, &late)) {" },
+		GAP,
+		{ line: 1162, text: "    if (!read_http_response(w, &resp, w->resp_body, sizeof(w->resp_body), deadline_ns, &fk, &late)) {" },
+		GAP,
+		{ line: 1170, text: "    uint64_t t1 = lm_now_ns();" },
+		{ line: 1171, text: "    *out_t1 = t1;" },
+		GAP,
+		{ line: 1296, text: "        bool answered = worker_do_put(w, target, \"\", P.object_bytes, &g_main_digest," },
+		{ line: 1297, text: "                                      g_sample_hard_deadline_ns, &status, NULL, 0," },
+		{ line: 1298, text: "                                      &t0, &t1, &fk, &late);" },
+		GAP,
+		{ line: 1302, text: "            if (status >= 200 && status < 300) {" },
+		{ line: 1303, text: "                w->sample_ok++;" },
+		{ line: 1304, text: "                w->sample_bytes += P.object_bytes;" },
+		{ line: 1305, text: "                record_sec_bytes(w, t1, P.object_bytes);" },
+		{ line: 1306, text: "                if (g_sample_counted) lm_hist_add(&w->lat, t1 >= t0 ? (t1 - t0) : 0);" },
+	],
+};
+
+/** s3_put_throughput's timed Multipart Upload: one sample from t_start to t_end, CreateMultipartUpload, the workers' parallel UploadParts between two barriers, then CompleteMultipartUpload. */
+const S3_PUT_THROUGHPUT_MPU: Excerpt = {
+	path: "benchmarks/s3_put_throughput/s3_put_throughput.c",
+	from: 2337,
+	to: 2414,
+	lines: [
+		{ line: 2337, text: "            uint64_t t_start = lm_now_ns();" },
+		GAP,
+		{ line: 2340, text: "            /* 1. CreateMultipartUpload */" },
+		{ line: 2341, text: "            unsigned create_status = 0;" },
+		{ line: 2342, text: "            int create_fk = -1;" },
+		{ line: 2343, text: "            uint64_t create_dl = deadline_after_ms(lm_s3_monotonic_ns(), P.timeout_ms, g_mpu_work_deadline_ns);" },
+		{ line: 2344, text: "            create_ok = ctrl_create_mpu(ctrl, g_mpu_target_key, create_dl," },
+		{ line: 2345, text: "                                        upload_id, sizeof(upload_id)," },
+		{ line: 2346, text: "                                        &create_status, &create_fk);" },
+		{ line: 2347, text: "            uint64_t t_create_end = lm_now_ns();" },
+		GAP,
+		{ line: 2356, text: "                /* 2. Parallel UploadPart */" },
+		{ line: 2357, text: "                atomic_store_explicit(&g_mpu_next_part, 1, memory_order_relaxed);" },
+		{ line: 2358, text: "                atomic_store_explicit(&g_mpu_abort, false, memory_order_relaxed);" },
+		{ line: 2359, text: "                g_task = TASK_MPU_PARTS;" },
+		{ line: 2360, text: "" },
+		{ line: 2361, text: "                uint64_t t_parts_start = lm_now_ns();" },
+		{ line: 2362, text: "                pthread_barrier_wait(&g_start_barrier);" },
+		{ line: 2363, text: "                pthread_barrier_wait(&g_end_barrier);" },
+		{ line: 2364, text: "                uint64_t t_parts_end = lm_now_ns();" },
+		GAP,
+		{ line: 2396, text: "                    uint64_t t_comp_start = lm_now_ns();" },
+		{ line: 2397, text: "                    complete_ok = ctrl_complete_mpu(ctrl, g_mpu_target_key, g_mpu_upload_id_enc," },
+		{ line: 2398, text: "                                                    comp_dl, &comp_status, &comp_fk," },
+		{ line: 2399, text: "                                                    &xml_err, &complete_sent, &complete_ambiguous," },
+		{ line: 2400, text: "                                                    &ctrl->digest_acc);" },
+		{ line: 2401, text: "                    uint64_t t_comp_end = lm_now_ns();" },
+		GAP,
+		{ line: 2414, text: "            uint64_t t_end = lm_now_ns();" },
+	],
+};
+
 /** Every excerpt, by id. */
 export const EXCERPTS: Readonly<Record<string, Excerpt>> = {
 	"hash-sha256-64-x86": HASH_SHA256_64_X86,
@@ -1174,6 +1258,8 @@ export const EXCERPTS: Readonly<Record<string, Excerpt>> = {
 	"http-get-new": HTTP_GET_NEW,
 	"http-put": HTTP_PUT,
 	"s3-throughput": S3_THROUGHPUT,
+	"s3-put-throughput": S3_PUT_THROUGHPUT,
+	"s3-put-throughput-mpu": S3_PUT_THROUGHPUT_MPU,
 };
 
 /** Whether an instance type is a Graviton (arm64) one: c8g, i4g, m6gd, c7gn. */
@@ -1233,6 +1319,8 @@ export function excerptId(benchmark: string, params: Readonly<Record<string, unk
 			return p("connection") === "new" ? undefined : "http-head";
 		case "http_get":
 			return p("connection") === "new" ? "http-get-new" : "http-get-reused";
+		case "s3_put_throughput":
+			return p("mode") === "mpu" ? "s3-put-throughput-mpu" : "s3-put-throughput";
 		default:
 			return benchmark.replace(/_/g, "-");
 	}

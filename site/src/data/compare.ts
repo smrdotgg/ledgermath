@@ -15,9 +15,9 @@
  * Plain TypeScript with no file system: the build (scripts/build.ts), the checks
  * (scripts/check-figures.ts) and the pages (src/compare/Page.tsx) all import it.
  */
-import { formatBytes, formatCount } from "./figures";
-import { opData, type OpData, type OpRow, speedOf } from "./ops";
-import { candidates, cellOf, type CostKey, expressLocalityBadge, matchesRow, type RowDef, TIMETABLE_ROWS, withLocalityBadge } from "./timetable";
+import { formatBytes } from "./figures";
+import { millis, opData, type OpData, type OpRow, speedOf } from "./ops";
+import { candidates, cellOf, type CostKey, expressLocalityBadge, matchesRow, type RowDef, S3_THROUGHPUT_VARIANTS, TIMETABLE_ROWS, withLocalityBadge } from "./timetable";
 import { comparePath, SHOWDOWN_META, type ShowdownMeta } from "./showdowns";
 import { instanceTypeOf, regionOf, type SeriesRow } from "./tree";
 
@@ -54,7 +54,7 @@ type EntryDef = {
 const SHOWN_PARAMS = {
 	span_bytes: (v: number) => `${bytes(v)} span`,
 	file_bytes: (v: number) => `${bytes(v)} file`,
-	duration_ms: (v: number) => `${formatCount(v).full} ms window`,
+	duration_ms: (v: number) => `${millis(v)} window`,
 } as const;
 const bytes = (v: number) => {
 	const b = formatBytes(v);
@@ -74,8 +74,8 @@ type SectionDef = {
 	sameMachine?: boolean;
 	/** A race of the entries (src/race): their P50s (and P99s) as balls crossing one track, or their median rates. Only where a linear track reads: never across a spread of thousands. */
 	race?: "latency" | "throughput";
-	/** A saturation sweep: the Series of BENCHMARK holding PARAMS, on the machine types the entries were taken on, along SWEEP. */
-	sweep?: { benchmark: string; params: Record<string, Scalar | readonly Scalar[]>; services?: readonly (string | null)[]; title: string };
+	/** A saturation sweep: the Series of BENCHMARK holding PARAMS and naming none of WITHOUT, on the machine types the entries were taken on, along SWEEP. */
+	sweep?: { benchmark: string; params: Record<string, Scalar | readonly Scalar[]>; without?: readonly string[]; services?: readonly (string | null)[]; title: string };
 };
 
 type ShowdownDef = ShowdownMeta & {
@@ -183,9 +183,49 @@ const peerThroughput = (label: string, scope: "same_az" | "cross_az", streams: n
 const s3Throughput = (label: string, service: string, concurrency: number, machines: readonly string[], badges: readonly string[]): EntryDef => ({
 	label,
 	badges: [...badges, `${concurrency} ${concurrency === 1 ? "conn" : "conns"}`],
-	select: { benchmark: "s3_throughput", service, params: { auth: service === "s3_express" ? "s3express" : "sigv4", concurrency, object_bytes: 16 * MIB }, metric: "get_latency" },
+	select: { benchmark: "s3_throughput", service, params: { auth: authOf(service), concurrency, object_bytes: 16 * MIB }, without: S3_THROUGHPUT_VARIANTS, metric: "get_latency" },
 	machines,
 	show: ["duration_ms"],
+});
+
+/** The auth a Service's bucket takes: S3 Express One Zone's session token, else SigV4. */
+const authOf = (service: string) => (service === "s3_express" ? "s3express" : "sigv4");
+
+/** Why an S3 throughput entry of the 2026-12 schedule may have no Series yet. */
+const S3_GET_PENDING = "scheduled, awaiting its first Run";
+const S3_PUT_PENDING = "s3_put_throughput is scheduled here, awaiting its first Run";
+const S3_SOAK_PENDING = "a daily 6-minute soak on m6id.2xlarge, awaiting its first Run";
+
+/**
+ * An s3_throughput entry against SERVICE's bucket: PARAMS as scheduled, naming none of WITHOUT
+ * (by default every variant param PARAMS does not set), on MACHINES. A Range GET (range_bytes)
+ * is read by its range_latency metric, any other by get_latency.
+ */
+const s3Get = (label: string, service: string, params: Record<string, Scalar>, machines: readonly string[], badges: readonly string[], without: readonly string[] = S3_THROUGHPUT_VARIANTS.filter((key) => !(key in params))): EntryDef => ({
+	label,
+	badges,
+	select: { benchmark: "s3_throughput", service, params: { auth: authOf(service), ...params }, without, metric: params.range_bytes ? "range_latency" : "get_latency" },
+	machines,
+	pending: machines === M6ID ? S3_SOAK_PENDING : S3_GET_PENDING,
+	...("duration_ms" in params ? { show: ["duration_ms"] as const } : {}),
+});
+
+/**
+ * An s3_put_throughput entry against SERVICE's bucket (s3_scratch or s3_express): HTTPS, an
+ * unsigned payload and keys spread across prefixes unless PARAMS says otherwise, on MACHINES.
+ * A Multipart Upload (mode mpu) is read by its part_latency metric, a PUT by put_latency.
+ */
+const s3Put = (label: string, service: string, params: Record<string, Scalar>, machines: readonly string[], badges: readonly string[]): EntryDef => ({
+	label,
+	badges,
+	select: {
+		benchmark: "s3_put_throughput",
+		service,
+		params: { auth: authOf(service), mode: "put", key_mode: "spread_prefix", scheme: "https", payload_hash: "unsigned", ...params },
+		metric: params.mode === "mpu" ? "part_latency" : "put_latency",
+	},
+	machines,
+	pending: S3_PUT_PENDING,
 });
 
 const meta = (slug: string): ShowdownMeta => SHOWDOWN_META.find((m) => m.slug === slug)!;
@@ -311,13 +351,118 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 				columns: ["p50", "p99", "rate", "cost"],
 				sameMachine: true,
 				entries: [
-					{ label: "Standard, 1 connection", badges: ["Standard", "1 conn"], select: { benchmark: "s3_throughput", service: "s3_fixtures", params: { auth: "sigv4", concurrency: 1, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
-					{ label: "Express, 1 connection", badges: ["One Zone", "1 conn"], select: { benchmark: "s3_throughput", service: "s3_express", params: { auth: "s3express", concurrency: 1, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
-					{ label: "Standard, 64 connections", badges: ["Standard", "64 conns"], select: { benchmark: "s3_throughput", service: "s3_fixtures", params: { auth: "sigv4", concurrency: 64, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
-					{ label: "Express, 64 connections", badges: ["One Zone", "64 conns"], select: { benchmark: "s3_throughput", service: "s3_express", params: { auth: "s3express", concurrency: 64, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
+					{ label: "Standard, 1 connection", badges: ["Standard", "1 conn"], select: { benchmark: "s3_throughput", service: "s3_fixtures", params: { auth: "sigv4", concurrency: 1, object_bytes: 16 * MIB }, without: S3_THROUGHPUT_VARIANTS, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
+					{ label: "Express, 1 connection", badges: ["One Zone", "1 conn"], select: { benchmark: "s3_throughput", service: "s3_express", params: { auth: "s3express", concurrency: 1, object_bytes: 16 * MIB }, without: S3_THROUGHPUT_VARIANTS, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
+					{ label: "Standard, 64 connections", badges: ["Standard", "64 conns"], select: { benchmark: "s3_throughput", service: "s3_fixtures", params: { auth: "sigv4", concurrency: 64, object_bytes: 16 * MIB }, without: S3_THROUGHPUT_VARIANTS, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
+					{ label: "Express, 64 connections", badges: ["One Zone", "64 conns"], select: { benchmark: "s3_throughput", service: "s3_express", params: { auth: "s3express", concurrency: 64, object_bytes: 16 * MIB }, without: S3_THROUGHPUT_VARIANTS, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
 				],
-				sweep: { benchmark: "s3_throughput", params: { object_bytes: 16 * MIB }, services: ["s3_fixtures", "s3_express"], title: "16 MiB GETs, 1 to 256 connections" },
+				sweep: { benchmark: "s3_throughput", params: { object_bytes: 16 * MIB }, without: S3_THROUGHPUT_VARIANTS, services: ["s3_fixtures", "s3_express"], title: "16 MiB GETs, 1 to 256 connections" },
 				race: "throughput",
+			},
+			{
+				key: "get-put",
+				title: "GET against PUT, 16 MiB objects",
+				note: "Parallel 16 MiB GETs of one object against PUTs of new keys spread across prefixes, HTTPS with an unsigned payload, on c8gn.24xlarge; P50 and P99 are per request",
+				columns: ["p50", "p99", "rate", "cost"],
+				entries: [
+					s3Get("Standard GET, 64 connections", "s3_fixtures", { object_bytes: 16 * MIB, concurrency: 64 }, C8GN_24, ["Standard", "GET", "64 conns"]),
+					s3Put("Standard PUT, 64 connections", "s3_scratch", { object_bytes: 16 * MIB, concurrency: 64 }, C8GN_24, ["Standard", "PUT", "64 conns"]),
+					s3Get("Standard GET, 256 connections", "s3_fixtures", { object_bytes: 16 * MIB, concurrency: 256 }, C8GN_24, ["Standard", "GET", "256 conns"]),
+					s3Put("Standard PUT, 256 connections", "s3_scratch", { object_bytes: 16 * MIB, concurrency: 256 }, C8GN_24, ["Standard", "PUT", "256 conns"]),
+					s3Get("Express GET, 64 connections", "s3_express", { object_bytes: 16 * MIB, concurrency: 64 }, C8GN_24, ["One Zone", "GET", "64 conns"]),
+					s3Put("Express PUT, 64 connections", "s3_express", { object_bytes: 16 * MIB, concurrency: 64 }, C8GN_24, ["One Zone", "PUT", "64 conns"]),
+					s3Get("Express GET, 256 connections", "s3_express", { object_bytes: 16 * MIB, concurrency: 256 }, C8GN_24, ["One Zone", "GET", "256 conns"]),
+					s3Put("Express PUT, 256 connections", "s3_express", { object_bytes: 16 * MIB, concurrency: 256 }, C8GN_24, ["One Zone", "PUT", "256 conns"]),
+				],
+				charts: ["histogram"],
+				sweep: {
+					benchmark: "s3_put_throughput",
+					params: { mode: "put", object_bytes: 16 * MIB, key_mode: "spread_prefix", scheme: "https", payload_hash: "unsigned" },
+					services: ["s3_scratch", "s3_express"],
+					title: "16 MiB PUTs, 1 to 256 connections",
+				},
+				race: "throughput",
+			},
+			{
+				key: "large-object",
+				title: "One large object: Range GET against Multipart Upload",
+				note: "Each sample moves one 1 GiB or 10 GiB object end to end on c8gn.24xlarge: a GET in parallel 16 MiB ranges, or a Multipart Upload of 64 MiB parts, create to complete; P50 and P99 are per range or per part",
+				columns: ["p50", "p99", "rate", "cost"],
+				entries: [
+					s3Get("Standard Range GET, 1 GiB", "s3_fixtures", { object_bytes: 1024 * MIB, range_bytes: 16 * MIB, concurrency: 128, checksum: "crc32c" }, C8GN_24, ["Standard", "16 MiB ranges", "128 conns"]),
+					s3Put("Standard Multipart Upload, 1 GiB", "s3_scratch", { mode: "mpu", object_bytes: 1024 * MIB, part_bytes: 64 * MIB, concurrency: 64 }, C8GN_24, ["Standard", "64 MiB parts", "64 conns"]),
+					s3Get("Express Range GET, 1 GiB", "s3_express", { object_bytes: 1024 * MIB, range_bytes: 16 * MIB, concurrency: 128, checksum: "crc32c" }, C8GN_24, ["One Zone", "16 MiB ranges", "128 conns"]),
+					s3Put("Express Multipart Upload, 1 GiB", "s3_express", { mode: "mpu", object_bytes: 1024 * MIB, part_bytes: 64 * MIB, concurrency: 64 }, C8GN_24, ["One Zone", "64 MiB parts", "64 conns"]),
+					s3Get("Standard Range GET, 10 GiB", "s3_fixtures", { object_bytes: 10240 * MIB, range_bytes: 16 * MIB, concurrency: 128, checksum: "crc32c" }, C8GN_24, ["Standard", "16 MiB ranges", "128 conns"]),
+					s3Put("Standard Multipart Upload, 10 GiB", "s3_scratch", { mode: "mpu", object_bytes: 10240 * MIB, part_bytes: 64 * MIB, concurrency: 128 }, C8GN_24, ["Standard", "64 MiB parts", "128 conns"]),
+					s3Get("Express Range GET, 10 GiB", "s3_express", { object_bytes: 10240 * MIB, range_bytes: 16 * MIB, concurrency: 128, checksum: "crc32c" }, C8GN_24, ["One Zone", "16 MiB ranges", "128 conns"]),
+					s3Put("Express Multipart Upload, 10 GiB", "s3_express", { mode: "mpu", object_bytes: 10240 * MIB, part_bytes: 64 * MIB, concurrency: 128 }, C8GN_24, ["One Zone", "64 MiB parts", "128 conns"]),
+				],
+				charts: ["histogram"],
+				race: "throughput",
+			},
+			{
+				key: "key-pool",
+				title: "One hot key against prefix pools",
+				note: "S3 Standard on c8gn.24xlarge: 64 MiB GETs at 256 connections of one key, of 256 keys under one prefix, and of 256 keys under 256 prefixes; 16 MiB PUTs at 64 connections of new keys under one prefix and under 256 prefixes",
+				columns: ["p50", "p99", "rate", "cost"],
+				entries: [
+					s3Get("GET, one hot key", "s3_fixtures", { object_bytes: 64 * MIB, key_mode: "single", concurrency: 256, checksum: "crc32c" }, C8GN_24, ["Standard", "GET", "single key", "256 conns"], ["range_bytes", "scheme"]),
+					s3Get("GET, 256 keys, one prefix", "s3_fixtures", { object_bytes: 64 * MIB, key_mode: "single_prefix", key_pool_size: 256, concurrency: 256, checksum: "crc32c" }, C8GN_24, ["Standard", "GET", "one prefix", "256 conns"], ["range_bytes", "scheme"]),
+					s3Get("GET, 256 keys, 256 prefixes", "s3_fixtures", { object_bytes: 64 * MIB, key_mode: "spread_prefix", key_pool_size: 256, concurrency: 256, checksum: "crc32c" }, C8GN_24, ["Standard", "GET", "spread prefixes", "256 conns"], ["range_bytes", "scheme"]),
+					s3Put("PUT, one prefix", "s3_scratch", { object_bytes: 16 * MIB, key_mode: "single_prefix", concurrency: 64 }, C8GN_24, ["Standard", "PUT", "one prefix", "64 conns"]),
+					s3Put("PUT, 256 prefixes", "s3_scratch", { object_bytes: 16 * MIB, key_mode: "spread_prefix", concurrency: 64 }, C8GN_24, ["Standard", "PUT", "spread prefixes", "64 conns"]),
+				],
+				charts: ["histogram"],
+				race: "throughput",
+			},
+			{
+				key: "tls",
+				title: "HTTPS against HTTP, and the checksum",
+				note: "S3 Standard, 16 MiB objects; HTTP is plaintext inside the VPC through its S3 gateway endpoint, still SigV4-signed. GETs verify each body with SHA-256 or CRC32C. The HTTPS, SHA-256 GET warms up for 3 s and counts five samples; the other three GETs warm up for 1.5 s and count three. Both PUT payloads are signed as UNSIGNED-PAYLOAD; the CRC32C one adds an x-amz-checksum-crc32c header",
+				columns: ["p50", "p99", "rate", "cost"],
+				entries: [
+					s3Get("GET, HTTPS, SHA-256", "s3_fixtures", { object_bytes: 16 * MIB, concurrency: 256 }, C8GN_24, ["Standard", "GET", "HTTPS", "SHA-256", "256 conns"]),
+					s3Get("GET, HTTPS, CRC32C", "s3_fixtures", { object_bytes: 16 * MIB, concurrency: 256, scheme: "https", checksum: "crc32c" }, C8GN_24, ["Standard", "GET", "HTTPS", "CRC32C", "256 conns"], ["range_bytes", "key_mode"]),
+					s3Get("GET, HTTP, CRC32C", "s3_fixtures", { object_bytes: 16 * MIB, concurrency: 256, scheme: "http", checksum: "crc32c" }, C8GN_24, ["Standard", "GET", "HTTP", "CRC32C", "256 conns"], ["range_bytes", "key_mode"]),
+					s3Get("GET, HTTP, SHA-256", "s3_fixtures", { object_bytes: 16 * MIB, concurrency: 256, scheme: "http", checksum: "sha256" }, C8GN_24, ["Standard", "GET", "HTTP", "SHA-256", "256 conns"], ["range_bytes", "key_mode"]),
+					s3Put("PUT, HTTPS", "s3_scratch", { object_bytes: 16 * MIB, concurrency: 128 }, C8I_24, ["Standard", "PUT", "HTTPS", "unsigned payload", "128 conns"]),
+					s3Put("PUT, HTTP", "s3_scratch", { object_bytes: 16 * MIB, concurrency: 128, scheme: "http" }, C8I_24, ["Standard", "PUT", "HTTP", "unsigned payload", "128 conns"]),
+					s3Put("PUT, HTTPS, unsigned payload", "s3_scratch", { object_bytes: 16 * MIB, concurrency: 64 }, C8GN_24, ["Standard", "PUT", "HTTPS", "unsigned payload", "64 conns"]),
+					s3Put("PUT, HTTPS, CRC32C payload", "s3_scratch", { object_bytes: 16 * MIB, concurrency: 64, payload_hash: "crc32c" }, C8GN_24, ["Standard", "PUT", "HTTPS", "CRC32C payload", "64 conns"]),
+				],
+				charts: ["histogram"],
+			},
+			{
+				key: "small-rps",
+				title: "Small objects, 4 KiB",
+				note: "Parallel 4 KiB GETs and PUTs on c8i.24xlarge, keys spread across prefixes; each request moves 4 KiB, so the rate is 4 KiB times the requests per second",
+				columns: ["p50", "p99", "rate", "cost"],
+				entries: [
+					s3Get("Standard GET, 64 connections", "s3_fixtures", { object_bytes: 4096, key_mode: "spread_prefix", key_pool_size: 256, concurrency: 64, checksum: "crc32c" }, C8I_24, ["Standard", "GET", "64 conns"], ["range_bytes", "scheme"]),
+					s3Get("Express GET, 64 connections", "s3_express", { object_bytes: 4096, key_mode: "spread_prefix", key_pool_size: 256, concurrency: 64, checksum: "crc32c" }, C8I_24, ["One Zone", "GET", "64 conns"], ["range_bytes", "scheme"]),
+					s3Put("Standard PUT, 64 connections", "s3_scratch", { object_bytes: 4096, concurrency: 64 }, C8I_24, ["Standard", "PUT", "64 conns"]),
+					s3Put("Express PUT, 64 connections", "s3_express", { object_bytes: 4096, concurrency: 64 }, C8I_24, ["One Zone", "PUT", "64 conns"]),
+					s3Get("Standard GET, 256 connections", "s3_fixtures", { object_bytes: 4096, key_mode: "spread_prefix", key_pool_size: 256, concurrency: 256, checksum: "crc32c" }, C8I_24, ["Standard", "GET", "256 conns"], ["range_bytes", "scheme"]),
+					s3Get("Express GET, 256 connections", "s3_express", { object_bytes: 4096, key_mode: "spread_prefix", key_pool_size: 256, concurrency: 256, checksum: "crc32c" }, C8I_24, ["One Zone", "GET", "256 conns"], ["range_bytes", "scheme"]),
+				],
+				charts: ["tail", "histogram"],
+				race: "throughput",
+			},
+			{
+				key: "soak",
+				title: "Sustained reads: a 6-minute soak against short windows",
+				note: "S3 Standard, 64 MiB GETs of 256 keys under 256 prefixes, CRC32C; each row's sample window is shown on it. Each rate is the median across the row's counted Runs; a soak Run gives the average throughput of its one 6-minute sample, and also records one rate per second",
+				columns: ["p50", "p99", "rate", "cost"],
+				entries: [
+					s3Get("m6id.2xlarge, 6-minute soak", "s3_fixtures", { object_bytes: 64 * MIB, key_mode: "spread_prefix", key_pool_size: 256, concurrency: 64, checksum: "crc32c", duration_ms: 360000 }, M6ID, ["Standard", "64 conns"], ["range_bytes", "scheme"]),
+					s3Get("c6i.8xlarge, short window", "s3_fixtures", { object_bytes: 64 * MIB, key_mode: "spread_prefix", key_pool_size: 256, concurrency: 64, checksum: "crc32c", duration_ms: 3000 }, ["c6i.8xlarge"], ["Standard", "64 conns"], ["range_bytes", "scheme"]),
+					s3Get("c8i.24xlarge, short window", "s3_fixtures", { object_bytes: 64 * MIB, key_mode: "spread_prefix", key_pool_size: 256, concurrency: 128, checksum: "crc32c", duration_ms: 3000 }, C8I_24, ["Standard", "128 conns"], ["range_bytes", "scheme"]),
+					s3Get("c8i.24xlarge, 10-second window", "s3_fixtures", { object_bytes: 64 * MIB, key_mode: "spread_prefix", key_pool_size: 256, concurrency: 128, checksum: "crc32c", duration_ms: 10000 }, C8I_24, ["Standard", "128 conns"], ["range_bytes", "scheme"]),
+					s3Get("c8gn.24xlarge, 10-second window", "s3_fixtures", { object_bytes: 64 * MIB, key_mode: "spread_prefix", key_pool_size: 256, concurrency: 128, checksum: "crc32c", duration_ms: 10000 }, C8GN_24, ["Standard", "128 conns"], ["range_bytes", "scheme"]),
+					s3Get("c8a.24xlarge, 10-second window", "s3_fixtures", { object_bytes: 64 * MIB, key_mode: "spread_prefix", key_pool_size: 256, concurrency: 128, checksum: "crc32c", duration_ms: 10000 }, ["c8a.24xlarge"], ["Standard", "128 conns"], ["range_bytes", "scheme"]),
+				],
+				charts: ["histogram"],
 			},
 			{
 				key: "az",
@@ -583,7 +728,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 					s3Throughput("c8g.2xlarge, 64 connections", "s3_fixtures", 64, C8G_2, ["Standard", "up to 15 Gigabit"]),
 				],
 				charts: ["histogram"],
-				sweep: { benchmark: "s3_throughput", params: { object_bytes: 16 * MIB }, services: ["s3_fixtures"], title: "16 MiB GETs from S3 Standard, 1 to 256 connections" },
+				sweep: { benchmark: "s3_throughput", params: { object_bytes: 16 * MIB }, without: S3_THROUGHPUT_VARIANTS, services: ["s3_fixtures"], title: "16 MiB GETs from S3 Standard, 1 to 256 connections" },
 			},
 			{
 				key: "s3-express",
@@ -761,7 +906,8 @@ export function compareData(series: readonly SeriesRow[], region: string, machin
 						regionOf(row) === region &&
 						boxes.has(instanceTypeOf(row) ?? "") &&
 						(s.services ? s.services.includes(row.service) : true) &&
-						matchesParams(row, s.params),
+						matchesParams(row, s.params) &&
+						!(s.without ?? []).some((key) => key in row.params),
 				);
 				if (rows.length > 0) sweep = { op: opData(s.benchmark, rows, region, machineOrder, { cost: show.costs?.[s.benchmark] }), title: s.title };
 			}

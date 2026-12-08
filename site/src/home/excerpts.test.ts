@@ -64,6 +64,9 @@ describe("code excerpts", () => {
 		used.add(excerptId("memory_stream", { array_bytes: 1073741824, kernel: "triad", threads: "all", numa: "local" }, false));
 		used.add(excerptId("memory_stream", { array_bytes: 1073741824, kernel: "triad", threads: 1, numa: "local" }, false));
 		used.add(excerptId("sort", { size_bytes: 536870912, threads: "all" }, false));
+		// s3_put_throughput has no timetable row: its PUT and Multipart Upload Series show their own excerpts on /op and /compare.
+		used.add(excerptId("s3_put_throughput", { mode: "put", object_bytes: 16777216 }, false));
+		used.add(excerptId("s3_put_throughput", { mode: "mpu", object_bytes: 1073741824, part_bytes: 67108864 }, true));
 		expect(Object.keys(EXCERPTS).filter((id) => !used.has(id))).toEqual([]);
 	});
 
@@ -77,6 +80,19 @@ describe("code excerpts", () => {
 		expect(excerptId("sort", { size_bytes: 536870912, threads: "all" }, false)).toBe("sort-all");
 		expect(excerptId("sort", { size_bytes: 536870912, threads: "all" }, true)).toBe("sort-all");
 		expect(EXCERPTS["sort-all"]!.lines.some((l) => "text" in l && l.text.includes("sort_pool_run"))).toBe(true);
+	});
+
+	test("s3_put_throughput's PUT and Multipart Upload Series resolve to their own excerpts on both architectures", () => {
+		for (const arm of [false, true]) {
+			expect(excerptId("s3_put_throughput", { mode: "put", object_bytes: 4096 }, arm)).toBe("s3-put-throughput");
+			expect(excerptId("s3_put_throughput", { mode: "mpu", object_bytes: 10737418240, part_bytes: 67108864 }, arm)).toBe("s3-put-throughput-mpu");
+		}
+		expect(EXCERPTS["s3-put-throughput"]!.lines.some((l) => "text" in l && l.text.includes("lm_hist_add"))).toBe(true);
+		// A 4 KiB PUT's single write of headers and body, and a larger PUT's streamed body: both branches, since one excerpt serves every size.
+		const text = EXCERPTS["s3-put-throughput"]!.lines.flatMap((l) => ("text" in l ? [l.text] : []));
+		expect(text.some((t) => t.includes("hdr_len + (size_t)body_bytes, deadline_ns"))).toBe(true);
+		expect(text.some((t) => t.includes("while (sent < body_bytes)"))).toBe(true);
+		expect(EXCERPTS["s3-put-throughput-mpu"]!.lines.some((l) => "text" in l && l.text.includes("ctrl_complete_mpu"))).toBe(true);
 	});
 
 	test("hash's SHA-256 on m5.large (Skylake, no SHA-NI) shows the scalar loop it runs, of 64 B and of more", () => {

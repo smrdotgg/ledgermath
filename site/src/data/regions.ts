@@ -10,7 +10,7 @@
  * and across two (net_rtt, net_throughput), each figure a cell chosen by the same rule on the first
  * machine type of the peers' that has one, and the transfer price economics v1 gives each.
  */
-import { AWS_REGIONS, type Cells, candidates, cellOf, type RowDef, s3FixturesService, selectCells, type TimetableCell, type TimetableRow } from "./timetable";
+import { AWS_REGIONS, type Cells, S3_THROUGHPUT_VARIANTS, candidates, cellOf, type RowDef, s3FixturesService, selectCells, type TimetableCell, type TimetableRow } from "./timetable";
 import type { SeriesRow } from "./tree";
 
 /** The one machine type every matrix is measured on: the remote Regions run only it. */
@@ -34,6 +34,7 @@ const S3_THROUGHPUT = (concurrency: number): MatrixDef => ({
 		label: `S3 Standard GET throughput, ${concurrency} connections`,
 		benchmark: "s3_throughput",
 		params: { auth: "sigv4", concurrency, object_bytes: 16777216, duration_ms: 2000 },
+		without: S3_THROUGHPUT_VARIANTS,
 		metric: "get_latency",
 		rate: true,
 		cost: "usd_per_gb_s",
