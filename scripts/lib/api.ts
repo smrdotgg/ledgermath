@@ -74,7 +74,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 
-import type { EconomicsFile, Figure, SeriesEconomics } from "../../methods/economics/v1";
+import { type EconomicsFile, type Figure, normalizeSeriesEconomics, type SeriesEconomics } from "../../methods/economics/v1";
 import type { Finding, FindingsFile } from "../../methods/findings/v1";
 import type { Finding as FindingV2, FindingsFile as FindingsV2File } from "../../methods/findings/v2";
 import type { MetricSummary, DerivationsFile as OpsFile, SeriesDerivation as OpsDerivation, Point as OpsPoint, Pool as OpsPool } from "../../methods/ops/v1";
@@ -1567,7 +1567,7 @@ export function buildApi(sources: ApiSources): Map<string, Uint8Array> {
 									covered: economicsWindows[w].covered,
 									basis_runs: economicsWindows[w].basis_runs,
 									figures: economicsWindows[w].figures,
-									cpu: compactCpu(ofEconomics?.cpu),
+									cpu: economicsWindows[w].cpu,
 									per_physical_core: compactUnitFigures(economicsWindows[w].per_physical_core),
 									per_vcpu: compactUnitFigures(economicsWindows[w].per_vcpu),
 								},
@@ -2074,7 +2074,7 @@ function economicsBySeries(sources: Pick<ApiSources, "economics" | "prices">, se
 		if (known?.runs_v1 === undefined) throw new Error(`economics v1 prices Series ${JSON.stringify(id)}, which runs v1 does not derive: it prices every Series of runs v1, and no other`);
 		if (out.has(id)) throw new Error(`economics v1 has Series ${id} twice`);
 		if (canonicalJson(known.identity) !== canonicalJson(derivation.series)) throw new Error(`runs v1 and economics v1 describe Series ${id} differently`);
-		out.set(id, derivation);
+		out.set(id, normalizeSeriesEconomics(derivation));
 	}
 	for (const [id, known] of series) if (known.runs_v1 !== undefined && !out.has(id)) throw new Error(`economics v1 does not price Series ${id} of runs v1: it prices every Series of runs v1, covered or not`);
 	const read = file.price_files.map((one) => one.path).sort(compareText);

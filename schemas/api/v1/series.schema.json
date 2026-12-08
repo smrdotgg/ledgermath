@@ -1073,7 +1073,7 @@
     "economics_v1": {
       "description": "Method economics, version 1: the unit economics of the Series, each figure citing the AWS prices it was made from. Its basis is the newest group's medians, and the Runs behind them are runs v1's counted points of that group (group_id), as the month files hold them.",
       "type": "object",
-      "required": ["method", "definitions", "constants", "region", "group_id", "series_run_count", "group_run_count", "derived_by", "profile", "volume", "cpu", "basis", "covered", "reason", "ratios", "per_physical_core", "per_vcpu"],
+      "required": ["method", "definitions", "constants", "region", "group_id", "series_run_count", "group_run_count", "derived_by", "profile", "volume", "cpu", "cpu_by_group", "basis", "covered", "reason", "ratios", "per_physical_core", "per_vcpu"],
       "properties": {
         "method": { "$ref": "#/$defs/method_economics" },
         "definitions": { "$ref": "#/$defs/definitions" },
@@ -1134,6 +1134,11 @@
         "cpu": {
           "description": "The instance's CPU topology as every counted Run of the newest group recorded it; null when missing, disagreeing or non-AWS.",
           "anyOf": [{ "$ref": "#/$defs/cpu_topology" }, { "type": "null" }]
+        },
+        "cpu_by_group": {
+          "description": "Each group's recorded CPU topology, keyed by runs v1's group letter; null when missing, disagreeing or non-AWS.",
+          "type": "object",
+          "additionalProperties": { "description": "One group's recorded CPU topology, or null.", "anyOf": [{ "$ref": "#/$defs/cpu_topology" }, { "type": "null" }] }
         },
         "basis": {
           "description": "What every figure of the Series is made from: the newest group's 50th percentiles, as runs v1 gives them.",
@@ -1583,31 +1588,53 @@
         "internet_egress_usd_per_gb": { "description": "Reference internet egress price per GB; null when not applicable.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] }
       }
     },
+    "compact_cpu": {
+      "description": "Compact CPU topology summary (without evidence source).",
+      "type": "object",
+      "required": ["vcpus", "physical_cores", "threads_per_core"],
+      "properties": {
+        "vcpus": { "description": "Total logical CPUs (vCPUs).", "type": "integer", "minimum": 1 },
+        "physical_cores": { "description": "Physical cores.", "type": "integer", "minimum": 1 },
+        "threads_per_core": { "description": "Hardware threads per physical core (1 for non-SMT, 2 for 2-way SMT).", "type": "integer", "minimum": 1 }
+      }
+    },
+    "compact_unit_figures": {
+      "description": "Compact core-aware unit-economics figures for a single-threaded CPU benchmark (each a covered number or null).",
+      "type": "object",
+      "required": ["usd_per_hour", "usd_per_gb_s", "usd_per_1m_ops", "compute_usd_per_1m_ops"],
+      "properties": {
+        "usd_per_hour": { "description": "On-Demand hourly price per physical core or per vCPU; null when uncovered.", "$ref": "#/$defs/number_or_null" },
+        "usd_per_gb_s": { "description": "Hourly price per GB/s on this basis; null when not applicable or uncovered.", "$ref": "#/$defs/number_or_null" },
+        "usd_per_1m_ops": { "description": "Price per million operations on this basis; null when not applicable or uncovered.", "$ref": "#/$defs/number_or_null" },
+        "compute_usd_per_1m_ops": { "description": "Compute price per million operations on this basis; null when not applicable or uncovered.", "$ref": "#/$defs/number_or_null" }
+      }
+    },
     "economics_window_group": {
       "description": "One group's economics v1 figures within a sliding window.",
       "type": "object",
-      "required": ["covered", "reason", "basis_runs", "first_run_started_at", "newest_run_started_at", "figures", "per_physical_core", "per_vcpu"],
+      "required": ["covered", "reason", "basis_runs", "first_run_started_at", "newest_run_started_at", "cpu", "figures", "per_physical_core", "per_vcpu"],
       "properties": {
         "covered": { "description": "Whether this group is priced in this window.", "type": "boolean" },
         "reason": { "description": "Why not covered; null when covered.", "$ref": "#/$defs/string_or_null" },
         "basis_runs": { "description": "Counted Runs of this group in this window behind the medians.", "type": "integer", "minimum": 0 },
         "first_run_started_at": { "description": "When the first Run of this group in this window started.", "$ref": "#/$defs/time" },
         "newest_run_started_at": { "description": "When the newest Run of this group in this window started.", "$ref": "#/$defs/time" },
+        "cpu": { "description": "Compact CPU topology recorded for this group; null when missing, disagreeing or non-AWS.", "anyOf": [{ "$ref": "#/$defs/compact_cpu" }, { "type": "null" }] },
         "figures": { "$ref": "#/$defs/economics_window_figures" },
         "per_physical_core": {
-          "description": "Single-threaded CPU unit economics for this group on a per-physical-core basis; null when profile.single_threaded_cpu is false.",
-          "anyOf": [{ "$ref": "#/$defs/unit_ratios" }, { "type": "null" }]
+          "description": "Compact single-threaded CPU unit economics for this group on a per-physical-core basis; null when profile.single_threaded_cpu is false.",
+          "anyOf": [{ "$ref": "#/$defs/compact_unit_figures" }, { "type": "null" }]
         },
         "per_vcpu": {
-          "description": "Single-threaded CPU unit economics for this group on a per-vCPU basis; null when profile.single_threaded_cpu is false.",
-          "anyOf": [{ "$ref": "#/$defs/unit_ratios" }, { "type": "null" }]
+          "description": "Compact single-threaded CPU unit economics for this group on a per-vCPU basis; null when profile.single_threaded_cpu is false.",
+          "anyOf": [{ "$ref": "#/$defs/compact_unit_figures" }, { "type": "null" }]
         }
       }
     },
     "economics_window": {
       "description": "Method economics v1 figures restricted to one sliding window, overall and by group.",
       "type": "object",
-      "required": ["start", "end", "covered", "reason", "groups", "basis_runs", "figures", "ratios", "per_physical_core", "per_vcpu", "by_group"],
+      "required": ["start", "end", "covered", "reason", "groups", "basis_runs", "cpu", "figures", "ratios", "per_physical_core", "per_vcpu", "by_group"],
       "properties": {
         "start": { "description": "Inclusive UTC start of the window.", "$ref": "#/$defs/window_time_or_null" },
         "end": { "description": "Inclusive UTC end of the window.", "$ref": "#/$defs/window_time_or_null" },
@@ -1615,6 +1642,7 @@
         "reason": { "description": "Why not covered; null when covered.", "$ref": "#/$defs/string_or_null" },
         "groups": { "$ref": "#/$defs/window_group_ids" },
         "basis_runs": { "description": "Counted Runs in this window behind the medians.", "type": "integer", "minimum": 0 },
+        "cpu": { "description": "Agreed compact CPU topology across every contributing group in this window; null when any contributing group lacks topology or two groups disagree.", "anyOf": [{ "$ref": "#/$defs/compact_cpu" }, { "type": "null" }] },
         "figures": { "$ref": "#/$defs/economics_window_figures" },
         "ratios": { "$ref": "#/$defs/economics_window_ratios" },
         "per_physical_core": {

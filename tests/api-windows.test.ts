@@ -934,19 +934,21 @@ describe("layout 4: CloudFront edge routing and site tree reader / fetcher", () 
 		expect(row.derivations.economics_v1.per_physical_core.usd_per_gb_s).toBeCloseTo(row.derivations.economics_v1.figures.usd_per_gb_s / 16, 12);
 		expect(row.derivations.economics_v1.per_vcpu.usd_per_gb_s).toBeCloseTo(row.derivations.economics_v1.per_physical_core.usd_per_gb_s / 2, 12);
 
-		// Series file has full Figures at top-level, in windows, and in by_group (with Group A cheaper per core than slower Group B!)
+		// Series file has full Figures at top-level and in windows, and compact numeric figures in by_group (with Group A cheaper per core than slower Group B!)
 		const seriesFile = readJson(tree, seriesPath(fx.ids.rollbackMemory));
 		const econBlock = seriesFile.derivations.economics_v1;
 		expect(econBlock.cpu).toEqual(smtTopo);
 		expect(econBlock.per_physical_core.usd_per_gb_s.covered).toBe(true);
 		expect(econBlock.per_physical_core.usd_per_gb_s.formula).toContain("physical_cores");
 		expect(econBlock.per_vcpu.usd_per_gb_s.formula).toContain("vcpus");
+		expect(econBlock.windows["7d"].cpu).toEqual({ vcpus: 32, physical_cores: 16, threads_per_core: 2 });
 		expect(econBlock.windows["7d"].per_physical_core.usd_per_gb_s.covered).toBe(true);
-		expect(econBlock.windows["7d"].by_group.A.per_physical_core.usd_per_gb_s.value).toBeLessThan(
-			econBlock.windows["7d"].by_group.B.per_physical_core.usd_per_gb_s.value,
+		expect(econBlock.windows["7d"].by_group.A.cpu).toEqual({ vcpus: 32, physical_cores: 16, threads_per_core: 2 });
+		expect(econBlock.windows["7d"].by_group.A.per_physical_core.usd_per_gb_s).toBeLessThan(
+			econBlock.windows["7d"].by_group.B.per_physical_core.usd_per_gb_s,
 		);
-		expect(econBlock.windows["7d"].by_group.A.per_vcpu.usd_per_gb_s.value).toBeCloseTo(
-			econBlock.windows["7d"].by_group.A.per_physical_core.usd_per_gb_s.value / 2,
+		expect(econBlock.windows["7d"].by_group.A.per_vcpu.usd_per_gb_s).toBeCloseTo(
+			econBlock.windows["7d"].by_group.A.per_physical_core.usd_per_gb_s / 2,
 			12,
 		);
 
@@ -957,11 +959,13 @@ describe("layout 4: CloudFront edge routing and site tree reader / fetcher", () 
 		expect(winRow.derivations.economics_v1.per_physical_core.usd_per_gb_s).toBe(econBlock.windows["7d"].per_physical_core.usd_per_gb_s.value);
 		expect(winRow.derivations.economics_v1.per_vcpu.usd_per_gb_s).toBe(econBlock.windows["7d"].per_vcpu.usd_per_gb_s.value);
 
-		// Empty 1d window for staleMemory reports covered: false Figures in series file and null values in v1/windows/1d.json
+		// Empty 1d window for staleMemory reports covered: false Figures in series file and null cpu/values in v1/windows/1d.json
 		const oldSeriesFile = readJson(tree, seriesPath(fx.ids.staleMemory));
+		expect(oldSeriesFile.derivations.economics_v1.windows["1d"].cpu).toBeNull();
 		expect(oldSeriesFile.derivations.economics_v1.windows["1d"].per_physical_core.usd_per_hour.covered).toBe(false);
 		const win1d = readJson(tree, windowPath("1d"));
 		const oldWinRow = (win1d.series as Json[]).find((r) => r.id === fx.ids.staleMemory)!;
+		expect(oldWinRow.derivations.economics_v1.cpu).toBeNull();
 		expect(oldWinRow.derivations.economics_v1.per_physical_core.usd_per_hour).toBeNull();
 		expect(oldWinRow.derivations.economics_v1.per_vcpu.usd_per_hour).toBeNull();
 
@@ -973,5 +977,138 @@ describe("layout 4: CloudFront edge routing and site tree reader / fetcher", () 
 		const netWinRow = (win7d.series as Json[]).find((r) => r.id === fx.ids.netRtt)!;
 		expect(netWinRow.derivations.economics_v1.per_physical_core).toBeNull();
 		expect(netWinRow.derivations.economics_v1.per_vcpu).toBeNull();
+	});
+
+	test("historical groups use their own recorded CPU topology, mixed-topology windows leave unit figures uncovered, and legacy pre-core-aware economics derivations normalize cleanly", async () => {
+		const topoA: economics.ObservedCpu = { vcpus: 8, physical_cores: 8, threads_per_core: 1, source: "lscpu" };
+		const topoB: economics.ObservedCpu = { vcpus: 4, physical_cores: 2, threads_per_core: 2, source: "lscpu" };
+		const cpuMap: Record<string, economics.RunCpu> = {};
+		const targetSeries = fx.runsV1.derivations.find((s) => s.series.id === fx.ids.rollbackMemory)!;
+		for (const p of targetSeries.points) {
+			if (!p.counted) continue;
+			// Group A ran on 8 cores / 8 vCPUs; Group B ran on 2 cores / 4 vCPUs.
+			cpuMap[p.run] = { cpu: p.group === "A" ? topoA : topoB, reason: null };
+		}
+		const prices = readPriceDirectory(join(fx.runsDir, "prices"));
+		const econMixed = JSON.parse(
+			economics.serialize(economics.derive({ runs: fx.runsV1, prices, evidence: { runs: {}, cpu: cpuMap } })),
+		) as economics.EconomicsFile;
+		const tree = buildApi({
+			base: DEFAULT_BASE,
+			docs: "https://example.test/docs",
+			runsV1: fx.runsV1,
+			requests: fx.requestsV1,
+			ops: fx.ops,
+			requestsV2: fx.requestsV2,
+			probes: fx.probes,
+			economics: econMixed,
+			findings: fx.findingsV1,
+			findingsV2: fx.findingsV2,
+			prices: readPriceFiles(fx.runsDir),
+			boots: readBootSummaries(fx.runsDir),
+			bootFiles: readBootFiles(fx.runsDir),
+			schemas: readApiSchemas(),
+		});
+		const dir = mkdtempSync(join(tmpdir(), "api-windows-mixed-cpu-"));
+		try {
+			for (const [path, bytes] of tree) {
+				mkdirSync(dirname(join(dir, path)), { recursive: true });
+				writeFileSync(join(dir, path), bytes);
+			}
+			const checked = checkApi({
+				tree: dir,
+				runs: fx.runsDir,
+				base: DEFAULT_BASE,
+				runsV1: fx.runsV1,
+				requests: fx.requestsV1,
+				ops: fx.ops,
+				requestsV2: fx.requestsV2,
+				probes: fx.probes,
+				economics: econMixed,
+				findings: fx.findingsV1,
+				findingsV2: fx.findingsV2,
+			});
+			expect(checked.problems).toEqual([]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+
+		const detail = readJson(tree, seriesPath(fx.ids.rollbackMemory)).derivations.economics_v1;
+		const boxHourly = detail.ratios.usd_per_hour.value as number;
+		expect(detail.cpu_by_group.A).toEqual(topoA);
+		expect(detail.cpu_by_group.B).toEqual(topoB);
+		// In 7d (contains both A and B): each group keeps its own topology & rates, while the combined window leaves cpu null & unit figures uncovered.
+		const w7 = detail.windows["7d"];
+		expect(w7.by_group.A.cpu).toEqual({ vcpus: 8, physical_cores: 8, threads_per_core: 1 });
+		expect(w7.by_group.A.per_physical_core.usd_per_hour).toBeCloseTo(boxHourly / 8, 12);
+		expect(w7.by_group.A.per_vcpu.usd_per_hour).toBeCloseTo(boxHourly / 8, 12);
+		expect(w7.by_group.B.cpu).toEqual({ vcpus: 4, physical_cores: 2, threads_per_core: 2 });
+		expect(w7.by_group.B.per_physical_core.usd_per_hour).toBeCloseTo(boxHourly / 2, 12);
+		expect(w7.by_group.B.per_vcpu.usd_per_hour).toBeCloseTo(boxHourly / 4, 12);
+		expect(w7.cpu).toBeNull();
+		expect(w7.per_physical_core.usd_per_hour.covered).toBe(false);
+		expect(w7.per_physical_core.usd_per_hour.reason).toContain("different CPU topologies");
+		expect(w7.per_vcpu.usd_per_hour.covered).toBe(false);
+
+		const win7Row = (readJson(tree, windowPath("7d")).series as Json[]).find((r) => r.id === fx.ids.rollbackMemory)!;
+		expect(win7Row.derivations.economics_v1.cpu).toBeNull();
+		expect(win7Row.derivations.economics_v1.per_physical_core.usd_per_hour).toBeNull();
+		expect(win7Row.derivations.economics_v1.per_vcpu.usd_per_hour).toBeNull();
+
+		// 1d window contains only Group A (newest rollback), so 1d agrees on topoA cleanly.
+		const w1 = detail.windows["1d"];
+		expect(w1.groups).toEqual(["A"]);
+		expect(w1.cpu).toEqual({ vcpus: 8, physical_cores: 8, threads_per_core: 1 });
+		expect(w1.per_physical_core.usd_per_hour.covered).toBe(true);
+		expect(w1.per_physical_core.usd_per_hour.value).toBeCloseTo(boxHourly / 8, 12);
+
+		// Legacy pre-core-aware economics v1 derivation (missing cpu, cpu_by_group, per_physical_core, per_vcpu, profile.single_threaded_cpu) normalizes cleanly and passes closed checkApi.
+		const legacyEcon = structuredClone(fx.economics) as unknown as Json;
+		for (const d of legacyEcon.derivations as Json[]) {
+			delete d.cpu;
+			delete d.cpu_by_group;
+			delete d.per_physical_core;
+			delete d.per_vcpu;
+			delete d.profile.single_threaded_cpu;
+		}
+		const legacyTree = buildApi({
+			base: DEFAULT_BASE,
+			docs: "https://example.test/docs",
+			runsV1: fx.runsV1,
+			requests: fx.requestsV1,
+			ops: fx.ops,
+			requestsV2: fx.requestsV2,
+			probes: fx.probes,
+			economics: legacyEcon as unknown as typeof fx.economics,
+			findings: fx.findingsV1,
+			findingsV2: fx.findingsV2,
+			prices: readPriceFiles(fx.runsDir),
+			boots: readBootSummaries(fx.runsDir),
+			bootFiles: readBootFiles(fx.runsDir),
+			schemas: readApiSchemas(),
+		});
+		const legacyDir = mkdtempSync(join(tmpdir(), "api-windows-legacy-econ-"));
+		try {
+			for (const [path, bytes] of legacyTree) {
+				mkdirSync(dirname(join(legacyDir, path)), { recursive: true });
+				writeFileSync(join(legacyDir, path), bytes);
+			}
+			const legacyCheck = checkApi({
+				tree: legacyDir,
+				runs: fx.runsDir,
+				base: DEFAULT_BASE,
+				runsV1: fx.runsV1,
+				requests: fx.requestsV1,
+				ops: fx.ops,
+				requestsV2: fx.requestsV2,
+				probes: fx.probes,
+				economics: legacyEcon as unknown as typeof fx.economics,
+				findings: fx.findingsV1,
+				findingsV2: fx.findingsV2,
+			});
+			expect(legacyCheck.problems).toEqual([]);
+		} finally {
+			rmSync(legacyDir, { recursive: true, force: true });
+		}
 	});
 });

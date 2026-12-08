@@ -147,6 +147,8 @@ export const DEFINITIONS: Record<string, string> = {
 		"Read primarily from each Run's before-dump section lscpu; when lscpu is unavailable or incomplete, read from section ec2_instance's CpuOptions " +
 		"(CoreCount and ThreadsPerCore). Every counted Run must record the same valid topology where vcpus equals physical_cores × threads_per_core: " +
 		"source is lscpu when every Run's came from lscpu, ec2_instance otherwise. Null when any counted Run recorded none or two disagreed, or on non-AWS Series.",
+	cpu_by_group:
+		"Each group's recorded CPU topology, keyed by runs v1's group letter: recorded for the newest group of every AWS Series and for every group of a single-threaded CPU Series (null otherwise, or when missing, disagreeing or non-AWS).",
 	per_physical_core:
 		"For a single-threaded CPU or memory compute benchmark (profile.single_threaded_cpu true): unit economics priced on one physical core of the instance, " +
 		"the instance's On-Demand hourly price divided by physical_cores, citing the same EC2 price row. Gives usd_per_hour, and where applicable usd_per_gb_s, " +
@@ -210,6 +212,8 @@ export interface SeriesEconomics {
 	volume: SeriesVolume | null;
 	/** The instance's CPU topology as every counted Run of the newest group recorded it (lscpu primary, ec2_instance fallback). Null when missing, disagreeing, or non-AWS. */
 	cpu: ObservedCpu | null;
+	/** Each group's recorded CPU topology, keyed by runs v1's group letter (null when missing, disagreeing, or non-AWS). */
+	cpu_by_group: Record<string, ObservedCpu | null>;
 	basis: Basis;
 	/** Whether the instance's price is covered: false when no file holds it, with why. */
 	covered: boolean;
@@ -288,6 +292,20 @@ function deriveSeries(
 	const volume: SeriesVolume | null = ebs !== null && measured?.volume ? { name: ebs, ...measured.volume } : null;
 	const measuredCpu = target.provider !== "aws" ? null : cpuOfGroup(runIds, evidence);
 	const cpu: ObservedCpu | null = measuredCpu?.cpu ?? null;
+	const cpuByGroup: Record<string, ObservedCpu | null> = {};
+	const groupsSorted = [...series.groups].sort((a, b) => compareText(a.id, b.id));
+	for (const g of groupsSorted) {
+		if (target.provider !== "aws") {
+			cpuByGroup[g.id] = null;
+		} else if (g.id === group) {
+			cpuByGroup[g.id] = cpu;
+		} else if (profile.single_threaded_cpu) {
+			const gRunIds = g.percentiles.time_per_repetition_ns?.runs ?? [];
+			cpuByGroup[g.id] = cpuOfGroup(gRunIds, evidence, `group ${g.id}`).cpu;
+		} else {
+			cpuByGroup[g.id] = null;
+		}
+	}
 
 	let instance: Figure;
 	if (target.provider !== "aws") instance = uncovered(`the Series ran on provider ${target.provider}, and only AWS's prices are read`);
@@ -418,6 +436,7 @@ function deriveSeries(
 		profile,
 		volume,
 		cpu,
+		cpu_by_group: cpuByGroup,
 		basis,
 		covered: instance.covered,
 		reason: instance.covered ? null : instance.reason,
@@ -437,6 +456,33 @@ function deriveSeries(
 		},
 		per_physical_core: perPhysicalCore,
 		per_vcpu: perVcpu,
+	};
+}
+
+/** Normalizes an earlier economics v1 derivation (pre-core-aware fields) into the current SeriesEconomics shape without inventing CPU topology. */
+export function normalizeSeriesEconomics(raw: SeriesEconomics): SeriesEconomics {
+	const singleThreaded =
+		typeof raw.profile?.single_threaded_cpu === "boolean"
+			? raw.profile.single_threaded_cpu
+			: profileOf(raw.series.benchmark, raw.series.params, raw.series.service).single_threaded_cpu;
+	const profile: Profile = { ...raw.profile, single_threaded_cpu: singleThreaded };
+	const cpu: ObservedCpu | null = raw.cpu === undefined ? null : raw.cpu;
+	const cpuByGroup: Record<string, ObservedCpu | null> =
+		raw.cpu_by_group !== undefined ? raw.cpu_by_group : raw.group_id !== null ? { [raw.group_id]: cpu } : {};
+	const legacyUnit = (): UnitRatios | null => {
+		if (!singleThreaded) return null;
+		const hourly = raw.ratios.usd_per_hour.covered
+			? uncovered("CPU topology was not recorded by this economics v1 derivation")
+			: because(raw.ratios.usd_per_hour);
+		return unitRatiosFromHourly(profile, hourly, raw.basis, "no counted Run of the newest group gives");
+	};
+	return {
+		...raw,
+		profile,
+		cpu,
+		cpu_by_group: cpuByGroup,
+		per_physical_core: raw.per_physical_core === undefined ? legacyUnit() : raw.per_physical_core,
+		per_vcpu: raw.per_vcpu === undefined ? legacyUnit() : raw.per_vcpu,
 	};
 }
 

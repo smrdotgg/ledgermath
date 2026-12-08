@@ -460,7 +460,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		};
 		expect(fixture.economics.regions.map((region) => region.region)).toEqual(["us-east-2"]);
 		const headers = written({ methods: { runs_v1: {}, ...words } }, shapes["series-list"]) - written({ methods: { runs_v1: {} } }, shapes["series-list"]);
-		expect(headers).toBe(73_421);
+		expect(headers).toBe(73_678);
 		const perRow = adds({ economics_v1: summaries.economics_v1 }) + adds({ findings_v1: summaries.findings_v1 });
 		const bound =
 			LAYOUT_3.list +
@@ -469,7 +469,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			SCHEDULED.requestsV2.series * adds({ requests_v2: summaries.requests_v2 }) +
 			SCHEDULED.probes.series * adds({ probes_v1: summaries.probes_v1 }) +
 			headers;
-		expect(bound).toBe(7_281_356);
+		expect(bound).toBe(7_281_613);
 		expect([LAYOUT_3_METHODS.list >= bound, LAYOUT_3_METHODS.list - bound < 2_000]).toEqual([true, true]);
 	});
 
@@ -594,6 +594,32 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		});
 		const size = (path: string): number => (tree.get(path) as Uint8Array).length;
 		for (const id of [fixture.head, fixture.netRtt, fixture.ec2Probe, fixture.syscall]) expect(size(seriesPath(id))).toBeLessThan(ceiling("a Series file") / 10);
+		// A single-threaded CPU Series with 250 Groups stays well under the Series file ceiling because by_group holds compact numeric unit figures.
+		const syscallSeries = JSON.parse(new TextDecoder().decode(tree.get(seriesPath(fixture.syscall)))) as Json;
+		const manyGroups = structuredClone(syscallSeries);
+		const groupTemplate = manyGroups.derivations.economics_v1.windows["365d"].by_group.A;
+		const cpuTemplate = manyGroups.derivations.economics_v1.cpu ?? { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "lscpu" };
+		manyGroups.derivations.economics_v1.cpu = cpuTemplate;
+		manyGroups.derivations.economics_v1.cpu_by_group = {};
+		const compactUnit = { usd_per_hour: 0.085, usd_per_gb_s: null, usd_per_1m_ops: 0.0000123, compute_usd_per_1m_ops: 0.0000123 };
+		const compactCpu = { vcpus: 96, physical_cores: 48, threads_per_core: 2 };
+		const groupIds: string[] = [];
+		for (let i = 0; i < 250; i++) {
+			const g = `G${String(i).padStart(3, "0")}`;
+			groupIds.push(g);
+			manyGroups.derivations.economics_v1.cpu_by_group[g] = cpuTemplate;
+			for (const w of ["1d", "7d", "30d", "365d"] as const) {
+				manyGroups.derivations.economics_v1.windows[w].groups = groupIds;
+				manyGroups.derivations.economics_v1.windows[w].by_group[g] = {
+					...groupTemplate,
+					cpu: compactCpu,
+					per_physical_core: compactUnit,
+					per_vcpu: compactUnit,
+				};
+			}
+		}
+		const detail250Bytes = new TextEncoder().encode(writerForm(seriesPath(fixture.syscall), manyGroups)).length;
+		expect(detail250Bytes).toBeLessThan(ceiling("a Series file"));
 		// A month of 31 days at four Runs a day, each Run's points as large as the largest the fixture gives of its Series.
 		for (const id of [fixture.head, fixture.netRtt, fixture.ec2Probe]) {
 			const month = JSON.parse(new TextDecoder().decode(tree.get(monthPath(id, "2026-11")))) as Json;

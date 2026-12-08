@@ -1672,4 +1672,52 @@ describe("core-aware single-threaded CPU economics (per_physical_core & per_vcpu
 		expect(notCovered(d.per_vcpu!.usd_per_hour)).toContain("no CPU topology evidence was gathered");
 		expect(notCovered(d.per_vcpu!.usd_per_1m_ops)).toContain("no CPU topology evidence was gathered");
 	});
+
+	test("contradictory lscpu fields block ec2_instance fallback even when Thread(s) per core is missing or socket layout is complete", () => {
+		const validEc2 = {
+			"$ aws ec2 describe-instances --instance-ids i-123": {
+				exit: 0,
+				stdout: JSON.stringify({ Reservations: [{ Instances: [{ CpuOptions: { CoreCount: 48, ThreadsPerCore: 2 } }] }] }),
+				stderr: "",
+			},
+		};
+		// Case 1: 96 vCPUs with 64 cores/socket × 2 sockets = 128 physical cores, missing Thread(s) per core.
+		const missingThreadsContradictory = {
+			"$ lscpu -J": {
+				exit: 0,
+				stdout: JSON.stringify({
+					lscpu: [
+						{ field: "CPU(s):", data: "96" },
+						{ field: "Core(s) per socket:", data: "64" },
+						{ field: "Socket(s):", data: "2" },
+					],
+				}),
+				stderr: "",
+			},
+		};
+		const r1 = cpuOfRun({ lscpu: missingThreadsContradictory, ec2_instance: validEc2 });
+		expect(r1.cpu).toBeNull();
+		expect(r1.reason).toContain("disagrees with itself");
+
+		// Case 2: complete socket layout (96 vCPUs, 2 threads/core, 24 cores/socket, 2 sockets = 48 cores) plus conflicting cluster fields (8 × 4 = 32 cores).
+		const conflictingCluster = {
+			"$ lscpu -J": {
+				exit: 0,
+				stdout: JSON.stringify({
+					lscpu: [
+						{ field: "CPU(s):", data: "96" },
+						{ field: "Thread(s) per core:", data: "2" },
+						{ field: "Core(s) per socket:", data: "24" },
+						{ field: "Socket(s):", data: "2" },
+						{ field: "Core(s) per cluster:", data: "8" },
+						{ field: "Cluster(s):", data: "4" },
+					],
+				}),
+				stderr: "",
+			},
+		};
+		const r2 = cpuOfRun({ lscpu: conflictingCluster, ec2_instance: validEc2 });
+		expect(r2.cpu).toBeNull();
+		expect(r2.reason).toContain("disagrees between socket topology");
+	});
 });

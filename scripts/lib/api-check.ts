@@ -155,7 +155,7 @@ import { join, relative, resolve, sep } from "node:path";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020";
 
 import { isServedKey } from "../../infra/runs/public-blobs";
-import type { EconomicsFile } from "../../methods/economics/v1";
+import { type EconomicsFile, normalizeSeriesEconomics } from "../../methods/economics/v1";
 import type { FindingsFile } from "../../methods/findings/v1";
 import type { FindingsFile as FindingsV2File } from "../../methods/findings/v2";
 import type { DerivationsFile as OpsFile } from "../../methods/ops/v1";
@@ -728,7 +728,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 	for (const derivation of sources.economics?.derivations ?? []) {
 		const id = derivation.series.id;
 		if (economicsV1.has(id)) problems.push(`economics v1's Derivations have Series ${id} twice`);
-		economicsV1.set(id, derivation);
+		economicsV1.set(id, normalizeSeriesEconomics(derivation));
 		const of = runsV1.get(id);
 		if (of === undefined) problems.push(`economics v1 prices Series ${id}, which runs v1 does not derive`);
 		else if (canonical(of.series) !== canonical(derivation.series)) problems.push(`runs v1 and economics v1 describe Series ${id} differently`);
@@ -1576,7 +1576,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 									covered: economicsWindows[w].covered,
 									basis_runs: economicsWindows[w].basis_runs,
 									figures: economicsWindows[w].figures,
-									cpu: compactCpu(ofEconomics?.cpu),
+									cpu: economicsWindows[w].cpu,
 									per_physical_core: compactUnitFigures(economicsWindows[w].per_physical_core),
 									per_vcpu: compactUnitFigures(economicsWindows[w].per_vcpu),
 								},
@@ -1719,6 +1719,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 							profile: ofEconomics.profile,
 							volume: ofEconomics.volume,
 							cpu: ofEconomics.cpu,
+							cpu_by_group: ofEconomics.cpu_by_group,
 							basis: ofEconomics.basis,
 							covered: ofEconomics.covered,
 							reason: ofEconomics.reason,
