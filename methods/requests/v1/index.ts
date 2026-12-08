@@ -38,7 +38,9 @@ import { countProblem } from "../../runs/v1/stream";
 import { leastCount, PERCENTILES, SUB_BINS, type Stats, TALLY_PRECISION, type Tally, TallySum, tallyStats } from "./numbers";
 import type { Breakdown, DerivationsFile, FactValues, Group, MethodName, Point, Pool, PooledPhase, PoolSummary, Recorded, SeriesDerivation } from "./output";
 import { type FailureCount, REQUESTS_RECORD, type RequestsRecord } from "./record";
-import { PHASE_WORDS, PHASES, type Phase, REQUEST_FACT_WORDS, REQUEST_FACTS, type RequestFact } from "./requests";
+import { CAPPED_FACT_VALUE, MAX_FACT_VALUES, PHASE_WORDS, PHASES, type Phase, REQUEST_FACT_WORDS, REQUEST_FACTS, type RequestFact } from "./requests";
+
+export { CAPPED_FACT_VALUE, MAX_FACT_VALUES };
 
 export const METHOD: MethodName = { name: "requests", version: 1 };
 
@@ -90,11 +92,13 @@ export const DEFINITIONS: Record<string, string> = {
 		"as of a Run's start is checked against these.",
 	breakdown:
 		"The pooled figures again for the requests that had each value of a fact each request records of its connection " +
-		"or of itself (see request_facts), for every fact that took more than one value among the pool's succeeded requests.",
+		`or of itself (see request_facts), for every fact that took between 2 and ${MAX_FACT_VALUES} distinct values among the pool's succeeded requests; ` +
+		`a fact with more than ${MAX_FACT_VALUES} distinct values is omitted from breakdowns.`,
 	recorded:
 		"What a Series' Runs record beside their requests, for a reader: the box's Region (provider.region), the Service " +
 		"each Run names and its inputs that are not secret, as delivered (Run.service), and in each pool every value each " +
-		"request fact took. Words, not figures, and nothing about the path between the box and the server, which each " +
+		`request fact took (up to ${MAX_FACT_VALUES} distinct values; a fact with more is reported as "${CAPPED_FACT_VALUE}" with the pool's total succeeded requests). ` +
+		"Words, not figures, and nothing about the path between the box and the server, which each " +
 		"Run's environment dumps record (network, ec2_route_tables, ec2_vpc_endpoints).",
 	groups:
 		"Method runs v1's groups: within a Series, the Runs whose split facts are all equal, lettered in the order each " +
@@ -310,11 +314,17 @@ class PhaseSums {
 function breakdowns(records: readonly RequestsRecord[]): Breakdown[] {
 	const found: Breakdown[] = [];
 	for (const fact of REQUEST_FACTS) {
+		if (records.some((record) => record.by_capped.includes(fact))) continue;
 		const values = new Map<string, { runs: number; requests: number; sums: Map<Phase, TallySum> }>();
+		let capped = false;
 		for (const record of records) {
 			for (const item of record.by[fact] ?? []) {
 				let entry = values.get(item.value);
 				if (entry === undefined) {
+					if (values.size >= MAX_FACT_VALUES) {
+						capped = true;
+						break;
+					}
 					entry = { runs: 0, requests: 0, sums: new Map() };
 					values.set(item.value, entry);
 				}
@@ -333,8 +343,9 @@ function breakdowns(records: readonly RequestsRecord[]): Breakdown[] {
 					sum.add(tally);
 				}
 			}
+			if (capped) break;
 		}
-		if (values.size < 2) continue;
+		if (capped || values.size < 2) continue;
 		found.push({
 			fact,
 			values: [...values]
@@ -352,11 +363,24 @@ function breakdowns(records: readonly RequestsRecord[]): Breakdown[] {
 	return found;
 }
 
-/** Every value each request fact took among these records' succeeded requests. */
+/** Every value each request fact took among these records' succeeded requests (or a capped summary when distinct values exceed MAX_FACT_VALUES). */
 function factValues(records: readonly RequestsRecord[]): FactValues[] {
+	const totalRequests = records.reduce((sum, record) => sum + record.succeeded, 0);
+	if (totalRequests === 0) return [];
 	return REQUEST_FACTS.flatMap((fact) => {
+		if (records.some((record) => record.by_capped.includes(fact))) {
+			return [{ fact, values: [{ value: CAPPED_FACT_VALUE, requests: totalRequests }] }];
+		}
 		const counts = new Map<string, number>();
-		for (const record of records) for (const item of record.by[fact] ?? []) counts.set(item.value, (counts.get(item.value) ?? 0) + item.requests);
+		for (const record of records) {
+			for (const item of record.by[fact] ?? []) {
+				const prev = counts.get(item.value);
+				if (prev === undefined && counts.size >= MAX_FACT_VALUES) {
+					return [{ fact, values: [{ value: CAPPED_FACT_VALUE, requests: totalRequests }] }];
+				}
+				counts.set(item.value, (prev ?? 0) + item.requests);
+			}
+		}
 		if (counts.size === 0) return [];
 		return [{ fact, values: [...counts].sort(([a], [b]) => compareText(a, b)).map(([value, requests]) => ({ value, requests })) }];
 	});

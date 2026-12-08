@@ -5,15 +5,17 @@
  * whether the stream's samples are requests, the problems that keep its Run
  * out of every figure, the number of counted samples, and of its counted
  * requests each phase's exact statistics and tally, the tallies broken down
- * by what each request recorded of its connection, and the failures counted
- * by phase and kind. Pooled figures are made from these records alone.
+ * by what each request recorded of its connection (up to MAX_FACT_VALUES
+ * distinct values per fact; facts exceeding it are listed in by_capped), and
+ * the failures counted by phase and kind. Pooled figures are made from these
+ * records alone.
  */
 
 import { reducerKey, type StreamReducer } from "../../records";
 import { readStream } from "../../run";
 import { summarizeStream } from "../../runs/v1/facts";
 import { atOrAbove, binLower, binOf, binWidth, exactStats, PERCENTILES, type Stats, supports, type Tally, tallyOf } from "./numbers";
-import { type Failure, holdsRequests, PHASES, type Phase, REQUEST_FACTS, type RequestFact, readRequests } from "./requests";
+import { type Failure, holdsRequests, MAX_FACT_VALUES, PHASES, type Phase, REQUEST_FACTS, type RequestFact, readRequests } from "./requests";
 
 /** requests-v1-<digest of this module's code and what it imports> (methods/records.ts). */
 export const REQUESTS_RECORD_KEY = reducerKey("requests", 1, import.meta.path);
@@ -51,6 +53,8 @@ export interface RequestsRecord {
 	failed: number;
 	phases: Partial<Record<Phase, RunPhase>>;
 	by: Partial<Record<RequestFact, ByValue[]>>;
+	/** Request facts that exceeded MAX_FACT_VALUES distinct values in this Run (in REQUEST_FACTS order); omitted from `by`. */
+	by_capped: RequestFact[];
 	failures: FailureCount[];
 	warmup_failure: Failure | null;
 	setups_failed: FailureCount[];
@@ -81,6 +85,7 @@ export function reduceRequests(stdout: Uint8Array): RequestsRecord {
 		failed: 0,
 		phases: {},
 		by: {},
+		by_capped: [],
 		failures: [],
 		warmup_failure: null,
 		setups_failed: [],
@@ -134,10 +139,23 @@ export function reduceRequests(stdout: Uint8Array): RequestsRecord {
 	if (read.succeeded.length > 0) {
 		for (const fact of REQUEST_FACTS) {
 			const byValue = new Map<string, typeof read.succeeded>();
+			let capped = false;
 			for (const request of read.succeeded) {
-				const list = byValue.get(request.facts[fact]) ?? [];
+				const value = request.facts[fact];
+				let list = byValue.get(value);
+				if (list === undefined) {
+					if (byValue.size >= MAX_FACT_VALUES) {
+						capped = true;
+						break;
+					}
+					list = [];
+					byValue.set(value, list);
+				}
 				list.push(request);
-				byValue.set(request.facts[fact], list);
+			}
+			if (capped) {
+				record.by_capped.push(fact);
+				continue;
 			}
 			record.by[fact] = [...byValue]
 				.sort(([a], [b]) => compare(a, b))
@@ -216,15 +234,26 @@ function statsHold(stats: Stats, tally: Tally): boolean {
 
 /** Whether a record that has the form also holds together, as only a record made by reduceRequests can. */
 function holds(record: RequestsRecord): boolean {
-	const { counted, succeeded, failed, phases, by, failures, setups_failed } = record;
+	const { counted, succeeded, failed, phases, by, by_capped, failures, setups_failed } = record;
 	if (!Number.isInteger(succeeded) || !Number.isInteger(failed) || succeeded < 0 || failed < 0) return false;
 	if (counted !== null && (!Number.isInteger(counted) || counted < 0)) return false;
 	if (![...failures, ...setups_failed].every((f) => Number.isInteger(f.count) && f.count >= 1)) return false;
 	if (failures.reduce((sum, f) => sum + f.count, 0) !== failed) return false;
+	for (let i = 1; i < by_capped.length; i++) {
+		if (REQUEST_FACTS.indexOf(by_capped[i] as RequestFact) <= REQUEST_FACTS.indexOf(by_capped[i - 1] as RequestFact)) return false;
+	}
 	const entries = Object.entries(phases) as Array<[Phase, RunPhase]>;
 	if (record.problems.length > 0 || !record.holds_requests) {
 		// Nothing of the requests is kept for a stream with a problem, or one without requests.
-		return succeeded === 0 && failed === 0 && entries.length === 0 && Object.keys(by).length === 0 && setups_failed.length === 0 && record.warmup_failure === null;
+		return (
+			succeeded === 0 &&
+			failed === 0 &&
+			entries.length === 0 &&
+			Object.keys(by).length === 0 &&
+			by_capped.length === 0 &&
+			setups_failed.length === 0 &&
+			record.warmup_failure === null
+		);
 	}
 	if (counted !== succeeded + failed) return false;
 	// Every succeeded request has each phase its connection gives it, and is in every phase's tally.
@@ -232,10 +261,16 @@ function holds(record: RequestsRecord): boolean {
 	for (const [, phase] of entries) {
 		if (phase.tally.count !== succeeded || !tallyHolds(phase.tally) || !statsHold(phase.stats, phase.tally)) return false;
 	}
-	if (succeeded === 0) return Object.keys(by).length === 0;
+	if (succeeded === 0) return Object.keys(by).length === 0 && by_capped.length === 0;
+	const capped = new Set<RequestFact>(by_capped);
+	if (capped.size > 0 && succeeded <= MAX_FACT_VALUES) return false;
 	for (const fact of REQUEST_FACTS) {
+		if (capped.has(fact)) {
+			if (Object.hasOwn(by, fact)) return false;
+			continue;
+		}
 		const values = by[fact];
-		if (values === undefined || values.length === 0) return false;
+		if (values === undefined || values.length === 0 || values.length > MAX_FACT_VALUES) return false;
 		if (values.reduce((sum, v) => sum + v.requests, 0) !== succeeded) return false;
 		for (const [i, item] of values.entries()) {
 			if (!Number.isInteger(item.requests) || item.requests < 1) return false;
@@ -247,7 +282,7 @@ function holds(record: RequestsRecord): boolean {
 			for (const tally of Object.values(item.phases) as Tally[]) if (tally.count !== item.requests || !tallyHolds(tally)) return false;
 		}
 	}
-	return Object.keys(by).length === REQUEST_FACTS.length;
+	return Object.keys(by).length + capped.size === REQUEST_FACTS.length;
 }
 
 function fromJson(value: unknown): RequestsRecord | null {
@@ -266,6 +301,7 @@ function fromJson(value: unknown): RequestsRecord | null {
 			if (item.phases !== null && !phasesOf(item.phases, isTally)) return null;
 		}
 	}
+	if (!Array.isArray(v.by_capped) || !v.by_capped.every((fact) => typeof fact === "string" && (REQUEST_FACTS as readonly string[]).includes(fact))) return null;
 	if (!Array.isArray(v.failures) || !v.failures.every(isFailureCount)) return null;
 	if (v.warmup_failure !== null && !isFailure(v.warmup_failure)) return null;
 	if (!Array.isArray(v.setups_failed) || !v.setups_failed.every(isFailureCount)) return null;

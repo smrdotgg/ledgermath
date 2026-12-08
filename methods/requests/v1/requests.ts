@@ -42,6 +42,17 @@ export const PHASE_WORDS: Readonly<Record<Phase, { name: string; interval: strin
 export const REQUEST_FACTS = ["address_block", "cipher", "tls_version", "tls_group", "method", "target", "signing"] as const;
 export type RequestFact = (typeof REQUEST_FACTS)[number];
 
+/**
+ * Maximum distinct values kept for any one request fact, per Run record and
+ * per pool. Facts with more distinct values (such as read-once targets) are
+ * omitted from breakdowns and reported under CAPPED_FACT_VALUE in pool.facts,
+ * keeping reduced records and Series files bounded regardless of request count.
+ */
+export const MAX_FACT_VALUES = 64;
+
+/** Placeholder value emitted in pool.facts when a request fact has more than MAX_FACT_VALUES distinct values. */
+export const CAPPED_FACT_VALUE = `(more than ${MAX_FACT_VALUES} distinct values)`;
+
 export const REQUEST_FACT_WORDS: Readonly<Record<RequestFact, string>> = {
 	address_block:
 		"the server's address block: the /16 of the IPv4 address connected to (connection_opened.address), written a.b.0.0/16; any other address whole",

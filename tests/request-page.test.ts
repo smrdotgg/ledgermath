@@ -166,6 +166,21 @@ describe("the page's part for Series of requests", () => {
 		const other = { ...file, method: { name: "requests", version: 2 } } as unknown as RequestsFile;
 		expect(() => renderPage(v1, { runUrlBase: BASE, requests: other })).toThrow("Method requests version 1");
 	});
+
+	test("notes facts omitted from breakdowns when they exceed 64 distinct values", async () => {
+		const made = new HandMade();
+		requestRun(made, {
+			startedAt: "2026-12-02T01:00:00Z",
+			stream: {
+				connection: "new",
+				requests: Array.from({ length: 70 }, (_, i) => ({ target: `/http_get/v1/aged/4096/r0/${String(i + 1).padStart(4, "0")}` })),
+			},
+		});
+		const { v1, requests: file } = await both(made);
+		const section = sections(renderPage(v1, { runUrlBase: BASE, requests: file })).get(file.derivations[0]?.series.id as string) as string;
+		expect(section).toContain("Omitted from breakdowns (more than 64 distinct values): target.");
+		expect(section).not.toContain("Every succeeded request had the same");
+	});
 });
 
 describe("the request charts stay legible", () => {

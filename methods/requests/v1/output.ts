@@ -48,13 +48,13 @@ export interface BreakdownValue {
 	phases: Partial<Record<Phase, Stats>>;
 }
 
-/** A request fact that took more than one value among a pool's requests. */
+/** A request fact that took between 2 and MAX_FACT_VALUES distinct values among a pool's requests. */
 export interface Breakdown {
 	fact: RequestFact;
 	values: BreakdownValue[];
 }
 
-/** Every value a request fact took among a pool's succeeded requests, with how many had it, one value or more. */
+/** Every value a request fact took among a pool's succeeded requests (up to MAX_FACT_VALUES; capped facts carry a single summary entry), with how many had it. */
 export interface FactValues {
 	fact: RequestFact;
 	values: Array<{ value: string; requests: number }>;
@@ -68,9 +68,9 @@ export interface Pool {
 	phases: Partial<Record<Phase, PooledPhase>>;
 	failures: FailureCount[];
 	setups_failed: FailureCount[];
-	/** Each request fact with more than one value in the pool; none when every request had the same. */
+	/** Each request fact with between 2 and MAX_FACT_VALUES distinct values in the pool; none when every request had the same or the fact exceeded MAX_FACT_VALUES. */
 	by: Breakdown[];
-	/** Every request fact's values among the pool's succeeded requests, a single value included: what the requests recorded. */
+	/** Every request fact's values among the pool's succeeded requests (up to MAX_FACT_VALUES; capped facts report CAPPED_FACT_VALUE with total succeeded requests). */
 	facts: FactValues[];
 }
 
