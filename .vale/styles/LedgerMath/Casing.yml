@@ -1,0 +1,15 @@
+extends: substitution
+message: "Use '%s' instead of '%s'."
+level: error
+ignorecase: false
+action:
+  name: replace
+swap:
+  '(?i:(?<![./\-])\bledgermath\b(?![./\-][A-Za-z0-9]))(?<!LedgerMath)': LedgerMath
+  '(?i:(?<![./\-])\bgithub\b(?![./\-][A-Za-z0-9]))(?<!GitHub)': GitHub
+  '(?i:(?<![./\-])\baws\b(?![./\-][A-Za-z0-9]))(?<!AWS)': AWS
+  '(?i:(?<![./\-])\bs3\b(?![./\-][A-Za-z0-9]))(?<!S3)': S3
+  '(?i:(?<![./\-])\bnvme\b(?![./\-][A-Za-z0-9]))(?<!NVMe)': NVMe
+  '(?i:(?<![./\-])\bcloudfront\b(?![./\-][A-Za-z0-9]))(?<!CloudFront)': CloudFront
+  '(?i:(?<![./\-])\bsigv4\b(?![./\-][A-Za-z0-9]))(?<!SigV4)': SigV4
+  '(?i:(?<![./\-])\bjsonl\b(?![./\-][A-Za-z0-9]))(?<!JSONL)': JSONL

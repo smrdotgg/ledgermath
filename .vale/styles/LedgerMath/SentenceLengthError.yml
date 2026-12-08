@@ -1,0 +1,6 @@
+extends: occurrence
+message: "Sentence exceeds 30 words. Split it into shorter sentences or a bullet list."
+level: error
+scope: sentence
+max: 30
+token: '\b[A-Za-z0-9]+(?:[''’\-][A-Za-z0-9]+)*\b'

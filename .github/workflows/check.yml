@@ -84,3 +84,22 @@ jobs:
           LM_AARCH64_REQUIRED: "1"
           LM_HTTP_GET_REQUIRED: "1"
           LM_STACK_REQUIRED: "1"
+
+  docs-lint:
+    name: vale public docs lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned Vale release and verify SHA-256 checksum
+        env:
+          VALE_VERSION: "3.30.0"
+          VALE_SHA256: "7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819"
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/vale_${VALE_VERSION}_Linux_64-bit.tar.gz"
+          curl -fsSL "https://github.com/vale-cli/vale/releases/download/v${VALE_VERSION}/vale_${VALE_VERSION}_Linux_64-bit.tar.gz" -o "$archive"
+          echo "${VALE_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" vale
+          chmod +x "$RUNNER_TEMP/vale"
+      - name: Lint public documentation with Vale
+        run: '"$RUNNER_TEMP/vale" site/content/docs/ README.md'

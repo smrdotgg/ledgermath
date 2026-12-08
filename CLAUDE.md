@@ -45,3 +45,8 @@ Default five canonical roles (`needs-triage`, `needs-info`, `ready-for-agent`, `
 ### Domain docs
 
 The public glossary (`site/content/docs/glossary.md`) for the words of the built system, ADR-0029's table for the earlier design's terms, and `docs/adr/` for decisions. There is no `CONTEXT.md`. See `docs/agents/domain.md`.
+
+### Public documentation style
+
+When editing `site/content/docs/` or `README.md`, read `DOCS_STYLE.md` first and follow its Plain Technical English rules.
+Before committing, run `vale site/content/docs/ README.md` and confirm it exits with zero errors.

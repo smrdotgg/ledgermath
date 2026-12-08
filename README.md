@@ -2,7 +2,7 @@
 
 Continuous cloud benchmarks inspired by [Napkin Math](https://github.com/sirupsen/napkin-math).
 
-LedgerMath runs small native benchmarks on real AWS instances every day and records every execution as an immutable **Run** alongside the binary, hardware dump, and raw event stream. Deterministic, versioned **Methods** turn those Runs into the numbers published on the website and in the static JSON API — so every figure can be traced back to the exact machine and measurement that produced it.
+LedgerMath runs small native benchmarks on real AWS instances every day. It records each execution as an immutable **Run** alongside the binary, hardware dump, and raw event stream. Deterministic, versioned **Methods** turn those Runs into the numbers on the website and in the static JSON API. You can trace every published figure back to the exact machine and measurement that produced it.
 
 ## Quick links
 
@@ -14,21 +14,21 @@ LedgerMath runs small native benchmarks on real AWS instances every day and reco
 
 ## How it works
 
-1. **Daily AWS runners.** Scheduled EC2 instances boot from a pinned Amazon Linux image, compile each benchmark from source, run it according to [`schedule.json`](schedule.json), and capture a full environment dump around every execution.
-2. **Immutable Runs & blobs.** Each execution is stored as a self-describing Run record referencing content-addressed blobs (binary, source archive, stdout event stream, stderr, and hardware/OS dumps), then mirrored into the public [Runs repository](https://github.com/smrdotgg/ledgermath-runs).
-3. **Deterministic Methods → Data API.** Versioned [Methods](methods/README.md) read the Runs and derive summary statistics, change points, and per-request breakdowns, cutting them into a static JSON tree served at `api.ledgermath.com`.
+1. **Daily AWS runners.** Scheduled EC2 instances boot from a pinned Amazon Linux image and compile each benchmark from source. They execute [`schedule.json`](schedule.json) and capture a full environment dump around every Run.
+2. **Immutable Runs and blobs.** LedgerMath stores each execution as a self-describing Run record that links content-addressed blobs (binary, source archive, stdout event stream, stderr, and hardware/OS dumps). It mirrors those records into the public [Runs repository](https://github.com/smrdotgg/ledgermath-runs).
+3. **Deterministic Methods to Data API.** Versioned [Methods](methods/README.md) read the Runs and compute summary statistics, change points, and per-request breakdowns. The pipeline publishes them as a static JSON tree at `api.ledgermath.com`.
 4. **Static website.** The site in [`site/`](site/) reads the API tree at build time to render the live benchmark tables, charts, and documentation pages.
 
 ## Repository layout
 
-| Directory | What lives here |
+| Directory | Contents |
 | --- | --- |
-| [`benchmarks/`](benchmarks/) | Native benchmarks (C harness + per-benchmark source, `Makefile`, and `README.md`) |
+| [`benchmarks/`](benchmarks/) | Native benchmarks (C harness plus per-benchmark source, `Makefile`, and `README.md`) |
 | [`runner/`](runner/) | Box bootstrap, disk provisioning, and execution harness (`run.py`, `box.sh`) |
 | [`methods/`](methods/) | Versioned derivation Methods that turn raw Runs into Series statistics |
 | [`infra/`](infra/) | SST infrastructure stacks for the daily EC2 runners, API edge, and site hosting |
 | [`site/`](site/) | Static website and documentation built with SolidJS and Vite |
-| [`scripts/`](scripts/) | CLI tools for building/checking the API, fetching AWS prices, and verifying Runs |
+| [`scripts/`](scripts/) | CLI tools for building and checking the API, fetching AWS prices, and verifying Runs |
 | [`schemas/`](schemas/) | JSON Schemas for Runs, event streams, price files, and Data API v1 responses |
 | [`docs/`](docs/) | Operator manual ([`operations.md`](docs/operations.md)), ADRs, and design notes |
 
@@ -63,12 +63,12 @@ bun run preview
 
 ## Going deeper
 
-- **[Operator manual (`docs/operations.md`)](docs/operations.md)** — full architecture reference, AWS stages, deployment runbooks, Data API publishing, alarms, and troubleshooting.
-- **[Architecture Decision Records (`docs/adr/`)](docs/adr/)** — why the system is designed the way it is.
-- **[Contributing (`CONTRIBUTING.md`)](CONTRIBUTING.md)** — how to add a benchmark (in any language), a target instance type, or a new Method version.
+- **[Operator manual (`docs/operations.md`)](docs/operations.md):** Full architecture reference, AWS stages, deployment runbooks, Data API publishing, alarms, and troubleshooting.
+- **[Architecture Decision Records (`docs/adr/`)](docs/adr/):** Design decisions and system rationale.
+- **[Contributing (`CONTRIBUTING.md`)](CONTRIBUTING.md):** How to add a benchmark (in any language), a target instance type, or a new Method version.
 
-## Licence
+## License
 
 - **Code:** [Apache License 2.0](LICENSE) (see also [`NOTICE`](NOTICE)).
-- **Data (Runs & boot summaries):** [CC BY 4.0](docs/runs-repository/README.md) in [`smrdotgg/ledgermath-runs`](https://github.com/smrdotgg/ledgermath-runs).
-- **Third-party code, fonts, and binaries:** see [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
+- **Data (Runs and boot summaries):** [CC BY 4.0](docs/runs-repository/README.md) in [`smrdotgg/ledgermath-runs`](https://github.com/smrdotgg/ledgermath-runs).
+- **Third-party code, fonts, and binaries:** See [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).

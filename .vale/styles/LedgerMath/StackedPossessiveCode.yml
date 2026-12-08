@@ -1,0 +1,78 @@
+extends: script
+message: "Avoid stacked possessive before an inline code identifier. Write 'the `field` of X' or 'the `field` field in X'."
+level: error
+scope: raw
+script: |
+  text := import("text")
+
+  // Build an equal-length masked copy of `scope` where fenced code blocks,
+  // blockquote paragraphs (including lazy continuation lines), and the interiors
+  // of inline code spans (preserving only the opening backtick) are spaces.
+  lines := text.split(scope, "\n")
+  masked_lines := []
+  in_fence := false
+  in_quote := false
+
+  for line in lines {
+    trimmed := text.trim_space(line)
+    if text.has_prefix(trimmed, "```") || text.has_prefix(trimmed, "~~~") {
+      in_fence = !in_fence
+      in_quote = false
+      masked_lines = append(masked_lines, text.repeat(" ", len(line)))
+      continue
+    }
+    if in_fence {
+      masked_lines = append(masked_lines, text.repeat(" ", len(line)))
+      continue
+    }
+    if trimmed == "" {
+      in_quote = false
+      masked_lines = append(masked_lines, "")
+      continue
+    }
+    if text.has_prefix(trimmed, ">") {
+      in_quote = true
+      masked_lines = append(masked_lines, text.repeat(" ", len(line)))
+      continue
+    }
+    if in_quote {
+      masked_lines = append(masked_lines, text.repeat(" ", len(line)))
+      continue
+    }
+
+    // Mask inline code interiors while keeping each opening backtick at its exact byte offset.
+    out := ""
+    i := 0
+    n := len(line)
+    for i < n {
+      if line[i] == '`' {
+        ticks := 0
+        for i + ticks < n && line[i + ticks] == '`' {
+          ticks++
+        }
+        delim := text.repeat("`", ticks)
+        close_idx := text.index(line[i + ticks:], delim)
+        if close_idx >= 0 {
+          span_len := ticks + close_idx + ticks
+          out += "`" + text.repeat(" ", span_len - 1)
+          i += span_len
+          continue
+        }
+        out += text.repeat(" ", ticks)
+        i += ticks
+        continue
+      }
+      out += line[i:i+1]
+      i++
+    }
+    masked_lines = append(masked_lines, out)
+  }
+
+  masked := text.join(masked_lines, "\n")
+  matches := []
+  found := text.re_find(`[A-Za-z0-9]+(?:'s|’s|s'|s’|'|\x{2019})[ \t]*\n?[ \t]*` + "`", masked, -1)
+  if found {
+    for m in found {
+      matches = append(matches, {begin: m[0].begin, end: m[0].end})
+    }
+  }

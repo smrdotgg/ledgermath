@@ -1,0 +1,17 @@
+extends: substitution
+message: "Use American English spelling '%s' instead of '%s'."
+level: warning
+ignorecase: true
+action:
+  name: replace
+swap:
+  licence: license
+  licences: licenses
+  summarise: summarize
+  summarised: summarized
+  summarises: summarizes
+  summarising: summarizing
+  behaviour: behavior
+  behaviours: behaviors
+  judgement: judgment
+  judgements: judgments
