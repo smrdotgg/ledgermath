@@ -158,6 +158,8 @@ export function valueLabel(key: string, value: Scalar | null): string {
 		if (key === "from") return "unknown Region";
 		if (key === "az") return "unknown AZ";
 		if (key === "part_bytes") return "one PUT";
+		// s3_throughput's Range GET: one full object per sample, no timed window (its row's note says its deadline).
+		if (key === "duration_ms") return "one full object";
 		return "none";
 	}
 	if (key === "range_bytes" && typeof value === "number") {

@@ -13,7 +13,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, formatCount, type PageData } from "../data";
 import { Flags, WindowSwitch } from "../windows";
-import { type About, dimValue, metricOf, type OpData, type OpRow, speedOf } from "../data/ops";
+import { type About, chooseFilter, filtered, metricOf, type OpData, type OpRow, speedOf } from "../data/ops";
 import { createLoader, type Load } from "../home/Inspector";
 import { takeHistograms, withHistograms } from "../home/loader";
 import { barsOf } from "../home/histogram";
@@ -56,7 +56,7 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 	/** Whether the reader has asked for the checked Series' own files: by checking a row, or with a button. */
 	const [asked, setAsked] = createSignal(false);
 
-	const shown = createMemo(() => op.rows.filter((row) => op.dims.every((dim) => filter()[dim.key] === "*" || dimValue(op, row, dim.key) === filter()[dim.key])));
+	const shown = createMemo(() => filtered(op, filter()));
 	const badges = createMemo(() => badgeDims(op, filter()));
 	/** ROWS in the column order the reader chose, if any. */
 	const byColumn = (rows: OpRow[]) => sortRows(rows, order(), (row, key) => opSortValue(op, row, key, badges()));
@@ -241,12 +241,12 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 									{dim.label}
 								</span>
 								<div class="pills" role="group" aria-labelledby={`f-${dim.key}`}>
-									<button type="button" class="pill" aria-pressed={filter()[dim.key] === "*" ? "true" : "false"} onClick={() => setFilter((f) => ({ ...f, [dim.key]: "*" }))}>
+									<button type="button" class="pill" aria-pressed={filter()[dim.key] === "*" ? "true" : "false"} onClick={() => setFilter((f) => chooseFilter(op, f, dim.key, "*"))}>
 										All
 									</button>
 									<For each={dim.values}>
 										{(v) => (
-											<button type="button" class="pill" aria-pressed={filter()[dim.key] === v ? "true" : "false"} onClick={() => setFilter((f) => ({ ...f, [dim.key]: v }))}>
+											<button type="button" class="pill" aria-pressed={filter()[dim.key] === v ? "true" : "false"} onClick={() => setFilter((f) => chooseFilter(op, f, dim.key, v))}>
 												{valueLabel(dim.key, v)}
 											</button>
 										)}

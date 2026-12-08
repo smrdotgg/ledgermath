@@ -88,6 +88,10 @@ describe("code excerpts", () => {
 			expect(excerptId("s3_put_throughput", { mode: "mpu", object_bytes: 10737418240, part_bytes: 67108864 }, arm)).toBe("s3-put-throughput-mpu");
 		}
 		expect(EXCERPTS["s3-put-throughput"]!.lines.some((l) => "text" in l && l.text.includes("lm_hist_add"))).toBe(true);
+		// A 4 KiB PUT's single write of headers and body, and a larger PUT's streamed body: both branches, since one excerpt serves every size.
+		const text = EXCERPTS["s3-put-throughput"]!.lines.flatMap((l) => ("text" in l ? [l.text] : []));
+		expect(text.some((t) => t.includes("hdr_len + (size_t)body_bytes, deadline_ns"))).toBe(true);
+		expect(text.some((t) => t.includes("while (sent < body_bytes)"))).toBe(true);
 		expect(EXCERPTS["s3-put-throughput-mpu"]!.lines.some((l) => "text" in l && l.text.includes("ctrl_complete_mpu"))).toBe(true);
 	});
 

@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { compareData, SHOWDOWNS, statusOf } from "./compare";
 import { siteData } from "./index";
-import { dimValue, opData, setupNote } from "./ops";
+import { chooseFilter, dimValue, filtered, type OpData, opData, rangeDeadlineMs, setupNote } from "./ops";
 import { S3_THROUGHPUT_VARIANTS, TIMETABLE_ROWS } from "./timetable";
 import { readTree, type SeriesRow } from "./tree";
 import { entryItems } from "../compare/said";
@@ -212,7 +212,8 @@ describe("/op/s3_throughput and /op/s3_put_throughput", () => {
 		expect(values("key_mode")).toEqual(["single key", "one prefix", "spread prefixes"]);
 		expect(values("scheme")).toEqual(["HTTP", "HTTPS"]);
 		expect(values("checksum")).toEqual(["CRC32C", "SHA-256"]);
-		expect(values("duration_ms")).toEqual(["1.5 s window", "2 s window", "3 s window", "10 s window", "30 s window", "1 min window", "6 min window"]);
+		// A Range GET's duration_ms sets its deadline, not a window: it stands under "one full object".
+		expect(values("duration_ms")).toEqual(["one full object", "1.5 s window", "2 s window", "3 s window", "10 s window", "6 min window"]);
 		expect(values("concurrency")).toContain("512 conns");
 		expect(values("object_bytes")).toEqual(["4 KiB", "16 MiB", "64 MiB", "1 GiB", "10 GiB"]);
 	});
@@ -279,6 +280,36 @@ describe("/op/s3_throughput and /op/s3_put_throughput", () => {
 		expect(groupName(put, mpu, open)).not.toMatch(/_/);
 	});
 
+	test("a Range GET's duration_ms is its hard deadline, not a window: its Window value is null, said as one full object, and its note says the deadline", () => {
+		const ranges = get.rows.filter((r) => Number(r.p.range_bytes ?? 0) > 0);
+		expect(ranges.length).toBeGreaterThan(0);
+		for (const row of ranges) {
+			const params = { ...get.fixed, ...row.p };
+			expect(typeof params.duration_ms).toBe("number");
+			expect(dimValue(get, row, "duration_ms")).toBeNull();
+			// s3_throughput.c: max(duration_ms, timeout_ms) + timeout_ms.
+			const deadline = Math.max(Number(params.duration_ms), Number(params.timeout_ms)) + Number(params.timeout_ms);
+			expect(rangeDeadlineMs(params)).toBe(deadline);
+			expect(row.note).toBe(`${deadline / 1000} s deadline`);
+			const badges = rowBadges(get, row, badgeDims(get, Object.fromEntries(get.dims.map((d) => [d.key, "*" as const]))));
+			expect(badges).toContain("one full object");
+			expect(badges.some((b) => b.endsWith("window"))).toBe(false);
+		}
+		// The 1 GiB ranges as scheduled: a 30 s duration_ms and a 15 s timeout; the 10 GiB: 60 s and 30 s.
+		expect(new Set(ranges.map((r) => r.note))).toEqual(new Set(["45 s deadline", "90 s deadline"]));
+		// A timed whole-object GET keeps its window, and no deadline note.
+		const timed = get.rows.filter((r) => !(Number(r.p.range_bytes ?? 0) > 0));
+		for (const row of timed) {
+			expect(dimValue(get, row, "duration_ms")).toBe((row.p.duration_ms ?? get.fixed.duration_ms) as number);
+			expect(row.note ?? "").not.toMatch(/deadline/);
+		}
+		expect(valueLabel("duration_ms", null)).toBe("one full object");
+		expect(valueLabel("duration_ms", 3000)).toBe("3 s window");
+		expect(rangeDeadlineMs({ duration_ms: 3000, timeout_ms: 10000 })).toBeNull();
+		expect(rangeDeadlineMs({ range_bytes: 16777216, duration_ms: 3000, timeout_ms: 10000 })).toBe(20000);
+		expect(rangeDeadlineMs({ range_bytes: 16777216, duration_ms: 30000 })).toBe(35000);
+	});
+
 	test("a setup param that still tells rows apart is said in words", () => {
 		expect(setupNote("duration_ms", 10000)).toBe("10 s window");
 		expect(setupNote("warmup_ms", 1500)).toBe("1.5 s warmup");
@@ -302,5 +333,57 @@ describe("the soak section's rows say their windows", () => {
 		const full = compareData(filled, data.region, machineOrder).find((s) => s.slug === "s3")!;
 		const soak = full.sections.find((s) => s.key === "soak")!;
 		expect(soak.entries.map((e) => e.badges.at(-1))).toEqual(["6 min window", "3 s window", "3 s window", "10 s window", "10 s window", "10 s window"]);
+	});
+});
+
+describe("a filter pill never empties the table", () => {
+	const get = opData("s3_throughput", filled, data.region, machineOrder);
+	const put = opData("s3_put_throughput", filled, data.region, machineOrder);
+
+	test("PUT → multipart upload shows the scheduled uploads; → PUT returns to the 16 MiB PUTs it opened on", () => {
+		const opening = filtered(put, put.defaults);
+		expect(opening.length).toBeGreaterThan(0);
+		// The bare choice would leave the 16 MiB object and one PUT set: no Series.
+		expect(filtered(put, { ...put.defaults, mode: "mpu" })).toHaveLength(0);
+		const mpu = chooseFilter(put, put.defaults, "mode", "mpu");
+		const uploads = filtered(put, mpu);
+		expect(uploads.length).toBeGreaterThan(0);
+		for (const row of uploads) expect(row.p.mode).toBe("mpu");
+		expect(mpu).toMatchObject({ service: "s3_scratch", mode: "mpu", object_bytes: 1073741824, part_bytes: 67108864, key_mode: "spread_prefix", scheme: "https", payload_hash: "unsigned", concurrency: "*" });
+		const back = chooseFilter(put, mpu, "mode", "put");
+		expect(back).toEqual(put.defaults);
+		expect(filtered(put, back).map((r) => r.id)).toEqual(opening.map((r) => r.id));
+	});
+
+	test("a whole-object GET's Object to 1 GiB takes the CRC32C GETs it was scheduled with; a Range to the 1 GiB object; a Window back to whole objects", () => {
+		const big = chooseFilter(get, get.defaults, "object_bytes", 1073741824);
+		expect(filtered(get, big).length).toBeGreaterThan(0);
+		expect(big).toMatchObject({ object_bytes: 1073741824, range_bytes: 0, checksum: "crc32c", service: "s3_fixtures" });
+		const ranged = chooseFilter(get, get.defaults, "range_bytes", 16777216);
+		expect(filtered(get, ranged).length).toBeGreaterThan(0);
+		expect(ranged).toMatchObject({ range_bytes: 16777216, object_bytes: 1073741824, checksum: "crc32c" });
+		// A window picked while a Range GET is set: back to whole objects, the 16 MiB one the page opened on.
+		const windowed = chooseFilter(get, { ...ranged, duration_ms: null }, "duration_ms", 3000);
+		expect(filtered(get, windowed).length).toBeGreaterThan(0);
+		expect(windowed).toMatchObject({ duration_ms: 3000, range_bytes: 0 });
+		// A Range GET picked while a window is set: the window moves to "one full object".
+		const fromWindow = chooseFilter(get, windowed, "range_bytes", 67108864);
+		expect(filtered(get, fromWindow).length).toBeGreaterThan(0);
+		expect(fromWindow.duration_ms).toBeNull();
+		// A choice that already shows Series is taken as it is.
+		expect(chooseFilter(get, get.defaults, "concurrency", 64)).toEqual({ ...get.defaults, concurrency: 64 });
+	});
+
+	test("from the opening filter and from each pill's result, every pill of both pages shows Series", () => {
+		for (const op of [get, put] as OpData[]) {
+			for (const dim of op.dims) {
+				for (const v of ["*" as const, ...dim.values]) {
+					const after = chooseFilter(op, op.defaults, dim.key, v);
+					expect(after[dim.key], `${op.benchmark} ${dim.key}=${JSON.stringify(v)}`).toBe(v);
+					expect(filtered(op, after).length, `${op.benchmark} ${dim.key}=${JSON.stringify(v)}`).toBeGreaterThan(0);
+					for (const dim2 of op.dims) for (const w of dim2.values) expect(filtered(op, chooseFilter(op, after, dim2.key, w)).length, `${op.benchmark} ${dim.key}=${JSON.stringify(v)} then ${dim2.key}=${JSON.stringify(w)}`).toBeGreaterThan(0);
+				}
+			}
+		}
 	});
 });

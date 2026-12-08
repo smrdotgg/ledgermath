@@ -1138,7 +1138,11 @@ const S3_THROUGHPUT: Excerpt = {
 	],
 };
 
-/** s3_put_throughput's timed PUT: from t0, the headers and the body streamed 64 KiB at a time from the Fixture pattern, to t1 after the response; a 2xx goes into the histogram. */
+/**
+ * s3_put_throughput's timed PUT: from t0, the request to t1 after the response; a 2xx goes into the
+ * histogram. An object of at most 64 KiB (a 4 KiB PUT) goes in one write with its headers; a
+ * larger one sends its headers, then its body streamed 64 KiB at a time from the Fixture pattern.
+ */
 const S3_PUT_THROUGHPUT: Excerpt = {
 	path: "benchmarks/s3_put_throughput/s3_put_throughput.c",
 	from: 1119,
@@ -1147,6 +1151,14 @@ const S3_PUT_THROUGHPUT: Excerpt = {
 		{ line: 1119, text: "    uint64_t t0 = lm_now_ns();" },
 		{ line: 1120, text: "    *out_t0 = t0;" },
 		GAP,
+		{ line: 1125, text: "    /* Fast path for small objects (<= 64 KiB): coalesce headers + body into a" },
+		{ line: 1126, text: "     * single write so 4 KiB PUTs fit in one TLS record / TCP burst. */" },
+		{ line: 1127, text: "    if (body_bytes <= STREAM_BUF_BYTES && hdr_len + (size_t)body_bytes <= sizeof(req_hdr)) {" },
+		{ line: 1128, text: "        fill_payload_chunk((unsigned char *)w->buf, 0, (size_t)body_bytes);" },
+		{ line: 1129, text: "        memcpy(req_hdr + hdr_len, w->buf, (size_t)body_bytes);" },
+		{ line: 1130, text: "        bool wok = conn_write_all(w, req_hdr, hdr_len + (size_t)body_bytes, deadline_ns, &fk, &late);" },
+		GAP,
+		{ line: 1138, text: "    } else {" },
 		{ line: 1139, text: "        bool wok = conn_write_all(w, req_hdr, hdr_len, deadline_ns, &fk, &late);" },
 		GAP,
 		{ line: 1147, text: "        uint64_t sent = 0;" },

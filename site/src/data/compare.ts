@@ -419,7 +419,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 			{
 				key: "tls",
 				title: "HTTPS against HTTP, and the checksum",
-				note: "S3 Standard, 16 MiB objects; HTTP is plaintext inside the VPC through its S3 gateway endpoint, still SigV4-signed. GETs verify each body with SHA-256 or CRC32C; PUTs send an unsigned or a CRC32C payload",
+				note: "S3 Standard, 16 MiB objects; HTTP is plaintext inside the VPC through its S3 gateway endpoint, still SigV4-signed. GETs verify each body with SHA-256 or CRC32C. The HTTPS, SHA-256 GET warms up for 3 s and counts five samples; the other three GETs warm up for 1.5 s and count three. Both PUT payloads are signed as UNSIGNED-PAYLOAD; the CRC32C one adds an x-amz-checksum-crc32c header",
 				columns: ["p50", "p99", "rate", "cost"],
 				entries: [
 					s3Get("GET, HTTPS, SHA-256", "s3_fixtures", { object_bytes: 16 * MIB, concurrency: 256 }, C8GN_24, ["Standard", "GET", "HTTPS", "SHA-256", "256 conns"]),
@@ -452,7 +452,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 			{
 				key: "soak",
 				title: "Sustained reads: a 6-minute soak against short windows",
-				note: "S3 Standard, 64 MiB GETs of 256 keys under 256 prefixes, CRC32C; each row's sample window is shown on it. The soak's rate is the mean of its one 6-minute sample, and its Run records one rate per second",
+				note: "S3 Standard, 64 MiB GETs of 256 keys under 256 prefixes, CRC32C; each row's sample window is shown on it. Each rate is the median across the row's counted Runs; a soak Run gives the average throughput of its one 6-minute sample, and also records one rate per second",
 				columns: ["p50", "p99", "rate", "cost"],
 				entries: [
 					s3Get("m6id.2xlarge, 6-minute soak", "s3_fixtures", { object_bytes: 64 * MIB, key_mode: "spread_prefix", key_pool_size: 256, concurrency: 64, checksum: "crc32c", duration_ms: 360000 }, M6ID, ["Standard", "64 conns"], ["range_bytes", "scheme"]),
