@@ -56,8 +56,18 @@ type Press = {
 /** A press the router would act on a click of, as listenForPresses takes it. */
 export type PressedLink = { to: string; replace: boolean; scroll: boolean; state?: unknown };
 
+const INTERACTIVE_TAGS = new Set(["BUTTON", "INPUT", "SELECT", "TEXTAREA", "SUMMARY"]);
+
+const nodeTag = (node: unknown): string | null =>
+	typeof node === "object" && node !== null && typeof (node as Anchor).nodeName === "string" ? (node as Anchor).nodeName.toUpperCase() : null;
+
 const isAnchor = (node: unknown): node is Anchor =>
-	typeof node === "object" && node !== null && typeof (node as Anchor).nodeName === "string" && (node as Anchor).nodeName.toUpperCase() === "A" && typeof (node as Anchor).getAttribute === "function";
+	nodeTag(node) === "A" && typeof (node as Anchor).getAttribute === "function";
+
+const canonicalPath = (pathname: string): string => {
+	const stripped = pathname.endsWith("/index.html") ? pathname.slice(0, -"/index.html".length) || "/" : pathname;
+	return stripped.length > 1 && stripped.endsWith("/") ? stripped.slice(0, -1) : stripped;
+};
 
 /**
  * Where EVENT, a mousedown, goes if the page should change at once, or null when it is left to the
@@ -66,7 +76,16 @@ const isAnchor = (node: unknown): node is Anchor =>
  */
 export function pressedLink(event: Press, here: Here, routable: (pathname: string) => boolean): PressedLink | null {
 	if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return null;
-	const anchor = event.composedPath().find(isAnchor);
+	const path = event.composedPath();
+	let anchor: Anchor | undefined;
+	for (const node of path) {
+		const tag = nodeTag(node);
+		if (tag !== null && INTERACTIVE_TAGS.has(tag)) return null;
+		if (isAnchor(node)) {
+			anchor = node;
+			break;
+		}
+	}
 	if (!anchor) return null;
 	const href = anchor.getAttribute("href") ?? anchor.getAttribute("xlink:href");
 	if (href === null) return null;
@@ -79,7 +98,7 @@ export function pressedLink(event: Press, here: Here, routable: (pathname: strin
 		return null;
 	}
 	if ((url.protocol !== "https:" && url.protocol !== "http:") || url.origin !== here.origin) return null;
-	if (url.pathname === here.pathname && url.search === here.search) return null;
+	if (canonicalPath(url.pathname) === canonicalPath(here.pathname) && url.search === here.search) return null;
 	if (!routable(url.pathname)) return null;
 	const state = anchor.getAttribute("state");
 	let parsed: unknown;

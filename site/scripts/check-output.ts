@@ -680,9 +680,12 @@ export function checkDocs(root: string): string[] {
 	for (const file of markdownFiles) {
 		const post = file.startsWith("blog/");
 		if (!listedFiles.has(file)) problems.push(`${file} is ${post ? "a blog post's" : "documentation"} Markdown ${LLMS_TXT} does not list`);
-		const authorship = authorshipOf(readFileSync(join(dir, file), "utf8"));
+		const rawMarkdown = readFileSync(join(dir, file), "utf8");
+		const authorship = authorshipOf(rawMarkdown);
 		if (post && authorship === null) problems.push(`${file} does not end with who wrote it (a rule, then "Authorship: …" as a paragraph of its own, src/blog/posts.ts)`);
-		if (!post && authorship !== null) problems.push(`${file} ends with who wrote it ("Authorship: …"): only a blog post says that, not the documentation`);
+		if (!post && (authorship !== null || authorshipOf(`${rawMarkdown.trimEnd()}\n`) !== null || /(?:^|\n)Authorship:\s/i.test(rawMarkdown))) {
+			problems.push(`${file} ends with who wrote it ("Authorship: …"): only a blog post says that, not the documentation`);
+		}
 	}
 	// The blog's posts: under llms.txt's last heading, and each named in the <head> of its page below.
 	const text = readFileSync(llms, "utf8");
