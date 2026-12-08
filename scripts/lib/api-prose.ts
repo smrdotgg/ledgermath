@@ -881,16 +881,103 @@ export async function extractBuiltApiProse(): Promise<ProseEntry[]> {
 }
 
 /**
+ * Machine-generated identifier tokens that appear verbatim inside plain-text
+ * API prose (such as findings summaries and economics reasons) and should be
+ * formatted as Markdown inline code spans ONLY when feeding Vale — never in
+ * the published JSON strings themselves.
+ *
+ * Intentionally surgical: never wraps plain English words or bare `aws` / `s3`
+ * / `http` / `tcp` / `sigv4`, so real casing or prose errors still fail Vale.
+ */
+const MACHINE_TOKEN_PATTERN = new RegExp(
+	[
+		// Exact lscpu topology field labels (avoid Google.OptionalPlurals on `(s)`)
+		String.raw`(?<![A-Za-z0-9_])(?:Thread\(s\) per core|Core\(s\) per socket|Core\(s\) per cluster|CPU\(s\)|Socket\(s\)|Cluster\(s\))(?![A-Za-z0-9_])`,
+		// Exact AWS EC2 CLI commands emitted by evidence.ts command failures
+		String.raw`(?<![A-Za-z0-9_])aws ec2 describe-[a-z-]+(?![A-Za-z0-9_-])`,
+		// key=value parameter pairs (e.g. auth=sigv4, reused=true, aged_days=2, target_type=c8gn.24xlarge)
+		String.raw`(?<![A-Za-z0-9_./-])[a-z][a-z0-9_]*=[A-Za-z0-9_+:/-]+(?:\.[A-Za-z0-9_+-]+)*`,
+		// UUIDs (v7 Run IDs and similar 8-4-4-4-12 lowercase hex UUIDs)
+		String.raw`(?<![A-Za-z0-9_-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![A-Za-z0-9_-])`,
+		// ISO-8601 UTC timestamps
+		String.raw`(?<![A-Za-z0-9_-])\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z(?![A-Za-z0-9_-])`,
+		// Hash literals and 12-64 char hex IDs containing at least one digit
+		String.raw`(?<![A-Za-z0-9_./-])(?:(?:canonical-json-)?sha256:[0-9a-f]{4,64}|(?=[0-9a-f]*\d)[0-9a-f]{12,64})(?![A-Za-z0-9_/-])`,
+		// AWS resource IDs (vol-..., ami-..., i-...) and compact alphanumeric Run IDs (e.g. p12r000, s0r001)
+		String.raw`(?<![A-Za-z0-9_./-])(?:(?:vol|ami|snap|eni|sg|vpc|subnet|i)-[0-9a-f]{8,17}|[a-z]+\d+[a-z]+\d+)(?![A-Za-z0-9_/-])`,
+		// Dotted EC2 instance types (e.g. c8gn.8xlarge, m5.large, c7i.metal-24xl)
+		String.raw`(?<![A-Za-z0-9_./-])[a-z][a-z0-9]{1,8}\.(?:nano|micro|small|medium|large|\d*xlarge|metal(?:-[a-z0-9]+)?)(?![A-Za-z0-9_-])`,
+		// AWS Region / Availability Zone slugs (e.g. us-east-2c, ap-southeast-1) and Zone IDs (e.g. use2-az3, apne1-az4)
+		String.raw`(?<![A-Za-z0-9_./-])(?:(?:us|eu|ap|ca|sa|me|af|il|cn|mx)(?:-gov)?-(?:north|south|east|west|central|northeast|northwest|southeast|southwest)-\d+[a-z]?|[a-z]{3,4}\d+-az\d+)(?![A-Za-z0-9_-])`,
+		// snake_case benchmark, service, and field identifiers (e.g. s3_throughput, net_region_mesh, io_uring)
+		String.raw`(?<![A-Za-z0-9_./-])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![A-Za-z0-9_/-]|\.[A-Za-z0-9_])`,
+	].join("|"),
+	"g",
+);
+
+const POSSESSIVE_BEFORE = /[A-Za-z0-9](?:'s|’s|s'|s’|'|\u2019)[ \t]+$/;
+const SNAKE_CASE_ONLY = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
+
+/** Find the closing offset (exclusive) of a Markdown code span starting at `start`, or -1 if unclosed. */
+function findCodeSpanEnd(text: string, start: number): number {
+	const opening = (/^`+/.exec(text.slice(start)) as RegExpExecArray)[0].length;
+	let at = start + opening;
+	for (;;) {
+		const next = text.indexOf("`", at);
+		if (next === -1) return -1;
+		const run = (/^`+/.exec(text.slice(next)) as RegExpExecArray)[0].length;
+		if (run === opening) return next + run;
+		at = next + run;
+	}
+}
+
+/**
+ * Wrap unmistakable machine tokens outside existing backtick code spans in
+ * inline code for Vale. Leaves bare `snake_case` tokens immediately after a
+ * possessive (`Method's split_on`) unwrapped so `LedgerMath.StackedPossessiveCode`
+ * does not false-positive on plain-text prose that contains no backticks.
+ */
+function wrapMachineTokens(line: string): string {
+	const wrapPlain = (segment: string): string =>
+		segment.replace(MACHINE_TOKEN_PATTERN, (match, offset: number) => {
+			if (SNAKE_CASE_ONLY.test(match) && POSSESSIVE_BEFORE.test(segment.slice(0, offset))) {
+				return match;
+			}
+			return `\`${match}\``;
+		});
+
+	let out = "";
+	let plainStart = 0;
+	for (let i = 0; i < line.length; i++) {
+		if (line[i] !== "`") continue;
+		const end = findCodeSpanEnd(line, i);
+		if (end === -1) {
+			const run = (/^`+/.exec(line.slice(i)) as RegExpExecArray)[0].length;
+			i += run - 1;
+			continue;
+		}
+		out += wrapPlain(line.slice(plainStart, i));
+		out += line.slice(i, end);
+		plainStart = end;
+		i = end - 1;
+	}
+	out += wrapPlain(line.slice(plainStart));
+	return out;
+}
+
+/**
  * Format a plain-text JSON prose string as Markdown for Vale so that literal
  * characters like `<id>`, `foo_bar_baz`, or `[bin, count]` are not parsed as
- * HTML tags, emphasis, or links. Leading indentation is stripped per line so
- * indented prose is never misparsed as a Markdown indented code block. Existing
- * backtick code spans are preserved.
+ * HTML tags, emphasis, or links, and unmistakable machine tokens (`auth=sigv4`,
+ * `c8gn.8xlarge`, `us-east-2c`, `s3_throughput`, Run IDs, `CPU(s)`) are
+ * formatted as inline code spans for Vale without mutating published JSON.
+ * Leading indentation is stripped per line so indented prose is never misparsed
+ * as a Markdown indented code block. Existing backtick code spans are preserved.
  */
 export function proseToMarkdown(text: string): string {
 	return text
 		.split("\n")
-		.map((line) => markdownText(line.trimStart()))
+		.map((line) => markdownText(wrapMachineTokens(line.trimStart())))
 		.join("\n");
 }
 

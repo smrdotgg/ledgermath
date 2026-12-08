@@ -434,7 +434,7 @@ describe("best_value", () => {
 		expect(memory.series_id).toBe(memory.leader.series_id);
 		expect(file.by_series[memory.runner_up.series_id]).toContain(memory.id);
 		expect(memory.summary).toBe(
-			"`memory_read` (`path=avx2`, `threads=1`), `static` build. Of 3 priced instance types, `m5.large` has the lowest price per GB/s of sustained rate, per hour at $0.009600. That is 4.76 times less than `i4i.2xlarge` at $0.04573.",
+			"memory_read (path=avx2, threads=1), static build. Of 3 priced instance types, m5.large has the lowest price per GB/s of sustained rate, per hour at $0.009600. That is 4.76 times less than i4i.2xlarge at $0.04573.",
 		);
 		const disk = values[1] as ValueFinding;
 		expect(disk.leader.instance_type).toBe("m5.large");
@@ -452,7 +452,7 @@ describe("best_value", () => {
 		expect(value?.metric).toBe("compute_usd_per_1m_ops");
 		expect(value?.leader.value).toBeCloseTo((0.096 / 3600) * 20e-9 * 1e6, 20);
 		expect(value?.summary).toBe(
-			"`hash` (`algorithm=crc32`), `static` build. Of 2 priced instance types, `m5.large` has the lowest cost of the box's time per million operations at $5.333e-7. That is 7.08 times less than `c6i.8xlarge` at $3.778e-6.",
+			"hash (algorithm=crc32), static build. Of 2 priced instance types, m5.large has the lowest cost of the box's time per million operations at $5.333e-7. That is 7.08 times less than c6i.8xlarge at $3.778e-6.",
 		);
 	});
 
@@ -524,9 +524,10 @@ describe("the file", () => {
 		for (const finding of file.findings) {
 			expect(finding.summary).not.toContain("/var/tmp");
 			expect(finding.summary).not.toContain("timeout_ms");
+			expect(finding.summary).not.toContain("`");
 		}
 		const drift = of(file, "cloud_drift")[0] as DriftFinding;
-		expect(drift.summary.startsWith("`disk_read_random` (`disk=root_volume`), `static` build, on `m5.large` in zone `use2-az3`. The newest 4 Runs of group A are")).toBe(true);
+		expect(drift.summary.startsWith("disk_read_random (disk=root_volume), static build, on m5.large in zone use2-az3. The newest 4 Runs of group A are")).toBe(true);
 	});
 
 	test("a param, service or instance type that would name an option, an issue, a section, a file or a README is left out of a summary, which still passes the published words' rules", () => {
@@ -541,8 +542,8 @@ describe("the file", () => {
 		const file = derive({ runs: runsFile(series), economics: priced });
 		const drifts = of(file, "cloud_drift");
 		expect(drifts).toHaveLength(2);
-		for (const drift of drifts) expect(drift.summary.startsWith("`hash` (`path=scalar`), `static` build, on an unknown instance type in zone `use2-az3`. The newest 4 Runs of group A are")).toBe(true);
-		expect(of(file, "best_value")[0]?.summary.startsWith("`hash` (`path=scalar`), `static` build. Of 2 priced instance types, ")).toBe(true);
+		for (const drift of drifts) expect(drift.summary.startsWith("hash (path=scalar), static build, on an unknown instance type in zone use2-az3. The newest 4 Runs of group A are")).toBe(true);
+		expect(of(file, "best_value")[0]?.summary.startsWith("hash (path=scalar), static build. Of 2 priced instance types, ")).toBe(true);
 		for (const finding of file.findings) {
 			expect({ kind: finding.kind, found: rules.referencesIn(finding.summary) }).toEqual({ kind: finding.kind, found: [] });
 			for (const word of ["--quick", "test:", "pr 5", "section 2", "readme", "dev-log", "bun.lock"]) expect({ kind: finding.kind, word, holds: finding.summary.includes(word) }).toEqual({ kind: finding.kind, word, holds: false });
