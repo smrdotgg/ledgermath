@@ -10,7 +10,9 @@
  *          repetition (for a benchmark that times a loop, not single operations)
  *   P99    the per-operation 99th percentile of ops v1 or requests v1/v2; none for runs v1 alone
  *   Rate   runs v1's median bytes per second, where the benchmark observes bytes per repetition
- *   Cost   one figure of economics v1, the one the row names (`cost`)
+ *   Cost   one figure of economics v1, the one the row names (`cost`): per physical core for a
+ *          single-threaded CPU Series the API prices on that basis, else the whole box's
+ *          (./corecost.ts)
  *
  * How a cell is chosen: the Series of the row's benchmark and build whose params hold every one
  * of the row's (a list is "one of"), whose params name none of `without`, whose Service is the
@@ -23,6 +25,7 @@
  * has a figure: the host each tier is usually measured on, so that every subsystem is on one
  * screen.
  */
+import { type CoreCost, coreCostOf, coreHourOf, onCore, shownCost } from "./corecost";
 import type { SeriesRow } from "./tree";
 import { instanceTypeOf, regionOf } from "./tree";
 import { type Flag, rowFlags } from "./windows";
@@ -751,9 +754,20 @@ export type TimetableCell = {
 	rate: number | null;
 	/** The Method the rate is of: ops v1 or runs v1; null where the cell has no rate. */
 	rateMethod: "ops_v1" | "runs_v1" | null;
-	/** The row's economics v1 figure, and the total price per hour it is made from. */
+	/**
+	 * The row's economics v1 figure, and the total price per hour of the box. The figure is per
+	 * physical core where `core` gives one, else the whole box's (./corecost.ts).
+	 */
 	cost: number | null;
+	/** A single-threaded CPU Series' figure on each basis (per physical core, per vCPU, whole box) and the box's topology; absent for any other Series, and on a tree written before the API gave them. */
+	core?: CoreCost;
 	totalUsdPerHour: number | null;
+	/**
+	 * The hourly price of one physical core (economics v1's per_physical_core usd_per_hour), where
+	 * the cell's figure is per physical core: what box time of a single-threaded CPU Series costs
+	 * (src/math/math.ts, a data volume row). Absent where the figure is the whole box's.
+	 */
+	coreUsdPerHour?: number;
 	newestRunStartedAt: string | null;
 	/** Why the cell shows no P50; null when it has one. */
 	absent: string | null;
@@ -836,6 +850,9 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 	const rate: number | null = !def.rate ? null : opsRate != null ? (opsRate.p50 ?? null) : bps && bps.p50 !== null ? bps.p50 : null;
 	const e = d.economics_v1 as Loose | undefined;
 	const figures = e?.covered ? (e.figures as Loose) : null;
+	const box: number | null = def.cost && figures ? (figures[def.cost] ?? null) : null;
+	const core = coreCostOf(e, def.cost);
+	const coreHour = onCore(core) ? coreHourOf(e) : null;
 	return {
 		id: row.id,
 		url: row.url,
@@ -850,8 +867,10 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 		runs,
 		rate,
 		rateMethod: rate === null ? null : opsRate != null ? "ops_v1" : "runs_v1",
-		cost: def.cost && figures ? (figures[def.cost] ?? null) : null,
+		cost: shownCost(box, core),
+		...(core ? { core } : {}),
 		totalUsdPerHour: figures?.total_usd_per_hour ?? null,
+		...(coreHour !== null ? { coreUsdPerHour: coreHour } : {}),
 		newestRunStartedAt: (row.newest_run_started_at as string | undefined) ?? null,
 		absent,
 		...(rowFlags(row) ? { flags: rowFlags(row) } : {}),

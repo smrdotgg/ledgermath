@@ -7,9 +7,9 @@
 // computed but which Group is which (./groupview.ts). A Group is its Runs wherever they fall
 // (point.group === id), so a Series that went A → B → A shows two Groups, A's Runs from both sides together.
 import { For, Show } from "solid-js";
-import { COST_UNITS, formatCount, formatMoment, type TimetableCell, type TimetableRow } from "../data";
+import { formatCount, formatMoment, type TimetableCell, type TimetableRow } from "../data";
 import { type Flag, WINDOW_LABELS } from "../data/windows";
-import { duration, exactly, rate, said, usd } from "./format";
+import { basisCostSaid, duration, exactly, rate, said } from "./format";
 import { type Figures, listSaid, type WindowView } from "./groupview";
 
 type Loose = Record<string, any>;
@@ -25,6 +25,8 @@ const spanSaid = (a: string | null, b: string | null) => (a && b ? (shortDay(a) 
 /** The figures of one set of Runs, in a line: P50, P99, P99.9, rate, unit cost. */
 function FigureLine(props: { figures: Figures; row: TimetableRow; cell: TimetableCell }) {
 	const f = () => props.figures;
+	// Per physical core for a window of a single-threaded CPU Series, else (a Group's too) the whole box's.
+	const cost = () => basisCostSaid(props.row.cost!, f().cost!, f().basis, props.cell.core !== undefined);
 	const show = (label: string, ns: number | null) =>
 		ns === null ? null : (
 			<span title={`${label} ${exactly(duration(ns, props.row))}`}>
@@ -42,9 +44,10 @@ function FigureLine(props: { figures: Figures; row: TimetableRow; cell: Timetabl
 				</span>
 			</Show>
 			<Show when={props.row.cost && f().cost !== null}>
-				<span title={`$${usd(f().cost!).full} ${COST_UNITS[props.row.cost!].long}`}>
-					<b>Cost</b> ${usd(f().cost!).short}
-					<span class="muted">{COST_UNITS[props.row.cost!].short}</span>
+				<span title={cost().title}>
+					<b>Cost</b> {cost().short}
+					<span class="muted">{cost().unit}</span>
+					<Show when={cost().note}>{(note) => <span class="muted"> {note()}</span>}</Show>
 				</span>
 			</Show>
 			<span class="muted">{formatCount(f().runs).full} counted runs</span>

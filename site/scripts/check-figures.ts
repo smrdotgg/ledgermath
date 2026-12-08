@@ -12,7 +12,9 @@
  *      memory, processor, description and hourly price in its title.
  *    - Timetable (`table.tt`): every row in TIMETABLE_ROWS, in order, with its Reference-stack
  *      P50, P99 (and P99/P50 multiplier when ≥ 2×), Rate, Unit cost, and Host (or dash with its
- *      exact reason in its title when absent).
+ *      exact reason in its title when absent). A unit cost is per physical core where economics v1
+ *      gives one (per_physical_core, a single-threaded CPU Series), with every basis in its title,
+ *      else the whole box's (treeCost), on every page that shows one.
  *    - "Latest runs": present iff the tree gives recent_rounds, each round with its exact start in
  *      its <time>'s datetime, title and aria-label and no words (the page says its age once it is running),
  *      its machine and Run counts, and its passed and failed Runs in the title.
@@ -78,7 +80,6 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
 	AWS_REGIONS,
-	COST_UNITS,
 	formatCount,
 	formatMoment,
 	formatUsd,
@@ -96,10 +97,11 @@ import { overlaps, type Flag, rowFlags, type SiteWindow, WINDOW_LABELS, windowed
 import { matchesRow } from "../src/data/timetable";
 import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
 import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
-import { costSaid, duration, exactly, rate, roundCounts, said, tail } from "../src/home/format";
+import { costShown, duration, exactly, rate, roundCounts, said, tail } from "../src/home/format";
+import { basisFigure } from "../src/data/corecost";
 import { COMPARE, FINDINGS, HOME, MACHINES, MATH, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
 import { MATH_OPS, mathCatalog } from "../src/math/catalog";
-import { ASSUMPTIONS, DEFAULT_WORKLOAD, estimates, EXCLUDED, FRAME_LEAD, FRAME_TEXT, MATH_GROUPS, PRESETS, workloadResult } from "../src/math/math";
+import { ASSUMPTIONS, DEFAULT_WORKLOAD, estimates, EXCLUDED, FRAME_LEAD, FRAME_TEXT, MATH_GROUPS, type MathOp, PRESETS, rowResult, workloadResult } from "../src/math/math";
 import { cardBenchmarks, contextLine, emptyNote, findingsDocs, filterCards, KIND_TABS, runLabel, SEVERITY_ORDER } from "../src/data/findings";
 import { treeFindings } from "./findings-page";
 import { DIRECTORY_FIGURES, isMachineCell, machinePath, machinesData, PROFILE_GROUPS, type ProfileRow, type SpotProbe, tierOf } from "../src/data/machines";
@@ -470,9 +472,9 @@ export function checkFigures(
 				// Unit cost cell
 				const costTd = tds[3]!;
 				if (row.cost && cell?.cost != null) {
-					const c = costSaid(row.cost, cell.cost);
+					const c = costShown(row.cost, cell.cost, cell.core);
 					const span = children(costTd, "span")[0];
-					const expectedText = `${c.short} ${COST_UNITS[row.cost].short}`;
+					const expectedText = `${c.short} ${c.unit}`;
 					if (!span || normalizeSpace(textOf(span)) !== expectedText) say(`${whereRow} Unit cost shows ${JSON.stringify(normalizeSpace(textOf(costTd)))}; expected ${JSON.stringify(expectedText)}`);
 					if (!span || (span.attributes.get("title") ?? "") !== c.title) say(`${whereRow} Unit cost title is ${JSON.stringify(span?.attributes.get("title") ?? "")}; expected ${JSON.stringify(c.title)}`);
 					figures += 1;
@@ -888,6 +890,9 @@ export function checkOpFigures(html: string, tree: Tree, benchmark: string, repo
 			}
 			const where = `row ${row.id}`;
 			const cells = rowCells(op, row);
+			// The unit cost independently of the page's helpers: the tree's own row (per physical core where economics v1 gives one, else the whole box's).
+			const treeRow = tree.seriesList.series.find((s) => s.id === row.id);
+			if (op.cost && treeRow) for (const p of costProblems(treeRow, op.cost, row, where)) say(p);
 			// P99/P50 independently of the page's helpers: the timetable's ratio of the row's own P50 and P99.
 			const t = tail(row.q?.[0] ?? null, row.q?.[3] ?? null);
 			if (isFig(cells.tail) !== !!t || (t && isFig(cells.tail) && (cells.tail.short !== t.text || cells.tail.title !== `P99/P50 = ${t.ratio.toFixed(2)}`))) say(`${where}'s P99/P50 is ${JSON.stringify(cells.tail)}; its P50 and P99 give ${JSON.stringify(t)}`);
@@ -1227,8 +1232,36 @@ export function rawCellProblems(cell: TimetableCell, def: (typeof TIMETABLE_ROWS
 	const rateMethod = rate === null ? null : opsRate != null ? "ops_v1" : "runs_v1";
 	if (rate !== cell.rate) out.push(`Series ${cell.id}'s rate is ${rate} in the tree, the page's ${cell.rate}`);
 	else if (rateMethod !== cell.rateMethod) out.push(`Series ${cell.id}'s rate is ${rateMethod}'s in the tree, the page says ${cell.rateMethod}'s`);
-	const cost = def.cost && d.economics_v1?.covered ? (d.economics_v1.figures?.[def.cost] ?? null) : null;
-	if (cost !== cell.cost) out.push(`Series ${cell.id}'s ${def.cost} is ${cost} in the tree, the page's ${cell.cost}`);
+	out.push(...costProblems(row, def.cost, cell, `Series ${cell.id}`));
+	return out;
+}
+
+/** The cost keys economics v1 also gives per physical core and per vCPU (methods/economics/v1/ratios.ts, UnitRatios). */
+const UNIT_COST_KEYS: readonly string[] = ["usd_per_gb_s", "usd_per_1m_ops", "compute_usd_per_1m_ops"];
+
+/**
+ * The unit cost a cell of tree row ROW must show for KEY, read here without src/data: per physical
+ * core where economics v1 gives one (per_physical_core, a single-threaded CPU Series), else the whole
+ * box's figure (the row's figures, when covered); and what the cell must carry of each basis
+ * (per_physical_core, per_vcpu, the box, and the box's topology), undefined where the API gives no
+ * per_physical_core (any other Series, or a tree written before the API gave it).
+ */
+export function treeCost(row: { derivations: unknown }, key: string | null): { cost: number | null; core: unknown } {
+	const e = (row.derivations as Record<string, any>)?.economics_v1;
+	const box: number | null = key && e?.covered ? (e.figures?.[key] ?? null) : null;
+	const pc = e?.per_physical_core;
+	if (!key || !UNIT_COST_KEYS.includes(key) || !pc || typeof pc !== "object") return { cost: box, core: undefined };
+	const c = e.cpu;
+	const core = { core: pc[key] ?? null, vcpu: e.per_vcpu?.[key] ?? null, box, cpu: c && typeof c === "object" ? { vcpus: c.vcpus, cores: c.physical_cores, smt: c.threads_per_core } : null };
+	return { cost: core.core ?? box, core };
+}
+
+/** What is wrong with the unit cost of SHOWN (a cell, an operation page's row) against tree row ROW for KEY: its figure and its bases (treeCost). */
+function costProblems(row: { derivations: unknown }, key: string | null, shown: { cost: number | null; core?: unknown }, where: string): string[] {
+	const want = treeCost(row, key);
+	const out: string[] = [];
+	if (want.cost !== shown.cost) out.push(`${where}'s ${key} is ${want.cost} in the tree (per physical core where economics v1 gives one, else the whole box's), the page's ${shown.cost}`);
+	if (JSON.stringify(want.core) !== JSON.stringify(shown.core)) out.push(`${where}'s cost bases are ${JSON.stringify(want.core)} in the tree, the page's ${JSON.stringify(shown.core)}`);
 	return out;
 }
 
@@ -1673,6 +1706,35 @@ export function checkFindingsFigures(html: string, tree: Tree, dir?: string): Fi
 const text0 = (el: Element | undefined) => (el ? normalizeSpace(textOf(el)) : "");
 
 /**
+ * What is wrong with the hourly price a /math operation (OP, of Series ID) costs box time at, held
+ * to TREE's own economics v1 rather than to the scratchpad's choice: one physical core's hourly
+ * price (per_physical_core's usd_per_hour) where the tree prices the operation's cost key per
+ * physical core and gives that price, else the whole box's (total_usd_per_hour). And a data volume
+ * of 1 GiB at the operation's rate, costed by box time, must cost that hourly price × its seconds:
+ * the arithmetic done here, not by the scratchpad's estimator.
+ */
+export function mathHourProblems(op: MathOp, tree: Tree, id: string): string[] {
+	const out: string[] = [];
+	const series = tree.seriesList.series.find((s) => s.id === id);
+	const e = (series?.derivations as Record<string, any> | undefined)?.economics_v1;
+	const total = e?.covered && typeof e.figures?.total_usd_per_hour === "number" ? (e.figures.total_usd_per_hour as number) : null;
+	const core = e?.per_physical_core;
+	const coreFigure = op.costKey && core && typeof core === "object" ? basisFigure(core, op.costKey) : null;
+	const coreHour = typeof coreFigure === "number" && core && typeof core.usd_per_hour === "number" ? (core.usd_per_hour as number) : null;
+	const wantHour = coreHour ?? total;
+	const wantBasis = coreHour !== null ? "core" : "box";
+	const source = coreHour !== null ? "per_physical_core usd_per_hour (its cost is per physical core)" : "total_usd_per_hour";
+	if (op.usdPerHour !== wantHour || (op.usdPerHourBasis ?? "box") !== wantBasis) out.push(`its price per hour is ${op.usdPerHour} (${op.usdPerHourBasis ?? "box"}); the tree's economics v1 ${source} is ${wantHour}`);
+	// A data volume costed by box time (not priced per GB/s or per GB moved).
+	if (op.rate !== null && op.rate > 0 && op.p50 !== null && wantHour !== null && op.costKey !== "usd_per_gb_s" && op.costKey !== "transfer_usd_per_gb") {
+		const r = rowResult({ op: op.key, mode: "volume", n: 1, unit: "GiB" }, [op]);
+		const want = (wantHour * (2 ** 30 / op.rate)) / 3600;
+		if (r.cost === null || Math.abs(r.cost - want) > want * 1e-9) out.push(`1 GiB costs ${r.cost} in the scratchpad; the tree's ${source} of ${wantHour}/h × 2³⁰ B ÷ ${op.rate} B/s is ${want}`);
+	}
+	return out;
+}
+
+/**
  * Checks the scratchpad (`math/index.html`) against TREE. Its catalog: one row per MATH_OPS
  * operation, in order, each the Reference-stack cell of its timetable row, held to the tree's own
  * row of its Series (rawCellProblems), with its link, machine, and each figure and title as the home
@@ -1711,14 +1773,11 @@ export function checkMathFigures(html: string, tree: Tree): FiguresResult & { es
 		const type = row.refIndex === null ? null : (data.machines[row.refIndex]?.instanceType ?? null);
 		if (op.machine !== type) say(`${where} names the machine ${op.machine}; the timetable's Reference stack names ${type}`);
 		if (isCell(cell)) {
-			const copied = { id: op.seriesId, url: op.url, p50: op.p50, p99: op.p99, rate: op.rate, cost: op.cost, usdPerHour: op.usdPerHour };
-			const want = { id: cell.id, url: cell.url, p50: cell.p50, p99: cell.p99, rate: cell.rate, cost: cell.cost, usdPerHour: cell.totalUsdPerHour };
+			const copied = { id: op.seriesId, url: op.url, p50: op.p50, p99: op.p99, rate: op.rate, cost: op.cost };
+			const want = { id: cell.id, url: cell.url, p50: cell.p50, p99: cell.p99, rate: cell.rate, cost: cell.cost };
 			if (JSON.stringify(copied) !== JSON.stringify(want)) say(`${where}'s figures ${JSON.stringify(copied)} are not its timetable cell's ${JSON.stringify(want)}`);
 			for (const p of rawCellProblems(cell, def, tree, type!, data.region)) say(`${where}: ${p}`);
-			const series = tree.seriesList.series.find((s) => s.id === cell.id);
-			const e = (series?.derivations as Record<string, any> | undefined)?.economics_v1;
-			const total = e?.covered ? (e.figures?.total_usd_per_hour ?? null) : null;
-			if (total !== op.usdPerHour) say(`${where}'s price per hour is ${op.usdPerHour}; the tree's economics v1 total_usd_per_hour is ${total}`);
+			for (const p of mathHourProblems(op, tree, cell.id)) say(`${where}: ${p}`);
 		} else if (op.p50 !== null || op.seriesId !== null) say(`${where} has figures, though its timetable row has no Reference-stack cell`);
 		const tr = trs[i];
 		if (!tr || tr.attributes.get("data-op") !== op.key) return;
@@ -1734,7 +1793,8 @@ export function checkMathFigures(html: string, tree: Tree): FiguresResult & { es
 		else if (machineTd) claim(machineTd);
 		// Each figure as the home timetable says it, independently of the page's own helpers.
 		const time = (ns: number | null) => (ns === null ? null : { text: said(duration(ns, {})), title: exactly(duration(ns, {})) });
-		const costShown = op.costKey && op.cost !== null ? costSaid(op.costKey, op.cost) : null;
+		// The cost as the timetable's cell says it: per physical core where the cell carries the bases (a single-threaded CPU operation), else the whole box's.
+		const costShownHere = op.costKey && op.cost !== null ? costShown(op.costKey, op.cost, isCell(cell) ? cell.core : undefined) : null;
 		const want = [
 			{ name: "P50", fig: time(op.p50), dash: op.absent ?? "the Method publishes none" },
 			{ name: "P99", fig: time(op.p99), dash: op.absent ?? "runs v1 publishes no P99: it times a loop, not single operations" },
@@ -1747,7 +1807,7 @@ export function checkMathFigures(html: string, tree: Tree): FiguresResult & { es
 				dash: op.absent ?? (op.p99 === null ? "runs v1 publishes no P99: it times a loop, not single operations" : op.p50 === null ? "the Method publishes none" : "no P99/P50: its P50 and P99 give no finite ratio above zero"),
 			},
 			{ name: "Rate", fig: op.rate === null ? null : { text: said(rate(op.rate)), title: exactly(rate(op.rate)) }, dash: "no rate: the operation moves no bytes at a measured rate" },
-			{ name: "Unit cost", fig: costShown ? { text: `${costShown.short} ${costShown.unit}`, title: costShown.title } : null, dash: "economics v1 gives this operation no price" },
+			{ name: "Unit cost", fig: costShownHere ? { text: `${costShownHere.short} ${costShownHere.unit}`, title: costShownHere.title } : null, dash: "economics v1 gives this operation no price" },
 		];
 		want.forEach((w, j) => {
 			const td = tds[j + 1];

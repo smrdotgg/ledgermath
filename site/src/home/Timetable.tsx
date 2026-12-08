@@ -7,8 +7,8 @@
 // What the build renders is the default state: the Reference stack, every subsystem, no row open.
 // The application takes that over as it is and changes it only when the reader asks.
 import { createEffect, createSignal, For, onSettled, Show, type Signal } from "solid-js";
-import { benchmarkDocsUrl, COST_UNITS, formatCount, type PageData, type PageMachine, SUBSYSTEMS, type TimetableCell, type TimetableRow, formatUsd } from "../data";
-import { costSaid, duration, exactly, rate, said, tail } from "./format";
+import { benchmarkDocsUrl, formatCount, type PageData, type PageMachine, SUBSYSTEMS, type TimetableCell, type TimetableRow, formatUsd } from "../data";
+import { costShown, duration, exactly, rate, said, tail } from "./format";
 import { type Activation, createLoader, Inspector } from "./Inspector";
 import { savesData } from "./loader";
 import type { Flag } from "../data/windows";
@@ -115,7 +115,7 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 							<th scope="col">P50</th>
 							<th scope="col">P99 (tail)</th>
 							<th scope="col">Rate</th>
-							<th scope="col" class="cost-head" title="Unit cost: economics v1, from the newest price file">
+							<th scope="col" class="cost-head" title="Unit cost: economics v1, from the newest price file. A cost marked ·core is one physical core's share; other machine costs are whole box, and S3 or transfer rows show the AWS service fee">
 								Unit cost
 							</th>
 							<th scope="col">Host</th>
@@ -282,8 +282,8 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 					</td>
 					<td class="num cost">
 						{row.cost && cell()?.cost != null ? (
-							<span title={costSaid(row.cost, cell()!.cost!).title}>
-								{costSaid(row.cost, cell()!.cost!).short} <span class="u">{COST_UNITS[row.cost].short}</span>
+							<span title={costShown(row.cost, cell()!.cost!, cell()!.core).title}>
+								{costShown(row.cost, cell()!.cost!, cell()!.core).short} <span class="u">{costShown(row.cost, cell()!.cost!, cell()!.core).unit}</span>
 							</span>
 						) : (
 							<Dash why={!row.cost ? "No unit cost for this benchmark" : cell() ? "Not covered by pricing" : picked().absent} />

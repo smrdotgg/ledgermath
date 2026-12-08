@@ -70,6 +70,37 @@ describe("the site of a layout 4 tree", () => {
 	});
 });
 
+describe("core-aware unit costs on a layout 4 tree (fixtures/layout4.ts: economics v1 made up)", () => {
+	test("the home timetable: SHA-256's cost per physical core on c8i.2xlarge (SMT 2:1), every basis in its title", () => {
+		expect(home).toMatch(/<span[^>]* title="\$[\d.]+ per physical core · \$[\d.]+ per vCPU \(SMT 2:1\) · \$[\d.]+ whole box of 4 cores, 8 vCPUs: USD per 10\^6 operations of the machine's time \(economics v1, compute_usd_per_1m_ops\)">(?:<!--\$-->)?\$[\d.]+(?:<!--\/-->)? <span class="u">\/1M ops·core<\/span><\/span>/);
+	});
+	test("/op/hash: c8a.2xlarge without SMT (1 vCPU = 1 core), m5.large's 30 days of mixed topologies the whole box's with why, c6i.8xlarge's legacy economics the whole box's", () => {
+		const html = page("op/hash/index.html");
+		expect(html).toMatch(/title="\$[\d.]+ per core \(1 vCPU = 1 core\) · \$[\d.]+ whole box of 8 cores: /);
+		expect(html).toMatch(/title="\$[\d.]+ whole box: USD per 10\^6 operations of the box's time \(economics v1, compute_usd_per_1m_ops\)\. No per-core figure: [^"]+"/);
+		expect(html).toMatch(/title="\$[\d.]+ USD per 10\^6 operations of the box's time \(economics v1, compute_usd_per_1m_ops\)"/);
+	});
+	test("an I/O Series and a multi-threaded one keep the whole box's cost; a one-thread memory read is per core", () => {
+		expect(page("op/disk_read_random/index.html")).toMatch(/title="\$[\d.]+ USD per hour per 10,000 IOPS \(economics v1, usd_per_10k_iops\)"/);
+		const machine = page("machines/c8i.2xlarge/index.html");
+		expect(machine).toMatch(/title="\$[\d.]+ USD per hour per GB\/s of the rate \(economics v1, usd_per_gb_s\)"/);
+		expect(machine).toContain("/GB/s·h·core");
+	});
+	test("the drawers pack keeps the bases: m5.large's 30 days with the API's reason", () => {
+		const pack = readdirSync(join(out, "assets")).find((f) => f.startsWith("drawers-"))!;
+		const files = JSON.parse(readFileSync(join(out, "assets", pack), "utf8")) as Record<string, any>;
+		const m5 = Object.values(files).find((f) => f.benchmark === "hash" && f.params.algorithm === "sha256" && f.target.instance_type === "m5.large")!;
+		expect(m5.derivations.economics_v1.cpu).toEqual({ vcpus: 2, physical_cores: 1, threads_per_core: 2 });
+		expect(m5.derivations.economics_v1.windows["30d"]).toMatchObject({ cpu: null, per_physical_core: { reason: "contributing groups in this window recorded different CPU topologies" } });
+		expect(m5.derivations.economics_v1.windows["365d"].per_physical_core.compute_usd_per_1m_ops).toBeGreaterThan(0);
+	});
+	test("the figures check refuses a per-core cell said as the whole box's", () => {
+		const changed = home.replace(/( title=")\$([\d.]+) per physical core · [^"]*("[^>]*>(?:<!--\$-->)?\$[\d.]+(?:<!--\/-->)? <span class="u">\/1M ops)·core/, "$1$$$2 USD per 10^6 operations of the box's time (economics v1, compute_usd_per_1m_ops)$3");
+		expect(changed).not.toBe(home);
+		expect(checkFigures(changed, tree).problems.some((p) => /Unit cost (shows|title)/.test(p))).toBe(true);
+	});
+});
+
 describe("the figures check refuses", () => {
 	const step = () => picks(tree.seriesList.series).step;
 	test("a flag's words changed, or a flag invented", () => {

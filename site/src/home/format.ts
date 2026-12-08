@@ -4,6 +4,7 @@
 // the same Series, shown beside them; everything else is a change of unit. Below them, how "Latest
 // runs" (./Page.tsx) says a round: its counts and its age.
 import { type CostKey, COST_UNITS, formatCount, formatDuration, formatDurationPerUnit, formatRate, plain, roundSignificant, type Shown, type TimetableRow, trim } from "../data";
+import { type CoreCost, type CpuTopology, noCoreWhy, onCore, smtSaid } from "../data/corecost";
 
 /** A time in nanoseconds as the row says it: per operation, or per one of a repetition's power-of-ten parts (mutex). */
 export function duration(ns: number, row: Pick<TimetableRow, "perCount">, significant = 4): Shown {
@@ -25,6 +26,63 @@ export function usd(value: number): { short: string; full: string } {
 export function costSaid(key: CostKey, value: number) {
 	const u = usd(value);
 	return { short: `$${u.short}`, unit: COST_UNITS[key].short, title: `$${u.full} ${COST_UNITS[key].long}` };
+}
+
+/** What a cost key's unit is, in full, on a basis that is not the whole box's (COST_UNITS' words, the box's time the machine's). */
+export const basisLong = (key: CostKey) => COST_UNITS[key].long.replace("of the box's time", "of the machine's time");
+
+/** The unit a per-core cost is said in, beside its value: "/1M ops·core". */
+export const coreUnit = (key: CostKey) => `${COST_UNITS[key].short}·core`;
+
+/** "48 cores, 96 vCPUs" or "64 cores": the box a whole-box cost is of. */
+const boxOf = (cpu: CpuTopology) => (cpu.smt > 1 ? `${cpu.cores} cores, ${cpu.vcpus} vCPUs` : `${cpu.cores} ${cpu.cores === 1 ? "core" : "cores"}`);
+
+/**
+ * The bases of a single-threaded CPU Series' cost, in a line, its per-core figure first: on a box
+ * with SMT, "$X per physical core · $Y per vCPU (SMT 2:1) · $Z whole box of 48 cores, 96 vCPUs";
+ * without, where a vCPU is a core, "$X per core (1 vCPU = 1 core) · $Z whole box of 64 cores".
+ * Every digit of each figure (usd's full).
+ */
+export function basesSaid(core: CoreCost & { core: number }): string {
+	const smt = core.cpu !== null && core.cpu.smt > 1;
+	const parts = [core.cpu !== null && core.cpu.smt === 1 ? `$${usd(core.core).full} per core (1 vCPU = 1 core)` : `$${usd(core.core).full} per physical core`];
+	if (smt && core.vcpu !== null) parts.push(`$${usd(core.vcpu).full} per vCPU (${smtSaid(core.cpu!)})`);
+	if (core.box !== null) parts.push(`$${usd(core.box).full} whole box${core.cpu ? ` of ${boxOf(core.cpu)}` : ""}`);
+	return parts.join(" · ");
+}
+
+/** A drawer's unit cost, said: its figure, its unit, its title, and what follows the unit in sight ("whole box"; null when nothing). */
+export type BasisCost = { short: string; unit: string; title: string; note: string | null };
+
+/**
+ * A drawer's unit cost of a set of Runs (a window's, a Group's), said: per physical core (BASIS
+ * "core"), else the whole box's, named so in sight (NOTE) when the Series is a single-threaded CPU
+ * one (SINGLE), whose table cell may be per core.
+ */
+export function basisCostSaid(key: CostKey, value: number, basis: "core" | "box", single: boolean): BasisCost {
+	const u = usd(value);
+	if (basis === "core") return { short: `$${u.short}`, unit: coreUnit(key), title: `$${u.full} per physical core: ${basisLong(key)}`, note: null };
+	if (single) return { short: `$${u.short}`, unit: COST_UNITS[key].short, title: `$${u.full} whole box: ${COST_UNITS[key].long}`, note: "whole box" };
+	return { ...costSaid(key, value), note: null };
+}
+
+/** What a drawer's unit cost says in sight: "$0.00000751 /1M ops whole box". */
+export const basisCostText = (c: BasisCost) => `${c.short} ${c.unit}${c.note ? ` ${c.note}` : ""}`;
+
+/** A cell's unit cost, said: its figure and unit, its title, and whether it is per physical core or the whole box's. */
+export type CostShown = { short: string; unit: string; title: string; basis: "core" | "box" };
+
+/**
+ * The unit cost a cell shows (VALUE: the cell's cost, ../data/corecost's shownCost), said on its
+ * basis. Per physical core where the API gives one (CORE): its unit says so ("/1M ops·core"), its
+ * title every basis (basesSaid). A single-threaded Series without one says the whole box's, and
+ * why; any other Series (and a tree written before the API gave the bases) as it always has.
+ */
+export function costShown(key: CostKey, value: number, core?: CoreCost): CostShown {
+	const u = usd(value);
+	if (onCore(core) && core.core === value) return { short: `$${u.short}`, unit: coreUnit(key), title: `${basesSaid(core)}: ${basisLong(key)}`, basis: "core" };
+	if (core) return { short: `$${u.short}`, unit: COST_UNITS[key].short, title: `$${u.full} whole box: ${COST_UNITS[key].long}. No per-core figure: ${noCoreWhy(core)}`, basis: "box" };
+	return { ...costSaid(key, value), basis: "box" };
 }
 
 /** P99 ÷ P50 (../data/ratio, which every P99/P50 cell and sort key takes it from). */

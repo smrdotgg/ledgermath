@@ -3,9 +3,9 @@
 // dash), a price in AWS's words, and every other word with a digit the pages show (instance types,
 // row labels, badges, zones), listed by knownWords, which scripts/check-figures.ts holds the pages
 // to. Plain TypeScript, so the checks import it.
-import { COST_UNITS, formatCount, formatUsd, plain } from "../data";
+import { formatCount, formatUsd, plain } from "../data";
 import { DIRECTORY_FIGURES, type DirectoryEntry, type DirectoryFigure, isMachineCell, type MachineFacts, type MachineProfile, primarySpotProbe, type ProfileRow, type Spot, tierOf } from "../data/machines";
-import { costSaid, duration, exactly, rate, tail } from "../home/format";
+import { costShown, duration, exactly, rate, tail } from "../home/format";
 import { type Direction, grouped, nextOrder as nextSortOrder, runsSortValue, type Order as SortOrder, sortRows, type SortValue } from "../tables/sort";
 
 /** A figure: its rounded form and unit, its title with every digit; for a P99, its multiple of the P50 and whether that is 2 or more. */
@@ -46,8 +46,8 @@ export function profileCells(row: ProfileRow): { p50: Cell; p99: Cell; rate: Cel
 	}
 	let cost: Cell = { why: !row.cost ? "No unit cost for this benchmark" : cell ? "Not covered by pricing" : absent };
 	if (row.cost && cell?.cost != null) {
-		const c = costSaid(row.cost, cell.cost);
-		cost = { short: c.short, unit: COST_UNITS[row.cost].short, title: c.title };
+		const c = costShown(row.cost, cell.cost, cell.core);
+		cost = { short: c.short, unit: c.unit, title: c.title };
 	}
 	const runs: Cell = cell
 		? {
@@ -169,9 +169,11 @@ export function profileSortValue(row: ProfileRow, key: ProfileSort): SortValue {
 	if (!isMachineCell(row.cell)) return null;
 	const c = row.cell;
 	if (key === "runs") return runsSortValue(c.counted, c.failed);
-	if (!isFig(profileCells(row)[key])) return null;
+	const cells = profileCells(row);
+	if (!isFig(cells[key])) return null;
 	const per = row.perCount?.count ?? 1;
-	if (key === "cost") return row.cost ? grouped(COST_UNITS[row.cost].short, c.cost) : null;
+	// Among the unit costs of its unit and basis only: the unit the cell shows ("/1M ops·core" is not "/1M ops").
+	if (key === "cost") return row.cost && isFig(cells.cost) ? grouped(cells.cost.unit, c.cost) : null;
 	return key === "p50" ? (c.p50 ?? Number.NaN) / per : key === "p99" ? (c.p99 ?? Number.NaN) / per : c.rate;
 }
 

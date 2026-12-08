@@ -11,8 +11,9 @@ import { regionOf } from "../data/tree";
 import { RUN_ID, runPath } from "../runs/address";
 import { CODE } from "virtual:ledgermath-excerpts";
 import { excerptId, isArm, pathTaken } from "./excerpts";
-import { usd } from "./format";
-import { factsChangedAcross } from "./groupview";
+import { type SiteWindow, WINDOW_LABELS } from "../data/windows";
+import { coreUnit, usd } from "./format";
+import { factsChangedAcross, priceMath } from "./groupview";
 
 type Loose = Record<string, any>;
 
@@ -33,10 +34,17 @@ const plural = (n: number, one: string, many: string) => `${formatCount(n).full}
 
 const said = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
 
-export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell; file: () => Loose; docs: string }) {
+/**
+ * WINDOW is the drawer's: the cost formulas are economics v1's over every Run (the API gives none per
+ * window), on the basis the window's cost is on, so that a window whose cost is the whole box's (no
+ * single CPU topology over its Runs) shows no per-core formula, but why.
+ */
+export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell; file: () => Loose; docs: string; window?: () => SiteWindow }) {
 	const derivation = () => props.file().derivations?.[props.cell().method] as Loose | undefined;
 	const runsV1 = () => props.file().derivations?.runs_v1 as Loose | undefined;
 	const ratio = () => (props.row.cost ? (props.file().derivations?.economics_v1?.ratios?.[props.row.cost] as Loose | null | undefined) : null);
+	/** The cost's summary figure, formulas and why there is no per-core one, for the drawer's window (./groupview.ts). */
+	const price = () => priceMath(props.file(), props.row.cost, props.window?.() ?? "all");
 	const target = () => (props.file().target ?? {}) as Loose;
 	const region = () => (target().region as string | undefined) ?? regionOf({ target: target() } as never);
 	const params = () => (props.file().params ?? {}) as Loose;
@@ -86,13 +94,9 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 		const changed = Array.isArray(g) ? factsChangedAcross(g) : [];
 		if (groups === 1) parts.push("same binary & kernel");
 		else if (groups > 1) parts.push(`${formatCount(groups).full} groups${changed.length ? ` (${changed.join(", ")})` : ""}`);
-		const r = ratio();
-		if (r?.covered && props.row.cost) parts.push(`$${usd(r.value).short} ${COST_UNITS[props.row.cost].short}`);
+		const p = price();
+		if (p.cost && props.row.cost) parts.push(p.cost.basis === "core" ? `$${usd(p.cost.value).short} ${coreUnit(props.row.cost)}` : `$${usd(p.cost.value).short} ${COST_UNITS[props.row.cost].short}${p.single ? " whole box" : ""}`);
 		return parts.join(" · ");
-	};
-	const priceMath = () => {
-		const r = ratio();
-		return r?.covered && typeof r.formula === "string" ? shortFormula(r.formula) : null;
 	};
 
 	return (
@@ -138,7 +142,14 @@ export function Provenance(props: { row: TimetableRow; cell: () => TimetableCell
 				</div>
 			</div>
 			<p class="pv-summary">{summary()}</p>
-			<Show when={priceMath()}>{(m) => <p class="pv-price muted">Price: {m()}</p>}</Show>
+			<For each={price().lines}>
+				{(m) => (
+					<p class="pv-price muted">
+						{m.label}: {shortFormula(m.formula)}
+					</p>
+				)}
+			</For>
+			<Show when={price().why}>{(why) => <p class="pv-price muted">No per-core price{props.window && props.window() !== "all" ? ` in ${WINDOW_LABELS[props.window()].long}` : ""}: {why()}.</p>}</Show>
 		</section>
 	);
 }

@@ -47,10 +47,20 @@ export type MathOp = {
 	rate: number | null;
 	costKey: CostKey | null;
 	cost: number | null;
-	/** How the cost's unit is said beside it, and in full (src/data/timetable.ts's COST_UNITS). */
+	/** How the cost's unit is said beside it, and in full (src/data/timetable.ts's COST_UNITS; "·core" beside a cost per physical core). */
 	costUnit: { short: string; long: string } | null;
-	/** economics v1's total_usd_per_hour: the box (and the volume measured) per hour. */
+	/** The cost's title as the home timetable's cell gives it, where that is not "$X" and the unit in full: a single-threaded CPU operation's (src/home/format.ts, costShown). */
+	costTitle?: string;
+	/** Whether the cost is per physical core (a single-threaded CPU operation the API prices on that basis) or the whole box's; absent: the whole box's. */
+	costBasis?: "core" | "box";
+	/**
+	 * What an hour of the operation's machine time costs: economics v1's total_usd_per_hour (the box,
+	 * and the volume measured, per hour), or, where the cost is per physical core (costBasis "core"),
+	 * per_physical_core's usd_per_hour, one core's share of it (usdPerHourBasis says which).
+	 */
 	usdPerHour: number | null;
+	/** Whether usdPerHour is one physical core's hourly price or the whole box's; absent: the whole box's. */
+	usdPerHourBasis?: "core" | "box";
 	/** What its price leaves out, said beside every cost made from it (S3 Express's per-GB retrieval fee); null when nothing. */
 	costExcludes: string | null;
 	tally: TallyAt;
@@ -106,7 +116,7 @@ export const ASSUMPTIONS: readonly string[] = [
 	"Serial times add: N in a row, and the rows of a request, are summed as N × P50 and N × P99. Adding the percentiles of independent operations is a rough heuristic, not a mathematical bound: the sum of P50s is not the median of the sum, nor a floor under it, and the sum of P99s is not an upper bound (two independent operations can together take more than 2 × P99 more than 1% of the time).",
 	"A parallel fan-out waits for the slowest of k: its CDF is F(t)^k, read from the operation's pooled histogram once the page has it, a quantile interpolated linearly in rank between the times of its bins. Where the pooled sample is too small to say the fan-out's P99, the tail is a lower bound: the larger of one operation's P99 and the fan-out's P50.",
 	"A data volume moves at the operation's median rate, from start to end.",
-	"Costs are the operations' economics v1 figures times your counts: request prices as AWS lists them, box time at the measured speed as if the box did nothing else.",
+	"Costs are the operations' economics v1 figures times your counts: request prices as AWS lists them, box time at the measured speed as if the box did nothing else; for a single-threaded CPU operation, the time of one physical core, priced at its share of the box's hourly price.",
 ];
 
 /** What no estimate here includes. */
@@ -308,7 +318,7 @@ function requestCost(op: MathOp, count: number): Pick<RowResult, "cost" | "costF
 		case "usd_per_1m_ops":
 			return { cost: (count * v) / 1e6, costFormula: `${sayCount(count)} × ${sayPrice(v)} / 10⁶ requests`, costNote: null };
 		case "compute_usd_per_1m_ops":
-			return { cost: (count * v) / 1e6, costFormula: `${sayCount(count)} × ${sayPrice(v)} / 10⁶ ops of box time`, costNote: null };
+			return { cost: (count * v) / 1e6, costFormula: `${sayCount(count)} × ${sayPrice(v)} / 10⁶ ops of ${op.costBasis === "core" ? "one physical core's" : "box"} time`, costNote: null };
 		case "usd_per_10k_iops":
 			return { cost: (count * v) / 3.6e7, costFormula: `${sayCount(count)} × ${sayPrice(v)} / (10⁴ IOPS × 3,600 s)`, costNote: null };
 		case "usd_per_gb_s":
@@ -331,13 +341,16 @@ export const AWS_TRANSFER_GB = 2 ** 30;
 function volumeCost(op: MathOp, bytes: number, seconds: number): Pick<RowResult, "cost" | "costFormula" | "costNote"> {
 	if (op.costKey === "usd_per_gb_s" && op.cost !== null) {
 		const gb = bytes / 1e9;
-		return { cost: (gb * op.cost) / 3600, costFormula: `${sayCount(gb)} GB × ${sayPrice(op.cost)} per GB/s·h / 3,600 s`, costNote: null };
+		return { cost: (gb * op.cost) / 3600, costFormula: `${sayCount(gb)} GB × ${sayPrice(op.cost)} per GB/s·h${op.costBasis === "core" ? " of one physical core" : ""} / 3,600 s`, costNote: null };
 	}
 	if (op.costKey === "transfer_usd_per_gb" && op.cost !== null) {
 		const gib = bytes / AWS_TRANSFER_GB;
 		return { cost: gib * op.cost, costFormula: `${sayCount(gib)} GiB × ${sayPrice(op.cost)}/GB (AWS bills a GB of transfer as 2³⁰ bytes)`, costNote: null };
 	}
-	if (op.usdPerHour !== null) return { cost: (op.usdPerHour * seconds) / 3600, costFormula: `${sayNs(seconds * 1e9)} of box time × ${sayPrice(op.usdPerHour)}/h`, costNote: null };
+	if (op.usdPerHour !== null) {
+		const of = op.usdPerHourBasis === "core" ? "one physical core's time" : "box time";
+		return { cost: (op.usdPerHour * seconds) / 3600, costFormula: `${sayNs(seconds * 1e9)} of ${of} × ${sayPrice(op.usdPerHour)}/h`, costNote: null };
+	}
 	return { cost: null, costFormula: null, costNote: "economics v1 gives this operation no price" };
 }
 
@@ -612,7 +625,7 @@ export function catalogCells(op: MathOp): { p50: Said | null; p99: Said | null; 
 	let cost: Said | null = null;
 	if (op.costKey && op.cost !== null && op.costUnit) {
 		const full = plain(op.cost);
-		cost = { text: `$${trim(roundSignificant(full, 3))} ${op.costUnit.short}`, title: `$${full} ${op.costUnit.long}` };
+		cost = { text: `$${trim(roundSignificant(full, 3))} ${op.costUnit.short}`, title: op.costTitle ?? `$${full} ${op.costUnit.long}` };
 	}
 	const t = tail(op.p50, op.p99);
 	return { p50: time(op.p50), p99: time(op.p99), tail: t ? { text: t.text, title: `P99/P50 = ${t.ratio.toFixed(2)}` } : null, rate: op.rate === null ? null : sayShown(formatRate(op.rate)), cost };

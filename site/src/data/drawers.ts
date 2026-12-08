@@ -14,6 +14,7 @@
  */
 
 import { type SiteData, siteData } from ".";
+import { CORE_COST_KEYS } from "./corecost";
 import { COST_UNITS } from "./timetable";
 import { type SeriesRow, type Tree, treePath } from "./tree";
 import { windowedTree, windowInfo } from "./windows";
@@ -111,6 +112,17 @@ function summaryProblem(file: Loose, row: Loose): string | null {
 			if (ratio && typeof ratio === "object" && typeof ratio.value === "number" && ratio.value !== value) return `its economics v1 ${key} is not the Series list's: it is of another publication`;
 		}
 	}
+	// A single-threaded CPU Series' cost per physical core and per vCPU (./corecost.ts), where both give it.
+	for (const basis of ["per_physical_core", "per_vcpu"]) {
+		const listed = ours.economics_v1?.[basis];
+		const given = theirs.economics_v1?.[basis];
+		if (!listed || typeof listed !== "object" || !given || typeof given !== "object") continue;
+		for (const [key, value] of Object.entries(listed as Loose)) {
+			if (typeof value !== "number") continue;
+			const ratio = (given as Loose)[key];
+			if (ratio && typeof ratio === "object" && typeof ratio.value === "number" && ratio.value !== value) return `its economics v1 ${basis} ${key} is not the Series list's: it is of another publication`;
+		}
+	}
 	return null;
 }
 
@@ -165,6 +177,39 @@ const DERIVATION = ["method", "counted_runs", "failed_runs"];
 /** The economics v1 ratios a row may show (COST_UNITS' keys), and what of each. */
 const RATIOS = Object.keys(COST_UNITS);
 const RATIO = ["covered", "value", "unit", "formula"];
+
+/** What of a CPU topology a drawer reads. */
+const CPU = ["vcpus", "physical_cores", "threads_per_core"];
+/** The bases economics v1 also prices a single-threaded CPU Series on. */
+const BASES = ["per_physical_core", "per_vcpu"] as const;
+/** The figures of a basis a drawer reads: its hourly price, and the cost keys a row may show that the API gives on it. */
+const UNIT_KEYS = ["usd_per_hour", ...RATIOS.filter((k) => (CORE_COST_KEYS as readonly string[]).includes(k))];
+
+/** A figure as a window's basis gives it in the pack: its value, null when it is not covered. */
+const compactFigure = (r: unknown): unknown => (r && typeof r === "object" ? ((r as Loose).covered && typeof (r as Loose).value === "number" ? (r as Loose).value : null) : r);
+
+/**
+ * A basis' ratios (per_physical_core, per_vcpu) as the pack keeps them: null as the API gives it
+ * (not a single-threaded CPU Series); else each of UNIT_KEYS the API gives a figure of, through
+ * KEEP, but usd_per_1m_ops where it is compute_usd_per_1m_ops (the API's per-core and per-vCPU
+ * ratios give the one figure under both names: ./corecost.ts, basisFigure, reads it back); and the
+ * reason its hourly price is not covered, when it is not. Keys the API gives null are left out.
+ */
+function unitRatios(from: unknown, keep: (r: Loose) => unknown): Loose | null {
+	if (!from || typeof from !== "object") return null;
+	const f = from as Loose;
+	const out: Loose = {};
+	for (const key of UNIT_KEYS) {
+		const r = f[key];
+		if (r === null || r === undefined) continue;
+		if (key === "usd_per_1m_ops" && JSON.stringify(r) === JSON.stringify(f.compute_usd_per_1m_ops)) continue;
+		const kept = typeof r === "object" ? keep(r as Loose) : r;
+		if (kept !== null && kept !== undefined) out[key] = kept;
+	}
+	const hourly = f.usd_per_hour;
+	if (hourly && typeof hourly === "object" && hourly.covered === false && typeof hourly.reason === "string") out.reason = hourly.reason;
+	return out;
+}
 
 /** What trimSeries keeps or leaves out of one Series file, and says it left out. */
 type Trim = {
@@ -289,7 +334,9 @@ export const DEFERRED_HISTOGRAMS = "histograms";
  * without their histograms unless HISTOGRAMS: a file without them says so, deferred: ["histograms"], and the drawer that draws one fetches the
  * Series' own file), every newest point (without its samples; of its own tallies, only the P50s) and each window's counts and
  * figures and its Groups' (layout 4); of economics v1 the ratios a row may show, with the price file their first citation
- * names, and each window's figures and its Groups'; and of findings v2 each finding's kind, dates, Group and summary. The tests hold the drawers to it
+ * names, and each window's figures and its Groups'; of a single-threaded CPU Series (per_physical_core given) also the box's
+ * hourly price, its CPU topology, and its hourly price and ratios per physical core (over every Run with their formulas, or why not
+ * covered) and per vCPU, over every Run and in each window (else each a number, null ones and the duplicate usd_per_1m_ops left out, and why the hourly price is not covered); and of findings v2 each finding's kind, dates, Group and summary. The tests hold the drawers to it
  * (src/data/drawers.test.ts).
  */
 export function trimSeries(file: Loose, { histograms = false }: { histograms?: boolean } = {}): Loose {
@@ -302,23 +349,43 @@ export function trimSeries(file: Loose, { histograms = false }: { histograms?: b
 		const d = derivation(name, from[name], trim);
 		if (d) derivations[name] = d;
 	}
-	const ratios = from.economics_v1?.ratios;
+	const econ = from.economics_v1 as Loose | undefined;
+	const ratios = econ?.ratios;
+	// A single-threaded CPU Series (the API gives it per_physical_core): its cost on each basis, and the hourly prices they are of.
+	const single = !!econ?.per_physical_core && typeof econ.per_physical_core === "object";
 	if (ratios && typeof ratios === "object") {
 		const kept: Loose = {};
-		for (const key of RATIOS) {
+		for (const key of single ? ["usd_per_hour", ...RATIOS] : RATIOS) {
 			if (!(key in ratios)) continue;
 			const r = ratios[key];
 			kept[key] = r && typeof r === "object" ? { ...pick(r, RATIO), ...(Array.isArray(r.citations) ? { citations: r.citations.slice(0, 1).map((c: unknown) => pick(c, ["price_file"])) } : {}) } : r;
 		}
 		// Which Group its ratios are of, over how many Runs (src/home/groupview.ts, allTimeGroupCost).
-		derivations.economics_v1 = { ratios: kept, ...pick(from.economics_v1, ["group_id", "group_run_count"]) };
+		derivations.economics_v1 = { ratios: kept, ...pick(econ, ["group_id", "group_run_count"]) };
+		// The cost on each basis over every Run (src/home/groupview.ts, costBases; Provenance): the box's
+		// topology; per physical core, the hourly price and ratios with their formulas (or why not
+		// covered), without their citations; per vCPU, each a number (none when not covered).
+		if (econ && "per_physical_core" in econ) {
+			derivations.economics_v1.cpu = econ.cpu && typeof econ.cpu === "object" ? pick(econ.cpu, CPU) : null;
+			derivations.economics_v1.per_physical_core = unitRatios(econ.per_physical_core, (r) => pick(r, ["covered", "value", "formula", "reason"]));
+			derivations.economics_v1.per_vcpu = unitRatios(econ.per_vcpu, compactFigure);
+		}
 	}
-	// economics v1's figures in each window and of each Group in it (layout 4).
-	const ew = from.economics_v1?.windows;
+	// economics v1's figures in each window and of each Group in it (layout 4); of a single-threaded
+	// CPU Series' window also its topology and its cost per physical core and per vCPU, each a
+	// number (null when not covered), with why the hourly price is not covered when it is not.
+	const ew = econ?.windows;
 	if (ew && typeof ew === "object" && derivations.economics_v1) {
-		const figures = (x: unknown) => pick((x as Loose)?.figures, RATIOS);
+		const figures = (x: unknown) => pick((x as Loose)?.figures, single ? ["usd_per_hour", ...RATIOS] : RATIOS);
 		derivations.economics_v1.windows = Object.fromEntries(
-			Object.entries(ew as Loose).map(([w, x]) => [w, { figures: figures(x), by_group: Object.fromEntries(Object.entries(((x as Loose)?.by_group ?? {}) as Loose).map(([id, g]) => [id, { figures: figures(g) }])) }]),
+			Object.entries(ew as Loose).map(([w, x]) => {
+				const out: Loose = { figures: figures(x), by_group: Object.fromEntries(Object.entries(((x as Loose)?.by_group ?? {}) as Loose).map(([id, g]) => [id, { figures: pick((g as Loose)?.figures, RATIOS) }])) };
+				if (x && typeof x === "object" && "per_physical_core" in x) {
+					out.cpu = (x as Loose).cpu && typeof (x as Loose).cpu === "object" ? pick((x as Loose).cpu, CPU) : null;
+					for (const basis of BASES) out[basis] = unitRatios((x as Loose)[basis], compactFigure);
+				}
+				return [w, out];
+			}),
 		);
 	}
 	// Method findings v2's findings of the Series (a drawer's findings panel), without their evidence.

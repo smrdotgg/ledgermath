@@ -3,7 +3,7 @@
 // scripts/check-figures.ts says the same things the same way and holds the page to them.
 import { COST_UNITS, formatBytes, formatCount, formatDuration, formatUsd, type Shown } from "../data";
 import { dimValue, millis, type OpData, type OpRow } from "../data/ops";
-import { costSaid, duration, exactly, rate, said, tail } from "../home/format";
+import { costShown, duration, exactly, rate, said, tail } from "../home/format";
 import { type Direction, grouped, runsSortValue, type SortValue } from "../tables/sort";
 
 type Scalar = string | number | boolean;
@@ -75,7 +75,7 @@ export function rowCells(op: Pick<OpData, "cost" | "per" | "perCount">, row: OpR
 	const c: Cell =
 		op.cost && row.cost !== null
 			? (() => {
-					const s = costSaid(op.cost, row.cost);
+					const s = costShown(op.cost, row.cost, row.core);
 					return { short: s.short, unit: s.unit, title: s.title };
 				})()
 			: { why: !op.cost ? "No unit cost for this benchmark" : "Not covered by pricing" };
@@ -113,8 +113,9 @@ export function figureSortValue(op: Pick<OpData, "cost" | "per" | "perCount">, r
 		case "rate":
 			return row.rate;
 		case "cost":
-			// Among the unit costs of its unit only: a showdown's rows may be of benchmarks priced in different units.
-			return op.cost ? grouped(COST_UNITS[op.cost].short, row.cost) : null;
+			// Among the unit costs of its unit and basis only (the unit the cell shows: "/1M ops·core" is
+			// not "/1M ops"): a showdown's rows may be of benchmarks priced in different units.
+			return op.cost && isFig(cells.cost) ? grouped(cells.cost.unit, row.cost) : null;
 	}
 }
 
