@@ -870,7 +870,6 @@ describe("layout 4: CloudFront edge routing and site tree reader / fetcher", () 
 		expect(ebsWindows["1d"].by_group.B.figures.usd_per_10k_iops).toBeGreaterThan(0);
 		expect(ebsWindows["1d"].per_physical_core).toBeNull();
 		expect(ebsWindows["1d"].per_vcpu).toBeNull();
-		expect(ebsWindows["1d"].by_group.B?.per_physical_core).toBeNull();
 	});
 
 	test("exposes compact cpu, per_physical_core, and per_vcpu in series.json, benchmark lists, windows/*.json, and full Figures in series/<id>.json (including windows and by_group)", async () => {
@@ -943,13 +942,10 @@ describe("layout 4: CloudFront edge routing and site tree reader / fetcher", () 
 		expect(econBlock.per_vcpu.usd_per_gb_s.formula).toContain("vcpus");
 		expect(econBlock.windows["7d"].cpu).toEqual({ vcpus: 32, physical_cores: 16, threads_per_core: 2 });
 		expect(econBlock.windows["7d"].per_physical_core.usd_per_gb_s.covered).toBe(true);
-		expect(econBlock.windows["7d"].by_group.A.cpu).toEqual({ vcpus: 32, physical_cores: 16, threads_per_core: 2 });
-		expect(econBlock.windows["7d"].by_group.A.per_physical_core.usd_per_gb_s).toBeLessThan(
-			econBlock.windows["7d"].by_group.B.per_physical_core.usd_per_gb_s,
-		);
-		expect(econBlock.windows["7d"].by_group.A.per_vcpu.usd_per_gb_s).toBeCloseTo(
-			econBlock.windows["7d"].by_group.A.per_physical_core.usd_per_gb_s / 2,
-			12,
+		expect(econBlock.cpu_by_group.A).toEqual(smtTopo);
+		expect(econBlock.cpu_by_group.B).toEqual(smtTopo);
+		expect(econBlock.windows["7d"].by_group.A.figures.usd_per_gb_s).toBeLessThan(
+			econBlock.windows["7d"].by_group.B.figures.usd_per_gb_s,
 		);
 
 		// Sliding window catalog v1/windows/7d.json mirrors compact cpu + per_physical_core + per_vcpu
@@ -1037,14 +1033,10 @@ describe("layout 4: CloudFront edge routing and site tree reader / fetcher", () 
 		const boxHourly = detail.ratios.usd_per_hour.value as number;
 		expect(detail.cpu_by_group.A).toEqual(topoA);
 		expect(detail.cpu_by_group.B).toEqual(topoB);
-		// In 7d (contains both A and B): each group keeps its own topology & rates, while the combined window leaves cpu null & unit figures uncovered.
+		// In 7d (contains both A and B): cpu_by_group preserves each group's own topology, while the mixed window leaves cpu null & unit figures uncovered.
 		const w7 = detail.windows["7d"];
-		expect(w7.by_group.A.cpu).toEqual({ vcpus: 8, physical_cores: 8, threads_per_core: 1 });
-		expect(w7.by_group.A.per_physical_core.usd_per_hour).toBeCloseTo(boxHourly / 8, 12);
-		expect(w7.by_group.A.per_vcpu.usd_per_hour).toBeCloseTo(boxHourly / 8, 12);
-		expect(w7.by_group.B.cpu).toEqual({ vcpus: 4, physical_cores: 2, threads_per_core: 2 });
-		expect(w7.by_group.B.per_physical_core.usd_per_hour).toBeCloseTo(boxHourly / 2, 12);
-		expect(w7.by_group.B.per_vcpu.usd_per_hour).toBeCloseTo(boxHourly / 4, 12);
+		expect(w7.by_group.A.figures.usd_per_hour).toBeCloseTo(boxHourly, 12);
+		expect(w7.by_group.B.figures.usd_per_hour).toBeCloseTo(boxHourly, 12);
 		expect(w7.cpu).toBeNull();
 		expect(w7.per_physical_core.usd_per_hour.covered).toBe(false);
 		expect(w7.per_physical_core.usd_per_hour.reason).toContain("different CPU topologies");

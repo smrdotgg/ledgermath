@@ -35,14 +35,14 @@
  */
 
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { readFileSync } from "node:fs";
-
+import * as economics from "../methods/economics/v1";
 import { DEFINITIONS as FINDINGS_V2_DEFINITIONS, KINDS as FINDINGS_V2_KINDS, METHOD as FINDINGS_V2_METHOD, THRESHOLDS as FINDINGS_V2_THRESHOLDS } from "../methods/findings/v2";
 import { SERIES_DEFINITION } from "../methods/series";
+import { readPriceDirectory } from "../scripts/derive";
 import {
 	ABOUT,
 	apiJson,
@@ -594,32 +594,64 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 		});
 		const size = (path: string): number => (tree.get(path) as Uint8Array).length;
 		for (const id of [fixture.head, fixture.netRtt, fixture.ec2Probe, fixture.syscall]) expect(size(seriesPath(id))).toBeLessThan(ceiling("a Series file") / 10);
-		// A single-threaded CPU Series with 250 Groups stays well under the Series file ceiling because by_group holds compact numeric unit figures.
-		const syscallSeries = JSON.parse(new TextDecoder().decode(tree.get(seriesPath(fixture.syscall)))) as Json;
-		const manyGroups = structuredClone(syscallSeries);
-		const groupTemplate = manyGroups.derivations.economics_v1.windows["365d"].by_group.A;
-		const cpuTemplate = manyGroups.derivations.economics_v1.cpu ?? { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "lscpu" };
-		manyGroups.derivations.economics_v1.cpu = cpuTemplate;
-		manyGroups.derivations.economics_v1.cpu_by_group = {};
-		const compactUnit = { usd_per_hour: 0.085, usd_per_gb_s: null, usd_per_1m_ops: 0.0000123, compute_usd_per_1m_ops: 0.0000123 };
-		const compactCpu = { vcpus: 96, physical_cores: 48, threads_per_core: 2 };
-		const groupIds: string[] = [];
-		for (let i = 0; i < 250; i++) {
-			const g = `G${String(i).padStart(3, "0")}`;
-			groupIds.push(g);
-			manyGroups.derivations.economics_v1.cpu_by_group[g] = cpuTemplate;
-			for (const w of ["1d", "7d", "30d", "365d"] as const) {
-				manyGroups.derivations.economics_v1.windows[w].groups = groupIds;
-				manyGroups.derivations.economics_v1.windows[w].by_group[g] = {
-					...groupTemplate,
-					cpu: compactCpu,
-					per_physical_core: compactUnit,
-					per_vcpu: compactUnit,
-				};
-			}
+		// A single-threaded syscall Series with 250 actual hourly Runs, each in a distinct group (written by buildApi and checked by checkApi), stays under the Series file ceiling.
+		const startMs = Date.parse("2026-11-01T00:00:00Z");
+		const many250 = await makeManyFixture(
+			Array.from({ length: 250 }, (_, i) => ({
+				benchmark: "syscall",
+				params: { name: "getpid" },
+				startedAt: new Date(startMs + i * 3_600_000).toISOString(),
+				processor: `processor ${i}`,
+			})),
+		);
+		const cpu250: Record<string, economics.RunCpu> = {};
+		const smtTopo: economics.ObservedCpu = { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "lscpu" };
+		for (const s of many250.runsV1.derivations) {
+			for (const p of s.points) cpu250[p.run] = { cpu: smtTopo, reason: null };
 		}
-		const detail250Bytes = new TextEncoder().encode(writerForm(seriesPath(fixture.syscall), manyGroups)).length;
+		const prices250 = readPriceDirectory(join(fixture.runs, "prices"));
+		const econ250 = JSON.parse(
+			economics.serialize(economics.derive({ runs: many250.runsV1, prices: prices250, evidence: { runs: {}, cpu: cpu250 } })),
+		) as economics.EconomicsFile;
+		const tree250 = buildApi({
+			base: DEFAULT_BASE,
+			docs: "https://example.test/docs",
+			runsV1: many250.runsV1,
+			requests: many250.requests,
+			economics: econ250,
+			prices: readPriceFiles(fixture.runs),
+			boots: new Map(),
+			bootFiles: [],
+			schemas: readApiSchemas(),
+		});
+		const id250 = many250.runsV1.derivations[0]!.series.id;
+		const detail250Bytes = (tree250.get(seriesPath(id250)) as Uint8Array).length;
 		expect(detail250Bytes).toBeLessThan(ceiling("a Series file"));
+		const dir250 = mkdtempSync(join(tmpdir(), "api-ceilings-250-"));
+		try {
+			for (const [path, content] of tree250) {
+				mkdirSync(dirname(join(dir250, path)), { recursive: true });
+				writeFileSync(join(dir250, path), content);
+			}
+			// Copy price files into many250.runs so checkApi can verify price evidence.
+			for (const pf of readPriceFiles(fixture.runs)) {
+				const dest = join(many250.runs, pf.path);
+				mkdirSync(dirname(dest), { recursive: true });
+				writeFileSync(dest, pf.bytes);
+			}
+			const checked250 = checkApi({
+				tree: dir250,
+				runs: many250.runs,
+				base: DEFAULT_BASE,
+				runsV1: many250.runsV1,
+				requests: many250.requests,
+				economics: econ250,
+			});
+			expect(checked250.problems).toEqual([]);
+		} finally {
+			rmSync(dir250, { recursive: true, force: true });
+			rmSync(many250.runs, { recursive: true, force: true });
+		}
 		// A month of 31 days at four Runs a day, each Run's points as large as the largest the fixture gives of its Series.
 		for (const id of [fixture.head, fixture.netRtt, fixture.ec2Probe]) {
 			const month = JSON.parse(new TextDecoder().decode(tree.get(monthPath(id, "2026-11")))) as Json;

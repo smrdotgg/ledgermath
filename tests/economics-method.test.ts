@@ -1719,5 +1719,70 @@ describe("core-aware single-threaded CPU economics (per_physical_core & per_vcpu
 		const r2 = cpuOfRun({ lscpu: conflictingCluster, ec2_instance: validEc2 });
 		expect(r2.cpu).toBeNull();
 		expect(r2.reason).toContain("disagrees between socket topology");
+
+		// Case 3: 96 vCPUs, 2 sockets × 24 cores = 48 cores, 32 clusters (does not divide 48), missing Thread(s) per core — must fail closed, never fall back to EC2.
+		const partialContradictoryCluster = {
+			"$ lscpu -J": {
+				exit: 0,
+				stdout: JSON.stringify({
+					lscpu: [
+						{ field: "CPU(s):", data: "96" },
+						{ field: "Core(s) per socket:", data: "24" },
+						{ field: "Socket(s):", data: "2" },
+						{ field: "Cluster(s):", data: "32" },
+					],
+				}),
+				stderr: "",
+			},
+		};
+		const r3 = cpuOfRun({ lscpu: partialContradictoryCluster, ec2_instance: validEc2 });
+		expect(r3.cpu).toBeNull();
+		expect(r3.reason).toContain("not divisible by Cluster(s) 32");
+
+		// Case 4: partial lscpu with only Cluster(s): 32 (no established core total in lscpu), disagreeing with EC2 fallback's 48 physical cores — must fail closed.
+		const partialDisagreesWithEc2 = {
+			"$ lscpu -J": {
+				exit: 0,
+				stdout: JSON.stringify({
+					lscpu: [
+						{ field: "CPU(s):", data: "96" },
+						{ field: "Cluster(s):", data: "32" },
+					],
+				}),
+				stderr: "",
+			},
+		};
+		const r4 = cpuOfRun({ lscpu: partialDisagreesWithEc2, ec2_instance: validEc2 });
+		expect(r4.cpu).toBeNull();
+		expect(r4.reason).toContain("disagrees with partial lscpu");
+
+		// Case 5: partial lscpu with CPU(s): 64 disagreeing with EC2 fallback's 96 vCPUs — must fail closed.
+		const partialVcpuMismatch = {
+			"$ lscpu -J": {
+				exit: 0,
+				stdout: JSON.stringify({ lscpu: [{ field: "CPU(s):", data: "64" }] }),
+				stderr: "",
+			},
+		};
+		const r5 = cpuOfRun({ lscpu: partialVcpuMismatch, ec2_instance: validEc2 });
+		expect(r5.cpu).toBeNull();
+		expect(r5.reason).toContain("disagreeing with lscpu CPU(s) 64");
+
+		// Case 6: consistent partial lscpu (missing Thread(s) per core, sockets & cores & vCPUs all agree with EC2) succeeds via ec2_instance fallback.
+		const partialConsistent = {
+			"$ lscpu -J": {
+				exit: 0,
+				stdout: JSON.stringify({
+					lscpu: [
+						{ field: "CPU(s):", data: "96" },
+						{ field: "Core(s) per socket:", data: "24" },
+						{ field: "Socket(s):", data: "2" },
+					],
+				}),
+				stderr: "",
+			},
+		};
+		const r6 = cpuOfRun({ lscpu: partialConsistent, ec2_instance: validEc2 });
+		expect(r6).toEqual({ cpu: { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "ec2_instance" }, reason: null });
 	});
 });

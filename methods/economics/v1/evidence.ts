@@ -338,16 +338,75 @@ function collectLscpuFields(items: readonly unknown[], out: Map<string, string>)
 	return null;
 }
 
-type LscpuRead = { cpu: ObservedCpu; reason: null; fallback: false } | { cpu: null; reason: string; fallback: boolean };
+interface PartialLscpu {
+	vcpus: number | null;
+	threadsPerCore: number | null;
+	coresPerSocket: number | null;
+	sockets: number | null;
+	coresPerCluster: number | null;
+	clusters: number | null;
+}
+
+const EMPTY_PARTIAL_LSCPU: PartialLscpu = {
+	vcpus: null,
+	threadsPerCore: null,
+	coresPerSocket: null,
+	sockets: null,
+	coresPerCluster: null,
+	clusters: null,
+};
+
+type LscpuRead =
+	| { cpu: ObservedCpu; reason: null; fallback: false; partial: null }
+	| { cpu: null; reason: string; fallback: false; partial: null }
+	| { cpu: null; reason: string; fallback: true; partial: PartialLscpu };
+
+/** Checks every recorded lscpu field against an established physical core count. Returns a contradiction reason or null. */
+function checkPartialAgainstPhysicalCores(physicalCores: number, p: PartialLscpu): string | null {
+	if (p.coresPerSocket !== null && p.sockets !== null && p.coresPerSocket * p.sockets !== physicalCores) {
+		return `lscpu -J disagrees with itself: ${physicalCores} physical cores != Core(s) per socket ${p.coresPerSocket} × Socket(s) ${p.sockets} (${p.coresPerSocket * p.sockets})`;
+	}
+	if (p.coresPerCluster !== null && p.clusters !== null && p.coresPerCluster * p.clusters !== physicalCores) {
+		return `lscpu -J disagrees with itself: ${physicalCores} physical cores != Core(s) per cluster ${p.coresPerCluster} × Cluster(s) ${p.clusters} (${p.coresPerCluster * p.clusters})`;
+	}
+	if (p.coresPerSocket !== null && physicalCores % p.coresPerSocket !== 0) {
+		return `lscpu -J disagrees with itself: ${physicalCores} physical cores is not divisible by Core(s) per socket ${p.coresPerSocket}`;
+	}
+	if (p.sockets !== null && physicalCores % p.sockets !== 0) {
+		return `lscpu -J disagrees with itself: ${physicalCores} physical cores is not divisible by Socket(s) ${p.sockets}`;
+	}
+	if (p.coresPerCluster !== null && physicalCores % p.coresPerCluster !== 0) {
+		return `lscpu -J disagrees with itself: ${physicalCores} physical cores is not divisible by Core(s) per cluster ${p.coresPerCluster}`;
+	}
+	if (p.clusters !== null && physicalCores % p.clusters !== 0) {
+		return `lscpu -J disagrees with itself: ${physicalCores} physical cores is not divisible by Cluster(s) ${p.clusters}`;
+	}
+	return null;
+}
+
+/** Verifies an EC2 CpuOptions fallback topology agrees with every topology field lscpu recorded. */
+function ec2AgreesWithPartialLscpu(cpu: ObservedCpu, p: PartialLscpu): string | null {
+	if (p.vcpus !== null && p.vcpus !== cpu.vcpus) {
+		return `ec2_instance reports ${cpu.vcpus} vCPUs, disagreeing with lscpu CPU(s) ${p.vcpus}`;
+	}
+	if (p.threadsPerCore !== null && p.threadsPerCore !== cpu.threads_per_core) {
+		return `ec2_instance reports ${cpu.threads_per_core} threads per core, disagreeing with lscpu Thread(s) per core ${p.threadsPerCore}`;
+	}
+	const coreMismatch = checkPartialAgainstPhysicalCores(cpu.physical_cores, p);
+	if (coreMismatch !== null) {
+		return `ec2_instance (${cpu.physical_cores} physical cores, ${cpu.vcpus} vCPUs) disagrees with partial lscpu: ${coreMismatch}`;
+	}
+	return null;
+}
 
 /** Reads CPU topology from the before-dump's `lscpu` section (`$ lscpu -J`). Validates all present fields and cross-field constraints before allowing fallback (`fallback: true` only when `lscpu` is unavailable or incomplete without contradicting itself). */
 function lscpuTopology(section: unknown): LscpuRead {
 	const found = answer(section, "lscpu", "$ lscpu -J");
-	if (typeof found === "string") return { cpu: null, reason: found, fallback: true };
-	if (!Array.isArray(found.lscpu)) return { cpu: null, reason: "lscpu -J in the section lscpu holds no lscpu array", fallback: true };
+	if (typeof found === "string") return { cpu: null, reason: found, fallback: true, partial: EMPTY_PARTIAL_LSCPU };
+	if (!Array.isArray(found.lscpu)) return { cpu: null, reason: "lscpu -J in the section lscpu holds no lscpu array", fallback: true, partial: EMPTY_PARTIAL_LSCPU };
 	const fields = new Map<string, string>();
 	const conflict = collectLscpuFields(found.lscpu, fields);
-	if (conflict !== null) return { cpu: null, reason: conflict, fallback: false };
+	if (conflict !== null) return { cpu: null, reason: conflict, fallback: false, partial: null };
 
 	const parseField = (name: string): { value: number | null; error: string | null } => {
 		const raw = fields.get(name);
@@ -358,17 +417,17 @@ function lscpuTopology(section: unknown): LscpuRead {
 	};
 
 	const fVcpus = parseField("CPU(s)");
-	if (fVcpus.error !== null) return { cpu: null, reason: fVcpus.error, fallback: false };
+	if (fVcpus.error !== null) return { cpu: null, reason: fVcpus.error, fallback: false, partial: null };
 	const fThreads = parseField("Thread(s) per core");
-	if (fThreads.error !== null) return { cpu: null, reason: fThreads.error, fallback: false };
+	if (fThreads.error !== null) return { cpu: null, reason: fThreads.error, fallback: false, partial: null };
 	const fCoresPerSocket = parseField("Core(s) per socket");
-	if (fCoresPerSocket.error !== null) return { cpu: null, reason: fCoresPerSocket.error, fallback: false };
+	if (fCoresPerSocket.error !== null) return { cpu: null, reason: fCoresPerSocket.error, fallback: false, partial: null };
 	const fSockets = parseField("Socket(s)");
-	if (fSockets.error !== null) return { cpu: null, reason: fSockets.error, fallback: false };
+	if (fSockets.error !== null) return { cpu: null, reason: fSockets.error, fallback: false, partial: null };
 	const fCoresPerCluster = parseField("Core(s) per cluster");
-	if (fCoresPerCluster.error !== null) return { cpu: null, reason: fCoresPerCluster.error, fallback: false };
+	if (fCoresPerCluster.error !== null) return { cpu: null, reason: fCoresPerCluster.error, fallback: false, partial: null };
 	const fClusters = parseField("Cluster(s)");
-	if (fClusters.error !== null) return { cpu: null, reason: fClusters.error, fallback: false };
+	if (fClusters.error !== null) return { cpu: null, reason: fClusters.error, fallback: false, partial: null };
 
 	const vcpus = fVcpus.value;
 	const threadsPerCore = fThreads.value;
@@ -376,21 +435,29 @@ function lscpuTopology(section: unknown): LscpuRead {
 	const sockets = fSockets.value;
 	const coresPerCluster = fCoresPerCluster.value;
 	const clusters = fClusters.value;
+	const partial: PartialLscpu = { vcpus, threadsPerCore, coresPerSocket, sockets, coresPerCluster, clusters };
 
 	const socketCores = coresPerSocket !== null && sockets !== null ? coresPerSocket * sockets : null;
 	if (socketCores !== null && !Number.isSafeInteger(socketCores)) {
-		return { cpu: null, reason: `lscpu -J in the section lscpu overflows Core(s) per socket ${coresPerSocket} × Socket(s) ${sockets}`, fallback: false };
+		return { cpu: null, reason: `lscpu -J in the section lscpu overflows Core(s) per socket ${coresPerSocket} × Socket(s) ${sockets}`, fallback: false, partial: null };
 	}
 	const clusterCores = coresPerCluster !== null && clusters !== null ? coresPerCluster * clusters : null;
 	if (clusterCores !== null && !Number.isSafeInteger(clusterCores)) {
-		return { cpu: null, reason: `lscpu -J in the section lscpu overflows Core(s) per cluster ${coresPerCluster} × Cluster(s) ${clusters}`, fallback: false };
+		return { cpu: null, reason: `lscpu -J in the section lscpu overflows Core(s) per cluster ${coresPerCluster} × Cluster(s) ${clusters}`, fallback: false, partial: null };
 	}
 	if (socketCores !== null && clusterCores !== null && socketCores !== clusterCores) {
 		return {
 			cpu: null,
 			reason: `lscpu -J in the section lscpu disagrees between socket topology (${coresPerSocket} × ${sockets} = ${socketCores}) and cluster topology (${coresPerCluster} × ${clusters} = ${clusterCores})`,
 			fallback: false,
+			partial: null,
 		};
+	}
+
+	const establishedCores = socketCores ?? clusterCores;
+	if (establishedCores !== null) {
+		const mismatch = checkPartialAgainstPhysicalCores(establishedCores, partial);
+		if (mismatch !== null) return { cpu: null, reason: mismatch, fallback: false, partial: null };
 	}
 
 	if (vcpus !== null) {
@@ -399,6 +466,7 @@ function lscpuTopology(section: unknown): LscpuRead {
 				cpu: null,
 				reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is inconsistent with Core(s) per socket ${coresPerSocket} × Socket(s) ${sockets} (${socketCores} physical cores)`,
 				fallback: false,
+				partial: null,
 			};
 		}
 		if (clusterCores !== null && (vcpus < clusterCores || vcpus % clusterCores !== 0)) {
@@ -406,76 +474,37 @@ function lscpuTopology(section: unknown): LscpuRead {
 				cpu: null,
 				reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is inconsistent with Core(s) per cluster ${coresPerCluster} × Cluster(s) ${clusters} (${clusterCores} physical cores)`,
 				fallback: false,
+				partial: null,
 			};
 		}
 		if (coresPerSocket !== null && vcpus % coresPerSocket !== 0) {
-			return { cpu: null, reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is not divisible by Core(s) per socket ${coresPerSocket}`, fallback: false };
+			return { cpu: null, reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is not divisible by Core(s) per socket ${coresPerSocket}`, fallback: false, partial: null };
 		}
 		if (sockets !== null && vcpus % sockets !== 0) {
-			return { cpu: null, reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is not divisible by Socket(s) ${sockets}`, fallback: false };
+			return { cpu: null, reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is not divisible by Socket(s) ${sockets}`, fallback: false, partial: null };
 		}
 		if (coresPerCluster !== null && vcpus % coresPerCluster !== 0) {
-			return { cpu: null, reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is not divisible by Core(s) per cluster ${coresPerCluster}`, fallback: false };
+			return { cpu: null, reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is not divisible by Core(s) per cluster ${coresPerCluster}`, fallback: false, partial: null };
 		}
 		if (clusters !== null && vcpus % clusters !== 0) {
-			return { cpu: null, reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is not divisible by Cluster(s) ${clusters}`, fallback: false };
+			return { cpu: null, reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} is not divisible by Cluster(s) ${clusters}`, fallback: false, partial: null };
 		}
 	}
 
-	if (vcpus === null) return { cpu: null, reason: "lscpu -J in the section lscpu gives no CPU(s)", fallback: true };
-	if (threadsPerCore === null) return { cpu: null, reason: "lscpu -J in the section lscpu gives no Thread(s) per core", fallback: true };
+	if (vcpus === null) return { cpu: null, reason: "lscpu -J in the section lscpu gives no CPU(s)", fallback: true, partial };
+	if (threadsPerCore === null) return { cpu: null, reason: "lscpu -J in the section lscpu gives no Thread(s) per core", fallback: true, partial };
 
 	if (vcpus % threadsPerCore !== 0) {
-		return { cpu: null, reason: `lscpu -J in the section lscpu gives CPU(s) ${vcpus} not divisible by Thread(s) per core ${threadsPerCore}`, fallback: false };
+		return { cpu: null, reason: `lscpu -J in the section lscpu gives CPU(s) ${vcpus} not divisible by Thread(s) per core ${threadsPerCore}`, fallback: false, partial: null };
 	}
 	const physicalCores = vcpus / threadsPerCore;
 	if (!Number.isSafeInteger(physicalCores) || physicalCores < 1) {
-		return { cpu: null, reason: `lscpu -J in the section lscpu gives inconsistent topology (${vcpus} vCPUs, ${threadsPerCore} threads per core)`, fallback: false };
+		return { cpu: null, reason: `lscpu -J in the section lscpu gives inconsistent topology (${vcpus} vCPUs, ${threadsPerCore} threads per core)`, fallback: false, partial: null };
 	}
-	if (socketCores !== null && socketCores !== physicalCores) {
-		return {
-			cpu: null,
-			reason: `lscpu -J in the section lscpu disagrees with itself: CPU(s) ${vcpus} does not equal Core(s) per socket ${coresPerSocket} × Socket(s) ${sockets} × Thread(s) per core ${threadsPerCore}`,
-			fallback: false,
-		};
-	}
-	if (clusterCores !== null && clusterCores !== physicalCores) {
-		return {
-			cpu: null,
-			reason: `lscpu -J in the section lscpu disagrees with itself on cluster topology (${coresPerCluster} cores/cluster × ${clusters} clusters vs ${physicalCores} physical cores)`,
-			fallback: false,
-		};
-	}
-	if (coresPerSocket !== null && physicalCores % coresPerSocket !== 0) {
-		return {
-			cpu: null,
-			reason: `lscpu -J in the section lscpu disagrees with itself: ${physicalCores} physical cores is not divisible by Core(s) per socket ${coresPerSocket}`,
-			fallback: false,
-		};
-	}
-	if (sockets !== null && physicalCores % sockets !== 0) {
-		return {
-			cpu: null,
-			reason: `lscpu -J in the section lscpu disagrees with itself: ${physicalCores} physical cores is not divisible by Socket(s) ${sockets}`,
-			fallback: false,
-		};
-	}
-	if (coresPerCluster !== null && physicalCores % coresPerCluster !== 0) {
-		return {
-			cpu: null,
-			reason: `lscpu -J in the section lscpu disagrees with itself: ${physicalCores} physical cores is not divisible by Core(s) per cluster ${coresPerCluster}`,
-			fallback: false,
-		};
-	}
-	if (clusters !== null && physicalCores % clusters !== 0) {
-		return {
-			cpu: null,
-			reason: `lscpu -J in the section lscpu disagrees with itself: ${physicalCores} physical cores is not divisible by Cluster(s) ${clusters}`,
-			fallback: false,
-		};
-	}
+	const mismatch = checkPartialAgainstPhysicalCores(physicalCores, partial);
+	if (mismatch !== null) return { cpu: null, reason: mismatch, fallback: false, partial: null };
 
-	return { cpu: { vcpus, physical_cores: physicalCores, threads_per_core: threadsPerCore, source: "lscpu" }, reason: null, fallback: false };
+	return { cpu: { vcpus, physical_cores: physicalCores, threads_per_core: threadsPerCore, source: "lscpu" }, reason: null, fallback: false, partial: null };
 }
 
 /** Fallback CPU topology from EC2's describe-instances (`ec2_instance` section, `CpuOptions.CoreCount` and `CpuOptions.ThreadsPerCore`). */
@@ -502,7 +531,11 @@ export function cpuOfRun(sections: CpuSections): RunCpu {
 	if (fromLscpu.cpu !== null) return { cpu: fromLscpu.cpu, reason: null };
 	if (!fromLscpu.fallback) return { cpu: null, reason: fromLscpu.reason };
 	const fromEc2 = ec2InstanceTopology(sections.ec2_instance);
-	if (fromEc2.cpu !== null) return fromEc2;
+	if (fromEc2.cpu !== null) {
+		const disagreement = ec2AgreesWithPartialLscpu(fromEc2.cpu, fromLscpu.partial);
+		if (disagreement !== null) return { cpu: null, reason: disagreement };
+		return fromEc2;
+	}
 	return { cpu: null, reason: `${fromLscpu.reason}, and ${fromEc2.reason}` };
 }
 
@@ -612,15 +645,15 @@ export async function gather(files: readonly RunFile[], runs: RunsFile, fetchBlo
 		evidence[id] = volumeOfRun(disk, sections);
 	}
 
-	// First pass: parse lscpu for each wanted Run; only fetch ec2_instance fallback blobs when lscpu is unavailable or incomplete.
-	const needsEc2Fallback: Array<{ id: string; lscpuReason: string }> = [];
+	// First pass: parse lscpu for each wanted Run; only fetch ec2_instance fallback blobs when lscpu is unavailable or incomplete without contradicting itself.
+	const needsEc2Fallback: Array<{ id: string; lscpuReason: string; partial: PartialLscpu }> = [];
 	for (const id of wantedCpu.keys()) {
 		const index = indexes.get(id) as Record<string, string>;
 		const lscpuSection = Object.hasOwn(index, "lscpu") ? sectionOf(index.lscpu as string) : undefined;
 		const fromLscpu = lscpuTopology(lscpuSection);
 		if (fromLscpu.cpu !== null) cpuEvidence[id] = { cpu: fromLscpu.cpu, reason: null };
 		else if (!fromLscpu.fallback) cpuEvidence[id] = { cpu: null, reason: fromLscpu.reason };
-		else needsEc2Fallback.push({ id, lscpuReason: fromLscpu.reason });
+		else needsEc2Fallback.push({ id, lscpuReason: fromLscpu.reason, partial: fromLscpu.partial });
 	}
 
 	if (needsEc2Fallback.length > 0) {
@@ -630,11 +663,16 @@ export async function gather(files: readonly RunFile[], runs: RunsFile, fetchBlo
 				return Object.hasOwn(index, "ec2_instance") ? [index.ec2_instance as string] : [];
 			}),
 		);
-		for (const { id, lscpuReason } of needsEc2Fallback) {
+		for (const { id, lscpuReason, partial } of needsEc2Fallback) {
 			const index = indexes.get(id) as Record<string, string>;
 			const ec2Section = Object.hasOwn(index, "ec2_instance") ? sectionOf(index.ec2_instance as string) : undefined;
 			const fromEc2 = ec2InstanceTopology(ec2Section);
-			cpuEvidence[id] = fromEc2.cpu !== null ? fromEc2 : { cpu: null, reason: `${lscpuReason}, and ${fromEc2.reason}` };
+			if (fromEc2.cpu !== null) {
+				const disagreement = ec2AgreesWithPartialLscpu(fromEc2.cpu, partial);
+				cpuEvidence[id] = disagreement !== null ? { cpu: null, reason: disagreement } : fromEc2;
+			} else {
+				cpuEvidence[id] = { cpu: null, reason: `${lscpuReason}, and ${fromEc2.reason}` };
+			}
 		}
 	}
 

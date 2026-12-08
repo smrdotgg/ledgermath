@@ -995,23 +995,13 @@ export interface CompactCpu {
 	threads_per_core: number;
 }
 
-export interface CompactUnitFigures {
-	usd_per_hour: number | null;
-	usd_per_gb_s: number | null;
-	usd_per_1m_ops: number | null;
-	compute_usd_per_1m_ops: number | null;
-}
-
 export interface EconomicsWindowGroup {
 	covered: boolean;
 	reason: string | null;
 	basis_runs: number;
 	first_run_started_at: string;
 	newest_run_started_at: string;
-	cpu: CompactCpu | null;
 	figures: EconomicsFigures;
-	per_physical_core: CompactUnitFigures | null;
-	per_vcpu: CompactUnitFigures | null;
 }
 
 export interface EconomicsWindow {
@@ -1042,17 +1032,6 @@ const nullFigures = (): EconomicsFigures => ({
 
 function isEbsSeries(ofEconomics: SeriesEconomics): boolean {
 	return ofEconomics.profile.disk !== null && ofEconomics.profile.disk !== "instance_store";
-}
-
-function toCompactUnitFigures(unit: UnitRatios | null): CompactUnitFigures | null {
-	if (unit === null) return null;
-	const val = (f: Figure | null): number | null => (f !== null && f.covered ? f.value : null);
-	return {
-		usd_per_hour: val(unit.usd_per_hour),
-		usd_per_gb_s: val(unit.usd_per_gb_s),
-		usd_per_1m_ops: val(unit.usd_per_1m_ops),
-		compute_usd_per_1m_ops: val(unit.compute_usd_per_1m_ops),
-	};
 }
 
 function resolveGroupCpu(ofEconomics: SeriesEconomics, group: string): CompactCpu | null {
@@ -1289,10 +1268,7 @@ export function buildEconomicsWindows(
 				basis_runs: computed.basis_runs,
 				first_run_started_at: rg.first_run_started_at,
 				newest_run_started_at: rg.newest_run_started_at,
-				cpu: computed.cpu,
 				figures: computed.figures,
-				per_physical_core: toCompactUnitFigures(computed.per_physical_core),
-				per_vcpu: toCompactUnitFigures(computed.per_vcpu),
 			};
 		}
 		return {
