@@ -22,7 +22,7 @@
  *   core_ids                 each thread's topology/core_id
  *   package_ids              each thread's topology/physical_package_id
  *   same_package             true when both threads share a physical socket
- *   switches_per_round_trip  2 (one-way switches per round trip)
+ *   handoffs_per_round_trip  2 (one-way switches per round trip)
  *   round_trips_per_sample   calibrated round trips per sample
  *   repetitions_per_sample   one-way switches per sample (2 * round_trips)
  *
