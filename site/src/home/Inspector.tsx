@@ -8,6 +8,10 @@ import { opPath } from "../data/ops";
 import { RUN_ID, runPath } from "../runs/address";
 import type { Load, Loader } from "./loader";
 import { Provenance } from "./Provenance";
+import { type Flag, type WindowInfo } from "../data/windows";
+import { windowOf } from "../windows";
+import { FindingsPanel, GroupStrip } from "./Groups";
+import { windowView } from "./groupview";
 import { duration, exactly, logShare, rate, said, usd } from "./format";
 import { axisTicks, barsOf, domainOf, type Mark, type Range, RANGES, range, rangesOf, setRange, shareOf, viewOf } from "./histogram";
 
@@ -61,8 +65,21 @@ const machineColor = (index: number) => `var(--mc-${index % 8})`;
 /** The row's cell on every machine type, and which one the drawer inspects: a runs v1 drawer compares them. */
 export type Across = { machines: readonly PageMachine[]; cells: () => (TimetableCell | null)[]; active: () => number; onPick: (index: number) => void };
 
-export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell; host: () => PageMachine; loader: Loader; docs: string; across?: Across }) {
+/**
+ * INFO is the site's windows (the drawer shows the reader's window of the Series: its Groups, its
+ * findings, its Runs over time); FOCUS is the flag the drawer was opened at, whose Group it shows.
+ */
+export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell; host: () => PageMachine; loader: Loader; docs: string; across?: Across; info?: WindowInfo | null; focus?: () => Flag | null }) {
 	const row = props.row;
+	const win = () => windowOf(props.info);
+	/** The Group the drawer shows (null: every Run in the window): the flag's, until the reader picks. */
+	const [group, setGroup] = createSignal<string | null>(null);
+	createEffect(
+		() => [props.focus?.()?.g ?? null, props.cell().url, win()] as const,
+		([g]) => {
+			setGroup(g);
+		},
+	);
 	const [allMachines, setAllMachines] = createSignal(false);
 	const hasAcross = () => !!props.across && props.cell().method === "runs_v1" && props.across.cells().filter(Boolean).length >= 2;
 	createEffect(
@@ -119,8 +136,11 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 				</div>
 			</Show>
 			<Show when={file()}>
-				{(f) => (
+				{(f) => {
+					const view = () => windowView(f(), props.cell(), row, win());
+					return (
 					<>
+						<GroupStrip view={view} row={row} cell={props.cell} group={group} onGroup={setGroup} />
 						<div class="ins-body">
 							<div class="ins-main">
 								<Distribution
@@ -131,9 +151,13 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 									loader={props.loader}
 									allMachines={allMachines}
 									setAllMachines={setAllMachines}
+									bounds={() => view().bounds}
+									group={group}
+									onGroup={setGroup}
 								/>
 							</div>
 							<div class="ins-side">
+								<FindingsPanel view={view} focus={() => props.focus?.() ?? null} onGroup={setGroup} />
 								<Show when={props.cell().method === "requests_v1" || props.cell().method === "requests_v2"}>
 									<Phases derivation={() => f().derivations?.[props.cell().method] as Loose} />
 								</Show>
@@ -145,7 +169,8 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 						</div>
 						<MethodProvenanceBar row={row} cell={props.cell} host={props.host} file={f} docs={props.docs} open={details} onToggle={() => setDetails((v) => !v)} />
 					</>
-				)}
+					);
+				}}
 			</Show>
 		</div>
 	);
@@ -161,6 +186,9 @@ function Distribution(props: {
 	loader?: Loader;
 	allMachines?: () => boolean;
 	setAllMachines?: (v: boolean) => void;
+	bounds?: () => { start: string; end: string } | null;
+	group?: () => string | null;
+	onGroup?: (id: string | null) => void;
 }) {
 	const tallies = (): { name: string; t: Loose }[] => {
 		const c = props.cell();
@@ -197,6 +225,9 @@ function Distribution(props: {
 					loader={props.loader}
 					allMachines={props.allMachines}
 					setAllMachines={props.setAllMachines}
+					bounds={props.bounds}
+					group={props.group}
+					onGroup={props.onGroup}
 				/>
 			}
 		>
@@ -482,9 +513,23 @@ function OverTime(props: {
 	loader?: Loader;
 	allMachines?: () => boolean;
 	setAllMachines?: (v: boolean) => void;
+	bounds?: () => { start: string; end: string } | null;
+	group?: () => string | null;
+	onGroup?: (id: string | null) => void;
 }) {
 	const r = () => props.cell().runs;
-	const points = () => extractPoints(props.file());
+	/** The window's Runs: a Run started inside the window's bounds (every Run the file has, for every Run). */
+	const inWindow = (ps: RunPoint[]) => {
+		const b = props.bounds?.();
+		if (!b) return ps;
+		const lo = Date.parse(b.start);
+		const hi = Date.parse(b.end);
+		return ps.filter((p) => p.at >= lo && p.at <= hi);
+	};
+	const points = () => inWindow(extractPoints(props.file()));
+	const picked = () => props.group?.() ?? null;
+	/** A Group is its Runs wherever they fall: A's Runs either side of B are one Group. */
+	const shown = () => (picked() === null ? points() : points().filter((p) => p.group === picked()));
 	const canAll = () => !!props.across && !!props.loader && !!props.allMachines && !!props.setAllMachines;
 	const showAll = () => canAll() && props.allMachines!();
 	const [scalePref, setScalePref] = createSignal<"auto" | "log" | "linear">("auto");
@@ -499,7 +544,7 @@ function OverTime(props: {
 			if (!c) return;
 			const l = files[c.url];
 			if (!l || l.state !== "ok") return;
-			const pts = extractPoints(l.file);
+			const pts = inWindow(extractPoints(l.file));
 			if (pts.length === 0) return;
 			out.push({ index, machine: props.across!.machines[index]!, color: machineColor(index), selected: index === active, points: pts });
 		});
@@ -599,7 +644,7 @@ function OverTime(props: {
 					</Show>
 					<Show when={!showAll()}>
 						<span class="muted small">
-							{formatCount(points().length).full} runs · per {unit()}
+							{formatCount(shown().length).full} runs{picked() === null ? "" : ` in group ${picked()}`} · per {unit()}
 						</span>
 					</Show>
 					<Show when={showAll() && rawBounds() && rawBounds()!.lo > 0}>
@@ -624,16 +669,16 @@ function OverTime(props: {
 					</Show>
 				</div>
 			</div>
-			<Show when={hasPlot()} fallback={<p class="muted">No runs recorded yet.</p>}>
+			<Show when={hasPlot()} fallback={<p class="muted">{props.bounds?.() ? "No run in this window." : "No runs recorded yet."}</p>}>
 				<figure class="trend">
 					<div class={{ "trend-plot": true, multi: showAll() }}>
 						<svg viewBox={`0 0 ${SW} ${SH}`} preserveAspectRatio="none" aria-hidden="true">
-							<Show when={!showAll() && median() !== null}>
+							<Show when={!showAll() && picked() === null && median() !== null}>
 								<line class="trend-median" x1="0" x2={SW} y1={y(median()!) * SH} y2={y(median()!) * SH} vector-effect="non-scaling-stroke" />
 							</Show>
 							<Show
 								when={showAll()}
-								fallback={<path class="trend-line" d={pathOf(points())} vector-effect="non-scaling-stroke" />}
+								fallback={<path class="trend-line" d={pathOf(shown())} vector-effect="non-scaling-stroke" />}
 							>
 								<For each={allSeries()}>
 									{(s) => (
@@ -649,9 +694,16 @@ function OverTime(props: {
 						</svg>
 						<For each={changes()}>
 							{(c) => (
-								<span class="trend-group" style={{ left: pct(c.at) }} aria-hidden="true">
+								<button
+									type="button"
+									class="trend-group"
+									style={{ left: pct(c.at) }}
+									aria-pressed={picked() === c.group ? "true" : "false"}
+									title={`Group ${c.group} from here: ${picked() === c.group ? "show every Run again" : "show only its Runs"}`}
+									onClick={() => props.onGroup?.(picked() === c.group ? null : c.group)}
+								>
 									<span>{c.group}</span>
-								</span>
+								</button>
 							)}
 						</For>
 						<Show
@@ -660,7 +712,7 @@ function OverTime(props: {
 								<For each={points()}>
 									{(p) => (
 										<span
-											class="trend-dot"
+											class={{ "trend-dot": true, off: picked() !== null && p.group !== picked() }}
 											style={{ left: pct(x(p.at)), top: `calc(.5rem + ${y(p.v).toFixed(4)} * (100% - 1rem))` }}
 											title={`${shortDateTime(p.started)} · ${said(duration(p.v, props.row))}${p.group ? ` · group ${p.group}` : ""}`}
 										/>

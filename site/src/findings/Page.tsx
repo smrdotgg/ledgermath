@@ -1,23 +1,32 @@
-// The findings page (/findings): every finding Method findings v1 reads from the data, as the tree
+// The findings page (/findings): every finding Method findings (v2, else v1) reads from the data, as the tree
 // gives them (src/data/findings.ts), in the API's rank order, one card each: its kind, its severity,
 // what it is of, its summary verbatim, the figures it was read from, the Runs it cites, and links
 // to its Series' file and its benchmark's operation page. Filters by kind, by severity and by
-// benchmark narrow the list in place; each says how many cards it would show. Everything is
+// benchmark narrow the list in place; each says how many cards it would show; the window switch keeps
+// the findings whose dates overlap the reader's window (src/windows.tsx). Everything is
 // rendered into the page by the build (its route's chunk, scripts/findings-page.ts); nothing is
 // fetched.
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import type { PageData } from "../data";
-import { cardBenchmarks, contextLine, emptyNote, type FindingCard, FINDINGS_DOCS, type FindingsData, filterCards, KIND_TABS, runLabel, SEVERITY_ORDER } from "../data/findings";
+import { cardBenchmarks, contextLine, emptyNote, type FindingCard, findingsDocs, type FindingsData, filterCards, KIND_TABS, runLabel, SEVERITY_ORDER } from "../data/findings";
 import type { FindingKind, Severity } from "../data/tree";
+import { formatMoment } from "../data";
+import { windowOf, WindowSwitch } from "../windows";
 
 function Card(props: { card: FindingCard }) {
 	const c = props.card;
 	return (
-		<li class="fd-card" data-finding={c.id} data-kind={c.kind} data-severity={c.severity}>
+		<li class="fd-card" id={`f-${c.id}`} data-finding={c.id} data-kind={c.kind} data-severity={c.severity}>
 			<div class="fd-head">
 				<span class="fd-kind">{c.kind}</span>
 				<span class={`fd-sev ${c.severity}`}>{c.severity}</span>
+				<Show when={c.startedAt && c.endedAt}>
+					<span class="fd-when" title={`${formatMoment(c.startedAt!).full} to ${formatMoment(c.endedAt!).full}`}>
+						{formatMoment(c.startedAt!).date}
+						{formatMoment(c.startedAt!).date === formatMoment(c.endedAt!).date ? "" : ` → ${formatMoment(c.endedAt!).date}`}
+					</span>
+				</Show>
 				<code class="fd-id">{c.id}</code>
 			</div>
 			<Show when={contextLine(c)}>
@@ -81,17 +90,21 @@ export default function FindingsPage(props: { data: PageData; findings: Findings
 	const [kind, setKind] = createSignal<FindingKind | "all">("all");
 	const [severity, setSeverity] = createSignal<Severity | "all">("all");
 	const [benchmark, setBenchmark] = createSignal("all");
-	const benchmarks = cardBenchmarks(findings.cards);
-	const shown = createMemo(() => filterCards(findings.cards, kind(), severity(), benchmark()));
+	/** The reader's window's bounds: a card shows when its dates overlap them. */
+	const bounds = () => data.windows.bounds[windowOf(data.windows)] ?? null;
+	/** The benchmarks of the window's cards; the one picked, while the window has it. */
+	const benchmarks = createMemo(() => cardBenchmarks(filterCards(findings.cards, "all", "all", "all", bounds())));
+	const bench = () => (benchmarks().includes(benchmark()) ? benchmark() : "all");
+	const shown = createMemo(() => filterCards(findings.cards, kind(), severity(), bench(), bounds()));
 	const rule = () => KIND_TABS.find((t) => t.kind === kind())?.rule ?? null;
 	const kindPill = (k: FindingKind | "all", name: string) => (
 		<button type="button" class="pill" data-kind={k} aria-pressed={kind() === k ? "true" : "false"} onClick={() => setKind(k)}>
-			{name} <span class="n">{filterCards(findings.cards, k, severity(), benchmark()).length}</span>
+			{name} <span class="n">{filterCards(findings.cards, k, severity(), bench(), bounds()).length}</span>
 		</button>
 	);
 	const severityPill = (s: Severity | "all", name: string) => (
 		<button type="button" class="pill" data-severity={s} aria-pressed={severity() === s ? "true" : "false"} onClick={() => setSeverity(s)}>
-			{name} <span class="n">{filterCards(findings.cards, kind(), s, benchmark()).length}</span>
+			{name} <span class="n">{filterCards(findings.cards, kind(), s, bench(), bounds()).length}</span>
 		</button>
 	);
 	return (
@@ -100,7 +113,7 @@ export default function FindingsPage(props: { data: PageData; findings: Findings
 			<main class="wrap op-page fd-page">
 				<h1>Findings</h1>
 				<p class="op-sub">
-					What Method findings v1 reads from the data, each by a fixed rule, ranked by severity, kind and size · <a href={FINDINGS_DOCS}>How the rules work</a>
+					What Method findings v{findings.version} reads from the data, each by a fixed rule, ranked by severity, kind and size · <a href={findingsDocs(findings.version)}>How the rules work</a>
 					<Show when={findings.url}>
 						{(url) => (
 							<>
@@ -114,6 +127,7 @@ export default function FindingsPage(props: { data: PageData; findings: Findings
 				</p>
 				<For each={findings.notes}>{(n) => <p class="fd-note">{n}</p>}</For>
 				<div class="fd-controls">
+					<WindowSwitch info={data.windows} class="control" />
 					<div class="control">
 						<span class="control-name" id="fd-kind">
 							Kind
@@ -132,18 +146,18 @@ export default function FindingsPage(props: { data: PageData; findings: Findings
 							<For each={SEVERITY_ORDER}>{(s) => severityPill(s, s)}</For>
 						</div>
 					</div>
-					<Show when={benchmarks.length > 1}>
+					<Show when={benchmarks().length > 1}>
 						<div class="control">
 							<label class="control-name" for="fd-benchmark">
 								Benchmark
 							</label>
 							<select id="fd-benchmark" class="fd-select" onChange={(e) => setBenchmark(e.currentTarget.value)}>
-								<option value="all" selected={benchmark() === "all"}>
+								<option value="all" selected={bench() === "all"}>
 									All
 								</option>
-								<For each={benchmarks}>
+								<For each={benchmarks()}>
 									{(b) => (
-										<option value={b} selected={benchmark() === b}>
+										<option value={b} selected={bench() === b}>
 											{b}
 										</option>
 									)}
@@ -159,7 +173,7 @@ export default function FindingsPage(props: { data: PageData; findings: Findings
 						</p>
 					)}
 				</Show>
-				<Show when={shown().length > 0} fallback={<p class="fd-empty">{emptyNote(findings, kind())}</p>}>
+				<Show when={shown().length > 0} fallback={<p class="fd-empty">{emptyNote(findings, kind(), !!bounds()?.start)}</p>}>
 					<ol class="fd-cards">
 						<For each={shown()}>{(card) => <Card card={card} />}</For>
 					</ol>

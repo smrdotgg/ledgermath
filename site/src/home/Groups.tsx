@@ -1,0 +1,157 @@
+// A drawer's window × Group view (./Inspector.tsx): the Groups of Runs in the reader's window, each
+// with its span, its Runs, which split facts changed from the Group before it, and its own P50,
+// P99, P99.9, rate and unit cost; and the findings of Method findings v2 that overlap the window.
+//
+// Every figure is the Series file's (layout 4's windows and by_group, each Method's Groups for every
+// Run, economics v1's windows), as the drawers pack keeps it (src/data/drawers.ts); nothing is
+// computed but which Group is which (./groupview.ts). A Group is its Runs wherever they fall
+// (point.group === id), so a Series that went A → B → A shows two Groups, A's Runs from both sides together.
+import { For, Show } from "solid-js";
+import { COST_UNITS, formatCount, formatMoment, type TimetableCell, type TimetableRow } from "../data";
+import { type Flag, WINDOW_LABELS } from "../data/windows";
+import { duration, exactly, rate, said, usd } from "./format";
+import { type Figures, listSaid, type WindowView } from "./groupview";
+
+type Loose = Record<string, any>;
+
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "Nov 19" */
+export const shortDay = (iso: string | null) => {
+	const m = iso ? /^\d{4}-(\d{2})-(\d{2})/.exec(iso) : null;
+	return m ? `${SHORT_MONTHS[Number(m[1]) - 1]} ${Number(m[2])}` : "";
+};
+const spanSaid = (a: string | null, b: string | null) => (a && b ? (shortDay(a) === shortDay(b) ? shortDay(a) : `${shortDay(a)} – ${shortDay(b)}`) : "");
+
+/** The figures of one set of Runs, in a line: P50, P99, P99.9, rate, unit cost. */
+function FigureLine(props: { figures: Figures; row: TimetableRow; cell: TimetableCell }) {
+	const f = () => props.figures;
+	const show = (label: string, ns: number | null) =>
+		ns === null ? null : (
+			<span title={`${label} ${exactly(duration(ns, props.row))}`}>
+				<b>{label}</b> {said(duration(ns, props.row))}
+			</span>
+		);
+	return (
+		<span class="gs-figs">
+			{show("P50", f().p50)}
+			{show("P99", f().p99)}
+			{show("P99.9", f().p999)}
+			<Show when={f().rate !== null}>
+				<span title={`Median throughput ${exactly(rate(f().rate!))}`}>
+					<b>Rate</b> {said(rate(f().rate!))}
+				</span>
+			</Show>
+			<Show when={props.row.cost && f().cost !== null}>
+				<span title={`$${usd(f().cost!).full} ${COST_UNITS[props.row.cost!].long}`}>
+					<b>Cost</b> ${usd(f().cost!).short}
+					<span class="muted">{COST_UNITS[props.row.cost!].short}</span>
+				</span>
+			</Show>
+			<span class="muted">{formatCount(f().runs).full} counted runs</span>
+		</span>
+	);
+}
+
+/**
+ * The Groups of the window: one quiet line when there is one; else a pill for every Run in the
+ * window and one per Group, each saying its span, its Runs and what changed from the Group before
+ * it, and under them the figures of the one picked. Picking a Group filters the drawer to its Runs.
+ */
+export function GroupStrip(props: { view: () => WindowView; row: TimetableRow; cell: () => TimetableCell; group: () => string | null; onGroup: (id: string | null) => void }) {
+	const v = () => props.view();
+	const where = () => (v().window === "all" ? "across every Run" : `in ${WINDOW_LABELS[v().window].short}`);
+	const picked = () => v().groups.find((g) => g.id === props.group()) ?? null;
+	return (
+		<section class="gs" aria-label="Groups of Runs">
+			<Show
+				when={v().groups.length > 1}
+				fallback={
+					<p class="gs-one muted">
+						<Show when={v().groups.length === 1} fallback={<>No Run {where()}.</>}>
+							1 group {where()}: the binary, kernel, image, CPU and runner did not change.
+						</Show>
+					</p>
+				}
+			>
+				<div class="ins-title">
+					<h3>
+						{formatCount(v().groups.length).full} groups {where()}
+					</h3>
+				</div>
+				<div class="gs-pills" role="group" aria-label="Group to show">
+					<button type="button" class="gs-pill" aria-pressed={props.group() === null ? "true" : "false"} onClick={() => props.onGroup(null)}>
+						<b>All in window</b>
+						<span class="muted">{formatCount(v().total.runs).full} runs</span>
+					</button>
+					<For each={v().groups}>
+						{(g) => (
+							<button type="button" class="gs-pill" data-group={g.id} aria-pressed={props.group() === g.id ? "true" : "false"} onClick={() => props.onGroup(props.group() === g.id ? null : g.id)} title={g.changed === null ? `Group ${g.id}: the first ${where()}` : g.changed.length ? `Group ${g.id}: ${listSaid(g.changed)} changed from group ${v().groups[v().groups.indexOf(g) - 1]?.id}` : `Group ${g.id}`}>
+								<b>{g.id}</b>
+								<span class="muted">{spanSaid(g.first, g.newest)}</span>
+								<span class="muted">{formatCount(g.figures.runs).full} runs</span>
+								<Show when={g.changed && g.changed.length > 0}>
+									<span class="gs-diff">{listSaid(g.changed!)} changed</span>
+								</Show>
+							</button>
+						)}
+					</For>
+				</div>
+				<p class="gs-line">
+					<span class="gs-who">{picked() ? `Group ${picked()!.id}` : "All in window"}</span>
+					<FigureLine figures={picked()?.figures ?? v().total} row={props.row} cell={props.cell()} />
+				</p>
+			</Show>
+		</section>
+	);
+}
+
+/** A finding's kind as the drawer names it. */
+export const KIND_WORDS: Record<string, string> = {
+	cloud_step: "Step",
+	transient_spike: "Spike",
+	code_or_kernel_shift: "Shift",
+	cloud_drift: "Drift",
+	multimodal_levels: "Levels",
+	best_value: "Best value",
+};
+
+/** The findings of Method findings v2 that overlap the window, beside the chart. FOCUS is the one a flag opened the drawer at. */
+export function FindingsPanel(props: { view: () => WindowView; focus: () => Flag | null; onGroup: (id: string | null) => void }) {
+	const day = (iso: string) => {
+		try {
+			return formatMoment(iso).date;
+		} catch {
+			return iso.slice(0, 10);
+		}
+	};
+	return (
+		<Show when={props.view().findings.length > 0}>
+			<section class="fp" aria-label="Findings in this window">
+				<h3>Findings</h3>
+				<ul>
+					<For each={props.view().findings}>
+						{(f) => (
+							<li class={{ "fp-item": true, on: props.focus()?.f === f.id }} data-finding={f.id}>
+								<span class="fp-head">
+									<span class={`flag flag-${f.kind === "multimodal_levels" ? "modes" : f.kind === "best_value" ? "groups" : (KIND_WORDS[f.kind] ?? "").toLowerCase()}`}>{KIND_WORDS[f.kind] ?? f.kind}</span>
+									<span class="muted">
+										{day(f.started_at)}
+										{day(f.started_at) === day(f.ended_at) ? "" : ` → ${day(f.ended_at)}`}
+									</span>
+									<Show when={(f.group ?? f.after?.group) as string | undefined}>
+										{(g) => (
+											<button type="button" class="link" onClick={() => props.onGroup(g())}>
+												group {g()}
+											</button>
+										)}
+									</Show>
+								</span>
+								<span class="fp-sum">{f.summary}</span>
+							</li>
+						)}
+					</For>
+				</ul>
+			</section>
+		</Show>
+	);
+}

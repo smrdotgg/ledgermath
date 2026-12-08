@@ -12,6 +12,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, formatCount, type PageData } from "../data";
+import { Flags, WindowSwitch } from "../windows";
 import { type About, dimValue, type OpData, type OpRow, speedOf } from "../data/ops";
 import { createLoader, type Load } from "../home/Inspector";
 import { barsOf } from "../home/histogram";
@@ -172,6 +173,7 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 					</td>
 				</Show>
 				<td class="num">
+					<Flags flags={row.flags} sid={row.id} />
 					<Fig cell={cells.p50} />
 				</td>
 				<td class="num">
@@ -221,6 +223,7 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 				</p>
 
 				<div class="controls op-controls">
+					<WindowSwitch info={data.windows} class="control" />
 					<For each={op.dims}>
 						{(dim) => (
 							<div class="control">

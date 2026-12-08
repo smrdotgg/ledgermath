@@ -4,6 +4,7 @@
 import { For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import type { PageData } from "../data";
+import { WindowSwitch } from "../windows";
 import { comparePath, type ShowdownCard } from "../data/compare";
 import { isFig } from "../op/said";
 import { entryCells } from "./said";
@@ -16,6 +17,7 @@ export default function CompareIndex(props: { data: PageData; cards: readonly Sh
 			<main class="wrap op-page cmp-page">
 				<h1>Compare</h1>
 				<p class="op-sub">AWS {data.region}</p>
+				<WindowSwitch info={data.windows} />
 				<ul class="cmp-cards">
 					<For each={props.cards}>
 						{(card) => (

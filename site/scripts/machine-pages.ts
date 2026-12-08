@@ -7,31 +7,37 @@
  */
 import { writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import type { SiteData } from "../src/data";
 import { MACHINES_PATH, machineChunk, machinesData, machinePath } from "../src/data/machines";
+import { type WindowViews, windowedModule } from "./window-packs";
 
 /** A machine page's module: its address, its file, and the name of its chunk (its file's, without .tsx). */
 export type MachineModule = { path: string; file: string; chunk: string; type: string | null };
 
-/** Writes the directory's module and each type's into DIR; returns them, for the module that lists the routes. */
-export function writeMachineModules(data: Pick<SiteData, "machines" | "series" | "timetable" | "region">, dir: string, root: string): MachineModule[] {
+/** Writes the directory's module and each type's into DIR, each with the default window's figures and the other windows' packs; returns them, for the module that lists the routes. */
+export function writeMachineModules(views: WindowViews, dir: string, root: string): MachineModule[] {
 	const rel = (from: string, to: string) => relative(from, to).split(sep).join("/");
 	const types = JSON.stringify(rel(dir, join(root, "src", "data")));
 	const machines = JSON.stringify(`${rel(dir, join(root, "src", "data"))}/machines`);
-	const { entries, profiles } = machinesData(data);
+	const windows = rel(dir, join(root, "src", "windows"));
+	const of = new Map<string, ReturnType<typeof machinesData>>();
+	const dataOf = (d: WindowViews["baked"], w: string) => {
+		if (!of.has(w)) of.set(w, machinesData(d));
+		return of.get(w)!;
+	};
+	const { entries, profiles } = dataOf(views.baked, "baked");
 	const index = join(dir, "machines-index.tsx");
 	writeFileSync(
 		index,
-		[
-			`import type { PageData } from ${types};`,
-			`import type { DirectoryEntry } from ${machines};`,
-			`import MachinesIndex from ${JSON.stringify(rel(dir, join(root, "src", "machines", "Index")))};`,
-			`const entries: DirectoryEntry[] = ${JSON.stringify(entries)};`,
-			"export default function Machines(props: { data: PageData }) {",
-			"\treturn <MachinesIndex data={props.data} entries={entries} />;",
-			"}",
-			"",
-		].join("\n"),
+		windowedModule({
+			imports: [`import type { PageData } from ${types};`, `import type { DirectoryEntry } from ${machines};`, `import MachinesIndex from ${JSON.stringify(rel(dir, join(root, "src", "machines", "Index")))};`],
+			windows,
+			name: "entries",
+			type: "DirectoryEntry[]",
+			value: entries,
+			packs: views.packs("machines-index", (d, w) => dataOf(d, w).entries),
+			component: "Machines",
+			render: "<MachinesIndex data={props.data} entries={entries} />",
+		}),
 	);
 	const modules: MachineModule[] = [{ path: MACHINES_PATH, file: index, chunk: "machines-index", type: null }];
 	for (const profile of profiles) {
@@ -40,16 +46,16 @@ export function writeMachineModules(data: Pick<SiteData, "machines" | "series" |
 		const file = join(dir, `${chunk}.tsx`);
 		writeFileSync(
 			file,
-			[
-				`import type { PageData } from ${types};`,
-				`import type { MachineProfile } from ${machines};`,
-				`import MachinePage from ${JSON.stringify(rel(dir, join(root, "src", "machines", "Page")))};`,
-				`const profile: MachineProfile = ${JSON.stringify(profile)};`,
-				"export default function Machine(props: { data: PageData }) {",
-				"\treturn <MachinePage data={props.data} profile={profile} />;",
-				"}",
-				"",
-			].join("\n"),
+			windowedModule({
+				imports: [`import type { PageData } from ${types};`, `import type { MachineProfile } from ${machines};`, `import MachinePage from ${JSON.stringify(rel(dir, join(root, "src", "machines", "Page")))};`],
+				windows,
+				name: "profile",
+				type: "MachineProfile",
+				value: profile,
+				packs: views.packs(chunk, (d, w) => dataOf(d, w).profiles.find((p) => p.facts.instanceType === type) ?? profile),
+				component: "Machine",
+				render: "<MachinePage data={props.data} profile={profile} />",
+			}),
 		);
 		modules.push({ path: machinePath(type), file, chunk, type });
 	}

@@ -10,6 +10,7 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, type PageData, type RegionsData, type TimetableCell } from "../data";
+import { WindowSwitch } from "../windows";
 import { createLoader, Inspector } from "../home/Inspector";
 import { savesData } from "../home/loader";
 import { GivenReceived, Reciprocity, RegionRace, SameCross } from "./charts";
@@ -104,6 +105,7 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 				</div>
 
 				<div class="controls">
+					<WindowSwitch info={data.windows} class="control" />
 					<div class="control">
 						<span class="control-name" id="rg-measure">
 							Measure
@@ -293,7 +295,7 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 								</span>
 							</div>
 							<Show when={d()} keyed>
-								{(k) => <Inspector row={k.row} cell={() => k.cell} host={() => host} loader={loader} docs={benchmarkDocsUrl(k.row.benchmark)} />}
+								{(k) => <Inspector row={k.row} cell={() => k.cell} host={() => host} loader={loader} docs={benchmarkDocsUrl(k.row.benchmark)} info={data.windows} />}
 							</Show>
 						</section>
 					)}

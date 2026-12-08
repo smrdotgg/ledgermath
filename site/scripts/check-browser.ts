@@ -20,6 +20,12 @@
  *     and no two tick labels of a chart's x axis overlapping.
  *  4. At desktop size, the header's links change the page in place: / → /regions → /docs/ → /,
  *     with no new document.
+ *  4b. When DIR has window packs (assets/window-*.json, scripts/window-packs.ts), at desktop size:
+ *     on /, picking another window in the switch says it in the address (?window=) with no new
+ *     document, fetches that window's pack of / once, same-origin, and shows the page in it (its
+ *     button pressed, the switch saying no "loading…" or failure); the header's "Regions" then
+ *     keeps the window, in place, fetching /regions' pack of it once; and picking the window the
+ *     pages were rendered in again fetches nothing and drops ?window= from the address.
  *  5. At desktop size, a row's drawer on / leads to the row's operation page in place: open the
  *     first row with a figure, follow "Explore all variants →", and land on /op/<benchmark> with
  *     no new document. Opening a row fetches its Series file from the data API; here that request
@@ -460,9 +466,16 @@ const readRows = (table: Locator, key: string) =>
 		const FIGURE = /(-?\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?)\s*(ns|µs|us|ms|s|[KMGT]?i?B\/s)(?![\w/])/;
 		const heads = [...t.querySelectorAll("thead tr:first-child > *")];
 		const col = (k: string) => heads.findIndex((th) => th.getAttribute("data-sort") === k);
-		const words = (el: Element | null | undefined) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
+		// A P50's flags (src/windows.tsx) are not its figure: read around them.
+		const unflagged = (el: Element) => {
+			if (!el.querySelector(".flags")) return el;
+			const copy = el.cloneNode(true) as Element;
+			for (const f of copy.querySelectorAll(".flags")) f.remove();
+			return copy;
+		};
+		const words = (el: Element | null | undefined) => (el ? (unflagged(el).textContent ?? "") : "").replace(/\s+/g, " ").trim();
 		const dash = (cell: Element | null | undefined) => !cell || !!cell.querySelector(".dash") || ["", "—", "-", "none"].includes(words(cell));
-		const titleOf = (cell: Element) => cell.querySelector("[title]")?.getAttribute("title") ?? cell.getAttribute("title") ?? "";
+		const titleOf = (cell: Element) => unflagged(cell).querySelector("[title]")?.getAttribute("title") ?? cell.getAttribute("title") ?? "";
 		const figure = (cell: Element): { v: number; exact: boolean } | null => {
 			const title = titleOf(cell);
 			const fromTitle = FIGURE.exec(title.replace(/\(the data:[^)]*\)/g, ""));
@@ -486,7 +499,7 @@ const readRows = (table: Locator, key: string) =>
 		const i = col(key);
 		const bodies = [...t.querySelectorAll("tbody")].map((body) => [...body.querySelectorAll("tr")].filter((tr) => !tr.classList.contains("section")));
 		const read = (tr: Element): ReadRow => {
-			const id = words(tr);
+			const id = (tr.textContent ?? "").replace(/\s+/g, " ").trim(); // the row as the order check reads it, its flags too
 			const cell = tr.children[i];
 			if (key === "tail" && col("p50") >= 0 && col("p99") >= 0) {
 				const [p50, p99] = [tr.children[col("p50")], tr.children[col("p99")]];
@@ -677,11 +690,18 @@ const ratioProblems = (table: Locator, where: string) =>
 		if (p50 < 0 || p99 < 0) return [];
 		if (tail < 0) return [`${where}: it shows P50 and P99 without P99/P50 (${heads.join(", ")})`];
 		const out: string[] = [];
-		const words = (el: Element | undefined) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
+		// A P50's flags (src/windows.tsx) are not its figure: read around them.
+		const unflagged = (el: Element) => {
+			if (!el.querySelector(".flags")) return el;
+			const copy = el.cloneNode(true) as Element;
+			for (const f of copy.querySelectorAll(".flags")) f.remove();
+			return copy;
+		};
+		const words = (el: Element | undefined) => (el ? (unflagged(el).textContent ?? "") : "").replace(/\s+/g, " ").trim();
 		const dash = (cell: Element | undefined) => !cell || !!cell.querySelector(".dash") || ["", "—"].includes(words(cell));
 		const value = (cell: Element | undefined) => {
 			if (dash(cell)) return null;
-			const title = (cell!.querySelector("[title]")?.getAttribute("title") ?? cell!.getAttribute("title") ?? "").replace(/\(the data:[^)]*\)/g, "");
+			const title = (unflagged(cell!).querySelector("[title]")?.getAttribute("title") ?? cell!.getAttribute("title") ?? "").replace(/\(the data:[^)]*\)/g, "");
 			const m = FIGURE.exec(title);
 			return m ? Number(m[1]!.replaceAll(",", "")) * UNITS[m[2]!]! : Number.NaN;
 		};
@@ -1217,6 +1237,72 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				seen.problems.push(`navigation failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			results.push({ name: "/ → /regions → /docs/ → / in place", problems: seen.problems });
+			await context.close();
+		}
+
+		// The window switch (4b).
+		if (existsSync(join(root, "index.html")) && existsSync(join(root, "assets")) && readdirSync(join(root, "assets")).some((f) => /^window-.*\.json$/.test(f))) {
+			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
+			const page = await context.newPage();
+			const seen = await watch(page, origin, API);
+			const packs: string[] = [];
+			page.on("request", (r) => /\/assets\/window-[^/]*\.json$/.test(new URL(r.url()).pathname) && packs.push(new URL(r.url()).pathname));
+			try {
+				await page.goto(`${origin}/`);
+				await hydrated(page);
+				await page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
+				const win = page.locator("div.win").first();
+				const pressed = async () => ((await win.locator('button[aria-pressed="true"]').textContent()) ?? "").trim();
+				const names = (await win.locator("button").allTextContents()).map((t) => t.trim());
+				const first = await pressed();
+				const other = names.find((n) => n !== first && n !== "all") ?? names.find((n) => n !== first);
+				if (!other) seen.problems.push(`the window switch offers ${JSON.stringify(names)}: nothing to pick but ${first}`);
+				else {
+					/** Waits until the switch shows window W pressed and nothing on its way. */
+					const settledOn = async (w: string) => {
+						for (let waited = 0; ; waited += 50) {
+							if ((await pressed()) === w && (await win.locator(".win-state").count()) === 0) return;
+							if (waited > 10_000) {
+								seen.problems.push(`the switch did not settle on ${w} within 10 s (pressed: ${await pressed()}; ${await win.locator(".win-state").count()} state words)`);
+								return;
+							}
+							await page.waitForTimeout(50);
+						}
+					};
+					await win.getByRole("button", { name: other, exact: true }).click();
+					await page.waitForURL(new RegExp(`[?&]window=${other}\\b`), { timeout: 10000 });
+					await settledOn(other);
+					const home = packs.filter((p) => p.includes(`/window-${other}-home-`));
+					if (packs.length !== 1 || home.length !== 1) seen.problems.push(`picking ${other} on / fetched ${JSON.stringify(packs)}; expected its pack of / alone, once`);
+					await page.getByRole("navigation", { name: "Site" }).getByRole("link", { name: "Regions", exact: true }).click();
+					await page.waitForURL(new RegExp(`/regions\\?window=${other}\\b`), { timeout: 10000 });
+					await page.waitForLoadState("load");
+					const rwin = page.locator("div.win").first();
+					for (let waited = 0; ((await rwin.locator('button[aria-pressed="true"]').textContent()) ?? "").trim() !== other || (await rwin.locator(".win-state").count()) > 0; waited += 50) {
+						if (waited > 10_000) {
+							seen.problems.push(`/regions did not show ${other} within 10 s of the header's link`);
+							break;
+						}
+						await page.waitForTimeout(50);
+					}
+					if (packs.filter((p) => p.includes(`/window-${other}-regions-`)).length !== 1) seen.problems.push(`/regions in ${other} fetched ${JSON.stringify(packs.slice(1))}; expected its pack of /regions, once`);
+					const before = packs.length;
+					await rwin.getByRole("button", { name: first, exact: true }).click();
+					for (let waited = 0; new URL(page.url()).searchParams.has("window"); waited += 50) {
+						if (waited > 5_000) {
+							seen.problems.push(`picking ${first}, the window the pages were rendered in, left ${page.url()}`);
+							break;
+						}
+						await page.waitForTimeout(50);
+					}
+					if (packs.length !== before) seen.problems.push(`picking ${first}, the window the pages were rendered in, fetched ${JSON.stringify(packs.slice(before))}`);
+					if (!(await page.evaluate(() => (window as unknown as { __smoke?: number }).__smoke === 1))) seen.problems.push(`${page.url()} was loaded as a new document, not changed in place`);
+					if (seen.documents !== 1) seen.problems.push(`${seen.documents} documents were loaded; only the first should be`);
+				}
+			} catch (error) {
+				seen.problems.push(`the window switch failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			results.push({ name: "the window switch: / in another window, its pack once, kept by /regions in place, and back", problems: seen.problems });
 			await context.close();
 		}
 

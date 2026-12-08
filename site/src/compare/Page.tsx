@@ -12,6 +12,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Footer, Header } from "../chrome";
 import { benchmarkDocsUrl, type PageData } from "../data";
+import { Flags, WindowSwitch } from "../windows";
 import { benchmarksOf, type CompareSection, COMPARE_PATH, entryRow, type ShowdownData, statusOf } from "../data/compare";
 import { type OpData, type OpRow, opPath } from "../data/ops";
 import { logShare } from "../home/format";
@@ -46,6 +47,7 @@ export default function ShowdownPage(props: { data: PageData; show: ShowdownData
 				</div>
 				<h1>{show.title}</h1>
 				<p class="op-sub">{show.lede}</p>
+				<WindowSwitch info={data.windows} />
 				<p class="cmp-status">
 					<span class={`cmp-badge ${words.badge}`}>{words.badge}</span>
 					<span class="muted">
@@ -193,6 +195,7 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 												const cell = cells[c];
 												return (
 													<td class="num">
+														{c === "p50" && row && <Flags flags={row.flags} sid={row.id} />}
 														{isFig(cell) ? (
 															<span title={cell.title}>
 																{cell.short}

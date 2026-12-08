@@ -17,6 +17,7 @@
  */
 import { type CostKey, type MethodKey, TIMETABLE_ROWS } from "./timetable";
 import { instanceTypeOf, regionOf, type SeriesRow } from "./tree";
+import { type Flag, rowFlags } from "./windows";
 
 type Scalar = string | number | boolean;
 type Loose = Record<string, any>;
@@ -140,6 +141,8 @@ export type OpRow = {
 	newest: string | null;
 	/** What tells it from Series the filters do not tell it from (a setup param): "duration_ms 3000". */
 	note?: string;
+	/** What its P50 is flagged with in the page's window (./windows.ts): absent when nothing. */
+	flags?: Flag[];
 };
 
 /** A param (or the Service, the Region it ran from, the build, the architecture) the page filters by. */
@@ -283,6 +286,7 @@ function rowOf(meta: OpMeta, row: SeriesRow): OpRow {
 		cost: meta.cost && figures ? num(figures[meta.cost]) : null,
 		phases,
 		newest: (row.newest_run_started_at as string | undefined) ?? null,
+		...(rowFlags(row) ? { flags: rowFlags(row) } : {}),
 	};
 }
 

@@ -38,6 +38,7 @@ import { regionMatrices, type RegionsData } from "./regions";
 import { PRIMARY_AZ, timetable as timetableOf, type TimetableRow } from "./timetable";
 import { benchmarkDocsUrl, DOCS_URL, HEADLINE_CHOICES, type HeadlineChoice } from "./headline";
 import { instanceTypeOf, regionOf, type PriceFile, type SeriesRow, type Tree } from "./tree";
+import { type WindowInfo, windowInfo } from "./windows";
 
 export * from "./figures";
 export { benchmarkDocsUrl, DOCS_URL, GRAPH_BENCHMARKS, HEADLINE_CHOICES } from "./headline";
@@ -152,6 +153,8 @@ export type SiteData = {
 	newestRunStartedAt: string | null;
 	/** The newest price file's date. */
 	priceDate: string;
+	/** The sliding windows the tree gives (./windows.ts). */
+	windows: WindowInfo;
 	links: SiteLinks;
 	/** What the build should say about the tree: what the page leaves out, and why. One line each. */
 	notes: readonly string[];
@@ -327,6 +330,7 @@ export function siteData(tree: Tree): SiteData {
 		region: tree.prices.measured.region,
 		newestRunStartedAt: tree.index.newest_run_started_at,
 		priceDate: tree.index.prices.newest.date,
+		windows: windowInfo(tree),
 		links: {
 			home: "/",
 			numbers: "/",
@@ -371,6 +375,8 @@ export type PageData = {
 	newestRunStartedAt: string | null;
 	priceDate: string;
 	region: string;
+	/** The sliding windows the tree gives, the one every page was rendered in, and each one's bounds (./windows.ts). */
+	windows: WindowInfo;
 	links: Pick<SiteLinks, "home" | "numbers" | "regions" | "licences" | "docs" | "index" | "prices">;
 };
 
@@ -390,6 +396,7 @@ export function pageData(data: SiteData): PageData {
 		newestRunStartedAt: data.newestRunStartedAt,
 		priceDate: data.priceDate,
 		region: data.region,
+		windows: data.windows,
 		links: { home, numbers, regions, licences, docs, index, prices },
 	};
 }

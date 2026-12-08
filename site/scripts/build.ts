@@ -48,6 +48,7 @@
  *   sitemap.xml                   every page above by its canonical address, with the newest Run's day (scripts/sitemap.ts)
  *   assets/…                      the application's script, the documentation's chunks, the stylesheet and the two fonts, their names hashed
  *   assets/drawers-<hash>.json    the drawers pack: the Series files the drawers of / and /regions open, trimmed (scripts/drawers-pack.ts); none when the tree holds none
+ *   assets/window-<w>-<page>-<hash>.json  a page's figures in window <w>, each window the tree gives (v1/windows/<w>.json) but the one the pages are rendered in (scripts/window-packs.ts), fetched when the reader picks it; none when the tree gives no window
  *   assets/og-<hash>.png          public/og.png's copy named for its content, the social-share image every page names (scripts/share.ts)
  *   robots.txt, favicon.* …       public/, copied as it is (third-party-notices.txt, og.png, the icons of src/seo.ts)
  *   .ledgermath-site-build        BUILD_MARK: says a build of this script wrote the directory
@@ -70,7 +71,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build, type InlineConfig, type Plugin } from "vite";
-import { pageData, siteData } from "../src/data";
+import { pageData } from "../src/data";
 import { readTree, type Tree } from "../src/data/tree";
 import type { RenderedSite } from "../src/entry-server";
 import { OG_IMAGE_PATH } from "../src/pages.text";
@@ -85,6 +86,8 @@ import { writeOpModules } from "./op-pages";
 import { writeRunsModule } from "./run-pages";
 import { assetVersion, ogImagePath, ogImageUrl, servedOrigin, SITE_ORIGIN_ENV } from "./share";
 import { lastmodOf, SITEMAP_FILE, sitemapUrls, sitemapXml } from "./sitemap";
+import { type WindowPack, type WindowViews, windowedModule, windowViews } from "./window-packs";
+import { drawerData } from "../src/data/drawers";
 
 // Real paths: Vite loads modules by their real path.
 export const SITE = realpathSync(resolve(import.meta.dir, ".."));
@@ -166,7 +169,7 @@ function filesUnder(dir: string): string[] {
 
 type Manifest = Record<string, { file: string; css?: string[]; imports?: string[] }>;
 
-export type BuildResult = { out: string; files: string[]; notes: readonly string[]; newestRunStartedAt: string | null; drawers: DrawersPack | null; share: { origin: string; image: string } };
+export type BuildResult = { out: string; files: string[]; notes: readonly string[]; newestRunStartedAt: string | null; drawers: DrawersPack | null; windows: { default: string; available: readonly string[]; packs: readonly WindowPack[] }; share: { origin: string; image: string } };
 
 /** The name the application imports the documentation's module by (src/docs/content.d.ts). */
 const DOCS_MODULE = "virtual:ledgermath-docs";
@@ -176,12 +179,14 @@ const PAGES_MODULE = "virtual:ledgermath-pages";
 const EXCERPTS_MODULE = "virtual:ledgermath-excerpts";
 
 /**
- * Writes the lazy route modules for `/` (holding `timetable`), `/regions` (holding `regions`) and
- * each operation page, /op/<benchmark> (holding that benchmark's Series: scripts/op-pages.ts), and
- * the module that lists them (virtual:ledgermath-pages); returns its path and the benchmarks. Each
- * is given DRAWERS, the address of the drawers pack (or null), and nothing of it.
+ * Writes the lazy route modules for `/` (holding `timetable`), `/regions` (holding `regions`), each
+ * operation page, /op/<benchmark> (holding that benchmark's Series: scripts/op-pages.ts), the
+ * showdowns, the machine pages, the findings, the scratchpad and the Run inspector, and the module
+ * that lists them (virtual:ledgermath-pages); returns its path and the chunks. Each page that shows
+ * figures holds the default window's and names the other windows' packs (scripts/window-packs.ts).
+ * Each is given DRAWERS, the address of the drawers pack (or null), and nothing of it.
  */
-function writePageModules(tree: Tree, data: ReturnType<typeof siteData>, dir: string, root: string, drawers: string | null): { entry: string; benchmarks: string[]; compare: string[]; machines: string[] } {
+function writePageModules(tree: Tree, views: WindowViews, dir: string, root: string, drawers: string | null): { entry: string; benchmarks: string[]; compare: string[]; machines: string[] } {
 	const pagesDir = join(dir, "route-pages");
 	mkdirSync(pagesDir, { recursive: true });
 	const rel = (from: string, to: string) => relative(from, to).split(sep).join("/");
@@ -190,25 +195,40 @@ function writePageModules(tree: Tree, data: ReturnType<typeof siteData>, dir: st
 	const homeTarget = rel(pagesDir, join(root, "src", "home", "Page"));
 	const regionsTarget = rel(pagesDir, join(root, "src", "regions", "Page"));
 	const dataTarget = rel(pagesDir, join(root, "src", "data"));
+	const windows = rel(pagesDir, join(root, "src", "windows"));
+	const drawersConst = `const drawers: string | null = ${JSON.stringify(drawers)};`;
 	writeFileSync(
 		homeFile,
-		`import type { PageData, TimetableRow } from ${JSON.stringify(dataTarget)};\nimport HomePage from ${JSON.stringify(homeTarget)};\nconst timetable: readonly TimetableRow[] = ${JSON.stringify(data.timetable)};\nconst drawers: string | null = ${JSON.stringify(drawers)};\nexport default function Home(props: { data: PageData }) {\n\treturn <HomePage data={props.data} timetable={timetable} drawers={drawers} />;\n}\n`,
+		windowedModule({
+			imports: [`import type { PageData, TimetableRow } from ${JSON.stringify(dataTarget)};`, `import HomePage from ${JSON.stringify(homeTarget)};`],
+			windows,
+			name: "timetable",
+			type: "readonly TimetableRow[]",
+			value: views.baked.timetable,
+			packs: views.packs("home", (d) => d.timetable),
+			consts: [drawersConst],
+			component: "Home",
+			render: "<HomePage data={props.data} timetable={timetable} drawers={drawers} />",
+		}),
 	);
 	writeFileSync(
 		regionsFile,
-		`import type { PageData, RegionsData } from ${JSON.stringify(dataTarget)};\nimport RegionsPage from ${JSON.stringify(regionsTarget)};\nconst regions: RegionsData = ${JSON.stringify(data.regions)};\nconst drawers: string | null = ${JSON.stringify(drawers)};\nexport default function Regions(props: { data: PageData }) {\n\treturn <RegionsPage data={props.data} regions={regions} drawers={drawers} />;\n}\n`,
+		windowedModule({
+			imports: [`import type { PageData, RegionsData } from ${JSON.stringify(dataTarget)};`, `import RegionsPage from ${JSON.stringify(regionsTarget)};`],
+			windows,
+			name: "regions",
+			type: "RegionsData",
+			value: views.baked.regions,
+			packs: views.packs("regions", (d) => d.regions),
+			consts: [drawersConst],
+			component: "Regions",
+			render: "<RegionsPage data={props.data} regions={regions} drawers={drawers} />",
+		}),
 	);
-	const ops = writeOpModules(
-		data.series,
-		data.region,
-		data.machines.map((m) => m.instanceType),
-		pagesDir,
-		root,
-		REPOSITORY,
-		drawers,
-	);
-	const compare = [...writeCompareModules(data.series, data.region, data.machines.map((m) => m.instanceType), pagesDir, root), writeFindingsModule(tree, pagesDir, root), writeMathModule(data, pagesDir, root, drawers)];
-	const machines = writeMachineModules(data, pagesDir, root);
+	const all = views.data("all");
+	const ops = writeOpModules(views, pagesDir, root, REPOSITORY, drawers);
+	const compare = [...writeCompareModules(views, pagesDir, root), writeFindingsModule(tree, pagesDir, root), writeMathModule(all, pagesDir, root, drawers)];
+	const machines = writeMachineModules(views, pagesDir, root);
 	const runs = writeRunsModule(
 		tree,
 		ops.map((op) => op.benchmark),
@@ -260,10 +280,13 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 	if (!existsSync(ogImage)) throw new Error(`${relative(SITE, ogImage)} is missing: every page names it as its social-share image`);
 	const ogVersion = assetVersion(readFileSync(ogImage));
 	const share = { origin, image: ogImageUrl(origin, ogVersion) };
-	// What the pages render, as the JSON both bundles hold (src/data's pageData).
-	const data = siteData(tree);
+	// What the pages render in each window (scripts/window-packs.ts): the default window's in the
+	// pages, the others' in their packs; the application shell's JSON (src/data's pageData) is the
+	// same in every window. The notes are of every Run.
+	const views = windowViews(tree);
+	const data = views.data("all");
 	// The drawers pack, from the tree's Series files: a static file of its own, its address all the pages hold of it.
-	const drawers = drawersPack(tree, data);
+	const drawers = drawersPack(tree, drawerData(tree));
 	mkdirSync(dirname(out), { recursive: true });
 	mkdirSync(BUILD_AREA, { recursive: true });
 	// The build's own directories, new and named uniquely: the two bundles and the documentation's
@@ -284,7 +307,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 		// The blog: every post from its Markdown, its links checked, in the same module.
 		const posts = buildBlog(REPOSITORY, docs);
 		const docsModule = writeDocsModules(docs, join(docsWork, "modules"), SITE, posts);
-		const { entry: pagesModule, benchmarks, compare, machines } = writePageModules(tree, data, join(docsWork, "modules"), SITE, drawers.pack?.url ?? null);
+		const { entry: pagesModule, benchmarks, compare, machines } = writePageModules(tree, views, join(docsWork, "modules"), SITE, drawers.pack?.url ?? null);
 		const excerptsModule = await writeExcerptsModule(join(docsWork, "modules"));
 		const docsPlugin: Plugin = {
 			name: "ledgermath-docs",
@@ -301,7 +324,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 			// plugin for both builds: Solid's hands the browser's manifest to the server's
 			// (virtual:solid-manifest, which src/entry-server.tsx renders with).
 			plugins: [docsPlugin, solid({ ssr: true })],
-			define: { __PAGE_DATA__: JSON.stringify(pageData(data)), __SHARE__: JSON.stringify(share) },
+			define: { __PAGE_DATA__: JSON.stringify(pageData(views.baked)), __SHARE__: JSON.stringify(share) },
 		};
 
 		// The browser's bundle: the application's script, and a chunk per documentation page (ADR-0036, ADR-0037).
@@ -415,6 +438,11 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 			mkdirSync(join(built, "assets"), { recursive: true });
 			writeFileSync(join(built, drawers.pack.file), drawers.pack.json);
 		}
+		// Each page's other windows' figures (scripts/window-packs.ts), fetched only when a reader picks one.
+		for (const pack of views.written) {
+			mkdirSync(join(built, "assets"), { recursive: true });
+			writeFileSync(join(built, pack.file), pack.json);
+		}
 		writeFileSync(join(built, BUILD_MARK), BUILD_MARK_TEXT);
 
 		// Into OUT's place: asked again now, since OUT may have changed while the site was built.
@@ -438,6 +466,7 @@ export async function buildSite(options: { tree: string; out: string; quiet?: bo
 			notes: [...data.notes, ...data.timetableNotes, ...drawers.notes],
 			newestRunStartedAt: tree.index.newest_run_started_at,
 			drawers: drawers.pack,
+			windows: { default: views.info.default, available: views.info.available, packs: views.written },
 			share,
 		};
 	} finally {
@@ -477,6 +506,7 @@ if (import.meta.main) {
 		for (const note of result.notes) console.log(`note: ${note}`);
 		const pack = result.drawers;
 		console.log(`social-share image: ${result.share.image}`);
+		console.log(`windows: ${result.windows.available.join(", ")}, the pages rendered in ${result.windows.default}; ${result.windows.packs.length} window packs, ${result.windows.packs.reduce((n, p) => n + Buffer.byteLength(p.json), 0).toLocaleString("en")} bytes raw`);
 		console.log(pack ? `drawers pack: ${pack.file}, ${pack.series} of the ${pack.wanted} Series the drawers open, ${Buffer.byteLength(pack.json).toLocaleString("en")} bytes` : "drawers pack: none (the tree holds no Series file a drawer opens)");
 		console.log(
 			`built the site from the tree at ${tree} (newest Run ${result.newestRunStartedAt ?? "none"}) in ${Math.round(performance.now() - started)} ms -> ${relative(process.cwd(), result.out) || "."}: ${result.files.join(", ")}`,

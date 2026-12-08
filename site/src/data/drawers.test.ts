@@ -238,9 +238,26 @@ describe("trimSeries", () => {
 		}
 	});
 
-	test("keeps how many groups each Method split its Runs into, as the count Provenance reads", () => {
-		for (const d of ["runs_v1", "ops_v1", "requests_v1"]) expect(trimmed.derivations[d].groups).toBe(2);
+	test("keeps each Method's Groups, their ids, counts and split facts cut short, which a drawer's Groups and Provenance read", () => {
+		for (const d of ["runs_v1", "ops_v1", "requests_v1"]) {
+			expect(trimmed.derivations[d].groups).toEqual([
+				{ id: "A", facts: { binary: "sha256:aa", kernel: "k" }, runs: 6 },
+				{ id: "B", facts: { binary: "sha256:bb", kernel: "k" }, runs: 6 },
+			]);
+		}
 		expect(trimmed.derivations.requests_v2.groups).toBe(3);
+		const long = trimSeries({ ...FILE, derivations: { runs_v1: { ...FILE.derivations.runs_v1, groups: [{ id: "A", facts: { binary: `sha256:${"a".repeat(64)}` } }] } } });
+		expect(long.derivations.runs_v1.groups[0].facts.binary).toBe("sha256:aaaaaaaaa");
+	});
+
+	test("keeps each window and its Groups' figures, economics v1's windows and findings v2's findings, without what no drawer reads", () => {
+		const windows = { "30d": { start: "2026-10-20T00:00:00Z", end: "2026-11-19T00:00:00Z", runs: 4, counted_runs: 4, failed_runs: 0, groups: ["A", "B"], percentiles: { time_per_repetition_ns: { count: 4, p5: 1, p50: 2, p95: 3 } }, by_group: { A: { runs: 2, counted_runs: 2, failed_runs: 0, first_run_started_at: "a", newest_run_started_at: "b", percentiles: { time_per_repetition_ns: { count: 2, p5: 1, p50: 2, p95: 3 } } } } } };
+		const econ = { ratios: {}, windows: { "30d": { start: "s", end: "e", covered: true, figures: { usd_per_gb_s: 0.5, usd_per_hour: 1 }, ratios: { long: "…" }, by_group: { A: { covered: true, figures: { usd_per_gb_s: 0.4 } } } } } };
+		const finding = { id: "f1", kind: "cloud_step", severity: "high", started_at: "s", ended_at: "e", group: "A", summary: "words", series_id: "x", before: { runs: 3 }, after: { group: "A", runs: 3 } };
+		const t = trimSeries({ ...FILE, derivations: { runs_v1: { ...FILE.derivations.runs_v1, windows }, economics_v1: econ, findings_v2: { method: {}, findings: [finding] } } });
+		expect(t.derivations.runs_v1.windows["30d"]).toEqual({ start: windows["30d"].start, end: windows["30d"].end, runs: 4, counted_runs: 4, failed_runs: 0, groups: ["A", "B"], percentiles: { time_per_repetition_ns: { p50: 2 } }, by_group: { A: { runs: 2, counted_runs: 2, failed_runs: 0, first_run_started_at: "a", newest_run_started_at: "b", percentiles: { time_per_repetition_ns: { p50: 2 } } } } });
+		expect(t.derivations.economics_v1.windows).toEqual({ "30d": { figures: { usd_per_gb_s: 0.5 }, by_group: { A: { figures: { usd_per_gb_s: 0.4 } } } } });
+		expect(t.derivations.findings_v2).toEqual({ findings: [{ id: "f1", kind: "cloud_step", severity: "high", started_at: "s", ended_at: "e", group: "A", summary: "words", after: { group: "A" } }] });
 	});
 
 	test("keeps the Series' id and address, by which the pack is keyed and a page finds it", () => {

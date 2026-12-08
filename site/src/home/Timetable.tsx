@@ -11,6 +11,8 @@ import { benchmarkDocsUrl, COST_UNITS, formatCount, type PageData, type PageMach
 import { costSaid, duration, exactly, rate, said, tail } from "./format";
 import { createLoader, Inspector } from "./Inspector";
 import { savesData } from "./loader";
+import type { Flag } from "../data/windows";
+import { Flags, WindowSwitch } from "../windows";
 
 /** A figure's cell, or why it has none, for the machines the reader picked. */
 type Picked = { index: number; cell: TimetableCell | null; absent: string };
@@ -86,6 +88,7 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 			<div class="tt-top">
 				<h2 id="numbers">Selected numbers</h2>
 				<p class="note">AWS {props.data.region} · click any row to explore more</p>
+				<WindowSwitch info={props.data.windows} />
 			</div>
 
 			<div class="scroll" tabindex="0" role="region" aria-label="Selected numbers">
@@ -140,6 +143,12 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 		const isOpen = () => open().has(row.key) && !!cell();
 		// A row with destinations: the drawer shows the one the reader picked, the row's own at first.
 		const [dest, setDest] = createSignal<number | null>(null);
+		/** The flag the drawer was opened at (its Group, its finding), until the reader closes it. */
+		const [focus, setFocus] = createSignal<Flag | null>(null);
+		const opened = (f: Flag) => {
+			setFocus(f);
+			if (!isOpen()) toggle(row);
+		};
 		const destCells = () => (row.destinations ? row.destinations.cells.map((cells) => cells[picked().index]).map((c) => (isCell(c) ? c : null)) : []);
 		const shown = () => {
 			const d = row.destinations;
@@ -206,6 +215,7 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 						</div>
 					</th>
 					<td class="num">
+						<Show when={cell()}>{(c) => <Flags flags={c().flags} sid={c().id} on={opened} />}</Show>
 						{p50() ? (
 							<span title={`P50 ${exactly(p50()!)} ${perLabel()}${cell()!.method === "runs_v1" ? ` (median across ${formatCount(cell()!.runs?.count ?? 0).full} runs)` : ""}`}>
 								{p50()!.short} <span class="u">{p50()!.unit}</span>
@@ -270,6 +280,8 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 								host={() => (row.destinations ? host()! : machines[inspectedIndex()]!)}
 								loader={loader}
 								docs={benchmarkDocsUrl(row.benchmark)}
+								info={props.data.windows}
+								focus={focus}
 								across={
 									row.destinations
 										? undefined

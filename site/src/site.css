@@ -43,6 +43,7 @@
   --mc-6: #22d3ee;
   --mc-7: #f87171;
   --mc-8: #a3e635;
+  --flag: #fbbf24;
 }
 @media (prefers-color-scheme: light) {
   :root {
@@ -55,6 +56,7 @@
     --credit-underline: rgba(0, 0, 0, .35);
     --rule: #bbb;
     --off: #e5e5e5;
+    --flag: #a15c07;
     --far: #8c8c8c;
     --ph-dns: #9333ea;
     --ph-connect: #ea580c;
@@ -188,8 +190,8 @@ h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
 table { width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums; }
 th, td { padding: .45rem 0 .45rem 1.5rem; font: inherit; text-align: right; vertical-align: middle; }
 th:first-child, td:first-child { padding-left: 0; text-align: left; }
-.tt { table-layout: fixed; min-width: 60rem; font-size: .875rem; }
-.tt .c-p50 { width: 6rem; }
+.tt { table-layout: fixed; min-width: 66rem; font-size: .875rem; }
+.tt .c-p50 { width: 12rem; }
 .tt .c-p99 { width: 8.5rem; }
 .tt .c-rate { width: 6.75rem; }
 .tt .c-cost { width: 10.25rem; }
@@ -1097,3 +1099,55 @@ th.sorts-end > .sorter { flex-direction: row-reverse; }
 .rn-src + .rn-src { margin-top: .8rem; }
 .rn-src-name { display: flex; flex-wrap: wrap; gap: .25rem .6rem; align-items: baseline; font-size: .75rem; color: var(--muted); overflow-wrap: anywhere; }
 .rn-src-name code { color: var(--fg); min-width: 0; }
+
+/* The window switch (src/windows.tsx) and a P50's flags: which Runs every figure is of, and what the Method findings v2 read in them. */
+.win { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; }
+.tt-top .win { margin-left: auto; }
+.win:not(.control) .win-name { width: auto; font-size: .8125rem; }
+.win .seg button { min-width: 2.6rem; font-variant-numeric: tabular-nums; }
+.win-state { font-size: .75rem; color: var(--muted); }
+.win[data-state="failed"] .win-state { color: var(--flag); }
+.win[data-state="loading"] .seg { opacity: .7; }
+.flags { display: inline-flex; gap: .25rem; margin-right: .45rem; vertical-align: .08em; }
+.flag { flex: none; font: inherit; font-size: .625rem; line-height: 1.3; letter-spacing: .02em; padding: .04rem .32rem; border: 1px solid var(--flag); color: var(--flag); background: color-mix(in srgb, var(--flag) 9%, transparent); white-space: nowrap; text-decoration: none; cursor: pointer; transition: color .2s, background .2s, border-color .2s; }
+.flag-modes { border-style: dashed; }
+.flag-groups { color: var(--muted); border-color: var(--off); background: none; }
+.flag:hover, .flag:focus-visible { color: var(--bg); background: var(--flag); outline: none; }
+.flag-groups:hover, .flag-groups:focus-visible { color: var(--fg); background: none; border-color: var(--fg); }
+.flag:focus-visible { outline: 1px solid var(--fg); outline-offset: 1px; }
+span.flag { cursor: help; }
+/* A drawer's Groups and findings (src/home/Groups.tsx). */
+.gs { margin-bottom: 1rem; padding-bottom: .9rem; border-bottom: 1px solid var(--off); font-size: .8125rem; white-space: normal; }
+.gs-one { margin: 0; font-size: .75rem; }
+.gs-pills { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
+.gs-pill { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .45rem; font: inherit; font-size: .75rem; text-align: left; color: var(--fg); background: none; border: 1px solid var(--rule); padding: .28rem .55rem; cursor: pointer; transition: border-color .2s, background .2s; }
+.gs-pill:hover, .gs-pill:focus-visible { border-color: var(--fg); outline: none; }
+.gs-pill[aria-pressed="true"] { border-color: var(--fg); background: color-mix(in srgb, var(--fg) 8%, transparent); box-shadow: inset 0 -2px 0 var(--fg); }
+.gs-diff { color: var(--flag); }
+.gs-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .9rem; margin: .6rem 0 0; }
+.gs-who { font-weight: 600; }
+.gs-figs { display: inline-flex; flex-wrap: wrap; gap: .25rem .9rem; font-variant-numeric: tabular-nums; }
+.gs-figs b { font-weight: 400; color: var(--muted); }
+.fp h3 { margin: 0 0 .4rem; }
+.fp ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .55rem; }
+.fp-item { display: grid; gap: .2rem; font-size: .75rem; white-space: normal; padding-left: .5rem; border-left: 2px solid transparent; }
+.fp-item.on { border-left-color: var(--flag); }
+.fp-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .5rem; }
+.fp-head .flag { cursor: default; }
+.fp-head .flag:hover { color: var(--flag); background: color-mix(in srgb, var(--flag) 9%, transparent); }
+.fp-head .flag-groups:hover { color: var(--muted); background: none; border-color: var(--off); }
+.fp-sum { color: var(--muted); overflow-wrap: anywhere; }
+button.trend-group { pointer-events: auto; background: none; border: 0; border-left: 1px dashed var(--rule); padding: 0; width: .9rem; margin-left: -1px; cursor: pointer; font: inherit; z-index: 3; }
+button.trend-group span { padding: .05rem .2rem; border: 1px solid transparent; background: var(--bg); }
+button.trend-group:hover, button.trend-group:focus-visible { border-left-color: var(--fg); outline: none; }
+button.trend-group:hover span, button.trend-group:focus-visible span { color: var(--fg); border-color: var(--fg); }
+button.trend-group[aria-pressed="true"] { border-left: 1px solid var(--flag); }
+button.trend-group[aria-pressed="true"] span { color: var(--bg); background: var(--flag); }
+.trend-dot.off { opacity: .18; }
+.fd-when { font-size: .6875rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fd-card:target { outline: 1px solid var(--flag); outline-offset: 2px; }
+@media (max-width: 44rem) {
+  .tt-top .win { margin-left: 0; }
+  .win { width: 100%; }
+  .gs-pill { flex: 1 1 9rem; }
+}
