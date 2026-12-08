@@ -18,7 +18,7 @@
 import { formatBytes, formatCount } from "./figures";
 import { opData, type OpData, type OpRow, speedOf } from "./ops";
 import { candidates, cellOf, type CostKey, expressLocalityBadge, matchesRow, type RowDef, TIMETABLE_ROWS, withLocalityBadge } from "./timetable";
-import { SHOWDOWN_META, type ShowdownMeta } from "./showdowns";
+import { comparePath, SHOWDOWN_META, type ShowdownMeta } from "./showdowns";
 import { instanceTypeOf, regionOf, type SeriesRow } from "./tree";
 
 export { COMPARE_PATH, comparePath } from "./showdowns";
@@ -101,7 +101,8 @@ const AZ2_PENDING = "scheduled in us-east-2b (use2-az2), awaiting its first coun
 const PEER = ["c8g.2xlarge", "c8i.2xlarge"];
 const S3 = ["c8i.2xlarge", "c8g.2xlarge", "c6i.8xlarge"];
 const S3_AZ = ["c8i.2xlarge"];
-const S3_SAME_BOX = ["c8i.2xlarge", "c8g.2xlarge", "c6i.8xlarge"];
+/** The throughput section's one machine type: the 300 Gigabit c8gn.24xlarge first, giving the NIC headroom over smaller instances. */
+const S3_SAME_BOX = ["c8gn.24xlarge", "c8i.2xlarge", "c8g.2xlarge", "c6i.8xlarge"];
 const MIB = 1048576;
 
 /** The disks of the NVMe-against-EBS showdown: the instance store, the root gp3 volume, and m6id.2xlarge's three attached EBS volumes. */
@@ -132,9 +133,60 @@ const CPUS = [
 	{ type: "i4g.2xlarge", vendor: "Graviton" },
 ] as const;
 
+/** One entry per machine type of LIST, each the timetable row ROW measured on it, labelled by its type. */
+const perMachine = (row: string, list: readonly { type: string; badges: readonly string[] }[]): EntryDef[] =>
+	list.map((c) => ({ label: c.type, badges: c.badges, select: { row }, machines: [c.type] }));
+
 /** One entry per machine type of TYPES (CPUS' order), each the timetable row ROW measured on it. */
 const perCpu = (row: string, types: readonly string[] = CPUS.map((c) => c.type)): EntryDef[] =>
-	CPUS.filter((c) => types.includes(c.type)).map((c) => ({ label: c.type, badges: [c.vendor], select: { row }, machines: [c.type] }));
+	perMachine(
+		row,
+		CPUS.filter((c) => types.includes(c.type)).map((c) => ({ type: c.type, badges: [c.vendor] })),
+	);
+
+/** The 96-vCPU machine types (24xlarge, 192 GiB) of the 2026-12 fleet, each with its processor in AWS's words. */
+const FLAGSHIP = [
+	{ type: "c8i.24xlarge", badges: ["Intel", "Granite Rapids"] },
+	{ type: "c8a.24xlarge", badges: ["AMD", "EPYC 9R45"] },
+	{ type: "c8gn.24xlarge", badges: ["Graviton", "Graviton4"] },
+] as const;
+const perFlagship = (row: string) => perMachine(row, FLAGSHIP);
+
+/** The instance-store machine types: the 4xlarge pair of the 2026-12 fleet, then the 2xlarge pair before them. */
+const NVME_BOXES = [
+	{ type: "i8g.4xlarge", badges: ["Graviton4", "16 vCPU"] },
+	{ type: "i7i.4xlarge", badges: ["Intel", "Emerald Rapids", "16 vCPU"] },
+	{ type: "i4g.2xlarge", badges: ["Graviton2", "8 vCPU"] },
+	{ type: "i4i.2xlarge", badges: ["Intel", "Ice Lake", "8 vCPU"] },
+] as const;
+/** One entry per instance-store machine type of TYPES (NVME_BOXES' order), each the timetable row ROW measured on it. */
+const perNvme = (row: string, types: readonly string[] = NVME_BOXES.map((b) => b.type)) =>
+	perMachine(
+		row,
+		NVME_BOXES.filter((b) => types.includes(b.type)),
+	);
+
+const C8GN_16 = ["c8gn.16xlarge"];
+const C8GN_24 = ["c8gn.24xlarge"];
+const C8G_2 = ["c8g.2xlarge"];
+const C8I_24 = ["c8i.24xlarge"];
+
+/** A TCP throughput entry between two machines of one scope, with STREAMS streams, on MACHINES. */
+const peerThroughput = (label: string, scope: "same_az" | "cross_az", streams: number, machines: readonly string[], badges: readonly string[]): EntryDef => ({
+	label,
+	badges: [scope === "same_az" ? "same AZ" : "cross AZ", `${streams} ${streams === 1 ? "stream" : "streams"}`, ...badges],
+	select: { benchmark: "net_throughput", service: `net_peer_${scope}`, params: { scope, streams } },
+	machines,
+});
+
+/** A 16 MiB GET throughput entry against SERVICE's bucket with CONCURRENCY connections, on MACHINES. */
+const s3Throughput = (label: string, service: string, concurrency: number, machines: readonly string[], badges: readonly string[]): EntryDef => ({
+	label,
+	badges: [...badges, `${concurrency} ${concurrency === 1 ? "conn" : "conns"}`],
+	select: { benchmark: "s3_throughput", service, params: { auth: service === "s3_express" ? "s3express" : "sigv4", concurrency, object_bytes: 16 * MIB }, metric: "get_latency" },
+	machines,
+	show: ["duration_ms"],
+});
 
 const meta = (slug: string): ShowdownMeta => SHOWDOWN_META.find((m) => m.slug === slug)!;
 
@@ -207,6 +259,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 				],
 			},
 		],
+		more: [{ href: comparePath("local-nvme"), text: "Local NVMe across machine types: i8g and i7i 4xlarge against i4g and i4i 2xlarge →" }],
 	},
 	{
 		...meta("s3"),
@@ -263,7 +316,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 					{ label: "Standard, 64 connections", badges: ["Standard", "64 conns"], select: { benchmark: "s3_throughput", service: "s3_fixtures", params: { auth: "sigv4", concurrency: 64, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
 					{ label: "Express, 64 connections", badges: ["One Zone", "64 conns"], select: { benchmark: "s3_throughput", service: "s3_express", params: { auth: "s3express", concurrency: 64, object_bytes: 16 * MIB }, metric: "get_latency" }, machines: S3_SAME_BOX, show: ["duration_ms"] },
 				],
-				sweep: { benchmark: "s3_throughput", params: { object_bytes: 16 * MIB }, services: ["s3_fixtures", "s3_express"], title: "16 MiB GETs, 1 to 64 connections" },
+				sweep: { benchmark: "s3_throughput", params: { object_bytes: 16 * MIB }, services: ["s3_fixtures", "s3_express"], title: "16 MiB GETs, 1 to 256 connections" },
 				race: "throughput",
 			},
 			{
@@ -288,6 +341,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 				charts: ["tail", "histogram"],
 			},
 		],
+		more: [{ href: comparePath("network-optimized"), text: "200 and 300 Gigabit: TCP and S3 throughput at scale →" }],
 	},
 	{
 		...meta("network"),
@@ -327,7 +381,10 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 				race: "throughput",
 			},
 		],
-		more: [{ href: "/regions", text: "Every Region to every Region: the full 7 × 7 matrix →" }],
+		more: [
+			{ href: "/regions", text: "Every Region to every Region: the full 7 × 7 matrix →" },
+			{ href: comparePath("network-optimized"), text: "200 and 300 Gigabit: c8gn's TCP and S3 throughput →" },
+		],
 	},
 	{
 		...meta("x86-vs-arm"),
@@ -348,7 +405,223 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 			{ key: "nvme-read", title: "Local NVMe: random read, idle", note: "8 KiB, O_DIRECT, queue depth 1", columns: ["p50", "p99", "cost"], entries: perCpu("nvme-read", ["i4i.2xlarge", "i4g.2xlarge"]) },
 			{ key: "nvme-read-qd64", title: "Local NVMe: random read, saturated", note: "4 KiB, io_uring, queue depth 64", columns: ["p50", "p99", "rate", "cost"], entries: perCpu("nvme-read-qd64", ["i4i.2xlarge", "i4g.2xlarge"]) },
 			{ key: "s3-get", title: "S3 Standard GET 4 KiB", note: "Reused connection, same Region", columns: ["p50", "p99", "cost"], entries: perCpu("s3-get") },
-			{ key: "s3-throughput", title: "S3 Standard GET throughput", note: "16 MiB objects, 64 connections", columns: ["p50", "rate", "cost"], entries: perCpu("s3-throughput-64") },
+			{ key: "s3-throughput", title: "S3 Standard GET throughput", note: "16 MiB objects, 64 connections", columns: ["p50", "rate", "cost"], entries: perCpu("s3-throughput-64", ["c8i.2xlarge", "i4i.2xlarge", "c8g.2xlarge", "i4g.2xlarge"]) },
+		],
+		more: [{ href: comparePath("flagship-96-vcpu"), text: "The same question at 96 vCPU: c8i, c8a and c8gn 24xlarge →" }],
+	},
+	{
+		...meta("flagship-96-vcpu"),
+		headlines: [
+			{ section: "memory-read-all", entry: "c8i.24xlarge", column: "rate" },
+			{ section: "memory-read-all", entry: "c8a.24xlarge", column: "rate" },
+			{ section: "memory-read-all", entry: "c8gn.24xlarge", column: "rate" },
+		],
+		sections: [
+			{ key: "hash", title: "SHA-256 of 64 B", note: "One thread", columns: ["p50", "rate", "cost"], entries: perFlagship("hash-sha256") },
+			{ key: "hash-1mib", title: "SHA-256 of 1 MiB", note: "One thread", columns: ["p50", "rate", "cost"], entries: perFlagship("hash-sha256-1mib") },
+			{ key: "memory-read-random", title: "Random-order memory read, one core", note: "1 GiB in 64 B lines, one thread", columns: ["p50", "rate"], entries: perFlagship("memory-read-random") },
+			{ key: "memory-read-1t", title: "Sequential memory read, one thread", note: "1 GiB, SIMD", columns: ["p50", "rate", "cost"], entries: perFlagship("memory-read-1t") },
+			{ key: "memory-read-all", title: "Sequential memory read, all cores", note: "1 GiB, SIMD, all 96 vCPUs", columns: ["p50", "rate", "cost"], entries: perFlagship("memory-read-all") },
+			{ key: "memory-write-all", title: "Sequential memory write, all cores", note: "1 GiB, all 96 vCPUs", columns: ["p50", "rate", "cost"], entries: perFlagship("memory-write-all") },
+			{ key: "compressed-memory-read", title: "Decode bit-packed integers", note: "8-bit integers, a million blocks", columns: ["p50", "rate", "cost"], entries: perFlagship("compressed-memory-read") },
+			{ key: "sort", title: "Sort 1 MiB", note: "One thread", columns: ["p50", "rate", "cost"], entries: perFlagship("sort-1mib") },
+			{ key: "sort-64mib", title: "Sort 64 MiB", note: "One thread, 192 MiB across three buffers", columns: ["p50", "rate", "cost"], entries: perFlagship("sort-64mib") },
+			{ key: "syscall", title: "System call: getpid", note: "One call", columns: ["p50", "cost"], entries: perFlagship("syscall-getpid") },
+			{ key: "mutex", title: "Lock and unlock a mutex", note: "One thread, one idle thread, one CPU", columns: ["p50", "cost"], entries: perFlagship("mutex") },
+			{ key: "mutex-contended", title: "Lock and unlock a mutex, contended", note: "Two threads on distinct cores", columns: ["p50", "cost"], entries: perFlagship("mutex-contended") },
+			{ key: "tcp-echo", title: "TCP echo over loopback", note: "32 KiB round trip on 127.0.0.1", columns: ["p50", "rate"], entries: perFlagship("tcp-echo") },
+			{ key: "ebs-read", title: "EBS: random read, idle", note: "Root gp3 volume, 3,000 IOPS; 8 KiB, O_DIRECT, queue depth 1", columns: ["p50", "p99"], entries: perFlagship("ebs-read") },
+			{ key: "s3-get", title: "S3 Standard GET 4 KiB", note: "Reused connection, same Region", columns: ["p50", "p99", "cost"], entries: perFlagship("s3-get") },
+			{ key: "s3-throughput", title: "S3 Standard GET throughput", note: "16 MiB objects, 64 connections", columns: ["p50", "rate", "cost"], entries: perFlagship("s3-throughput-64") },
+		],
+		tradeoffs: [
+			{
+				who: "What differs besides the processor",
+				points: [
+					"The Graviton4 machine here is c8gn, the network-optimized family: AWS gives it 300 Gigabit against 40000 Megabit for c8i and c8a, and prices it higher per hour, which every compute-derived unit cost above carries.",
+					"All three have 96 vCPU and 192 GiB; an all-cores figure uses every vCPU, so it compares the whole machine, not one core.",
+				],
+			},
+		],
+		more: [{ href: comparePath("x86-vs-arm"), text: "The same question at 2xlarge: c8i, c8a and c8g →" }],
+	},
+	{
+		...meta("local-nvme"),
+		headlines: [
+			{ section: "read-idle", entry: "i8g.4xlarge", column: "p50" },
+			{ section: "read-idle", entry: "i7i.4xlarge", column: "p50" },
+			{ section: "read-qd64", entry: "i8g.4xlarge", column: "rate" },
+		],
+		sections: [
+			{
+				key: "read-idle",
+				title: "Random read, idle",
+				note: "One 8 KiB read at a time from the instance store, O_DIRECT, queue depth 1",
+				columns: ["p50", "p99", "tail", "cost"],
+				entries: perNvme("nvme-read"),
+				charts: ["tail", "histogram"],
+				race: "latency",
+			},
+			{
+				key: "write-idle",
+				title: "Durable write, idle",
+				note: "One 8 KiB write at a time to the instance store, each followed by fdatasync",
+				columns: ["p50", "p99", "tail", "cost"],
+				entries: perNvme("nvme-write"),
+				charts: ["tail", "histogram"],
+				race: "latency",
+			},
+			{
+				key: "write-qd4",
+				title: "Durable write, io_uring, 4 in flight",
+				note: "4 KiB writes through io_uring with RWF_DSYNC, queue depth 4",
+				columns: ["p50", "p99", "rate", "cost"],
+				entries: perNvme("nvme-write-qd4", ["i8g.4xlarge", "i7i.4xlarge", "i4i.2xlarge"]),
+				charts: ["histogram"],
+			},
+			{
+				key: "write-qd64",
+				title: "Durable write, saturated",
+				note: "4 KiB writes through io_uring with RWF_DSYNC, 64 in flight",
+				columns: ["p50", "p99", "rate", "cost"],
+				entries: perNvme("nvme-write-qd64", ["i8g.4xlarge", "i7i.4xlarge", "i4i.2xlarge"]),
+				charts: ["histogram"],
+				sweep: { benchmark: "disk_write_io_uring", params: { disk: "instance_store", access: "random", request_bytes: 4096, sync: "dsync" }, title: "Durable 4 KiB writes, queue depth 1 to 256" },
+				race: "throughput",
+			},
+			{
+				key: "read-qd64",
+				title: "Random read, saturated",
+				note: "4 KiB reads through io_uring, O_DIRECT, 64 in flight",
+				columns: ["p50", "p99", "rate", "cost"],
+				entries: perNvme("nvme-read-qd64"),
+				charts: ["histogram"],
+				sweep: { benchmark: "disk_read_io_uring", params: { disk: "instance_store", access: "random", request_bytes: 4096 }, title: "Random 4 KiB reads, queue depth 1 to 256" },
+				race: "throughput",
+			},
+			{
+				key: "sequential",
+				title: "Sequential read, buffered",
+				note: "8 KiB preads with the page cache dropped",
+				columns: ["p50", "rate", "cost"],
+				entries: perNvme("nvme-sequential"),
+				race: "throughput",
+			},
+			{
+				key: "sequential-256k",
+				title: "Sequential read, io_uring, 256 KiB",
+				note: "256 KiB reads through io_uring, O_DIRECT, 64 in flight",
+				columns: ["p50", "p99", "rate"],
+				entries: perNvme("nvme-sequential-256k"),
+				race: "throughput",
+			},
+		],
+		tradeoffs: [
+			{
+				who: "What differs besides the drive",
+				points: [
+					"The 4xlarge pair has 16 vCPU, 128 GiB and one 3750 GB drive; the 2xlarge pair before it has 8 vCPU, 64 GiB and one 1875 GB drive, so each unit cost divides a different hourly price.",
+					"Each drive is read and written across its own span or file; the Series' params give the size.",
+				],
+			},
+		],
+		more: [{ href: comparePath("nvme-vs-ebs"), text: "Local NVMe against EBS volumes on the same box →" }],
+	},
+	{
+		...meta("network-optimized"),
+		costs: { net_throughput: "transfer_usd_per_gb" },
+		headlines: [
+			{ section: "peer-throughput", entry: "c8gn.16xlarge, same AZ, 32 streams", column: "rate" },
+			{ section: "s3-standard", entry: "c8gn.24xlarge, 256 connections", column: "rate" },
+			{ section: "s3-express", entry: "c8gn.24xlarge, 128 connections", column: "rate" },
+		],
+		sections: [
+			{
+				key: "peer-throughput",
+				title: "TCP throughput between two machines",
+				note: "From 1 to 32 parallel streams to a peer in the same Availability Zone, and across Availability Zones; the cost is what AWS charges per GB moved",
+				columns: ["rate", "cost"],
+				entries: [
+					peerThroughput("c8gn.16xlarge, same AZ, 1 stream", "same_az", 1, C8GN_16, ["200 Gigabit"]),
+					peerThroughput("c8gn.16xlarge, same AZ, 4 streams", "same_az", 4, C8GN_16, ["200 Gigabit"]),
+					peerThroughput("c8gn.16xlarge, same AZ, 16 streams", "same_az", 16, C8GN_16, ["200 Gigabit"]),
+					peerThroughput("c8gn.16xlarge, same AZ, 32 streams", "same_az", 32, C8GN_16, ["200 Gigabit"]),
+					peerThroughput("c8gn.16xlarge, cross AZ, 4 streams", "cross_az", 4, C8GN_16, ["200 Gigabit"]),
+					peerThroughput("c8gn.16xlarge, cross AZ, 16 streams", "cross_az", 16, C8GN_16, ["200 Gigabit"]),
+					peerThroughput("c8g.2xlarge, same AZ, 1 stream", "same_az", 1, C8G_2, ["up to 15 Gigabit"]),
+					peerThroughput("c8g.2xlarge, same AZ, 4 streams", "same_az", 4, C8G_2, ["up to 15 Gigabit"]),
+					peerThroughput("c8g.2xlarge, cross AZ, 4 streams", "cross_az", 4, C8G_2, ["up to 15 Gigabit"]),
+				],
+				race: "throughput",
+			},
+			{
+				key: "rtt",
+				title: "TCP round trip between two machines",
+				note: "A 64 B echo to a peer, in the same Availability Zone and across Availability Zones",
+				columns: ["p50", "p99", "tail", "cost"],
+				entries: [
+					{ label: "c8gn.16xlarge, same AZ", badges: ["same AZ", "64 B", "200 Gigabit"], select: { row: "net-rtt-same-az" }, machines: C8GN_16 },
+					{ label: "c8gn.16xlarge, cross AZ", badges: ["cross AZ", "64 B", "200 Gigabit"], select: { row: "net-rtt-cross-az" }, machines: C8GN_16 },
+					{ label: "c8g.2xlarge, same AZ", badges: ["same AZ", "64 B", "up to 15 Gigabit"], select: { row: "net-rtt-same-az" }, machines: C8G_2 },
+					{ label: "c8g.2xlarge, cross AZ", badges: ["cross AZ", "64 B", "up to 15 Gigabit"], select: { row: "net-rtt-cross-az" }, machines: C8G_2 },
+				],
+				charts: ["tail", "histogram"],
+				race: "latency",
+			},
+			{
+				key: "s3-standard",
+				title: "S3 Standard GET throughput, 16 MiB objects",
+				note: "Parallel GETs of one 16 MiB object from the same Region's bucket, from 1 to 256 connections; each entry's sample window is shown on its row",
+				columns: ["p50", "p99", "rate", "cost"],
+				entries: [
+					s3Throughput("c8gn.24xlarge, 1 connection", "s3_fixtures", 1, C8GN_24, ["Standard", "300 Gigabit"]),
+					s3Throughput("c8gn.24xlarge, 16 connections", "s3_fixtures", 16, C8GN_24, ["Standard", "300 Gigabit"]),
+					s3Throughput("c8gn.24xlarge, 64 connections", "s3_fixtures", 64, C8GN_24, ["Standard", "300 Gigabit"]),
+					s3Throughput("c8gn.24xlarge, 128 connections", "s3_fixtures", 128, C8GN_24, ["Standard", "300 Gigabit"]),
+					s3Throughput("c8gn.24xlarge, 256 connections", "s3_fixtures", 256, C8GN_24, ["Standard", "300 Gigabit"]),
+					s3Throughput("c8i.24xlarge, 64 connections", "s3_fixtures", 64, C8I_24, ["Standard", "40000 Megabit"]),
+					s3Throughput("c8g.2xlarge, 64 connections", "s3_fixtures", 64, C8G_2, ["Standard", "up to 15 Gigabit"]),
+				],
+				charts: ["histogram"],
+				sweep: { benchmark: "s3_throughput", params: { object_bytes: 16 * MIB }, services: ["s3_fixtures"], title: "16 MiB GETs from S3 Standard, 1 to 256 connections" },
+			},
+			{
+				key: "s3-express",
+				title: "S3 Express GET throughput, 16 MiB objects",
+				note: "Parallel GETs of one 16 MiB object from the S3 Express One Zone directory bucket, from 1 to 256 connections; each entry's sample window is shown on its row",
+				columns: ["p50", "p99", "rate", "cost"],
+				entries: [
+					s3Throughput("c8gn.24xlarge, 1 connection", "s3_express", 1, C8GN_24, ["One Zone", "300 Gigabit"]),
+					s3Throughput("c8gn.24xlarge, 16 connections", "s3_express", 16, C8GN_24, ["One Zone", "300 Gigabit"]),
+					s3Throughput("c8gn.24xlarge, 64 connections", "s3_express", 64, C8GN_24, ["One Zone", "300 Gigabit"]),
+					s3Throughput("c8gn.24xlarge, 128 connections", "s3_express", 128, C8GN_24, ["One Zone", "300 Gigabit"]),
+					s3Throughput("c8gn.24xlarge, 256 connections", "s3_express", 256, C8GN_24, ["One Zone", "300 Gigabit"]),
+					s3Throughput("c8i.24xlarge, 64 connections", "s3_express", 64, C8I_24, ["One Zone", "40000 Megabit"]),
+					s3Throughput("c8g.2xlarge, 64 connections", "s3_express", 64, C8G_2, ["One Zone", "up to 15 Gigabit"]),
+				],
+				charts: ["histogram"],
+			},
+			{
+				key: "s3-regions",
+				title: "S3 Standard GET throughput, to every Region",
+				note: "64 parallel GETs of one 16 MiB object from c8gn.24xlarge in us-east-2, to each Region's bucket; each entry's sample window is shown on its row",
+				columns: ["p50", "p99", "rate", "cost"],
+				entries: [
+					s3Throughput("us-east-2 → us-east-2", "s3_fixtures", 64, C8GN_24, ["Standard", "same Region"]),
+					s3Throughput("us-east-2 → us-east-1", "s3_fixtures_us_east_1", 64, C8GN_24, ["Standard", "cross Region"]),
+					s3Throughput("us-east-2 → us-west-2", "s3_fixtures_us_west_2", 64, C8GN_24, ["Standard", "cross Region"]),
+					s3Throughput("us-east-2 → eu-west-1", "s3_fixtures_eu_west_1", 64, C8GN_24, ["Standard", "cross Region"]),
+					s3Throughput("us-east-2 → eu-central-1", "s3_fixtures_eu_central_1", 64, C8GN_24, ["Standard", "cross Region"]),
+					s3Throughput("us-east-2 → ap-northeast-1", "s3_fixtures_ap_northeast_1", 64, C8GN_24, ["Standard", "cross Region"]),
+					s3Throughput("us-east-2 → ap-southeast-1", "s3_fixtures_ap_southeast_1", 64, C8GN_24, ["Standard", "cross Region"]),
+				],
+				charts: ["histogram"],
+				race: "throughput",
+			},
+		],
+		more: [
+			{ href: comparePath("network"), text: "Loopback, Availability Zone and Region round trips →" },
+			{ href: comparePath("s3"), text: "S3 requests, side by side →" },
 		],
 	},
 ];

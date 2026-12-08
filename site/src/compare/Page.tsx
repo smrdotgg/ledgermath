@@ -351,7 +351,15 @@ function CodeAndConfig(props: { show: ShowdownData; benchmarks: { benchmark: str
 					)}
 				</Show>
 			</div>
-			<Show when={primary}>
+			<Show
+				when={primary}
+				fallback={
+					<div class="pv-env">
+						<h4>Configuration</h4>
+						<p class="muted">No entry of this showdown has a Series in the data yet.</p>
+					</div>
+				}
+			>
 				{(p) => (
 					<>
 						<p class="op-for">{`${p().entry.label} · ${p().row.type ?? "unknown machine"}`}</p>

@@ -14,7 +14,7 @@ export const SHOWDOWN_META: readonly ShowdownMeta[] = [
 	{
 		slug: "s3",
 		title: "S3 requests, side by side",
-		lede: "S3 Standard HEAD, repeated-key GET, aged read-once GET and conditional PUT against S3 Express One Zone (same AZ and cross AZ), over reused and new connections, and GET throughput from 1 to 64 connections.",
+		lede: "S3 Standard HEAD, repeated-key GET, aged read-once GET and conditional PUT against S3 Express One Zone (same AZ and cross AZ), over reused and new connections, and GET throughput from 1 to 256 connections.",
 	},
 	{
 		slug: "network",
@@ -25,6 +25,21 @@ export const SHOWDOWN_META: readonly ShowdownMeta[] = [
 		slug: "x86-vs-arm",
 		title: "x86 against Graviton",
 		lede: "Intel, AMD and AWS Graviton machines of one size, 2xlarge, on the same operations: raw speed and what it costs.",
+	},
+	{
+		slug: "flagship-96-vcpu",
+		title: "Intel, AMD and Graviton at 96 vCPU",
+		lede: "c8i.24xlarge (Intel Granite Rapids), c8a.24xlarge (AMD EPYC 9R45) and c8gn.24xlarge (AWS Graviton4), each 96 vCPU and 192 GiB, on the same operations: one core, every core, the disk, S3, and what each costs.",
+	},
+	{
+		slug: "local-nvme",
+		title: "Local NVMe, machine against machine",
+		lede: "The instance store of i8g.4xlarge (AWS Graviton4) against i7i.4xlarge (Intel Emerald Rapids), with i4g.2xlarge and i4i.2xlarge before them: idle latency, durable writes, saturation, sequential reads and what an IOPS costs.",
+	},
+	{
+		slug: "network-optimized",
+		title: "200 and 300 Gigabit",
+		lede: "The network-optimized c8gn.16xlarge (200 Gigabit) and c8gn.24xlarge (300 Gigabit) against c8g.2xlarge (up to 15 Gigabit): TCP between two machines from 1 to 32 streams, 16 MiB S3 Standard and S3 Express GETs from 1 to 256 connections, and 64-connection S3 Standard GETs to every Region.",
 	},
 ];
 
