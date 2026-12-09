@@ -266,7 +266,11 @@ function SweepPanel(props: { s: SweepState; title: string; y: (p: SweepPoint) =>
 											style={{ left: pct(at()(p.sweep)), bottom: pct(y().at(props.y(p))), "--c": colorOf(c.colorIndex) }}
 											title={sweepTitle(props.s.op, p.row, props.s.filter())}
 											aria-label={`${props.s.checked().includes(p.row.id) ? "Uncheck" : "Check"} ${c.label}, ${leadLabel(props.s.op, p.row)}`}
-											onClick={() => props.s.onToggle(p.row)}
+											onClick={(e) => {
+												e.stopPropagation();
+												props.s.pin(p.sweep);
+												props.s.onToggle(p.row);
+											}}
 											onPointerEnter={() => props.s.setHoverCurve(c.key)}
 											onPointerLeave={() => props.s.setHoverCurve(null)}
 											onFocus={() => {
@@ -475,7 +479,7 @@ export function SaturationSweepChart(props: { op: OpData; rows: () => OpRow[]; f
 					<div class="sat-queue">
 						<div class="ins-title">
 							<h4>Queueing cost</h4>
-							<span class="muted small">Little's Law: past the wall, each extra I/O in the queue waits for one more service slot</span>
+							<span class="muted small">Little's Law approximation: past the wall, each extra queued I/O adds roughly one service slot of mean wait</span>
 						</div>
 						<ul class="sat-slopes">
 							<For each={slopes()}>
@@ -562,12 +566,12 @@ export function SaturationSweepChart(props: { op: OpData; rows: () => OpRow[]; f
 									<XTicks ticks={qxTicks()} at={qx} label={String} />
 								</div>
 								<p class="sat-xname muted" aria-hidden="true">
-									queue depth, linear; lines: Little's Law, dots: measured
+									queue depth, linear; lines: Little's Law approx., dots: measured
 								</p>
 							</figure>
 
 							<div class="sat-split">
-								<p class="sat-ptitle">P50 service vs. waiting</p>
+								<p class="sat-ptitle">P50: idle baseline vs. added delay</p>
 								<ul class="sat-bars">
 									<For each={bars()}>
 										{(r) => (
@@ -583,9 +587,9 @@ export function SaturationSweepChart(props: { op: OpData; rows: () => OpRow[]; f
 													</span>
 													<span class="sat-bar-fig">
 														<span>{t3(r.p50!)}</span>
-														<span class="muted">{`${r.waitPct}% waiting`}</span>
+														<span class="muted">{`${r.waitPct}% above idle`}</span>
 													</span>
-													<span class="sat-bar-split muted small">{`${t3(r.serviceNs!)} service + ${t3(r.waitNs!)} wait`}</span>
+													<span class="sat-bar-split muted small">{`${t3(r.serviceNs!)} idle + ${t3(r.waitNs!)} added`}</span>
 												</Show>
 											</li>
 										)}
@@ -594,11 +598,11 @@ export function SaturationSweepChart(props: { op: OpData; rows: () => OpRow[]; f
 								<ul class="sat-bar-keys muted small" aria-hidden="true">
 									<li>
 										<span class="sat-k svc" />
-										service
+										idle baseline
 									</li>
 									<li>
 										<span class="sat-k wait" />
-										waiting in line
+										added above idle
 									</li>
 								</ul>
 							</div>

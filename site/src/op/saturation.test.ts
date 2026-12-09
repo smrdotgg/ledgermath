@@ -420,6 +420,40 @@ describe("edge cases and formatting helpers", () => {
 		expect(saturationHeading("concurrency")).toBe("Saturation: throughput and latency across connections");
 	});
 
+	test("sharedWallSweep is null when any multi-point curve has no wall (e.g. still climbing)", () => {
+		const mixedRows: SeriesRow[] = [
+			// Curve 1 flattens at 64 conns
+			...[
+				[1, 100e6, 50e6, 80e6],
+				[64, 1_000e6, 70e6, 120e6],
+				[256, 1_000e6, 250e6, 400e6],
+			].map(([c, bps, p50, p99]) => makeSeries({ id: `flat-${c}`, benchmark: "s3_throughput", service: "s3_fixtures", type: "c8i.2xlarge", params: { auth: "sigv4", concurrency: c!, object_bytes: 16_777_216 }, metric: "get_latency", rate: bps!, p50: p50!, p99: p99! })),
+			// Curve 2 keeps climbing steeply from 64 to 256 conns
+			...[
+				[1, 200e6, 50e6, 80e6],
+				[64, 6_280e6, 75e6, 140e6],
+				[256, 24_350e6, 190e6, 390e6],
+			].map(([c, bps, p50, p99]) => makeSeries({ id: `climb-${c}`, benchmark: "s3_throughput", service: "s3_fixtures", type: "c8gn.24xlarge", params: { auth: "sigv4", concurrency: c!, object_bytes: 16_777_216 }, metric: "get_latency", rate: bps!, p50: p50!, p99: p99! })),
+		];
+		const op = opData("s3_throughput", mixedRows, "us-east-2");
+		const m = buildSaturationModel(op, op.rows, sweepFilter(op), []);
+		expect(m.curves.map((c) => c.wallSweep).sort((a, b) => (a ?? -1) - (b ?? -1))).toEqual([null, 64]);
+		expect(m.sharedWallSweep).toBeNull();
+	});
+
+	test("clamps serviceNs to measured P50 when a higher QD is slightly faster than QD 1", () => {
+		const rows: SeriesRow[] = [
+			makeSeries({ id: "nv1", benchmark: "disk_read_io_uring", service: null, type: "i7i.4xlarge", params: { disk: "instance_store", access: "random", request_bytes: 4096, queue_depth: 1 }, metric: "io_uring_read_latency", rate: 50e6, p50: 79_360, p99: 110_000 }),
+			makeSeries({ id: "nv4", benchmark: "disk_read_io_uring", service: null, type: "i7i.4xlarge", params: { disk: "instance_store", access: "random", request_bytes: 4096, queue_depth: 4 }, metric: "io_uring_read_latency", rate: 200e6, p50: 77_312, p99: 105_000 }),
+		];
+		const op = opData("disk_read_io_uring", rows, "us-east-2");
+		const m = buildSaturationModel(op, op.rows, sweepFilter(op), []);
+		const at4 = readoutAt(m, 4)[0]!;
+		expect(at4.serviceNs).toBe(77_312);
+		expect(at4.waitNs).toBe(0);
+		expect(at4.waitPct).toBe(0);
+	});
+
 	test("mixed request_bytes across plotted curves disables shared IOPS and queue model", () => {
 		const mixed = [
 			makeSeries({

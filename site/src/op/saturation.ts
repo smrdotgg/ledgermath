@@ -220,9 +220,10 @@ export function buildSaturationModel(op: OpData, rows: readonly OpRow[], filter:
 	}
 
 	const sweepValues = [...new Set(curves.flatMap((c) => c.points.map((p) => p.sweep)))].sort((a, b) => a - b);
-	const multiWalls = curves.filter((c) => !c.singlePoint && c.wallSweep !== null).map((c) => c.wallSweep!);
+	const multi = curves.filter((c) => !c.singlePoint);
+	const multiWalls = multi.filter((c) => c.wallSweep !== null).map((c) => c.wallSweep!);
 	const uniqueWalls = new Set(multiWalls);
-	const sharedWallSweep = uniqueWalls.size === 1 ? multiWalls[0]! : null;
+	const sharedWallSweep = multi.length > 0 && multiWalls.length === multi.length && uniqueWalls.size === 1 ? multiWalls[0]! : null;
 
 	let defaultSweep = 0;
 	if (multiWalls.length > 0) {
@@ -257,7 +258,7 @@ export function readoutAt(model: SaturationModel, sweepValue: number, allowEstim
 	return model.curves.map((curve): ReadoutRow => {
 		const point = curve.points.find((p) => p.sweep === sweepValue) ?? null;
 		if (point) {
-			const serviceNs = point.p50 !== null && curve.idleP50 !== null ? curve.idleP50 : null;
+			const serviceNs = point.p50 !== null && curve.idleP50 !== null ? Math.min(point.p50, curve.idleP50) : null;
 			const waitNs = point.p50 !== null && curve.idleP50 !== null ? Math.max(0, point.p50 - curve.idleP50) : null;
 			const waitPct = point.p50 !== null && point.p50 > 0 && waitNs !== null ? Math.round((waitNs / point.p50) * 100) : null;
 			let stateText: string;
@@ -428,6 +429,7 @@ export function saturationKnownTexts(model: SaturationModel, op: Pick<OpData, "p
 		"P50 breakdown",
 		"Service vs. waiting (P50)",
 		"P50 service vs. waiting",
+		"P50: idle baseline vs. added delay",
 	]);
 
 	if (model.requestBytes !== null) {
@@ -510,12 +512,15 @@ export function saturationKnownTexts(model: SaturationModel, op: Pick<OpData, "p
 				out.add(`${s3} service + ${w3} wait`);
 				out.add(`${s4} service + ${w4} wait`);
 				out.add(`${s3} svc + ${w3} wait`);
+				out.add(`${s3} idle + ${w3} added`);
+				out.add(`${s4} idle + ${w4} added`);
 			}
 			if (row.waitPct !== null) {
 				const svcPct = 100 - row.waitPct;
 				out.add(`${row.waitPct}%`);
 				out.add(`${row.waitPct}% wait`);
 				out.add(`${row.waitPct}% waiting`);
+				out.add(`${row.waitPct}% above idle`);
 				out.add(`${row.waitPct}% queued`);
 				out.add(`${row.waitPct}% in queue`);
 				out.add(`${svcPct}%`);
