@@ -7,8 +7,10 @@
 // computed but which Group is which (./groupview.ts). A Group is its Runs wherever they fall
 // (point.group === id), so a Series that went A → B → A shows two Groups, A's Runs from both sides together.
 import { For, Show } from "solid-js";
-import { formatCount, formatMoment, type TimetableCell, type TimetableRow } from "../data";
-import { type Flag, WINDOW_LABELS } from "../data/windows";
+import { formatCount, type TimetableCell, type TimetableRow } from "../data";
+import { type Flag, WINDOW_LABELS, type WindowInfo } from "../data/windows";
+import { findingHref } from "../windows";
+import { formatFinding } from "./findingText";
 import { basisCostSaid, duration, exactly, rate, said } from "./format";
 import { type Figures, listSaid, type WindowView } from "./groupview";
 
@@ -116,50 +118,46 @@ export function GroupStrip(props: { view: () => WindowView; row: TimetableRow; c
 	);
 }
 
-/** A finding's kind as the drawer names it. */
-export const KIND_WORDS: Record<string, string> = {
-	cloud_step: "Step",
-	transient_spike: "Spike",
-	code_or_kernel_shift: "Shift",
-	cloud_drift: "Drift",
-	multimodal_levels: "Levels",
-	best_value: "Best value",
-};
+/** A finding's kind as the drawer names it (re-exported from ./findingText, where the drawer's formatter lives). */
+export { KIND_WORDS } from "./findingText";
 
-/** The findings of Method findings v2 that overlap the window, beside the chart. FOCUS is the one a flag opened the drawer at. */
-export function FindingsPanel(props: { view: () => WindowView; focus: () => Flag | null; onGroup: (id: string | null) => void }) {
-	const day = (iso: string) => {
-		try {
-			return formatMoment(iso).date;
-		} catch {
-			return iso.slice(0, 10);
-		}
-	};
+/**
+ * The findings of Method findings v2 that overlap the window: one line each, full width under the Group
+ * strip. FOCUS is the one a flag opened the drawer at. ROW scales the durations; INFO keeps the full
+ * report's link in the window shown.
+ */
+export function FindingsPanel(props: { view: () => WindowView; row: Pick<TimetableRow, "perCount">; info?: WindowInfo | null; focus: () => Flag | null; onGroup: (id: string | null) => void }) {
 	return (
 		<Show when={props.view().findings.length > 0}>
 			<section class="fp" aria-label="Findings in this window">
-				<h3>Findings</h3>
-				<ul>
+				<ul class="fp-list">
 					<For each={props.view().findings}>
-						{(f) => (
-							<li class={{ "fp-item": true, on: props.focus()?.f === f.id }} data-finding={f.id}>
-								<span class="fp-head">
-									<span class={`flag flag-${f.kind === "multimodal_levels" ? "modes" : f.kind === "best_value" ? "groups" : (KIND_WORDS[f.kind] ?? "").toLowerCase()}`}>{KIND_WORDS[f.kind] ?? f.kind}</span>
-									<span class="muted">
-										{day(f.started_at)}
-										{day(f.started_at) === day(f.ended_at) ? "" : ` → ${day(f.ended_at)}`}
+						{(f) => {
+							const fmt = () => formatFinding(f, props.row);
+							return (
+								<li class={{ "fp-item": true, on: props.focus()?.f === f.id }} data-finding={f.id} data-flag={fmt().flagClass}>
+									<span class={`flag flag-${fmt().flagClass}`}>{fmt().label}</span>
+									<span class="fp-main">
+										<For each={fmt().segments}>{(seg) => (seg.strong ? <strong title={seg.title}>{seg.text}</strong> : <span title={seg.title}>{seg.text}</span>)}</For>
 									</span>
-									<Show when={(f.group ?? f.after?.group) as string | undefined}>
-										{(g) => (
-											<button type="button" class="link" onClick={() => props.onGroup(g())}>
-												group {g()}
-											</button>
-										)}
-									</Show>
-								</span>
-								<span class="fp-sum">{f.summary}</span>
-							</li>
-						)}
+									<span class="fp-meta">
+										<Show when={fmt().dates}>
+											<span title={fmt().datesTitle ?? undefined}>{fmt().dates}</span>
+										</Show>
+										<Show when={fmt().group}>
+											{(g) => (
+												<button type="button" class="link" onClick={() => props.onGroup(g())}>
+													group {g()}
+												</button>
+											)}
+										</Show>
+										<a class="link" href={findingHref(fmt().id, props.view().window, props.info)}>
+											full report ↗
+										</a>
+									</span>
+								</li>
+							);
+						}}
 					</For>
 				</ul>
 			</section>

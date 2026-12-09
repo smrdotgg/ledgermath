@@ -273,6 +273,7 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 					return (
 						<>
 							<GroupStrip view={v} row={row} cell={props.cell} group={group} onGroup={onGroup} />
+							<FindingsPanel view={v} row={row} info={props.info} focus={() => props.focus?.()?.flag ?? null} onGroup={onGroup} />
 							<div class="ins-body">
 								<div class="ins-main">
 									<Show when={props.cell().method !== "runs_v1"}>
@@ -295,7 +296,6 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 									/>
 								</div>
 								<div class="ins-side">
-									<FindingsPanel view={v} focus={() => props.focus?.()?.flag ?? null} onGroup={onGroup} />
 									<Show when={isRequests(props.cell().method)}>
 										<Phases derivation={() => f().derivations?.[props.cell().method] as Loose} windowed={() => win() !== "all" || group() !== null} />
 									</Show>
