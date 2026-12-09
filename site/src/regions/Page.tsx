@@ -45,7 +45,7 @@ export default function RegionsPage(props: { data: PageData; regions: RegionsDat
 	// What the reader picked, kept while the page is rendered again in another window (src/windows.tsx): the matrix, the view, the drawer open.
 	const state = kept("regions", () => ({
 		measure: createSignal<Measure>("throughput") as Signal<Measure>,
-		conns: createSignal<16 | 64>(16) as Signal<16 | 64>,
+		conns: createSignal<16 | 64>(64) as Signal<16 | 64>,
 		connection: createSignal<"reused" | "new">("reused") as Signal<"reused" | "new">,
 		pct: createSignal<Pct>("p50") as Signal<Pct>,
 		picked: createSignal<{ from: number; to: number } | null>(null) as Signal<{ from: number; to: number } | null>,
