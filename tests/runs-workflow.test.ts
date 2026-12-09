@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 
 import { LATEST_START_MS } from "../infra/runs/launch-event";
+import { SCHEDULE } from "../infra/runs/placement";
 import { MAX_AGE_MS } from "../infra/runs/reap-boxes";
+import { minuteOfDay, targetMaxBoxAgeMinutes } from "../infra/runs/schedule";
 import { STACK_FILES } from "../scripts/check-stack-types";
 import { MAX_PUBLISH_AGE_MS } from "../scripts/lib/api-freshness";
 import { bootRounds, scheduledMinutes } from "./runs-schedule";
@@ -339,6 +341,23 @@ describe("the runs workflow", () => {
 		// 10 minutes late, 70 to the reaper, 5 between its runs: the last round of a cycle has ended by 05:55, ten minutes before the cut.
 		expect(latestEnd(4 * 60 + 30)).toBe(5 * 60 + 55);
 		expect(latestEnd(2 * 60 + 50)).toBe(4 * 60 + 15);
+		// Every individual primary target boot (including extended 100m reaper on 85m targets) also ends before every scheduled cut.
+		for (const target of SCHEDULE.targets) {
+			const maxAgeMinutes = targetMaxBoxAgeMinutes(target);
+			for (const time of target.boots_utc) {
+				const boot = minuteOfDay(time);
+				const end = boot + LATEST_START_MS / 60_000 + maxAgeMinutes + reaper;
+				for (const start of starts) {
+					const during = [start, start + 1_440].some((at) => at >= boot && at <= end);
+					expect({ instanceType: target.instance_type, time, start, during }).toEqual({
+						instanceType: target.instance_type,
+						time,
+						start,
+						during: false,
+					});
+				}
+			}
+		}
 	});
 
 	test("the words claim no more than the schedule gives: no tree is said to hold whole rounds, and each place names when one can still hold part of a round", () => {

@@ -8,7 +8,7 @@ import {
 	type Volume,
 } from "@aws-sdk/client-ec2";
 
-import { MAX_BOX_AGE_MINUTES } from "./schedule";
+import { MAX_AGE_MINUTES_TAG, MAX_BOX_AGE_MINUTES, MAX_EXTENDED_BOX_AGE_MINUTES } from "./schedule";
 
 /**
  * Terminates boxes of this -runs stage that are still up long after they should
@@ -30,8 +30,10 @@ import { MAX_BOX_AGE_MINUTES } from "./schedule";
  * ledgermath-stage=<this stage>.
  */
 
-/** infra/runs/schedule.ts's quota window counts a box this old, and the reaper's interval after it. */
+/** infra/runs/schedule.ts's default quota window counts a box this old, and the reaper's interval after it. */
 export const MAX_AGE_MS = MAX_BOX_AGE_MINUTES * 60 * 1000;
+/** Hard upper bound on any tagged extended reaper age, so a corrupt tag can never disable reaping. */
+export const MAX_EXTENDED_AGE_MS = MAX_EXTENDED_BOX_AGE_MINUTES * 60 * 1000;
 
 function tagsOf(resource: { Tags?: Array<{ Key?: string; Value?: string }> }): Map<string | undefined, string | undefined> {
 	return new Map((resource.Tags ?? []).map((tag) => [tag.Key, tag.Value]));
@@ -42,26 +44,35 @@ function ours(resource: { Tags?: Array<{ Key?: string; Value?: string }> }, stag
 	return tags.get("ledgermath-box") === "true" && tags.get("ledgermath-stage") === stage;
 }
 
-/** The ids of this stage's boxes launched more than MAX_AGE_MS before `now`. */
+/** Max age in ms for a box or volume: MAX_AGE_MS by default, or its ledgermath-max-age-minutes tag clamped to [MAX_BOX_AGE_MINUTES, MAX_EXTENDED_BOX_AGE_MINUTES]. */
+export function maxAgeMsFor(resource: { Tags?: Array<{ Key?: string; Value?: string }> }): number {
+	const raw = tagsOf(resource).get(MAX_AGE_MINUTES_TAG);
+	if (raw === undefined || !/^\d+$/.test(raw)) return MAX_AGE_MS;
+	const minutes = Number(raw);
+	if (minutes <= MAX_BOX_AGE_MINUTES) return MAX_AGE_MS;
+	return Math.min(minutes, MAX_EXTENDED_BOX_AGE_MINUTES) * 60 * 1000;
+}
+
+/** The ids of this stage's boxes launched more than their max age before `now`. */
 export function staleBoxes(instances: Instance[], stage: string, now: number): string[] {
 	const stale: string[] = [];
 	for (const instance of instances) {
 		if (!ours(instance, stage)) continue;
 		const launched = instance.LaunchTime?.getTime();
-		if (instance.InstanceId && launched !== undefined && now - launched > MAX_AGE_MS) {
+		if (instance.InstanceId && launched !== undefined && now - launched > maxAgeMsFor(instance)) {
 			stale.push(instance.InstanceId);
 		}
 	}
 	return stale;
 }
 
-/** The ids of this stage's detached volumes created more than MAX_AGE_MS before `now`. */
+/** The ids of this stage's detached volumes created more than their max age before `now`. */
 export function staleVolumes(volumes: Volume[], stage: string, now: number): string[] {
 	const stale: string[] = [];
 	for (const volume of volumes) {
 		if (!ours(volume, stage) || volume.State !== "available" || (volume.Attachments ?? []).length > 0) continue;
 		const created = volume.CreateTime?.getTime();
-		if (volume.VolumeId && created !== undefined && now - created > MAX_AGE_MS) stale.push(volume.VolumeId);
+		if (volume.VolumeId && created !== undefined && now - created > maxAgeMsFor(volume)) stale.push(volume.VolumeId);
 	}
 	return stale;
 }
