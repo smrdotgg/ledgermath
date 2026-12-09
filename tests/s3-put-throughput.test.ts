@@ -464,6 +464,76 @@ describe.if(AVAILABLE)("s3_put_throughput: put mode", () => {
 		}
 		expect(await standinState()).toEqual({ objects: [], uploads: [] });
 	});
+
+	test("timed PUT with HTTP 200 completions and in-flight streams cut at drain deadline reports requests_cut_at_deadline > 0, requests_failed == 0, and exits 0; all-cut sample still exits 4", async () => {
+		const cutOk = runBin({
+			...baseEnv("cutafterok", "none", "https"),
+			LM_SAMPLES: "1",
+			LM_PARAM_MODE: "put",
+			LM_PARAM_OBJECT_BYTES: "4096",
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_DURATION_MS: "100",
+			LM_PARAM_TIMEOUT_MS: "300",
+			LM_PARAM_PAYLOAD_HASH: "unsigned",
+		});
+		expect(cutOk.status).toBe(0);
+		checkStream(cutOk, 1);
+		const okSamples = of(cutOk, "throughput_sample");
+		expect(okSamples.length).toBe(2);
+		for (const s of okSamples) {
+			expect(s).toMatchObject({ requests_ok: 1, requests_failed: 0, requests_cut: 1, bytes: 4096 });
+		}
+		expect(closing(cutOk)).toMatchObject({ requests_ok: 2, requests_failed: 0, requests_cut_at_deadline: 2, failures: {} });
+
+		const allCut = runBin({
+			...baseEnv("alwaysstall", "none", "https"),
+			LM_SAMPLES: "1",
+			LM_PARAM_MODE: "put",
+			LM_PARAM_OBJECT_BYTES: "4096",
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_DURATION_MS: "100",
+			LM_PARAM_TIMEOUT_MS: "250",
+			LM_PARAM_PAYLOAD_HASH: "unsigned",
+		});
+		expect(allCut.status).toBe(4);
+		checkStream(allCut, 1);
+		for (const s of of(allCut, "throughput_sample")) {
+			expect(s).toMatchObject({ requests_ok: 0, requests_failed: 0, requests_cut: 1, bytes: 0 });
+		}
+		expect(closing(allCut)).toMatchObject({ requests_ok: 0, requests_failed: 0, requests_cut_at_deadline: 2, failures: {} });
+		expect(await standinState()).toEqual({ objects: [], uploads: [] });
+	});
+
+	test("sustained 503 SlowDown triggers exponential jittered backoff without tight-looping or overrunning the deadline", async () => {
+		const before = standinLog().length;
+		const r = runBin({
+			...baseEnv("always503", "none", "https"),
+			LM_SAMPLES: "1",
+			LM_PARAM_MODE: "put",
+			LM_PARAM_OBJECT_BYTES: "4096",
+			LM_PARAM_CONCURRENCY: "4",
+			LM_PARAM_DURATION_MS: "300",
+			LM_PARAM_TIMEOUT_MS: "2000",
+			LM_PARAM_PAYLOAD_HASH: "unsigned",
+		});
+		expect(r.status).toBe(4);
+		checkStream(r, 1);
+		const samples = of(r, "throughput_sample");
+		expect(samples.length).toBe(2); // 1 warmup + 1 counted
+		for (const s of samples) {
+			expect(s.requests_ok).toBe(0);
+			expect(s.requests_failed as number).toBeGreaterThanOrEqual(4);
+			expect(s.duration_ns as number).toBeLessThan(650_000_000);
+		}
+		const obs1 = closing(r);
+		const count503 = (obs1.statuses as Record<string, number>)["503"] ?? 0;
+		expect(count503).toBe(obs1.requests_failed as number);
+		expect(count503).toBeGreaterThanOrEqual(8);
+		expect(count503).toBeLessThan(250);
+		const puts = standinLog().slice(before).filter((x) => x.method === "PUT");
+		expect(puts.length).toBe(count503);
+		expect(await standinState()).toEqual({ objects: [], uploads: [] });
+	});
 });
 
 describe.if(AVAILABLE)("s3_put_throughput: mpu mode", () => {

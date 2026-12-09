@@ -31,6 +31,7 @@
  * files by their own fetch time, whatever order they come in.
  */
 
+import type { DerivationsFile as OpsFile, SeriesDerivation as OpsSeries } from "../../ops/v1/index";
 import { canonicalJson, compareText } from "../../run";
 import type { DerivationsFile as RunsFile, SeriesDerivation as RunsSeries } from "../../runs/v1/output";
 import { type CitedRun, compareSeries, type SeriesIdentity } from "../../series";
@@ -90,7 +91,8 @@ export const DEFINITIONS: Record<string, string> = {
 	basis:
 		"Uses the split-fact group of the Series' newest counted Run from Method runs v1. " +
 		"Takes that group's 50th percentiles across counted Runs for time per repetition in nanoseconds and, when observed, bytes per second. " +
-		"Every figure is computed from these medians and cites the Runs behind them.",
+		"For a sustained-bandwidth Series in Method ops v1, uses ops v1's newest positive-throughput group when it is newer or counts more Runs. " +
+		"Every figure uses these medians and cites the Runs behind them.",
 	prices:
 		"Each price comes from the newest price file that holds it, ordered by fetch time. " +
 		"Prices match AWS attributes (product family, Region, instance or volume type, group, usage type, unit) regardless of rule set version. " +
@@ -108,6 +110,9 @@ export const DEFINITIONS: Record<string, string> = {
 		"Every counted Run must record the exact same complete spec. " +
 		"source is ec2_volumes when every Run came from ec2_volumes, or provision otherwise. " +
 		"If any counted Run lacks a spec or two Runs disagree, volume is null and volume-dependent figures are not covered (instance pricing still applies).",
+	volume_by_group:
+		"Each group's recorded EBS volume spec, keyed by runs v1's group letter. " +
+		"Populated for every group of an EBS Series (null if missing, disagreeing, or non-AWS), and empty for non-EBS Series.",
 	usd_per_hour: "The On-Demand hourly price of the Series' instance type in its Region: Linux, shared tenancy, no pre-installed software, no license, no capacity reservation.",
 	volume_usd_per_month:
 		"For disk benchmarks on an EBS volume (root or attached), sums storage (GiB times price per GB-month) plus extra provisioned IOPS and throughput. " +
@@ -185,6 +190,8 @@ export interface EconomicsInput {
 	prices: readonly LoadedPriceFile[];
 	/** What each Run of the newest group of a Series on an EBS disk recorded of its volume, as gather() read it; none gathered, none recorded. */
 	evidence?: VolumeEvidence;
+	/** Method ops v1's Derivations, when present, for sustained-bandwidth Series whose newest group has positive ops v1 throughput. */
+	ops?: OpsFile | null;
 	/** Other Methods' files (ops, requests), read only for which Series each derived. */
 	others?: readonly OtherDerivations[];
 }
@@ -222,6 +229,8 @@ export interface SeriesEconomics {
 	profile: Profile;
 	/** The EBS volume the benchmark measured, when it measured one, as its Runs recorded it: what its volume figures are made from. Null when any counted Run of the newest group recorded none, or two recorded different specs. */
 	volume: SeriesVolume | null;
+	/** Each group's recorded EBS volume spec, keyed by runs v1's group letter (null when missing, disagreeing, or non-AWS; empty for non-EBS Series). */
+	volume_by_group: Record<string, SeriesVolume | null>;
 	/** The instance's CPU topology as every counted Run of the newest group recorded it (lscpu primary, ec2_instance fallback). Null when missing, disagreeing, or non-AWS. */
 	cpu: ObservedCpu | null;
 	/** Each group's recorded CPU topology, keyed by runs v1's group letter (null when missing, disagreeing, or non-AWS). */
@@ -291,6 +300,7 @@ function deriveSeries(
 	files: readonly IndexedPriceFile[],
 	evidence: VolumeEvidence | undefined,
 	derivedBy: ReadonlyMap<string, Array<{ name: string; version: number }>>,
+	opsSeries?: OpsSeries,
 ): SeriesEconomics {
 	const identity = series.series;
 	const { target } = identity;
@@ -298,16 +308,28 @@ function deriveSeries(
 	const region = target.provider === "aws" ? regionOfZoneId(target.availability_zone_id) : null;
 	const bucketRegion = bucketRegionOf(identity.service, region);
 	const profile = profileOf(identity.benchmark, identity.params, identity.service, region);
-	const { basis, group, groupRuns, seriesRuns, runs } = basisOf(series, profile);
+	const { basis, group, groupRuns, seriesRuns, runs } = basisOf(series, profile, opsSeries);
 	const ebs = isEbsDisk(profile.disk) ? profile.disk : null;
 	const runIds = runs.map((run) => run.id);
 	const measured = ebs === null || target.provider !== "aws" ? null : volumeOfGroup(ebs, runIds, evidence);
 	const volume: SeriesVolume | null = ebs !== null && measured?.volume ? { name: ebs, ...measured.volume } : null;
+	const volumeByGroup: Record<string, SeriesVolume | null> = {};
 	const measuredCpu = target.provider !== "aws" ? null : cpuOfGroup(runIds, evidence);
 	const cpu: ObservedCpu | null = measuredCpu?.cpu ?? null;
 	const cpuByGroup: Record<string, ObservedCpu | null> = {};
 	const groupsSorted = [...series.groups].sort((a, b) => compareText(a.id, b.id));
 	for (const g of groupsSorted) {
+		if (ebs !== null) {
+			if (target.provider !== "aws") {
+				volumeByGroup[g.id] = null;
+			} else if (g.id === group) {
+				volumeByGroup[g.id] = volume;
+			} else {
+				const gRunIds = g.percentiles.time_per_repetition_ns?.runs ?? [];
+				const gMeasured = volumeOfGroup(ebs, gRunIds, evidence, `group ${g.id}`);
+				volumeByGroup[g.id] = gMeasured.volume !== null ? { name: ebs, ...gMeasured.volume } : null;
+			}
+		}
 		if (target.provider !== "aws") {
 			cpuByGroup[g.id] = null;
 		} else if (g.id === group) {
@@ -453,6 +475,7 @@ function deriveSeries(
 		derived_by: derivedBy.get(identity.id) ?? [],
 		profile,
 		volume,
+		volume_by_group: volumeByGroup,
 		cpu,
 		cpu_by_group: cpuByGroup,
 		basis,
@@ -477,13 +500,16 @@ function deriveSeries(
 	};
 }
 
-/** Normalizes an earlier economics v1 derivation (pre-core-aware fields) into the current SeriesEconomics shape without inventing CPU topology. */
+/** Normalizes an earlier economics v1 derivation (pre-core-aware or pre-volume_by_group fields) into the current SeriesEconomics shape without inventing CPU topology or volume specs. */
 export function normalizeSeriesEconomics(raw: SeriesEconomics): SeriesEconomics {
 	const singleThreaded =
 		typeof raw.profile?.single_threaded_cpu === "boolean"
 			? raw.profile.single_threaded_cpu
 			: profileOf(raw.series.benchmark, raw.series.params, raw.series.service, raw.region).single_threaded_cpu;
 	const profile: Profile = { ...raw.profile, single_threaded_cpu: singleThreaded };
+	const isEbs = isEbsDisk(profile.disk);
+	const volumeByGroup: Record<string, SeriesVolume | null> =
+		raw.volume_by_group !== undefined ? raw.volume_by_group : raw.group_id !== null && isEbs ? { [raw.group_id]: raw.volume ?? null } : {};
 	const cpu: ObservedCpu | null = raw.cpu === undefined ? null : raw.cpu;
 	const cpuByGroup: Record<string, ObservedCpu | null> =
 		raw.cpu_by_group !== undefined ? raw.cpu_by_group : raw.group_id !== null ? { [raw.group_id]: cpu } : {};
@@ -497,6 +523,7 @@ export function normalizeSeriesEconomics(raw: SeriesEconomics): SeriesEconomics 
 	return {
 		...raw,
 		profile,
+		volume_by_group: volumeByGroup,
 		cpu,
 		cpu_by_group: cpuByGroup,
 		per_physical_core: raw.per_physical_core === undefined ? legacyUnit() : raw.per_physical_core,
@@ -542,8 +569,12 @@ function regionReference(files: readonly IndexedPriceFile[], region: string): Re
  */
 export function derive(input: EconomicsInput): EconomicsFile {
 	const files = newestFirst(input.prices);
-	const derivedBy = derivedByIndex(input.others ?? []);
-	const derivations = input.runs.derivations.map((series) => deriveSeries(series, files, input.evidence, derivedBy)).sort((a, b) => compareSeries(a.series, b.series));
+	const others = input.ops ? [...(input.others ?? []), input.ops] : (input.others ?? []);
+	const derivedBy = derivedByIndex(others);
+	const opsBySeries = new Map((input.ops?.derivations ?? []).map((derivation) => [derivation.series.id, derivation]));
+	const derivations = input.runs.derivations
+		.map((series) => deriveSeries(series, files, input.evidence, derivedBy, opsBySeries.get(series.series.id)))
+		.sort((a, b) => compareSeries(a.series, b.series));
 	const regions = [...new Set(derivations.flatMap((derivation) => (derivation.region === null ? [] : [derivation.region])))].sort(compareText);
 	return {
 		schema: "ledgermath.derivations/1",

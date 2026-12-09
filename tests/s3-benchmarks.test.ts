@@ -1020,13 +1020,81 @@ describe.if(AVAILABLE)("s3_throughput", () => {
 		const samples = of(r, "throughput_sample");
 		expect(samples.length).toBe(2);
 		for (const s of samples) {
-			expect(s).toMatchObject({ requests_ok: 0, requests_failed: 1, requests_cut: 1, bytes: 0 });
+			expect(s).toMatchObject({ requests_ok: 0, requests_failed: 0, requests_cut: 1, bytes: 0 });
 			// Cut at about 1100 ms after the sample's start: never sooner, and well before the response's end.
 			expect(s.duration_ns as number).toBeGreaterThanOrEqual(1_090_000_000);
 			expect(s.duration_ns as number).toBeLessThan(2_500_000_000);
 		}
-		expect(closing(r)).toMatchObject({ requests_ok: 0, requests_failed: 2, requests_cut_at_deadline: 2, failures: { timeout: 2 } });
+		expect(closing(r)).toMatchObject({ requests_ok: 0, requests_failed: 0, requests_cut_at_deadline: 2, failures: {} });
 		expect(took).toBeLessThan(10_000);
+	});
+
+	test("a timed run with HTTP 200 completions and in-flight streams cut at the drain deadline reports requests_cut_at_deadline > 0, requests_failed == 0, and exits 0", () => {
+		const r = runBin("s3_throughput", {
+			...baseServiceEnv("cutafterok", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: "65536",
+			LM_PARAM_KEY: "http_get/v1/65536",
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_DURATION_MS: "100",
+			LM_PARAM_TIMEOUT_MS: "400",
+		});
+		expect(r.status).toBe(0);
+		checkStream(r, 1);
+		const samples = of(r, "throughput_sample");
+		expect(samples.length).toBe(2);
+		for (const s of samples) {
+			expect(s).toMatchObject({ requests_ok: 1, requests_failed: 0, requests_cut: 1, bytes: 65536 });
+		}
+		expect(closing(r)).toMatchObject({ requests_ok: 2, requests_failed: 0, requests_cut_at_deadline: 2, failures: {} });
+	});
+
+	test("stale keep-alive 0-byte EOF retries once on a fresh socket and exits 0, while fresh-connection and mid-body EOF still fail with exit 4", () => {
+		const stale = runBin("s3_throughput", {
+			...baseServiceEnv("stalekeepalive", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: "16384",
+			LM_PARAM_KEY: "http_get/v1/16384",
+			LM_PARAM_CONCURRENCY: "2",
+			LM_PARAM_DURATION_MS: "120",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(stale.status).toBe(0);
+		checkStream(stale, 1);
+		expect(closing(stale).requests_failed).toBe(0);
+		expect(closing(stale).requests_ok as number).toBeGreaterThanOrEqual(4);
+		expect(closing(stale).stale_keepalive_retries as number).toBeGreaterThanOrEqual(1);
+		expect(closing(stale).failures).toEqual({});
+
+		const fresh = runBin("s3_throughput", {
+			...baseServiceEnv("fresheof", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: "16384",
+			LM_PARAM_KEY: "http_get/v1/16384",
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_DURATION_MS: "80",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(fresh.status).toBe(4);
+		checkStream(fresh, 1);
+		expect(closing(fresh).stale_keepalive_retries).toBe(0);
+		expect(closing(fresh).requests_failed as number).toBeGreaterThan(0);
+		expect((closing(fresh).failures as Record<string, number>).eof).toBeGreaterThan(0);
+
+		const midBody = runBin("s3_throughput", {
+			...baseServiceEnv("midbodyeof", "none"),
+			LM_SAMPLES: "1",
+			LM_PARAM_OBJECT_BYTES: "16384",
+			LM_PARAM_KEY: "http_get/v1/16384",
+			LM_PARAM_CONCURRENCY: "1",
+			LM_PARAM_DURATION_MS: "80",
+			LM_PARAM_TIMEOUT_MS: "5000",
+		});
+		expect(midBody.status).toBe(4);
+		checkStream(midBody, 1);
+		expect(closing(midBody).stale_keepalive_retries).toBe(0);
+		expect(closing(midBody).requests_failed as number).toBeGreaterThan(0);
+		expect((closing(midBody).failures as Record<string, number>).eof).toBeGreaterThan(0);
 	});
 
 	test("a late reconnect cannot stretch a sample past its hard deadline (duration_ms + timeout_ms), even while another worker's first request is in flight", () => {
@@ -1052,9 +1120,9 @@ describe.if(AVAILABLE)("s3_throughput", () => {
 			expect(s.duration_ns as number).toBeLessThan(1_400_000_000);
 		}
 		// The warmup: one verified GET, then the trickle and the late reconnect, both cut at the deadline.
-		expect(samples[0]).toMatchObject({ requests_ok: 1, requests_failed: 2, requests_cut: 2 });
-		// The counted sample: both workers reconnect, and both are cut at the deadline mid-setup.
-		expect(samples[1]).toMatchObject({ requests_ok: 0, requests_failed: 2, requests_cut: 2 });
+		expect(samples[0]).toMatchObject({ requests_ok: 1, requests_failed: 0, requests_cut: 2 });
+		// The counted sample: both workers reconnect, and both are cut at the deadline mid-setup (s_ok == 0 -> exit 4).
+		expect(samples[1]).toMatchObject({ requests_ok: 0, requests_failed: 0, requests_cut: 2 });
 	});
 
 	test("--quick caps duration_ms to 200 and defaults to 2 counted samples", () => {
