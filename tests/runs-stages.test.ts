@@ -156,7 +156,7 @@ describe("the one scheduled stage", () => {
 	test("gets every launch schedule: all v1 and v2 targets across the four waves plus remote-region targets", () => {
 		expect(stageLaunchSchedules(SCHEDULED_STAGE)).toBe(LAUNCH_SCHEDULES);
 		expect(stageLaunchSchedules(SCHEDULED_STAGE).map((schedule) => [schedule.name, schedule.expression, schedule.event])).toEqual([
-			["BoxLaunchC6i8xlargeAt30", "cron(30 0,6,12,18 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c6i.8xlarge" }],
+			["BoxLaunchC6i8xlargeAt30", "cron(30 4,10,16,22 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c6i.8xlarge" }],
 			["BoxLaunchM5LargeAt35", "cron(35 0,6,12,18 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "m5.large" }],
 			["BoxLaunchC8i2xlargeAt40", "cron(40 0,6,12,18 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8i.2xlarge" }],
 			["BoxLaunchC8a2xlargeAt45", "cron(45 0,6,12,18 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8a.2xlarge" }],

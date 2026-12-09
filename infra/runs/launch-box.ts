@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { ec2Endpoint, fixturesEndpoint, REMOTE_S3_REGIONS, type RemoteS3Region, s3ExpressEndpoint } from "./fixtures";
 import { clientToken, lateness, peerClientToken, requestedArch, requestedInstanceType, requestedZone, unscheduledType } from "./launch-event";
 import { AZ_TARGETS, type LaunchPlan, launchPlan, REMOTE_TARGETS } from "./placement";
-import type { PeerScope, TargetVolume } from "./schedule";
+import { DEFAULT_RUN_MINUTES, MAX_AGE_MINUTES_TAG, MAX_BOX_AGE_MINUTES, type PeerScope, targetMaxBoxAgeMinutes, type TargetVolume } from "./schedule";
 import { type BoxVariables, buildUserData } from "./user-data";
 
 /**
@@ -72,20 +72,23 @@ export interface RefusedLaunch {
  * orphaned volumes by ledgermath-box and ledgermath-stage. July's reaper
  * requires ledgermath-runner=true, which a box never carries.
  */
-export function boxTags(stage: string, sourceCommit: string): Tag[] {
+export function boxTags(stage: string, sourceCommit: string, maxAgeMinutes?: number): Tag[] {
 	return [
 		{ Key: "Name", Value: `ledgermath-box-${stage}` },
 		{ Key: "ledgermath-box", Value: "true" },
 		{ Key: "ledgermath-stage", Value: stage },
 		{ Key: "ledgermath-source-commit", Value: sourceCommit },
+		...(maxAgeMinutes !== undefined && maxAgeMinutes !== MAX_BOX_AGE_MINUTES
+			? [{ Key: MAX_AGE_MINUTES_TAG, Value: String(maxAgeMinutes) }]
+			: []),
 	];
 }
 
 /** A peer's tags: a box's, so the reaper ends it as it ends a box, and which peer it is. */
-export function peerTags(stage: string, sourceCommit: string, scope: PeerScope): Tag[] {
+export function peerTags(stage: string, sourceCommit: string, scope: PeerScope, maxAgeMinutes?: number): Tag[] {
 	return [
 		{ Key: "Name", Value: `ledgermath-peer-${stage}` },
-		...boxTags(stage, sourceCommit).filter((tag) => tag.Key !== "Name"),
+		...boxTags(stage, sourceCommit, maxAgeMinutes).filter((tag) => tag.Key !== "Name"),
 		{ Key: "ledgermath-peer", Value: scope },
 	];
 }
@@ -203,13 +206,14 @@ export function settingsFromEnvironment(): LaunchSettings {
 }
 
 /** The user-data variables of a box (with its Services and its peers) or of a peer (with none). */
-export function boxVariables(settings: LaunchSettings, peers: readonly LaunchedPeer[] | null): BoxVariables {
+export function boxVariables(settings: LaunchSettings, peers: readonly LaunchedPeer[] | null, runMinutes = DEFAULT_RUN_MINUTES): BoxVariables {
 	const base = {
 		bucket: settings.bucket,
 		stage: settings.stage,
 		sourceKey: settings.sourceKey,
 		sourceCommit: settings.sourceCommit,
 		region: settings.region,
+		...(runMinutes === DEFAULT_RUN_MINUTES ? {} : { runMinutes }),
 	};
 	if (peers === null) return { ...base, role: "peer" };
 	const sameAz = peers.find((peer) => peer.scope === "same_az");
@@ -258,8 +262,15 @@ export function runRequest(
 	const peer = "peer" in who ? who.peer : null;
 	const subnet = peer === "cross_az" ? settings.peerSubnetId : settings.subnetId;
 	if (subnet === null) throw new Error("a cross-AZ peer needs LEDGERMATH_PEER_SUBNET_ID: the schedule names no peer_zone");
-	const tags = peer === null ? boxTags(settings.stage, settings.sourceCommit) : peerTags(settings.stage, settings.sourceCommit, peer);
-	const userData = buildUserData(settings.boxScript, boxVariables(settings, peer === null ? (who as { peers: readonly LaunchedPeer[] }).peers : null));
+	const maxAgeMinutes = targetMaxBoxAgeMinutes({ run_minutes: plan.runMinutes });
+	const tags =
+		peer === null
+			? boxTags(settings.stage, settings.sourceCommit, maxAgeMinutes)
+			: peerTags(settings.stage, settings.sourceCommit, peer, maxAgeMinutes);
+	const userData = buildUserData(
+		settings.boxScript,
+		boxVariables(settings, peer === null ? (who as { peers: readonly LaunchedPeer[] }).peers : null, plan.runMinutes),
+	);
 	return {
 		ImageId: plan.arch === "arm64" ? settings.imageIdArm64 : settings.imageId,
 		InstanceType: instanceType as _InstanceType,
@@ -405,6 +416,7 @@ export async function launch(event: unknown, now: Date, ec2?: Ec2, settings?: La
 				arch: azTarget?.arch ?? requestedArch(event) ?? "x86_64",
 				volumes: [],
 				peers: [],
+				runMinutes: DEFAULT_RUN_MINUTES,
 			};
 		} else {
 			const remote = baseConfig.remoteRegions?.[zone];
@@ -428,6 +440,7 @@ export async function launch(event: unknown, now: Date, ec2?: Ec2, settings?: La
 				arch: remoteTarget?.arch ?? requestedArch(event) ?? "x86_64",
 				volumes: [],
 				peers: [],
+				runMinutes: DEFAULT_RUN_MINUTES,
 			};
 		}
 	} else {

@@ -582,7 +582,7 @@ describe("s3_throughput large fixtures, multi-prefix pools, and idempotent seede
 		expect(STACK).toContain("seedS3ThroughputFixturesFunction: seedThroughputFixtures.name");
 	});
 
-	test("S3 VPC Gateway Endpoint and FixturesBucket policy scope plaintext HTTP strictly to non-aged http_get/* GETs and scratch/* writes via the VPCE", () => {
+	test("S3 VPC Gateway Endpoints cover Ohio S3 Standard, Ohio S3 Express, and all 6 remote Regions' S3 Standard, while FixturesBucket policy scopes plaintext HTTP strictly to non-aged http_get/* GETs and scratch/* writes via the primary S3 VPCE", () => {
 		expect(STACK).toContain("const vpcRouteTables = aws.ec2.getRouteTablesOutput({ vpcId: vpc.id });");
 		expect(STACK).toContain('const s3GatewayEndpoint = new aws.ec2.VpcEndpoint("S3GatewayEndpoint", {');
 		expect(STACK).toContain("vpcId: vpc.id,");
@@ -590,6 +590,17 @@ describe("s3_throughput large fixtures, multi-prefix pools, and idempotent seede
 		expect(STACK).toContain('vpcEndpointType: "Gateway",');
 		expect(STACK).toContain("routeTableIds: vpcRouteTables.ids,");
 		expect(STACK).toContain("s3GatewayEndpoint: s3GatewayEndpoint.id,");
+		// Ohio S3 Express Gateway VPC Endpoint attached to the same primary VPC and route tables.
+		expect(STACK).toContain('const s3ExpressGatewayEndpoint = new aws.ec2.VpcEndpoint("S3ExpressGatewayEndpoint", {');
+		expect(STACK).toContain("serviceName: `com.amazonaws.${region}.s3express`,");
+		expect(STACK).toContain("s3ExpressGatewayEndpoint: s3ExpressGatewayEndpoint.id,");
+		// All 6 remote Regions get a Standard S3 Gateway VPC Endpoint on their default VPC's main route table via their explicit regional provider.
+		expect(STACK).toContain("const remoteS3GatewayEndpoints = new Map<string, aws.ec2.VpcEndpoint>();");
+		expect(STACK).toContain('{ name: "association.main", values: ["true"] }');
+		expect(STACK).toContain("`RemoteS3GatewayEndpoint${suffix}`");
+		expect(STACK).toContain("serviceName: `com.amazonaws.${remoteRegion}.s3`,");
+		expect(STACK).toContain("routeTableIds: remoteRouteTables.ids,");
+		expect(STACK).toContain("remoteS3GatewayEndpoints: Object.fromEntries([...remoteS3GatewayEndpoints.entries()].map(([remoteRegion, endpoint]) => [remoteRegion, endpoint.id])),");
 		// No separate aws.s3.BucketPolicy for FixturesBucket (transform.policy modifies SST's single BucketPolicy in place).
 		expect(STACK).not.toMatch(/new aws\.s3\.BucketPolicy\([^)]*Fixtures/);
 

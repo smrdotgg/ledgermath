@@ -18,19 +18,19 @@
 # marker, then this file without its first line (the box checks that it is
 # runner/box.sh from that commit): LEDGERMATH_BUCKET, _STAGE, _SOURCE_KEY,
 # _SOURCE_COMMIT, AWS_DEFAULT_REGION, and the Services' and peers' values
-# (infra/runs/user-data.ts), which run.py reads. LEDGERMATH_RUN_SECONDS, the
-# budget from the box's start, is 3300 unless set (scripts/box-in-container/run.sh
-# sets it).
+# (infra/runs/user-data.ts), which run.py reads. LEDGERMATH_RUN_SECONDS is 3300
+# and LEDGERMATH_SHUTDOWN_MINUTES is 65 unless set.
 set -euo pipefail
 
-# First, before anything can fail: end the box in 65 minutes. That is the
-# 55-minute budget, then 10 minutes for run.py's TERM grace and the uploads.
+# First, before anything can fail: end the box after its shutdown limit (65m default).
 BOX_STARTED="$(date +%s)"
-if shutdown -h +65 "ledgermath: the box's 65-minute limit" 2>/dev/null; then
-  TIMER="shutdown -h +65"
+SHUTDOWN_MINUTES="${LEDGERMATH_SHUTDOWN_MINUTES:-65}"
+SHUTDOWN_SECONDS=$((SHUTDOWN_MINUTES * 60))
+if shutdown -h "+$SHUTDOWN_MINUTES" "ledgermath: the box's ${SHUTDOWN_MINUTES}-minute limit" 2>/dev/null; then
+  TIMER="shutdown -h +$SHUTDOWN_MINUTES"
 else
-  nohup sh -c 'sleep 3900; poweroff -f' >/dev/null 2>&1 &
-  TIMER="sleep 3900; poweroff -f (shutdown -h +65 failed)"
+  nohup sh -c "sleep $SHUTDOWN_SECONDS; poweroff -f" >/dev/null 2>&1 &
+  TIMER="sleep $SHUTDOWN_SECONDS; poweroff -f (shutdown -h +$SHUTDOWN_MINUTES failed)"
 fi
 
 LOG=/var/log/ledgermath-box.log
@@ -184,11 +184,11 @@ export AWS_LC_JOBS="$(nproc)"
 export AWS_LC_DIR="$WORK/aws-lc"
 
 if [ "${LEDGERMATH_BOX_ROLE:-box}" = peer ]; then
-  # Until it has been idle 10 minutes after serving, or 63 minutes from the start
-  # (2 minutes before the 65-minute shutdown).
+  # Idle 10m after serving, or 2m before the shutdown limit (63m default).
   say "serving as a peer at $COMMIT"
+  PEER_SECONDS=$((SHUTDOWN_SECONDS - 120))
   STATUS=0
-  timeout --signal=TERM --kill-after=30 $((BOX_STARTED + 3780 - $(date +%s))) python3 -u "$SRC/runner/run.py" --serve-peers \
+  timeout --signal=TERM --kill-after=30 $((BOX_STARTED + PEER_SECONDS - $(date +%s))) python3 -u "$SRC/runner/run.py" --serve-peers \
     --root "$SRC" --instance-type "$(imds instance-type)" --idle-seconds 600 || STATUS=$?
   exit "$STATUS"
 fi
