@@ -1292,20 +1292,58 @@ function computeWindowEconomics(
 export function buildEconomicsWindows(
 	ofEconomics: SeriesEconomics,
 	runsWindows: Readonly<Record<WindowName, RunsWindow>>,
+	opsWindows?: Readonly<Record<WindowName, OpsWindow>>,
 ): Record<WindowName, EconomicsWindow> {
+	const preferOps = (runsBps: RunsWindowPercentiles["bytes_per_second"], opsBps: OpsBps | null | undefined): opsBps is OpsBps =>
+		ofEconomics.profile.bandwidth &&
+		opsBps != null &&
+		Number.isFinite(opsBps.p50) &&
+		opsBps.p50 > 0 &&
+		(runsBps === null || opsBps.runs > runsBps.count);
+
 	const buildOne = (w: WindowName): EconomicsWindow => {
 		const rw = runsWindows[w];
-		const countedWindowGroups = rw.groups.filter((g) => (rw.by_group[g]?.counted_runs ?? 0) > 0);
-		const whole = computeWindowEconomics(ofEconomics, rw.counted_runs, rw.percentiles, "no counted Run in this window", countedWindowGroups);
+		const ow = opsWindows?.[w];
+		const useWholeOps = preferOps(rw.percentiles.bytes_per_second, ow?.pool.bytes_per_second);
+		const wholePcts: RunsWindowPercentiles = useWholeOps
+			? {
+					...rw.percentiles,
+					bytes_per_second: {
+						count: ow!.pool.bytes_per_second!.runs,
+						p5: ow!.pool.bytes_per_second!.min,
+						p50: ow!.pool.bytes_per_second!.p50,
+						p95: ow!.pool.bytes_per_second!.max,
+					},
+				}
+			: rw.percentiles;
+		const wholeBasisRuns = useWholeOps ? ow!.pool.bytes_per_second!.runs : rw.counted_runs;
+		const countedWindowGroups = useWholeOps
+			? ow!.groups.filter((g) => (ow!.by_group[g]?.pool.bytes_per_second?.runs ?? 0) > 0)
+			: rw.groups.filter((g) => (rw.by_group[g]?.counted_runs ?? 0) > 0);
+		const whole = computeWindowEconomics(ofEconomics, wholeBasisRuns, wholePcts, "no counted Run in this window", countedWindowGroups);
 		const byGroup: Record<string, EconomicsWindowGroup> = {};
 		for (const group of rw.groups) {
 			const rg = rw.by_group[group]!;
+			const og = ow?.by_group[group];
+			const useGroupOps = preferOps(rg.percentiles.bytes_per_second, og?.pool.bytes_per_second);
+			const groupPcts: RunsWindowPercentiles = useGroupOps
+				? {
+						...rg.percentiles,
+						bytes_per_second: {
+							count: og!.pool.bytes_per_second!.runs,
+							p5: og!.pool.bytes_per_second!.min,
+							p50: og!.pool.bytes_per_second!.p50,
+							p95: og!.pool.bytes_per_second!.max,
+						},
+					}
+				: rg.percentiles;
+			const groupBasisRuns = useGroupOps ? og!.pool.bytes_per_second!.runs : rg.counted_runs;
 			const computed = computeWindowEconomics(
 				ofEconomics,
-				rg.counted_runs,
-				rg.percentiles,
+				groupBasisRuns,
+				groupPcts,
 				"no counted Run in this group in this window",
-				rg.counted_runs > 0 ? [group] : [],
+				groupBasisRuns > 0 ? [group] : [],
 			);
 			byGroup[group] = {
 				covered: computed.covered,

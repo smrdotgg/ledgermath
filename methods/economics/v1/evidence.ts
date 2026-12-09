@@ -33,6 +33,7 @@
  * of a boot name it.
  */
 
+import type { DerivationsFile as OpsFile } from "../../ops/v1/index";
 import { compareText, type FetchBlob, parseDumpIndex, type Run, type RunFile, schemaErrors, schemaValidators } from "../../run";
 import type { DerivationsFile as RunsFile } from "../../runs/v1/output";
 import { eachAtMost } from "../../records";
@@ -80,6 +81,8 @@ export interface Gathered extends VolumeEvidence {
 export interface GatherOptions {
 	/** Blobs fetched at once, at most (default 16). */
 	concurrency?: number;
+	/** Method ops v1's Derivations, when present, so evidence covers any ops v1 throughput Runs chosen by basisOf(). */
+	ops?: OpsFile | null;
 }
 
 /** The dump sections a Run's volume is read from, each parsed from its blob's JSON; undefined when the dump does not name it. */
@@ -567,13 +570,14 @@ export async function gather(files: readonly RunFile[], runs: RunsFile, fetchBlo
 	const cpuEvidence: Record<string, RunCpu> = {};
 	const wantedVolumes: Array<{ id: string; disk: string; run: Run }> = [];
 	const wantedCpu = new Map<string, Run>();
+	const opsBySeries = new Map((options.ops?.derivations ?? []).map((derivation) => [derivation.series.id, derivation]));
 
 	for (const series of runs.derivations) {
 		const { target, benchmark, params, service } = series.series;
 		if (target.provider !== "aws") continue;
 		const profile = profileOf(benchmark, params, service);
 		const ebs = isEbsDisk(profile.disk) ? profile.disk : null;
-		const newestRuns = new Set(basisOf(series, profile).runs.map((cited) => cited.id));
+		const newestRuns = new Set(basisOf(series, profile, opsBySeries.get(series.series.id)).runs.map((cited) => cited.id));
 		const citedById = new Map(series.runs.map((cited) => [cited.id, cited]));
 		// Gather CPU topology for the newest group of every AWS Series, plus every historical group of single-threaded CPU Series
 		// (so sliding windows and by_group use each group's own topology without fetching historical lscpu dumps for disk/network/S3/all-core Series).
