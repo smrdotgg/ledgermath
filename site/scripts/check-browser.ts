@@ -1972,7 +1972,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 							const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
 							if (over > 0) seen.problems.push(`${where}: the page scrolls sideways by ${over} px at 390 px wide`);
 						}
-						const mark = chart.locator("svg [data-open]").first();
+						const mark = chart.locator("svg [data-open]").last();
 						if (opened.has(choice.measure) || (await mark.count()) === 0) continue;
 						opened.add(choice.measure);
 						const label = (await mark.getAttribute("aria-label")) ?? "";
@@ -2186,7 +2186,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 					const name = ((await from.nth(i).textContent()) ?? "").trim();
 					await from.nth(i).click();
 					const where = `/regions, Race, TCP RTT from ${name}, at ${size.name} size`;
-					if ((await chart.count()) === 0) {
+					if ((await chart.locator("svg").count()) === 0) {
 						if ((await view.locator(".rg-none").count()) === 0) seen.problems.push(`${where}: no race and no word why`);
 						continue;
 					}
