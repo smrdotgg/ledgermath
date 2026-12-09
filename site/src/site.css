@@ -257,13 +257,26 @@ tbody:first-of-type .section th { padding-top: 0; }
 .hist { margin: 0; }
 .hist-plot { position: relative; height: 11rem; border-bottom: 1px solid var(--rule); }
 .hist-plot svg { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: calc(100% - 2.2rem); }
+/* The drawer's histogram: as many label rows as its marks need (placeMarks), each a line's height, so no two labels touch. */
+.ins-dist .hist-plot { height: calc(8.5rem + var(--mark-rows, 1) * .8125rem); }
+.ins-dist .hist-plot svg { height: calc(100% - var(--mark-rows, 1) * .8125rem - .3rem); }
 .hist-bars { fill: var(--fg); }
 .hist-mark { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed var(--muted); pointer-events: none; }
 .hist-mark span { position: absolute; top: 0; left: .25rem; font-size: .6875rem; line-height: 1; color: var(--muted); white-space: nowrap; }
 .hist-mark.row1 span { top: .65rem; }
 .hist-mark.row2 span { top: 1.3rem; }
+.ins-dist .hist-mark { top: calc(var(--row, 0) * .8125rem); }
+.ins-dist .hist-mark span { top: 0; }
+.ins-dist .hist-mark.flip span { left: auto; right: .25rem; }
 .hist-axis { position: relative; height: 1.35rem; font-size: .6875rem; color: var(--muted); overflow: hidden; }
 .hist-axis span { position: absolute; top: .3rem; transform: translateX(-50%); white-space: nowrap; }
+/* The minimap under a zoomed histogram: every bin on a log axis, the body drawn above boxed. */
+.hist-mini { margin-top: .35rem; }
+.hist-mini-strip { position: relative; height: 1rem; border-bottom: 1px solid var(--off); }
+.hist-mini-strip svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.hist-mini-strip path { fill: var(--muted); opacity: .55; }
+.hist-mini-win { position: absolute; top: -2px; bottom: -1px; border: 1px solid var(--fg); background: color-mix(in srgb, var(--fg) 7%, transparent); }
+.hist-mini-axis { display: flex; justify-content: space-between; gap: 1rem; padding-top: .2rem; font-size: .625rem; line-height: 1.2; color: var(--muted); }
 /* A loop's Runs: across machines (bars, as a cross-region row's destinations), and over time. */
 .across { margin-bottom: 1.1rem; padding-bottom: 1rem; border-bottom: 1px solid var(--off); }
 .bars { display: grid; gap: .1rem; }
@@ -289,6 +302,10 @@ tbody:first-of-type .section th { padding-top: 0; }
 .trend-y { position: absolute; left: -4.5rem; width: 4.1rem; text-align: right; font-size: .6875rem; line-height: 1; color: var(--muted); white-space: nowrap; }
 .trend-y.top { top: .1rem; }
 .trend-y.bottom { bottom: .1rem; }
+/* A steady trend folds to a strip: one dashed line at the middle value, labelled. */
+.trend.steady .trend-plot { height: 3.25rem; }
+.trend-y.mid { transform: translateY(-50%); color: var(--fg); }
+.trend-badge { margin-left: .6rem; text-transform: none; letter-spacing: 0; vertical-align: 1px; }
 .trend-x { display: flex; justify-content: space-between; margin-left: 4.5rem; padding-top: .3rem; font-size: .6875rem; color: var(--muted); }
 .trend-host { display: inline-flex; align-items: center; gap: .35rem; color: var(--fg); }
 .ins-side section + section { margin-top: .95rem; padding-top: .85rem; border-top: 1px solid var(--off); }
@@ -1236,10 +1253,16 @@ span.flag { cursor: help; }
 /* A drawer's Groups and findings (src/home/Groups.tsx). */
 .gs { margin-bottom: 1rem; padding-bottom: .9rem; border-bottom: 1px solid var(--off); font-size: .8125rem; white-space: normal; }
 .gs-one { margin: 0; font-size: .75rem; }
-.gs-pills { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
-.gs-pill { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .45rem; font: inherit; font-size: .75rem; text-align: left; color: var(--fg); background: none; border: 1px solid var(--rule); padding: .28rem .55rem; cursor: pointer; transition: border-color .2s, background .2s; }
+.gs-pills { display: inline-flex; flex-wrap: wrap; gap: 0; }
+.gs-pill { display: inline-flex; align-items: baseline; gap: .4rem; font: inherit; font-size: .75rem; line-height: 1.25; text-align: left; color: var(--fg); background: none; border: 1px solid var(--rule); padding: .15rem .5rem; cursor: pointer; transition: border-color .2s, background .2s; }
+.gs-pill + .gs-pill { margin-left: -1px; }
+.gs-pill.diff b { color: var(--flag); }
+.gs-why { white-space: nowrap; }
+.gs-row { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .9rem; margin: 0; }
+.gs-lead { font-size: .75rem; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin-right: -.4rem; }
+.gs-row .gs-pill { padding: .1rem .45rem; }
 .gs-pill:hover, .gs-pill:focus-visible { border-color: var(--fg); outline: none; }
-.gs-pill[aria-pressed="true"] { border-color: var(--fg); background: color-mix(in srgb, var(--fg) 8%, transparent); box-shadow: inset 0 -2px 0 var(--fg); }
+.gs-pill[aria-pressed="true"] { position: relative; z-index: 1; border-color: var(--fg); background: color-mix(in srgb, var(--fg) 8%, transparent); box-shadow: inset 0 -2px 0 var(--fg); }
 .gs-diff { color: var(--flag); }
 .gs-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .9rem; margin: .6rem 0 0; }
 .gs-who { font-weight: 600; }
@@ -1269,5 +1292,5 @@ button.trend-group[aria-pressed="true"] span { color: var(--bg); background: var
 @media (max-width: 44rem) {
   .tt-top .win { margin-left: 0; }
   .win { width: 100%; }
-  .gs-pill { flex: 1 1 9rem; }
+  .gs-pills { width: 100%; }
 }
