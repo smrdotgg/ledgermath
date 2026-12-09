@@ -409,7 +409,7 @@ describe("S3 Express never reads as cheaper per TB than its EC2 time says", () =
 	test("the op page's rows say the same", () => {
 		const op = opData("s3_throughput", withFee, data.region, machineOrder);
 		const express = op.rows.find((r) => r.service === "s3_express")!;
-		expect(rowCells(op, express).perTb!.short).toBe("$0.639");
+		expect(rowCells(op, express).perTb!.short).toBe("$0.605");
 		expect(rowCells(op, op.rows.find((r) => r.service === "s3_fixtures")!).perTb!.unit).toBe("/TB EC2");
 	});
 });

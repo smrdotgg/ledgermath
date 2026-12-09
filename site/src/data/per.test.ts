@@ -33,14 +33,15 @@ describe("perOfParams", () => {
 });
 
 describe("perTbSaid", () => {
-	// c8gn.24xlarge, 16 MiB GETs: $0.252/TB of machine time on S3 Standard, $0.165/TB on S3 Express, whose $0.56/TB fee makes it $0.725/TB.
+	// c8gn.24xlarge, 16 MiB GETs: $0.252/TB of machine time on S3 Standard, $0.165/TB on S3 Express, whose $0.00056/GiB fee ($0.522/TB) makes it $0.687/TB.
 	test("S3 Standard says EC2 time alone; S3 Express adds its fee, in the same unit", () => {
 		const standard = perTbSaid("s3_throughput", "s3_fixtures", "usd_per_gb_s", 0.252 * 3.6, null)!;
 		expect(`${standard.short} ${standard.unit}`).toBe("$0.252 /TB EC2");
 		expect(standard.title).toContain("S3 request charges are not included");
 		const express = perTbSaid("s3_throughput", "s3_express", "usd_per_gb_s", 0.165 * 3.6, 0.00056)!;
-		expect(`${express.short} ${express.unit}`).toBe("$0.725 /TB with Express fee");
+		expect(`${express.short} ${express.unit}`).toBe("$0.687 /TB with Express fee");
 		expect(express.title).toContain("S3 Express One Zone retrieval charge");
+		expect(express.title).toContain("10^12 ÷ 2^30");
 		expect(perTbSaid("s3_put_throughput", "s3_express", "usd_per_gb_s", 0.594, 0.00056)!.title).toContain("upload charge");
 	});
 
@@ -52,7 +53,7 @@ describe("perTbSaid", () => {
 
 	test("network throughput adds a cross-AZ charge and says a same-AZ one is $0", () => {
 		const cross = perTbSaid("net_throughput", "net_peer_cross_az", "usd_per_gb_s", 0.36, 0.02)!;
-		expect(`${cross.short} ${cross.unit}`).toBe("$20.1 /TB with transfer fee");
+		expect(`${cross.short} ${cross.unit}`).toBe("$18.7 /TB with transfer fee");
 		const same = perTbSaid("net_throughput", "net_peer_same_az", "usd_per_gb_s", 0.36, 0)!;
 		expect(`${same.short} ${same.unit}`).toBe("$0.1 /TB EC2");
 		expect(same.title).toContain("data transfer charge is $0");
