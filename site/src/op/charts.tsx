@@ -3,35 +3,21 @@
 // histogram and the daily history, a Series' own file once the reader has asked for it. A mark's
 // place is drawing only; every figure it stands for is in its title, with every digit.
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { formatCount, formatDuration, formatMoment, formatRate } from "../data";
+import { formatCount, formatMoment, formatRate } from "../data";
 import { type OpData, type OpRow } from "../data/ops";
-import { exactly, logShare, rate, said, tail } from "../home/format";
-import { barsOf, clip, cutOf, decadeTicks, linearTicks, type Mark, RANGES, range, rangesOf, setRange } from "../home/histogram";
+import { exactly, rate, said, tail } from "../home/format";
+import { barsOf, clip, cutOf, linearTicks, type Mark, RANGES, range, rangesOf, setRange } from "../home/histogram";
 import { colorOf } from "../race/lanes";
+import { historyPlot, logAxis, tailPlot, tickDuration } from "./axes";
 import { historyOf, tallyOf } from "./files";
 import { buildSaturationModel, formatIops, formatSlopeUs, readoutAt, type SaturationCurve, type SaturationModel, saturationHeading, sweepShortLabel, type SweepPoint } from "./saturation";
-import { historyTitle, leadLabel, noP99Note, omittedNote, PERCENTILES, phaseTitle, SPREAD, spreadSubtitle, historySubtitle, spreadTitle, sweepTitle, tailTitle, time } from "./said";
+import { historyTitle, leadLabel, noP99Note, omittedNote, phaseTitle, spreadSubtitle, historySubtitle, spreadTitle, sweepTitle, tailTitle, time } from "./said";
 
 type Scalar = string | number | boolean;
 
 type Loose = Record<string, any>;
 
 export { colorOf } from "../race/lanes";
-
-/** A log axis padded around [LO, HI], and at most about six of its ticks; round linear ones on an axis too narrow for two. */
-function logAxis(lo: number, hi: number) {
-	const l0 = Math.log10(lo);
-	const l1 = Math.log10(Math.max(hi, lo * 1.0001));
-	const pad = Math.max((l1 - l0) * 0.08, 0.05);
-	const a = l0 - pad;
-	const b = l1 + pad;
-	let ticks = decadeTicks(10 ** a, 10 ** b);
-	if (ticks.length < 3) ticks = decadeTicks(10 ** a, 10 ** b, [1, 1.5, 2, 3, 4, 5, 6, 7, 8, 9]);
-	if (ticks.length < 2) ticks = linearTicks(10 ** a, 10 ** b, 4);
-	if (ticks.length > 7) ticks = decadeTicks(10 ** a, 10 ** b, [1]);
-	if (ticks.length > 7) ticks = ticks.filter((_, i) => i % 2 === 0);
-	return { at: (v: number) => logShare(v, a, b), ticks };
-}
 
 const pct = (share: number) => `${(share * 100).toFixed(3)}%`;
 /** An x-axis label's anchor: centred on its tick, but kept inside the axis near either end (a narrow screen clips it otherwise). */
@@ -76,10 +62,6 @@ function XTicks(props: { ticks: readonly number[]; at: (v: number) => number; la
 		</For>
 	);
 }
-const tickDuration = (ns: number) => {
-	const d = formatDuration(ns, { significant: 3 });
-	return `${d.short} ${d.unit}`;
-};
 const tickRate = (bps: number) => said(rate(bps));
 
 // ---------------------------------------------------------------- the tail: P50 → P99.9
@@ -90,17 +72,12 @@ const tickRate = (bps: number) => said(rate(bps));
  * has no per-operation tail; its rows show runs v1's spread across Runs instead (P5, P50, P95).
  */
 export function TailPercentileCurve(props: { op: OpData; rows: () => OpRow[]; color: (row: OpRow) => string; label: (row: OpRow) => string; opOf?: (row: OpRow) => OpData }) {
-	const spread = () => props.rows().every((row) => !row.q);
-	const names = () => (spread() ? SPREAD : PERCENTILES);
-	const pointsOf = (row: OpRow): { name: string; ns: number; i: number }[] => {
-		const values = spread() ? (row.runs ? [row.runs[0], row.runs[1], row.runs[2]] : []) : (row.q ?? []);
-		return values.flatMap((v, i) => (v !== null && v > 0 ? [{ name: names()[i]!, ns: v, i }] : []));
-	};
-	const lines = () => props.rows().map((row) => ({ row, points: pointsOf(row) })).filter((l) => l.points.length > 0);
-	const axis = () => {
-		const all = lines().flatMap((l) => l.points.map((p) => p.ns));
-		return all.length ? logAxis(Math.min(...all), Math.max(...all)) : null;
-	};
+	// Each point at its time per what the table says it per (mutex: per critical section), as its title says it.
+	const plot = createMemo(() => tailPlot(props.op, props.rows(), props.opOf));
+	const spread = () => plot().spread;
+	const names = () => plot().names;
+	const lines = () => plot().lines;
+	const axis = () => plot().axis;
 	const x = (i: number) => (names().length > 1 ? i / (names().length - 1) : 0.5);
 	return (
 		<section class="op-panel" aria-label="Tail">
@@ -120,7 +97,7 @@ export function TailPercentileCurve(props: { op: OpData; rows: () => OpRow[]; co
 											class="op-line"
 											style={{ stroke: props.color(l.row) }}
 											vector-effect="non-scaling-stroke"
-											d={l.points.map((p, k) => `${k ? "L" : "M"}${(x(p.i) * 1000).toFixed(1)} ${((1 - ax().at(p.ns)) * 1000).toFixed(1)}`).join("")}
+											d={l.points.map((p, k) => `${k ? "L" : "M"}${(x(p.i) * 1000).toFixed(1)} ${((1 - ax().at(p.v)) * 1000).toFixed(1)}`).join("")}
 										/>
 									)}
 								</For>
@@ -131,7 +108,7 @@ export function TailPercentileCurve(props: { op: OpData; rows: () => OpRow[]; co
 										{(p) => (
 											<span
 												class="op-dot"
-												style={{ left: pct(x(p.i)), bottom: pct(ax().at(p.ns)), background: props.color(l.row) }}
+												style={{ left: pct(x(p.i)), bottom: pct(ax().at(p.v)), background: props.color(l.row) }}
 												title={spread() ? spreadTitle(props.opOf?.(l.row) ?? props.op, props.label(l.row), p.name, p.ns, l.row) : tailTitle(props.opOf?.(l.row) ?? props.op, props.label(l.row), p.name, p.ns)}
 											/>
 										)}
@@ -811,16 +788,10 @@ const shortDay = (iso: string) => {
  * Series' file.
  */
 export function DailyHistoryChart(props: { op: OpData; held: () => Held[]; color: (row: OpRow) => string; label: (row: OpRow) => string; onLoad: () => void; onRetry: (url: string) => void }) {
-	const lines = () => props.held().flatMap((h) => (h.file ? [{ row: h.row, points: historyOf(props.op, h.row, h.file) }] : [])).filter((l) => l.points.length > 0);
-	const bounds = () => {
-		const pts = lines().flatMap((l) => l.points);
-		if (pts.length === 0) return null;
-		const t0 = Math.min(...pts.map((p) => p.at));
-		const t1 = Math.max(...pts.map((p) => p.at));
-		const first = pts.find((p) => p.at === t0)!;
-		const last = pts.find((p) => p.at === t1)!;
-		return { t0, t1, first, last, y: logAxis(Math.min(...pts.map((p) => p.v)), Math.max(...pts.map((p) => p.v))) };
-	};
+	// Each Run at its time per what the table says it per (mutex: per critical section), as its title says it.
+	const plot = createMemo(() => historyPlot(props.op, props.held().flatMap((h) => (h.file ? [{ row: h.row, points: historyOf(props.op, h.row, h.file) }] : []))));
+	const lines = () => plot().lines;
+	const bounds = () => plot().bounds;
 	const x = (at: number) => {
 		const b = bounds()!;
 		return b.t1 > b.t0 ? (at - b.t0) / (b.t1 - b.t0) : 0.5;
@@ -867,7 +838,7 @@ export function DailyHistoryChart(props: { op: OpData; held: () => Held[]; color
 											<span
 												class="op-dot small"
 												style={{ left: pct(x(p.at)), bottom: pct(b().y.at(p.v)), background: props.color(l.row) }}
-												title={historyTitle(props.op, l.row, props.label(l.row), formatMoment(p.started).full, p.v)}
+												title={historyTitle(props.op, l.row, props.label(l.row), formatMoment(p.started).full, p.ns)}
 											/>
 										)}
 									</For>
