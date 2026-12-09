@@ -5,12 +5,12 @@
 import { formatCount } from "../data";
 import { type Column, type CompareEntry, type CompareSection, entryRow, SHOWDOWNS, type ShowdownCard, type ShowdownData, type ShowdownStatus, statusOf } from "../data/compare";
 import { opMeta, type OpData, type OpRow, speedOf } from "../data/ops";
-import { exactly } from "../home/format";
+import { exactly, type PerTb } from "../home/format";
 import { colorOf, latencyLane, type Race, raceTexts, rateLane } from "../race/lanes";
 import type { Direction, SortValue } from "../tables/sort";
 import { type Cell, type Fig, FIGURE_FIRST, figureSortValue, groupName, hostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowCells, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, sweepTitle, tailTitle, time, valueLabel, configLines, spreadSubtitle } from "../op/said";
 
-export type Units = Pick<OpData, "cost" | "per" | "perCount">;
+export type Units = Pick<OpData, "cost" | "per" | "perCount"> & Partial<Pick<OpData, "benchmark">>;
 
 export const COLUMN_HEAD: Record<Column, string> = { p50: "P50", p99: "P99", tail: "P99/P50", rate: "Rate", cost: "Unit cost" };
 
@@ -20,10 +20,10 @@ export const COLUMN_HEAD: Record<Column, string> = { p50: "P50", p99: "P99", tai
  * percentiles one Method published for the same Series). An entry with no Series has a dash in every
  * column, saying why; an entry whose Series has no figure yet says what it waits for.
  */
-export function entryCells(op: Units | undefined, row: OpRow | null, entry: Pick<CompareEntry, "why" | "pending">): { cells: Record<Column, Cell>; runs: Fig | null } {
+export function entryCells(op: Units | undefined, row: OpRow | null, entry: Pick<CompareEntry, "why" | "pending">): { cells: Record<Column, Cell>; perTb: PerTb | null; runs: Fig | null } {
 	if (!row || !op) {
 		const d: Cell = { why: entry.why ?? "no Series" };
-		return { cells: { p50: d, p99: d, tail: d, rate: d, cost: d }, runs: null };
+		return { cells: { p50: d, p99: d, tail: d, rate: d, cost: d }, perTb: null, runs: null };
 	}
 	const c = rowCells(op, row);
 	const cells: Record<Column, Cell> = { p50: c.p50, p99: c.p99, tail: c.tail, rate: c.rate, cost: c.cost };
@@ -33,7 +33,7 @@ export function entryCells(op: Units | undefined, row: OpRow | null, entry: Pick
 			if (!isFig(cell)) cells[key] = { why: `${cell.why}: ${entry.pending}` };
 		}
 	}
-	return { cells, runs: c.runs };
+	return { cells, perTb: isFig(cells.cost) ? c.perTb : null, runs: c.runs };
 }
 
 /** A column a showdown's table sorts by: every one but the colour's. */
@@ -185,8 +185,8 @@ export function knownWords(show: ShowdownData, machines: readonly Parameters<typ
 			for (const m of machines) if (m.instanceType === row.type) titles.add(hostTitle(m, row.az));
 			if (section.charts.includes("tail")) {
 				for (const [i, ns] of (row.q ?? []).entries()) if (ns !== null) titles.add(tailTitle(op, entry.label, PERCENTILES[i]!, ns));
-				for (const [i, ns] of (row.runs?.slice(0, 3) ?? []).entries()) if (typeof ns === "number") titles.add(spreadTitle(op, entry.label, SPREAD[i]!, ns));
-				texts.add(spreadSubtitle(op));
+				for (const [i, ns] of (row.runs?.slice(0, 3) ?? []).entries()) if (typeof ns === "number") titles.add(spreadTitle(op, entry.label, SPREAD[i]!, ns, row));
+				texts.add(spreadSubtitle(rows[0]!.op, rows.map((r) => r.row)));
 			}
 			if (section.charts.includes("phases")) for (const [phase, ns] of Object.entries(row.phases ?? {})) titles.add(phaseTitle(entry.label, phase, ns));
 			if (section.charts.includes("ladder")) {

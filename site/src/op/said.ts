@@ -3,7 +3,7 @@
 // scripts/check-figures.ts says the same things the same way and holds the page to them.
 import { COST_UNITS, formatBytes, formatCount, formatDuration, formatUsd, type Shown } from "../data";
 import { dimValue, millis, type OpData, type OpRow } from "../data/ops";
-import { costShown, duration, exactly, rate, said, tail } from "../home/format";
+import { costShown, duration, exactly, type PerTb, perTbSaid, rate, said, tail } from "../home/format";
 import { type Direction, grouped, runsSortValue, type SortValue } from "../tables/sort";
 
 type Scalar = string | number | boolean;
@@ -18,18 +18,29 @@ export const isFig = (c: Cell | null): c is Fig => !!c && "short" in c;
 export const PERCENTILES = ["P50", "P90", "P95", "P99", "P99.9"] as const;
 export const SPREAD = ["P5", "P50", "P95"] as const;
 
-/** What a time of runs v1 is per, after "per": one of a repetition's parts where `time` divides by them (mutex: a critical section), else what the repetition is. */
-export const repetitionLabel = (op: Pick<OpData, "per" | "perCount">) => (op.perCount ? op.perCount.of : (op.per ?? "repetition"));
+/**
+ * What a time of runs v1 is per, after "per": one of a repetition's parts where `time` divides by
+ * them (mutex: a critical section), else what the repetition is: the row's own where its params
+ * say (a 16 GiB pass, a byte of a timed net_throughput sample), else the page's.
+ */
+export const repetitionLabel = (op: Pick<OpData, "per" | "perCount">, row?: Pick<OpRow, "per">) => (op.perCount ? op.perCount.of : (row?.per ?? op.per ?? "repetition"));
 
-/** The run-to-run spread chart's subtitle. */
-export const spreadSubtitle = (op: Pick<OpData, "per" | "perCount">) => `time per ${repetitionLabel(op)} across counted Runs`;
+/** What ROWS' runs v1 times are per, where they agree; else the page's word for any of them ("pass"). */
+const sharedRepetition = (op: Pick<OpData, "per" | "perCount">, rows: readonly Pick<OpRow, "per">[]) => {
+	const all = new Set(rows.map((row) => repetitionLabel(op, row)));
+	return all.size === 1 ? [...all][0]! : repetitionLabel(op);
+};
 
-/** The daily history chart's subtitle, for rows of METHOD. */
-export const historySubtitle = (op: Pick<OpData, "per" | "perCount">, method: OpRow["method"] | undefined) => `newest counted Runs, ${method === "runs_v1" ? `time per ${repetitionLabel(op)}` : "each Run's P50"}`;
+/** The run-to-run spread chart's subtitle, for the ROWS it draws. */
+export const spreadSubtitle = (op: Pick<OpData, "per" | "perCount">, rows: readonly Pick<OpRow, "per">[] = []) => `time per ${sharedRepetition(op, rows)} across counted Runs`;
+
+/** The daily history chart's subtitle, for ROWS, the first of METHOD. */
+export const historySubtitle = (op: Pick<OpData, "per" | "perCount">, method: OpRow["method"] | undefined, rows: readonly Pick<OpRow, "per">[] = []) =>
+	`newest counted Runs, ${method === "runs_v1" ? `time per ${sharedRepetition(op, rows)}` : "each Run's P50"}`;
 
 /** What one repetition or operation is, after "per". */
 export const perLabel = (op: Pick<OpData, "per" | "perCount">, row: OpRow) =>
-	op.perCount || row.method === "runs_v1" ? repetitionLabel(op) : row.method === "ops_v1" ? "op" : "request";
+	op.perCount || row.method === "runs_v1" ? repetitionLabel(op, row) : row.method === "ops_v1" ? "op" : "request";
 
 /** A duration the way the row's benchmark says it: per operation, or per one of a repetition's parts (mutex). */
 export const time = (op: Pick<OpData, "perCount">, ns: number, significant = 4): Shown => duration(ns, { perCount: op.perCount ?? undefined }, significant);
@@ -48,7 +59,7 @@ export function tailCell(row: Pick<OpRow, "q">, p50: Cell, p99: Cell): Cell {
 }
 
 /** The cells of a row: P50, P99, P99/P50, rate, unit cost, Runs. */
-export function rowCells(op: Pick<OpData, "cost" | "per" | "perCount">, row: OpRow): { p50: Cell; p99: Cell; tail: Cell; rate: Cell; cost: Cell; runs: Fig } {
+export function rowCells(op: Pick<OpData, "cost" | "per" | "perCount"> & Partial<Pick<OpData, "benchmark">>, row: OpRow): { p50: Cell; p99: Cell; tail: Cell; rate: Cell; cost: Cell; perTb: PerTb | null; runs: Fig } {
 	const per = perLabel(op, row);
 	const p50ns = p50Of(row);
 	const noRun = row.counted === 0 ? "no Run of this Series counts yet" : null;
@@ -84,7 +95,9 @@ export function rowCells(op: Pick<OpData, "cost" | "per" | "perCount">, row: OpR
 		unit: row.failed > 0 ? `+${formatCount(row.failed).full} failed` : "",
 		title: `${formatCount(row.counted).full} counted Runs, ${formatCount(row.failed).full} failed (${row.method.replace("_v", " v")})`,
 	};
-	return { p50, p99, tail: tailCell(row, p50, p99), rate: r, cost: c, runs };
+	// Beneath a throughput row's machine-time cost: what a TB moved costs, with any S3 Express or transfer fee (../home/format's perTbSaid).
+	const perTb = op.benchmark ? perTbSaid(op.benchmark, row.service, op.cost, row.cost, row.fee) : null;
+	return { p50, p99, tail: tailCell(row, p50, p99), rate: r, cost: c, perTb, runs };
 }
 
 /** A figure column of a table of Series (an operation page's, a showdown's) that sorts. */
@@ -186,7 +199,7 @@ export function valueLabel(key: string, value: Scalar | null): string {
 		case "concurrency":
 			return `${value} conn${value === 1 ? "" : "s"}`;
 		case "aged_days":
-			return `aged ${value} d`;
+			return `${value}-day aged`;
 		case "key_pool_size":
 			return `pool of ${value}`;
 		case "streams":
@@ -276,7 +289,7 @@ export function groupName(op: OpData, row: OpRow, filter: Record<string, Scalar 
 export const tailTitle = (op: Pick<OpData, "perCount">, label: string, name: string, ns: number) => `${label}: ${name} ${exactly(time(op, ns))}`;
 
 /** A run-to-run spread point's title, for a benchmark that times a loop. */
-export const spreadTitle = (op: Pick<OpData, "per" | "perCount">, label: string, name: string, ns: number) => `${label}: ${name} ${exactly(time(op, ns))} per ${repetitionLabel(op)}`;
+export const spreadTitle = (op: Pick<OpData, "per" | "perCount">, label: string, name: string, ns: number, row?: Pick<OpRow, "per">) => `${label}: ${name} ${exactly(time(op, ns))} per ${repetitionLabel(op, row)}`;
 
 /** A daily history point's title: the row's figure of one Run, per what the row times. */
 export const historyTitle = (op: OpData, row: OpRow, label: string, moment: string, ns: number) => `${label} · ${moment} · ${exactly(time(op, ns))} per ${perLabel(op, row)}`;

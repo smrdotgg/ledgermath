@@ -17,6 +17,7 @@
  * (scripts/check-figures.ts) and the page itself (src/op/Page.tsx) all import it.
  */
 import { type CoreCost, coreCostOf, shownCost } from "./corecost";
+import { perOfParams } from "./per";
 import { type CostKey, type MethodKey, TIMETABLE_ROWS } from "./timetable";
 import { instanceTypeOf, regionOf, type SeriesRow } from "./tree";
 import { type Flag, rowFlags } from "./windows";
@@ -38,7 +39,7 @@ export type OpMeta = {
 	metric?: string;
 	/** The param a sweep page walks. */
 	sweep?: "queue_depth" | "concurrency";
-	/** What runs v1's time is the time of ("64 B hash"). */
+	/** What runs v1's time is the time of, where every Series of the benchmark agrees ("call"); a Series whose params change it says its own (./per.ts: "64 B hash"). */
 	per?: string;
 	/** Where one repetition is a power-of-ten count of smaller operations (mutex). */
 	perCount?: { count: number; of: string };
@@ -77,14 +78,14 @@ export type OpMeta = {
 
 /** Each benchmark's page, in the home timetable's order of subsystems. A benchmark missing here still gets a page, by its name. */
 export const OP_META: readonly OpMeta[] = [
-	{ benchmark: "hash", title: "Hash 64 bytes", kind: "machine", cost: "compute_usd_per_1m_ops", per: "hash" },
-	{ benchmark: "memory_read", title: "Read memory sequentially", kind: "machine", cost: "usd_per_gb_s", per: "1 GiB pass" },
-	{ benchmark: "memory_read_random", title: "Read memory in random order", kind: "machine", cost: null, per: "1 GiB pass" },
+	{ benchmark: "hash", title: "Hash", kind: "machine", cost: "compute_usd_per_1m_ops", per: "hash" },
+	{ benchmark: "memory_read", title: "Read memory sequentially", kind: "machine", cost: "usd_per_gb_s", per: "pass" },
+	{ benchmark: "memory_read_random", title: "Read memory in random order", kind: "machine", cost: null, per: "pass" },
 	{ benchmark: "memory_latency", title: "Chase pointers across cache and DRAM", kind: "machine", cost: "compute_usd_per_1m_ops", per: "load" },
-	{ benchmark: "memory_write", title: "Write memory", kind: "machine", cost: "usd_per_gb_s", per: "1 GiB pass" },
+	{ benchmark: "memory_write", title: "Write memory", kind: "machine", cost: "usd_per_gb_s", per: "pass" },
 	{ benchmark: "compressed_memory_read", title: "Decode bit-packed integers", kind: "machine", cost: "usd_per_gb_s", per: "256 B block" },
 	{ benchmark: "compress", title: "Compress and decompress JSON", kind: "machine", cost: "usd_per_gb_s", per: "buffer" },
-	{ benchmark: "sort", title: "Sort 1 MiB", kind: "machine", cost: "compute_usd_per_1m_ops", per: "1 MiB sort" },
+	{ benchmark: "sort", title: "Sort", kind: "machine", cost: "compute_usd_per_1m_ops", per: "sort" },
 	{ benchmark: "mutex", title: "Lock and unlock a mutex", kind: "machine", cost: "compute_usd_per_1m_ops", perCount: { count: 10000, of: "critical section" } },
 	{ benchmark: "context_switch", title: "Thread handoff and context switch", kind: "machine", cost: "compute_usd_per_1m_ops", per: "handoff" },
 	{ benchmark: "syscall", title: "System call", kind: "machine", cost: "compute_usd_per_1m_ops", per: "call" },
@@ -97,9 +98,9 @@ export const OP_META: readonly OpMeta[] = [
 	{ benchmark: "disk_read_io_uring", title: "Disk read with io_uring", kind: "sweep", sweep: "queue_depth", cost: "usd_per_10k_iops", metric: "io_uring_read_latency" },
 	{ benchmark: "disk_write_io_uring", title: "Durable disk write with io_uring", kind: "sweep", sweep: "queue_depth", cost: "usd_per_10k_iops", metric: "io_uring_write_latency" },
 	{ benchmark: "net_rtt", title: "TCP round trip between machines", kind: "service", cost: "transfer_usd_per_gb", metric: "rtt" },
-	{ benchmark: "net_throughput", title: "TCP throughput between machines", kind: "service", cost: "usd_per_gb_s", per: "sample" },
+	{ benchmark: "net_throughput", title: "TCP throughput between machines", kind: "service", cost: "usd_per_gb_s", per: "repetition" },
 	{ benchmark: "net_region_mesh", title: "TCP connect between Regions", kind: "service", cost: null, metric: "tcp_rtt" },
-	{ benchmark: "ec2_launch_probe", title: "Launch an EC2 instance", kind: "machine", cost: null, metric: "ec2_probe_latency" },
+	{ benchmark: "ec2_launch_probe", title: "EC2 Spot price API", kind: "machine", cost: null, metric: "ec2_probe_latency" },
 	{ benchmark: "http_head", title: "S3 HEAD", kind: "service", cost: "usd_per_1m_ops", prefer: "s3-head", open: ["connection"] },
 	{ benchmark: "http_get", title: "S3 GET", kind: "service", cost: "usd_per_1m_ops", prefer: "s3-get", open: ["connection"] },
 	{ benchmark: "http_put", title: "S3 PUT", kind: "service", cost: "usd_per_1m_ops", prefer: "s3-put-cas", open: ["service", "condition"] },
@@ -219,9 +220,13 @@ export type OpRow = {
 	cost: number | null;
 	/** A single-threaded CPU Series' figure on each basis and the box's topology (./corecost.ts); absent for any other Series, and on a tree written before the API gave them. */
 	core?: CoreCost;
+	/** Economics v1's transfer_usd_per_gb: the AWS charge per GB the bytes carry beside machine time (S3 Express, cross-AZ); absent where it gives none. */
+	fee?: number;
 	/** Each request phase's own P50 (requests v1 and v2), in nanoseconds. */
 	phases: Record<string, number> | null;
 	newest: string | null;
+	/** What its runs v1 time is per, where its params say (./per.ts: "16 GiB pass", "byte"); absent where the page's `per` stands. */
+	per?: string;
 	/** What tells it from Series the filters do not tell it from (a setup param): "duration_ms 3000". */
 	note?: string;
 	/** What its P50 is flagged with in the page's window (./windows.ts): absent when nothing. */
@@ -238,6 +243,7 @@ export type OpData = {
 	metric: string | null;
 	sweep: string | null;
 	cost: CostKey | null;
+	/** What runs v1's time is per: what every row says (./per.ts), else OP_META's word for any of them ("pass"). */
 	per: string | null;
 	perCount: { count: number; of: string } | null;
 	/** Params every Series of the benchmark has, with one value. */
@@ -418,6 +424,7 @@ function rowOf(meta: OpMeta, row: SeriesRow): OpRow {
 	const e = d.economics_v1 as Loose | undefined;
 	const figures = e?.covered ? (e.figures as Loose) : null;
 	const core = coreCostOf(e, meta.cost);
+	const fee = figures ? num(figures.transfer_usd_per_gb) : null;
 	return {
 		id: row.id,
 		url: row.url,
@@ -437,6 +444,7 @@ function rowOf(meta: OpMeta, row: SeriesRow): OpRow {
 		rate: rateFigure,
 		cost: shownCost(meta.cost && figures ? num(figures[meta.cost]) : null, core),
 		...(core ? { core } : {}),
+		...(fee !== null ? { fee } : {}),
 		phases,
 		newest: (row.newest_run_started_at as string | undefined) ?? null,
 		...(rowFlags(row) ? { flags: rowFlags(row) } : {}),
@@ -502,7 +510,10 @@ export function opData(benchmark: string, series: readonly SeriesRow[], home: st
 	}
 	mine.forEach((row, i) => {
 		for (const key of varying) if (key in row.params) rows[i]!.p[key] = row.params[key]!;
+		const per = perOfParams(benchmark, row.params);
+		if (per !== null) rows[i]!.per = per;
 	});
+	const pers = new Set(rows.map((row) => row.per ?? meta.per ?? null));
 
 	// Expose AZ as a filter/badge dim whenever any single Region has Series from multiple Availability Zones.
 	const azsByRegion = new Map<string, Set<string>>();
@@ -630,7 +641,7 @@ export function opData(benchmark: string, series: readonly SeriesRow[], home: st
 		metric: meta.metric ?? null,
 		sweep: meta.sweep && dims.some((dim) => dim.key === meta.sweep) ? meta.sweep : null,
 		cost: meta.cost,
-		per: meta.per ?? null,
+		per: pers.size === 1 ? [...pers][0]! : (meta.per ?? null),
 		perCount: meta.perCount ?? null,
 		fixed,
 		implied,

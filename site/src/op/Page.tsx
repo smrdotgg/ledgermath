@@ -200,6 +200,13 @@ export default function OpPage(props: { data: PageData; op: OpData; about: About
 				<Show when={op.cost}>
 					<td class="num cost">
 						<Fig cell={cells.cost} />
+						<Show when={cells.perTb}>
+							{(t) => (
+								<span class="per-tb" title={t().title}>
+									{t().short} <span class="u">{t().unit}</span>
+								</span>
+							)}
+						</Show>
 					</td>
 				</Show>
 				<td class="num runs-n">

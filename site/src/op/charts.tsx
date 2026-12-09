@@ -105,7 +105,7 @@ export function TailPercentileCurve(props: { op: OpData; rows: () => OpRow[]; co
 		<section class="op-panel" aria-label="Tail">
 			<div class="ins-title">
 				<h3>{spread() ? "Run-to-run spread" : "Tail: P50 → P99.9"}</h3>
-				<span class="muted small">{spread() ? spreadSubtitle(props.op) : "per operation, log scale"}</span>
+				<span class="muted small">{spread() ? spreadSubtitle(props.op, props.rows()) : "per operation, log scale"}</span>
 			</div>
 			<Show when={axis()} fallback={<p class="muted op-empty">Check a row with a figure to draw it here.</p>}>
 				{(ax) => (
@@ -131,7 +131,7 @@ export function TailPercentileCurve(props: { op: OpData; rows: () => OpRow[]; co
 											<span
 												class="op-dot"
 												style={{ left: pct(x(p.i)), bottom: pct(ax().at(p.ns)), background: props.color(l.row) }}
-												title={(spread() ? spreadTitle : tailTitle)(props.opOf?.(l.row) ?? props.op, props.label(l.row), p.name, p.ns)}
+												title={spread() ? spreadTitle(props.opOf?.(l.row) ?? props.op, props.label(l.row), p.name, p.ns, l.row) : tailTitle(props.opOf?.(l.row) ?? props.op, props.label(l.row), p.name, p.ns)}
 											/>
 										)}
 									</For>
@@ -481,7 +481,7 @@ export function DailyHistoryChart(props: { op: OpData; held: () => Held[]; color
 		<section class="op-panel" aria-label="Over time">
 			<div class="ins-title">
 				<h3>Over time</h3>
-				<span class="muted small">{waiting() > 0 ? "loading…" : historySubtitle(props.op, props.held()[0]?.row.method)}</span>
+				<span class="muted small">{waiting() > 0 ? "loading…" : historySubtitle(props.op, props.held()[0]?.row.method, props.held().map((h) => h.row))}</span>
 			</div>
 			<Show when={idle() > 0}>
 				<p class="op-ask">

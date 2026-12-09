@@ -83,7 +83,7 @@ describe("core-aware unit costs on a layout 4 tree (fixtures/layout4.ts: economi
 	test("an I/O Series and a multi-threaded one keep the whole box's cost; a one-thread memory read is per core", () => {
 		expect(page("op/disk_read_random/index.html")).toMatch(/title="\$[\d.]+ USD per hour per 10,000 IOPS \(economics v1, usd_per_10k_iops\)"/);
 		const machine = page("machines/c8i.2xlarge/index.html");
-		expect(machine).toMatch(/title="\$[\d.]+ USD per hour per GB\/s of the rate \(economics v1, usd_per_gb_s\)"/);
+		expect(machine).toMatch(/title="\$[\d.]+ USD of machine time per hour per GB\/s of the rate \(economics v1, usd_per_gb_s\)"/);
 		expect(machine).toContain("/GB/s·h·core");
 	});
 	test("the drawers pack keeps the bases: m5.large's 30 days with the API's reason", () => {

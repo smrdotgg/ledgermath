@@ -99,7 +99,7 @@ import { overlaps, type Flag, rowFlags, type SiteWindow, WINDOW_LABELS, windowed
 import { matchesRow } from "../src/data/timetable";
 import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
 import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
-import { costShown, duration, exactly, rate, roundCounts, said, tail } from "../src/home/format";
+import { costShown, duration, exactly, type PerTb, perTbSaid, rate, roundCounts, said, tail } from "../src/home/format";
 import { basisFigure } from "../src/data/corecost";
 import { COMPARE, FINDINGS, HOME, MACHINES, MATH, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
 import { MATH_OPS, mathCatalog } from "../src/math/catalog";
@@ -406,7 +406,8 @@ export function checkFigures(
 				const picked = pickRef(row);
 				const cell = picked.cell;
 				const host = picked.index >= 0 ? machines[picked.index] : undefined;
-				const perLabel = row.perCount ? `/ ${row.perCount.of}` : row.per ? `/ ${row.per}` : cell?.method === "ops_v1" ? "/ op" : "/ request";
+				const per = cell?.per ?? row.per;
+				const perLabel = row.perCount ? `/ ${row.perCount.of}` : per ? `/ ${per}` : cell?.method === "ops_v1" ? "/ op" : "/ request";
 
 				// P50 cell
 				const p50Td = tds[0]!;
@@ -486,6 +487,8 @@ export function checkFigures(
 					const expectedWhy = !row.cost ? "No unit cost for this benchmark" : cell ? "Not covered by pricing" : picked.absent;
 					checkDash(costTd, expectedWhy, `${whereRow} Unit cost`);
 				}
+				for (const p of perTbProblems(costTd, cell ? perTbSaid(row.benchmark, cell.service ?? null, row.cost, cell.cost, cell.fee) : null, `${whereRow} Unit cost`, claimedTitles)) say(p);
+				if (cell && perTbSaid(row.benchmark, cell.service ?? null, row.cost, cell.cost, cell.fee)) figures += 1;
 
 				// Host cell
 				const hostTd = tds[4]!;
@@ -654,6 +657,23 @@ export function checkFigures(
 	}
 
 	return { problems, figures, prices: priceCount, rounds: roundCount, dashes };
+}
+
+/**
+ * What is wrong with the per-TB line (.per-tb) of a Unit cost cell EL: where WANT is one
+ * (../src/home/format's perTbSaid), its words and title as it says them; where WANT is null, no
+ * such line at all. The line's title is claimed in CLAIMED, so its digits are known.
+ */
+export function perTbProblems(el: Element, want: PerTb | null, where: string, claimed: Set<Element>): string[] {
+	const line = elements(el, (e) => hasClass(e, "per-tb"))[0];
+	if (line) claimed.add(line);
+	if (!want) return line ? [`${where} shows a cost per TB, ${JSON.stringify(normalizeSpace(textOf(line)))}; expected none`] : [];
+	const text = `${want.short} ${want.unit}`;
+	if (!line) return [`${where} has no cost per TB; expected ${JSON.stringify(text)}`];
+	const problems: string[] = [];
+	if (normalizeSpace(textOf(line)) !== text) problems.push(`${where} cost per TB shows ${JSON.stringify(normalizeSpace(textOf(line)))}; expected ${JSON.stringify(text)}`);
+	if ((line.attributes.get("title") ?? "") !== want.title) problems.push(`${where} cost per TB title is ${JSON.stringify(line.attributes.get("title") ?? "")}; expected ${JSON.stringify(want.title)}`);
+	return problems;
 }
 
 // ---------------------------------------------------------------- every table: its heads sort, and a P50 and a P99 come with their ratio
@@ -848,11 +868,11 @@ export function checkOpFigures(html: string, tree: Tree, benchmark: string, repo
 	for (const row of checkedRows) {
 		texts.add(label(row));
 		for (const [i, ns] of (row.q ?? []).entries()) if (ns !== null) titles.add(tailTitle(op, label(row), PERCENTILES[i]!, ns));
-		for (const [i, ns] of (row.runs?.slice(0, 3) ?? []).entries()) if (typeof ns === "number") titles.add(spreadTitle(op, label(row), SPREAD[i]!, ns));
+		for (const [i, ns] of (row.runs?.slice(0, 3) ?? []).entries()) if (typeof ns === "number") titles.add(spreadTitle(op, label(row), SPREAD[i]!, ns, row));
 		for (const [phase, ns] of Object.entries(row.phases ?? {})) titles.add(phaseTitle(label(row), phase, ns));
 	}
-	texts.add(spreadSubtitle(op));
-	for (const row of checkedRows) texts.add(historySubtitle(op, row.method));
+	texts.add(spreadSubtitle(op, checkedRows));
+	for (const row of checkedRows) texts.add(historySubtitle(op, row.method, checkedRows));
 	// The race of the checked rows, coloured as the page colours them (src/op/Page.tsx).
 	const race = opRace(op, checkedRows, label, (row) => colorOf(Math.max(0, op.checked.indexOf(row.id))));
 	if (race) for (const t of raceTexts(race)) texts.add(t);
@@ -924,6 +944,10 @@ export function checkOpFigures(html: string, tree: Tree, benchmark: string, repo
 					else dashes += 1;
 				}
 				if (span) claimedTitles.add(span);
+				if (cell === cells.cost) {
+					for (const p of perTbProblems(td, cells.perTb, `${where} Unit cost`, claimedTitles)) say(p);
+					if (cells.perTb) figures += 1;
+				}
 			});
 			const runs = nums[expected.length]!;
 			const runsSpan = children(runs, "span")[0];
@@ -1116,13 +1140,16 @@ export function checkCompareFigures(html: string, tree: Tree, slug: string | nul
 				const badges = elements(tr, (e) => hasClass(e, "badge")).map((b) => normalizeSpace(textOf(b)));
 				const wantBadges = [...entry.badges, ...(entry.machine && entry.machine !== entry.preferred ? [`instead of ${entry.preferred}`] : [])];
 				if (badges.join(" | ") !== wantBadges.join(" | ")) say(`${where} has badges ${JSON.stringify(badges)}; expected ${JSON.stringify(wantBadges)}`);
-				const { cells, runs } = entryCells(op, row, entry);
+				const { cells, perTb, runs } = entryCells(op, row, entry);
 				const nums = children(tr, "td").filter((td) => hasClass(td, "num"));
 				if (nums.length !== section.columns.length + 1) {
 					say(`${where} has ${nums.length} figure cells; expected ${section.columns.length + 1}`);
 					return;
 				}
-				section.columns.forEach((c, j) => checkCell(nums[j], cells[c], `${where} ${COLUMN_HEAD[c]}`));
+				section.columns.forEach((c, j) => {
+					checkCell(nums[j], cells[c], `${where} ${COLUMN_HEAD[c]}`);
+					if (nums[j]) for (const p of perTbProblems(nums[j]!, c === "cost" ? perTb : null, `${where} ${COLUMN_HEAD[c]}`, claimedTitles)) say(p);
+				});
 				const runsEl = nums[section.columns.length]!;
 				const runsSpan = children(runsEl, "span")[0];
 				if (runs) {
@@ -1144,7 +1171,7 @@ export function checkCompareFigures(html: string, tree: Tree, slug: string | nul
 					"tail",
 					rows.flatMap(({ entry, row, op }) => {
 						const values = spread ? (row.runs ? [row.runs[0], row.runs[1], row.runs[2]] : []) : (row.q ?? []);
-						return values.flatMap((v, i) => (typeof v === "number" && v > 0 ? [spread ? spreadTitle(op, entry.label, SPREAD[i]!, v) : tailTitle(op, entry.label, PERCENTILES[i]!, v)] : []));
+						return values.flatMap((v, i) => (typeof v === "number" && v > 0 ? [spread ? spreadTitle(op, entry.label, SPREAD[i]!, v, row) : tailTitle(op, entry.label, PERCENTILES[i]!, v)] : []));
 					}),
 				]);
 			}

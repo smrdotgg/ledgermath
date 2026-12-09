@@ -71,11 +71,11 @@ const S3_GET_AGED = (connection: "reused" | "new"): MatrixDef => ({
 	def: {
 		key: `regions-s3-get-aged-${connection}`,
 		subsystem: "s3",
-		label: `S3 Standard GET 4 KiB, 48h-aged object, ${connection} connection`,
+		label: `S3 Standard GET 4 KiB, 2-day-aged object, ${connection} connection`,
 		benchmark: "http_get",
 		params: { auth: "sigv4", connection, object_bytes: 4096, aged_days: 2 },
 		cost: "usd_per_1m_ops",
-		badges: ["Standard", connection, "4 KiB", "48h aged", "read once"],
+		badges: ["Standard", connection, "4 KiB", "2-day aged", "read once"],
 		ref: [MATRIX_MACHINE],
 		pending: "aged Runs count once objects seeded two days earlier exist",
 	},

@@ -229,6 +229,9 @@ tbody:first-of-type .section th { padding-top: 0; }
 .tt .badge { flex: none; font-size: .72rem; line-height: 1.35; color: var(--muted); background: none; border: 0; padding: 0; white-space: nowrap; }
 .tt .badge + .badge::before { content: "·"; margin: 0 .35rem; color: var(--rule); }
 .num .u { color: var(--muted); font-size: .8125rem; }
+/* Beneath a throughput row's machine-time cost: the cost per TB, EC2 alone or with the S3 Express or transfer fee (home/format.ts perTbSaid). */
+.per-tb { display: block; margin-top: .12rem; font-size: .72rem; line-height: 1.35; color: var(--muted); white-space: normal; }
+.num .per-tb .u { font-size: inherit; }
 .mult { margin-left: .4rem; font-size: .6875rem; padding: .05rem .28rem; border: 1px solid var(--rule); color: var(--muted); }
 .wide .mult { color: var(--bg); background: var(--fg); border-color: var(--fg); }
 .host { font-size: .8125rem; color: var(--muted); }
