@@ -177,8 +177,8 @@ function formatSegments(f: Loose, kind: string, row?: Pick<TimetableRow, "perCou
 			return [pctSeg(f.pct_change, f.direction), { text: ` after ${cause}${transition}: ` }, durSeg(f.before.median_ns, row, true), { text: " → " }, durSeg(f.after.median_ns, row, true)];
 		}
 		case "best_value": {
-			if (!isNum(f.advantage) || !isNum(f.leader?.value) || !isNum(f.runner_up?.value) || !isStr(f.runner_up?.instance_type)) return null;
-			return [advSeg(f.advantage), { text: ` than ${f.runner_up.instance_type} (` }, usdSeg(f.leader.value, true), { text: " vs " }, usdSeg(f.runner_up.value, false), { text: ")" }];
+			if (!isNum(f.advantage) || !isNum(f.leader?.value) || !isNum(f.runner_up?.value) || !isStr(f.leader?.instance_type) || !isStr(f.runner_up?.instance_type)) return null;
+			return [{ text: f.leader.instance_type, strong: true }, { text: " is " }, advSeg(f.advantage), { text: ` than ${f.runner_up.instance_type} (` }, usdSeg(f.leader.value, true), { text: " vs " }, usdSeg(f.runner_up.value, false), { text: ")" }];
 		}
 		default:
 			return null;

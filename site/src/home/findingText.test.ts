@@ -288,11 +288,11 @@ describe("formatFinding", () => {
 		expect(res.label).toBe("Best value");
 		expect(res.flagClass).toBe("groups");
 		expect(res.group).toBeNull();
-		expect(textOf(res.segments)).toBe("2.51× cheaper than c8i.2xlarge ($0.00123 vs $0.00309)");
-		expect(strongTexts(res.segments)).toEqual(["2.51× cheaper", "$0.00123"]);
-		expect(res.segments[0]?.title).toBe("2.5142× cheaper");
-		expect(res.segments[2]?.title).toBe("$0.001234");
-		expect(res.segments[4]?.title).toBeUndefined();
+		expect(textOf(res.segments)).toBe("c8g.2xlarge is 2.51× cheaper than c8i.2xlarge ($0.00123 vs $0.00309)");
+		expect(strongTexts(res.segments)).toEqual(["c8g.2xlarge", "2.51× cheaper", "$0.00123"]);
+		expect(res.segments[2]?.title).toBe("2.5142× cheaper");
+		expect(res.segments[4]?.title).toBe("$0.001234");
+		expect(res.segments[6]?.title).toBeUndefined();
 	});
 
 	test("scales durations using row.perCount", () => {
