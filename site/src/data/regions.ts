@@ -204,25 +204,32 @@ function isCountedMatrixCell(def: RowDef, to: (destination: string) => Partial<R
 	return cell.counted > 0 && cell.absent === null;
 }
 
+/** Majority of origin Regions required before the preferred matrix machine takes over from the fallback (4 of 7). */
+const READY_ORIGINS = Math.ceil(AWS_REGIONS.length / 2);
+
 /**
- * Picks the machine type for `/regions` matrices so switching hardware rolls out with zero downtime:
+ * Picks the machine type for `/regions` matrices so switching hardware rolls out cleanly even when
+ * one or more Regions lack capacity:
  * 1. The first candidate in `MATRIX_MACHINES` that has counted cells (`counted > 0 && absent === null`)
- *    across all 49 of 49 origin×destination pairs in every core non-aged matrix (`READY_MATRIX_KEYS`:
- *    `s3-throughput-16`, `s3-throughput-64`, `s3-get-reused`, `tcp-rtt`).
- * 2. Otherwise (e.g. partial `1d` rollout or small unit-test fixtures that do not span all 49 cells),
- *    the candidate in `MATRIX_MACHINES` with the most counted cells across `READY_MATRIX_KEYS`,
- *    breaking ties by total matched cells across `MATRICES`, then by `MATRIX_MACHINES` preference order.
+ *    for all 7 destinations from at least a majority of origin Regions (`READY_ORIGINS`, 4 of 7) across
+ *    every core non-aged matrix (`READY_MATRIX_KEYS`: `s3-throughput-16`, `s3-throughput-64`,
+ *    `s3-get-reused`, `tcp-rtt`). Missing origin Regions render as dashes (`—`) until they run.
+ * 2. Otherwise (e.g. early rollout or small unit-test fixtures), the candidate in `MATRIX_MACHINES`
+ *    with the most counted cells across `READY_MATRIX_KEYS`, breaking ties by total matched cells
+ *    across `MATRICES`, then by `MATRIX_MACHINES` preference order.
  * 3. Otherwise (no candidate matches any matrix Series), `MATRIX_MACHINE`.
  */
 export function pickMatrixMachine(series: readonly SeriesRow[]): string {
 	const ready = MATRICES.filter((m) => READY_MATRIX_KEYS.includes(m.key));
 	for (const machine of MATRIX_MACHINES) {
-		const complete = ready.every(({ def, to }) =>
-			AWS_REGIONS.every((origin) =>
+		let completeOrigins = 0;
+		for (const origin of AWS_REGIONS) {
+			const originReady = ready.every(({ def, to }) =>
 				AWS_REGIONS.every((destination) => isCountedMatrixCell(def, to, series, machine, origin, destination)),
-			),
-		);
-		if (complete) return machine;
+			);
+			if (originReady) completeOrigins++;
+		}
+		if (completeOrigins >= READY_ORIGINS) return machine;
 	}
 	let best: { machine: string; counted: number; matched: number } | null = null;
 	for (const machine of MATRIX_MACHINES) {
