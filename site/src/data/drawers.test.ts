@@ -327,6 +327,211 @@ describe("trimSeries", () => {
 		expect("path_taken" in trimmed.derivations.runs_v1.newest_points[0]).toBe(false);
 	});
 
+	test("trims findings v2 for all 6 kinds: keeps compact structured fields, drops summary and heavy evidence", () => {
+		const noise = {
+			series_id: "s1",
+			url: "https://api.ledgermath.com/v1/series/s1.json",
+			benchmark: "hash",
+			params: { algorithm: "sha256" },
+			build: "static",
+			service: null,
+			target: { provider: "aws", instance_type: "c8i.2xlarge" },
+			summary: "Verbose prose summary that should be dropped",
+		};
+		const findings = [
+			{
+				...noise,
+				id: "f-levels",
+				kind: "multimodal_levels",
+				severity: "high",
+				started_at: "2026-12-01T00:00:00Z",
+				ended_at: "2026-12-07T00:00:00Z",
+				group: "A",
+				k: 2,
+				runs: 10,
+				variance_explained: 0.96,
+				levels: [
+					{ median_ns: 212_000, min_ns: 210_000, max_ns: 214_000, runs: 4, share: 0.4, mad_ns: 500, run_ids: ["r1", "r2"] },
+					{ median_ns: 242_700, min_ns: 240_000, max_ns: 245_000, runs: 6, share: 0.6, mad_ns: 600, run_ids: ["r3", "r4"] },
+					{ median_ns: Number.NaN, runs: 1 },
+				],
+			},
+			{
+				...noise,
+				id: "f-step",
+				kind: "cloud_step",
+				severity: "medium",
+				started_at: "2026-12-05T00:00:00Z",
+				ended_at: "2026-12-07T00:00:00Z",
+				group: "A",
+				pct_change: 18.4,
+				direction: "slower",
+				variance_explained: 0.91,
+				before: { runs: 5, median_ns: 212_000, mad_ns: 400, first_run: "r1", last_run: "r5" },
+				after: { group: "A", runs: 4, median_ns: 251_000, mad_ns: 500, first_run: "r6", last_run: "r9" },
+			},
+			{
+				...noise,
+				id: "f-drift",
+				kind: "cloud_drift",
+				severity: "medium",
+				started_at: "2026-12-04T00:00:00Z",
+				ended_at: "2026-12-07T00:00:00Z",
+				group: "A",
+				window: "tail",
+				pct_change: 21.4,
+				direction: "slower",
+				z_score: 4.5,
+				robust_z_score: 5.1,
+				recent: { runs: 4, median_ns: 1_230_000, run_ids: ["r7", "r8", "r9", "r10"] },
+				baseline: { runs: 12, median_ns: 1_020_000, mad_ns: 1000, stddev_ns: 1500, first_run: "r1", last_run: "r6" },
+			},
+			{
+				...noise,
+				id: "f-spike",
+				kind: "transient_spike",
+				severity: "high",
+				started_at: "2026-12-03T00:00:00Z",
+				ended_at: "2026-12-04T00:00:00Z",
+				group: "B",
+				pct_change: 41.5,
+				direction: "slower",
+				z_score: 6.2,
+				robust_z_score: 7.4,
+				spike: { runs: 2, median_ns: 300_000, run_ids: ["r4", "r5"] },
+				baseline: { runs: 10, median_ns: 212_000, mad_ns: 300, stddev_ns: 450 },
+			},
+			{
+				...noise,
+				id: "f-shift",
+				kind: "code_or_kernel_shift",
+				severity: "info",
+				started_at: "2026-12-02T00:00:00Z",
+				ended_at: "2026-12-07T00:00:00Z",
+				cause: "kernel",
+				pct_change: -9.4,
+				direction: "faster",
+				changed_facts: ["kernel"],
+				before: { group: "A", runs: 5, median_ns: 234_000, mad_ns: 400, first_run_started_at: "a", newest_run_started_at: "b" },
+				after: { group: "B", runs: 6, median_ns: 212_000, mad_ns: 350, first_run_started_at: "c", newest_run_started_at: "d" },
+			},
+			{
+				...noise,
+				id: "f-value",
+				kind: "best_value",
+				severity: "high",
+				started_at: "2026-12-07T00:00:00Z",
+				ended_at: "2026-12-07T00:00:00Z",
+				metric: "compute_usd_per_1m_ops",
+				unit: "USD per 1M ops",
+				advantage: 2.51,
+				candidates: 4,
+				instance_types: ["c8g.2xlarge", "c8i.2xlarge", "m5.large"],
+				leader: { series_id: "s1", instance_type: "c8g.2xlarge", value: 0.00123, formula: "f1", citations: [citation] },
+				runner_up: { series_id: "s2", instance_type: "c8i.2xlarge", value: 0.00309, formula: "f2", citations: [citation] },
+			},
+		];
+
+		const t = trimSeries({ ...FILE, derivations: { findings_v2: { method: { name: "findings", version: 2 }, findings } } });
+		expect(t.derivations.findings_v2.findings).toEqual([
+			{
+				id: "f-levels",
+				kind: "multimodal_levels",
+				severity: "high",
+				started_at: "2026-12-01T00:00:00Z",
+				ended_at: "2026-12-07T00:00:00Z",
+				group: "A",
+				levels: [
+					{ median_ns: 212_000, runs: 4 },
+					{ median_ns: 242_700, runs: 6 },
+				],
+			},
+			{
+				id: "f-step",
+				kind: "cloud_step",
+				severity: "medium",
+				started_at: "2026-12-05T00:00:00Z",
+				ended_at: "2026-12-07T00:00:00Z",
+				group: "A",
+				pct_change: 18.4,
+				direction: "slower",
+				before: { median_ns: 212_000, runs: 5 },
+				after: { group: "A", median_ns: 251_000, runs: 4 },
+			},
+			{
+				id: "f-drift",
+				kind: "cloud_drift",
+				severity: "medium",
+				started_at: "2026-12-04T00:00:00Z",
+				ended_at: "2026-12-07T00:00:00Z",
+				group: "A",
+				pct_change: 21.4,
+				direction: "slower",
+				window: "tail",
+				recent: { median_ns: 1_230_000, runs: 4 },
+				baseline: { median_ns: 1_020_000, runs: 12 },
+			},
+			{
+				id: "f-spike",
+				kind: "transient_spike",
+				severity: "high",
+				started_at: "2026-12-03T00:00:00Z",
+				ended_at: "2026-12-04T00:00:00Z",
+				group: "B",
+				pct_change: 41.5,
+				direction: "slower",
+				spike: { median_ns: 300_000, runs: 2 },
+				baseline: { median_ns: 212_000, runs: 10 },
+			},
+			{
+				id: "f-shift",
+				kind: "code_or_kernel_shift",
+				severity: "info",
+				started_at: "2026-12-02T00:00:00Z",
+				ended_at: "2026-12-07T00:00:00Z",
+				cause: "kernel",
+				pct_change: -9.4,
+				direction: "faster",
+				before: { group: "A", median_ns: 234_000, runs: 5 },
+				after: { group: "B", median_ns: 212_000, runs: 6 },
+			},
+			{
+				id: "f-value",
+				kind: "best_value",
+				severity: "high",
+				started_at: "2026-12-07T00:00:00Z",
+				ended_at: "2026-12-07T00:00:00Z",
+				metric: "compute_usd_per_1m_ops",
+				advantage: 2.51,
+				leader: { instance_type: "c8g.2xlarge", value: 0.00123 },
+				runner_up: { instance_type: "c8i.2xlarge", value: 0.00309 },
+			},
+		]);
+
+		const json = JSON.stringify(t.derivations.findings_v2);
+		for (const gone of ['"summary"', '"run_ids"', '"mad_ns"', '"stddev_ns"', '"z_score"', '"robust_z_score"', '"variance_explained"', '"citations"', '"formula"', '"first_run"', '"last_run"', '"instance_types"', '"series_id"', '"benchmark"', '"params"']) {
+			expect(json).not.toContain(gone);
+		}
+	});
+
+	test("keeps summary as fallback for unrecognized finding kinds or incomplete structured fields", () => {
+		const findings = [
+			{ id: "u1", kind: "future_kind", severity: "info", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", group: "A", summary: "Future finding prose", extra: 123 },
+			{ id: "i1", kind: "multimodal_levels", severity: "medium", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", group: "A", summary: "Only one valid level", levels: [{ median_ns: 100, runs: 4 }] },
+			{ id: "i2", kind: "code_or_kernel_shift", severity: "medium", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", cause: "unknown_cause", pct_change: 10, direction: "slower", before: { group: "A", median_ns: 100 }, after: { group: "B", median_ns: 110 }, summary: "Shift fallback" },
+			{ id: "i3", kind: "best_value", severity: "high", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", advantage: 2.0, leader: { instance_type: "a", value: 1 }, runner_up: { value: 2 }, summary: "Missing runner_up type" },
+			{ id: "i4", kind: "best_value", severity: "high", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", advantage: 2.0, leader: { value: 1 }, runner_up: { instance_type: "b", value: 2 }, summary: "Missing leader type" },
+		];
+		const t = trimSeries({ ...FILE, derivations: { findings_v2: { findings } } });
+		expect(t.derivations.findings_v2.findings).toEqual([
+			{ id: "u1", kind: "future_kind", severity: "info", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", group: "A", summary: "Future finding prose" },
+			{ id: "i1", kind: "multimodal_levels", severity: "medium", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", group: "A", summary: "Only one valid level" },
+			{ id: "i2", kind: "code_or_kernel_shift", severity: "medium", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", after: { group: "B" }, summary: "Shift fallback" },
+			{ id: "i3", kind: "best_value", severity: "high", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", summary: "Missing runner_up type" },
+			{ id: "i4", kind: "best_value", severity: "high", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", summary: "Missing leader type" },
+		]);
+	});
+
 	test("a Series derived by runs v1 alone keeps only it and its ratios", () => {
 		const only = trimSeries({ ...FILE, derivations: { runs_v1: FILE.derivations.runs_v1, economics_v1: FILE.derivations.economics_v1 } });
 		expect(Object.keys(only.derivations).sort()).toEqual(["economics_v1", "runs_v1"]);
