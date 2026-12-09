@@ -27,7 +27,7 @@ The benchmark's Series and their figures are listed at
 The schedule runs `net_region_mesh` from all seven AWS Regions (`us-east-2c` on `m5.large`,
 `c8g.2xlarge`, `c8i.2xlarge`, `c8gn.24xlarge`, `c8i.24xlarge`, and `c8gn.8xlarge`, plus
 remote-region `c8gn.8xlarge` boxes in `us-east-1a`,
-`us-west-2a`, `eu-west-1a`, `eu-central-1a`, `ap-northeast-1c`, and `ap-southeast-1a`) to
+`us-west-2a`, `eu-west-1a`, `eu-central-1a`, `ap-northeast-1d`, and `ap-southeast-1a`) to
 all seven S3 regional endpoints: **7 × 7 = 49 directed Region pairs**. Match
 `target.availability_zone_id` for the source Region (`use2-az3`, `use1-az1`, `usw2-az2`,
 `euw1-az2`, `euc1-az2`, `apne1-az4`, `apse1-az2`) and `params.target_region` for the

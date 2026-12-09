@@ -177,7 +177,7 @@ describe("the one scheduled stage", () => {
 			["BoxLaunchRemoteUsWest2aC8gn8xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.8xlarge", zone: "us-west-2a" }],
 			["BoxLaunchRemoteEuWest1aC8gn8xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.8xlarge", zone: "eu-west-1a" }],
 			["BoxLaunchRemoteEuCentral1aC8gn8xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.8xlarge", zone: "eu-central-1a" }],
-			["BoxLaunchRemoteApNortheast1cC8gn8xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.8xlarge", zone: "ap-northeast-1c" }],
+			["BoxLaunchRemoteApNortheast1dC8gn8xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.8xlarge", zone: "ap-northeast-1d" }],
 			["BoxLaunchRemoteApSoutheast1aC8gn8xlargeAt40", "cron(40 1,13 * * ? *)", { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType: "c8gn.8xlarge", zone: "ap-southeast-1a" }],
 		]);
 		expect(scheduledTargetTypes(SCHEDULED_STAGE)).toBe(

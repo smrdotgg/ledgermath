@@ -773,7 +773,7 @@ describe("where and when the stage launches", () => {
 			{ name: "BoxLaunchRemoteUsWest2aC8gn8xlargeAt40", instanceType: "c8gn.8xlarge", zone: "us-west-2a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("c8gn.8xlarge", "us-west-2a") },
 			{ name: "BoxLaunchRemoteEuWest1aC8gn8xlargeAt40", instanceType: "c8gn.8xlarge", zone: "eu-west-1a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("c8gn.8xlarge", "eu-west-1a") },
 			{ name: "BoxLaunchRemoteEuCentral1aC8gn8xlargeAt40", instanceType: "c8gn.8xlarge", zone: "eu-central-1a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("c8gn.8xlarge", "eu-central-1a") },
-			{ name: "BoxLaunchRemoteApNortheast1cC8gn8xlargeAt40", instanceType: "c8gn.8xlarge", zone: "ap-northeast-1c", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("c8gn.8xlarge", "ap-northeast-1c") },
+			{ name: "BoxLaunchRemoteApNortheast1dC8gn8xlargeAt40", instanceType: "c8gn.8xlarge", zone: "ap-northeast-1d", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("c8gn.8xlarge", "ap-northeast-1d") },
 			{ name: "BoxLaunchRemoteApSoutheast1aC8gn8xlargeAt40", instanceType: "c8gn.8xlarge", zone: "ap-southeast-1a", boots: ["01:40", "13:40"], expression: "cron(40 1,13 * * ? *)", event: payload("c8gn.8xlarge", "ap-southeast-1a") },
 		]);
 		expect(new Set(LAUNCH_SCHEDULES.map((schedule) => schedule.name)).size).toBe(LAUNCH_SCHEDULES.length);
