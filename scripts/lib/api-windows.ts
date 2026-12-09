@@ -31,7 +31,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import type { ObservedCpu } from "../../methods/economics/v1/evidence";
-import type { SeriesEconomics } from "../../methods/economics/v1/index";
+import type { SeriesEconomics, SeriesVolume } from "../../methods/economics/v1/index";
 import { type Figure, figure, HOURS_PER_MONTH, type UnitRatios, unitRatiosFromHourly, uncovered } from "../../methods/economics/v1/ratios";
 import type { Finding as FindingV2, Kind as FindingV2Kind } from "../../methods/findings/v2/index";
 import { KINDS as FINDING_V2_KINDS } from "../../methods/findings/v2/index";
@@ -1034,6 +1034,58 @@ function isEbsSeries(ofEconomics: SeriesEconomics): boolean {
 	return ofEconomics.profile.disk !== null && ofEconomics.profile.disk !== "instance_store";
 }
 
+function sameVolumeSpec(a: SeriesVolume, b: SeriesVolume): boolean {
+	return (
+		a.name === b.name &&
+		a.type === b.type &&
+		a.size_gib === b.size_gib &&
+		(a.iops ?? null) === (b.iops ?? null) &&
+		(a.throughput_mib_s ?? null) === (b.throughput_mib_s ?? null)
+	);
+}
+
+function resolveGroupVolume(ofEconomics: SeriesEconomics, group: string): SeriesVolume | null {
+	const byGroup = ofEconomics.volume_by_group;
+	if (byGroup !== undefined) {
+		return Object.hasOwn(byGroup, group) ? (byGroup[group] ?? null) : null;
+	}
+	return group === ofEconomics.group_id ? (ofEconomics.volume ?? null) : null;
+}
+
+function resolveWindowVolumeUncoveredReason(ofEconomics: SeriesEconomics, countedGroups: readonly string[]): string | null {
+	if (!isEbsSeries(ofEconomics)) return null;
+	if (countedGroups.length === 0) return "no counted Run in this window recorded an EBS volume spec";
+	if (countedGroups.length === 1 && countedGroups[0] === ofEconomics.group_id) return null;
+
+	let agreed: SeriesVolume | null = null;
+	for (const group of countedGroups) {
+		const gVol = resolveGroupVolume(ofEconomics, group);
+		if (gVol === null) {
+			return countedGroups.length === 1
+				? `group ${group} recorded no EBS volume spec`
+				: "not every contributing group in this window recorded an EBS volume spec";
+		}
+		if (agreed === null) {
+			agreed = gVol;
+		} else if (!sameVolumeSpec(agreed, gVol)) {
+			return "contributing groups in this window recorded different EBS volume specs";
+		}
+	}
+	// base.volume_usd_per_month/hour were priced from ofEconomics.volume (the newest group's spec).
+	// Reuse them only when ofEconomics.volume is present and matches every counted group in this window.
+	if (ofEconomics.volume === null) {
+		return ofEconomics.group_id === null
+			? "no counted Run in this window recorded an EBS volume spec"
+			: `the newest group (${ofEconomics.group_id}) recorded no EBS volume spec`;
+	}
+	if (!sameVolumeSpec(agreed!, ofEconomics.volume)) {
+		return countedGroups.length === 1
+			? `group ${countedGroups[0]} recorded a different EBS volume spec than the newest group (${ofEconomics.group_id})`
+			: `contributing groups in this window recorded a different EBS volume spec than the newest group (${ofEconomics.group_id})`;
+	}
+	return null;
+}
+
 function resolveGroupCpu(ofEconomics: SeriesEconomics, group: string): CompactCpu | null {
 	const byGroup = ofEconomics.cpu_by_group;
 	const raw =
@@ -1121,14 +1173,7 @@ function computeWindowEconomics(
 		return { covered: false, reason: emptyReason, basis_runs: 0, cpu: null, figures: nullFigures(), ratios, per_physical_core: emptyUnit, per_vcpu: emptyUnit };
 	}
 
-	// Method economics v1 records EBS volume specifications only for the newest group (ofEconomics.group_id).
-	// Never inherit that volume price onto an older group or multi-group EBS window whose volume spec may differ.
-	const volumeUncoveredReason =
-		isEbsSeries(ofEconomics) && countedGroups.some((g) => g !== ofEconomics.group_id)
-			? ofEconomics.group_id === null
-				? "EBS volume spec is not recorded for this window"
-				: `EBS volume spec is only recorded by economics v1 for the newest group (${ofEconomics.group_id})`
-			: null;
+	const volumeUncoveredReason = resolveWindowVolumeUncoveredReason(ofEconomics, countedGroups);
 	const volumeMonth: Figure | null =
 		base.volume_usd_per_month === null ? null : volumeUncoveredReason !== null ? uncovered(volumeUncoveredReason) : base.volume_usd_per_month;
 	const volumeHour: Figure | null =

@@ -102,10 +102,9 @@ describe("the flags beside a P50", () => {
 		expect(modes.t).toBe("Bimodal");
 		expect(modes.h).toMatch(/\(60%, 9 Runs\) vs .* \(40%, 6 Runs\)/);
 	});
-	test("no finding but more than one Group: a quiet groups flag; one Group: none", () => {
-		expect(flagsOf([], ["A", "B"], "the last 30 days")).toEqual([
-			{ k: "groups", t: "2 groups", h: expect.stringContaining("2 groups of Runs in the last 30 days (A, B)"), n: ["A", "B"] },
-		]);
+	test("no finding: emits no flag even with more than one Group", () => {
+		expect(flagsOf([], ["A", "B"], "the last 30 days")).toEqual([]);
+		expect(flagsOf([], 4, "every Run")).toEqual([]);
 		expect(flagsOf([], ["A"], "the last 30 days")).toEqual([]);
 	});
 	test("one escalated flag at most, the most telling, naming the others in its title; no groups flag beside it", () => {

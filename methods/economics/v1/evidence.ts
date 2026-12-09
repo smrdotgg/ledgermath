@@ -554,12 +554,13 @@ function sectionsFor(disk: string): ReadonlyArray<keyof VolumeSections> {
 
 /**
  * Reads, for every AWS Series of runs v1's Derivations, what each Run of its
- * newest group recorded of its CPU topology (lscpu, with ec2_instance fallback)
- * and, for Series on an EBS disk, what each Run recorded of that EBS volume.
- * Only those Runs' dumps are read, each blob once, at most `concurrency` at a
- * time. A Run whose file is not given, does not validate, or is not the file
- * runs v1 cited, has no evidence, with why. Throws if a dump names a blob
- * that cannot be fetched.
+ * newest group (plus every historical group of single-threaded CPU Series)
+ * recorded of its CPU topology (lscpu, with ec2_instance fallback) and, for
+ * Series on an EBS disk, what each counted Run of every group recorded of that
+ * EBS volume. Only those Runs' dumps are read, each blob once, at most
+ * `concurrency` at a time. A Run whose file is not given, does not validate,
+ * or is not the file runs v1 cited, has no evidence, with why. Throws if a
+ * dump names a blob that cannot be fetched.
  */
 export async function gather(files: readonly RunFile[], runs: RunsFile, fetchBlob: FetchBlob, options: GatherOptions = {}): Promise<Gathered> {
 	const concurrency = options.concurrency ?? 16;
@@ -579,28 +580,39 @@ export async function gather(files: readonly RunFile[], runs: RunsFile, fetchBlo
 		const newestRuns = new Set(basisOf(series, profile, opsBySeries.get(series.series.id)).runs.map((cited) => cited.id));
 		const citedById = new Map(series.runs.map((cited) => [cited.id, cited]));
 		// Gather CPU topology for the newest group of every AWS Series, plus every historical group of single-threaded CPU Series
-		// (so sliding windows and by_group use each group's own topology without fetching historical dumps for disk/network/S3/all-core Series).
+		// (so sliding windows and by_group use each group's own topology without fetching historical lscpu dumps for disk/network/S3/all-core Series).
 		const allCpuRunIds = new Set<string>(newestRuns);
 		if (profile.single_threaded_cpu) {
 			for (const group of series.groups) {
 				for (const id of group.percentiles.time_per_repetition_ns?.runs ?? []) allCpuRunIds.add(id);
 			}
 		}
-		for (const id of allCpuRunIds) {
+		// Gather EBS volume provisioning for every group of every EBS Series so sliding windows and by_group can verify
+		// whether contributing groups share the same volume spec across split-fact boundaries.
+		const allVolumeRunIds = new Set<string>();
+		if (ebs !== null) {
+			for (const id of newestRuns) allVolumeRunIds.add(id);
+			for (const group of series.groups) {
+				for (const id of group.percentiles.time_per_repetition_ns?.runs ?? []) allVolumeRunIds.add(id);
+			}
+		}
+		const allRunIds = new Set<string>([...allCpuRunIds, ...allVolumeRunIds]);
+		for (const id of allRunIds) {
 			const cited = citedById.get(id);
 			if (cited === undefined) continue;
-			const needVolume = ebs !== null && newestRuns.has(id);
+			const needVolume = ebs !== null && allVolumeRunIds.has(id);
+			const needCpu = allCpuRunIds.has(id);
 			const file = byPath.get(cited.path);
 			const fail = (reason: string): void => {
 				if (needVolume) evidence[cited.id] = { volume: null, reason };
-				cpuEvidence[cited.id] = { cpu: null, reason };
+				if (needCpu) cpuEvidence[cited.id] = { cpu: null, reason };
 			};
 			if (file === undefined) fail(`the Run file ${cited.path} was not given`);
 			else if (file.sha256 !== cited.sha256) fail(`the Run file ${cited.path} given is not the one runs v1 cited`);
 			else if (!validate(file.record)) fail(`the Run file ${cited.path} does not validate: ${schemaErrors(validate)}`);
 			else {
 				if (needVolume) wantedVolumes.push({ id: cited.id, disk: ebs, run: file.record });
-				wantedCpu.set(cited.id, file.record);
+				if (needCpu) wantedCpu.set(cited.id, file.record);
 			}
 		}
 	}
@@ -710,8 +722,8 @@ function listed(items: readonly string[], most: number, separator: string): stri
  * from the provision record. None when any counted Run recorded none (naming
  * how many, which and why), or when two recorded different specs. Pure.
  */
-export function volumeOfGroup(disk: string, runIds: readonly string[], evidence: VolumeEvidence | undefined): { volume: ObservedVolume; reason: null } | { volume: null; reason: string } {
-	if (runIds.length === 0) return { volume: null, reason: `the newest group has no counted Run to read volume ${disk}'s provisioning from` };
+export function volumeOfGroup(disk: string, runIds: readonly string[], evidence: VolumeEvidence | undefined, groupLabel = "the newest group"): { volume: ObservedVolume; reason: null } | { volume: null; reason: string } {
+	if (runIds.length === 0) return { volume: null, reason: `${groupLabel} has no counted Run to read volume ${disk}'s provisioning from` };
 	const recorded = runIds.map((id): [string, RunVolume] => [id, evidence !== undefined && Object.hasOwn(evidence.runs, id) ? (evidence.runs[id] as RunVolume) : { volume: null, reason: "no evidence was gathered for it" }]);
 	const missing = recorded.flatMap(([id, one]) => (one.volume === null ? [{ id, reason: one.reason }] : []));
 	if (missing.length > 0) {
@@ -719,7 +731,7 @@ export function volumeOfGroup(disk: string, runIds: readonly string[], evidence:
 		const reasons = listed([...new Set(missing.map(({ reason }) => reason.replace(/\.+$/, "")))].sort(compareText), 3, ". ");
 		return {
 			volume: null,
-			reason: `${missing.length} of the ${runIds.length} counted Runs of the newest group recorded no complete provisioning of volume ${disk}. Affected Run${missing.length === 1 ? "" : "s"}: ${ids}. Reason: ${reasons}. Every counted Run must record it, and no other source is read`,
+			reason: `${missing.length} of the ${runIds.length} counted Runs of ${groupLabel} recorded no complete provisioning of volume ${disk}. Affected Run${missing.length === 1 ? "" : "s"}: ${ids}. Reason: ${reasons}. Every counted Run must record it, and no other source is read`,
 		};
 	}
 	const specs = new Map<string, { spec: VolumeSpec; runs: number }>();
@@ -743,7 +755,7 @@ export function volumeOfGroup(disk: string, runIds: readonly string[], evidence:
 			.map(({ spec, runs }) => `${specText(spec)} (${runs} Run${runs === 1 ? "" : "s"})`)
 			.sort(compareText)
 			.join(". ");
-		return { volume: null, reason: `the counted Runs of the newest group recorded volume ${disk} provisioned differently. Observed: ${seen}` };
+		return { volume: null, reason: `the counted Runs of ${groupLabel} recorded volume ${disk} provisioned differently. Observed: ${seen}` };
 	}
 	const [{ spec }] = [...specs.values()] as [{ spec: VolumeSpec; runs: number }];
 	return { volume: { ...spec, source: ec2 ? "ec2_volumes" : "provision" }, reason: null };
