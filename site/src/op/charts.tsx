@@ -2,14 +2,15 @@
 // percentiles and rates of the Series list (rendered into the page by the build), or, for the
 // histogram and the daily history, a Series' own file once the reader has asked for it. A mark's
 // place is drawing only; every figure it stands for is in its title, with every digit.
-import { createSignal, For, Show } from "solid-js";
-import { formatCount, formatDuration, formatMoment } from "../data";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { formatCount, formatDuration, formatMoment, formatRate } from "../data";
 import { type OpData, type OpRow } from "../data/ops";
-import { logShare, rate, said } from "../home/format";
+import { exactly, logShare, rate, said, tail } from "../home/format";
 import { barsOf, clip, cutOf, decadeTicks, linearTicks, type Mark, RANGES, range, rangesOf, setRange } from "../home/histogram";
 import { colorOf } from "../race/lanes";
 import { historyOf, tallyOf } from "./files";
-import { groupName, historyTitle, leadLabel, noP99Note, omittedNote, PERCENTILES, phaseTitle, SPREAD, spreadSubtitle, historySubtitle, spreadTitle, sweepCurves, sweepTitle, tailTitle } from "./said";
+import { buildSaturationModel, formatIops, formatSlopeUs, readoutAt, type SaturationCurve, type SaturationModel, saturationHeading, sweepShortLabel, type SweepPoint } from "./saturation";
+import { historyTitle, leadLabel, noP99Note, omittedNote, PERCENTILES, phaseTitle, SPREAD, spreadSubtitle, historySubtitle, spreadTitle, sweepTitle, tailTitle, time } from "./said";
 
 type Scalar = string | number | boolean;
 
@@ -157,107 +158,457 @@ export function TailPercentileCurve(props: { op: OpData; rows: () => OpRow[]; co
 	);
 }
 
-// ---------------------------------------------------------------- saturation: throughput against P99
+// ---------------------------------------------------------------- saturation: throughput and latency across the sweep
 
-type Curve = { key: string; label: string; color: string; points: { row: OpRow; x: number; y: number }[] };
+/** An IOPS tick: a round number, "k" or "M" for thousands and millions (drawing only, as every tick). */
+const tickIops = (v: number) => (v >= 1e6 ? `${Number((v / 1e6).toPrecision(3))}M` : v >= 1e3 ? `${Number((v / 1e3).toPrecision(3))}k` : `${Number(v.toPrecision(3))} IOPS`);
+
+/** A log₂ axis over the sweep's VALUES (ascending), padded so that the first and last points stand clear of its ends. */
+function sweepAxis(values: readonly number[]): (v: number) => number {
+	const lo = Math.log2(Math.max(values[0] ?? 1, 1e-9));
+	const hi = Math.log2(Math.max(values.at(-1) ?? 1, 1e-9));
+	if (!(hi > lo)) return () => 0.5;
+	const pad = (hi - lo) * 0.06;
+	return (v: number) => Math.min(1, Math.max(0, (Math.log2(Math.max(v, 1e-9)) - lo + pad) / (hi - lo + 2 * pad)));
+}
+
+/** Of VALUES, the one whose place on an axis (AT) is nearest SHARE. */
+const nearestOf = (values: readonly number[], at: (v: number) => number, share: number) => values.reduce((best, v) => (Math.abs(at(v) - share) < Math.abs(at(best) - share) ? v : best), values[0]!);
+
+/** Where a pointer event falls across its element, as a share of the element's width. */
+const shareOf = (e: MouseEvent) => {
+	const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+	return box.width > 0 ? (e.clientX - box.left) / box.width : 0;
+};
+
+/** A curve's key in the legend and beside its figures: a stroke as the chart draws it, dashed with a hollow square where the curve is dashed. */
+function CurveKey(props: { curve: SaturationCurve }) {
+	return (
+		<svg class="sat-key" viewBox="0 0 24 10" width="24" height="10" style={{ color: colorOf(props.curve.colorIndex) }} aria-hidden="true">
+			<Show when={!props.curve.singlePoint}>
+				<line x1="1" y1="5" x2="23" y2="5" stroke="currentColor" stroke-width="2" stroke-dasharray={props.curve.dashed ? "4 2.5" : undefined} />
+			</Show>
+			<Show when={props.curve.dashed} fallback={<circle cx="12" cy="5" r="3.2" fill="currentColor" />}>
+				<rect x="8.5" y="1.5" width="7" height="7" fill="var(--bg)" stroke="currentColor" stroke-width="1.75" />
+			</Show>
+		</svg>
+	);
+}
+
+type SweepState = {
+	op: OpData;
+	model: () => SaturationModel;
+	filter: () => Record<string, Scalar | null>;
+	checked: () => readonly string[];
+	onToggle: (row: OpRow) => void;
+	active: () => number;
+	hoverCurve: () => string | null;
+	setHoverCurve: (key: string | null) => void;
+	setHoverSweep: (v: number | null) => void;
+	pin: (v: number) => void;
+};
 
 /**
- * A sweep page's curves: each group of Series that differ only in the sweep (queue depth, or
- * connections), as its median throughput (across) against its P99 per operation (up), one point
- * per sweep value, both log scales. Where the line turns up, more in flight buys latency, not
- * throughput: the knee. A point checks or unchecks its row.
+ * One of the two linked panels: every curve's figure (Y) against the sweep on a log₂ axis shared
+ * with the other panel, the saturated band past a shared wall, and a crosshair at the sweep value
+ * the reader is on. A point checks or unchecks its row and pins its sweep value; FOCUSABLE says
+ * whether its points take the keyboard's focus (one panel's do, so that each point is one stop).
  */
-export function SaturationSweepChart(props: { op: OpData; rows: () => OpRow[]; filter: () => Record<string, Scalar | null>; checked: () => readonly string[]; onToggle: (row: OpRow) => void }) {
-	const sweep = props.op.sweep!;
-	const picked = () => sweepCurves(props.op, props.rows(), props.checked());
-	const curves = (): Curve[] =>
-		picked().curves.map(({ key, points }, i) => ({
-			key,
-			label: groupName(props.op, points[0]!, props.filter()),
-			color: colorOf(i),
-			points: points.map((row) => ({ row, x: row.rate!, y: row.q![3]! })),
-		}));
-	const axes = () => {
-		const pts = curves().flatMap((c) => c.points);
-		if (pts.length === 0) return null;
-		return { x: logAxis(Math.min(...pts.map((p) => p.x)), Math.max(...pts.map((p) => p.x))), y: logAxis(Math.min(...pts.map((p) => p.y)), Math.max(...pts.map((p) => p.y))) };
+function SweepPanel(props: { s: SweepState; title: string; y: (p: SweepPoint) => number; tick: (v: number) => string; band: boolean; focusable: boolean }) {
+	const m = () => props.s.model();
+	const at = () => sweepAxis(m().sweepValues);
+	const ay = () => {
+		const ys = m().curves.flatMap((c) => c.points.map(props.y)).filter((v) => v > 0);
+		return ys.length ? logAxis(Math.min(...ys), Math.max(...ys)) : null;
 	};
-	const [hover, setHover] = createSignal<string | null>(null);
-	const labelled = () => curves().length <= 4;
+	// The dashed curves last, over the solid ones whose ceiling they share.
+	const ordered = () => [...m().curves].sort((a, b) => Number(a.dashed) - Number(b.dashed));
+	const faded = (key: string) => props.s.hoverCurve() !== null && props.s.hoverCurve() !== key;
+	const nearest = (e: MouseEvent) => nearestOf(m().sweepValues, at(), shareOf(e));
 	return (
-		<section class="op-panel op-wide" aria-label="Saturation">
-			<div class="ins-title">
-				<h3>Saturation: throughput against P99</h3>
-				<span class="muted small">one line per {sweep === "queue_depth" ? "disk and machine" : "bucket and machine"}, a point per {sweep === "queue_depth" ? "queue depth" : "connection count"}; log scales</span>
-			</div>
-			<Show when={picked().total > picked().curves.length}>
-				<p class="muted small op-omitted">{omittedNote(picked().curves.length, picked().total)}</p>
-			</Show>
-			<Show when={noP99Note(props.op, props.rows(), props.filter())}>{(note) => <p class="muted small op-omitted">{note()}</p>}</Show>
-			<Show when={axes()} fallback={<p class="muted op-empty">No Series in this filter has both a rate and a P99.</p>}>
-				{(ax) => (
-					<figure class="op-fig">
-						<div class="op-plot tall">
-							<For each={ax().y.ticks}>{(t) => <span class="op-grid" style={{ bottom: pct(ax().y.at(t)) }} aria-hidden="true" />}</For>
-							<svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
-								<For each={curves()}>
-									{(c) => (
+		<Show when={ay()}>
+			{(y) => (
+				<figure class="op-fig sat-fig">
+					<figcaption class="sat-ptitle">{props.title}</figcaption>
+					<div class="op-plot sat-plot" onPointerMove={(e) => props.s.setHoverSweep(nearest(e))} onPointerLeave={() => props.s.setHoverSweep(null)} onClick={(e) => props.s.pin(nearest(e))}>
+						<For each={y().ticks}>{(t) => <span class="op-grid" style={{ bottom: pct(y().at(t)) }} aria-hidden="true" />}</For>
+						<Show when={m().sharedWallSweep !== null}>
+							<span class="sat-band" style={{ left: pct(at()(m().sharedWallSweep!)) }} aria-hidden="true">
+								<Show when={props.band}>
+									<span class="sat-band-label">saturated</span>
+								</Show>
+							</span>
+						</Show>
+						<span class="sat-cross" style={{ left: pct(at()(props.s.active())) }} aria-hidden="true" />
+						<svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
+							<For each={ordered()}>
+								{(c) => (
+									<Show when={!c.singlePoint}>
 										<path
-											class={{ "op-line": true, faded: hover() !== null && hover() !== c.key }}
-											style={{ stroke: c.color }}
+											class={{ "op-line": true, "sat-dash": c.dashed, faded: faded(c.key) }}
+											style={{ stroke: colorOf(c.colorIndex) }}
 											vector-effect="non-scaling-stroke"
-											d={c.points.map((p, k) => `${k ? "L" : "M"}${(ax().x.at(p.x) * 1000).toFixed(1)} ${((1 - ax().y.at(p.y)) * 1000).toFixed(1)}`).join("")}
+											stroke-dasharray={c.dashed ? "5 3" : undefined}
+											d={c.points.map((p, k) => `${k ? "L" : "M"}${(at()(p.sweep) * 1000).toFixed(1)} ${((1 - y().at(props.y(p))) * 1000).toFixed(1)}`).join("")}
+										/>
+									</Show>
+								)}
+							</For>
+						</svg>
+						<For each={ordered()}>
+							{(c) => (
+								<For each={c.points}>
+									{(p) => (
+										<button
+											type="button"
+											tabindex={props.focusable ? undefined : -1}
+											class={{ "op-dot": true, can: true, "sat-dot": true, hollow: c.dashed, on: props.s.checked().includes(p.row.id), faded: faded(c.key) }}
+											style={{ left: pct(at()(p.sweep)), bottom: pct(y().at(props.y(p))), "--c": colorOf(c.colorIndex) }}
+											title={sweepTitle(props.s.op, p.row, props.s.filter())}
+											aria-label={`${props.s.checked().includes(p.row.id) ? "Uncheck" : "Check"} ${c.label}, ${leadLabel(props.s.op, p.row)}`}
+											onClick={(e) => {
+												e.stopPropagation();
+												props.s.pin(p.sweep);
+												props.s.onToggle(p.row);
+											}}
+											onPointerEnter={() => props.s.setHoverCurve(c.key)}
+											onPointerLeave={() => props.s.setHoverCurve(null)}
+											onFocus={() => {
+												props.s.setHoverCurve(c.key);
+												props.s.setHoverSweep(p.sweep);
+											}}
+											onBlur={() => {
+												props.s.setHoverCurve(null);
+												props.s.setHoverSweep(null);
+											}}
 										/>
 									)}
 								</For>
-							</svg>
-							<For each={curves()}>
-								{(c) => (
-									<For each={c.points}>
-										{(p) => (
-											<button
-												type="button"
-												class={{ "op-dot": true, can: true, on: props.checked().includes(p.row.id), faded: hover() !== null && hover() !== c.key }}
-												style={{ left: pct(ax().x.at(p.x)), bottom: pct(ax().y.at(p.y)), background: c.color }}
-												title={sweepTitle(props.op, p.row, props.filter())}
-												aria-label={`${props.checked().includes(p.row.id) ? "Uncheck" : "Check"} ${c.label}, ${leadLabel(props.op, p.row)}`}
-												onClick={() => props.onToggle(p.row)}
-												onPointerEnter={() => setHover(c.key)}
-												onPointerLeave={() => setHover(null)}
-											>
-												<Show when={labelled()}>
-													<span class="op-pt">{leadLabel(props.op, p.row)}</span>
-												</Show>
-											</button>
-										)}
-									</For>
-								)}
-							</For>
-							<div class="op-yaxis" aria-hidden="true">
-								<For each={ax().y.ticks}>
-									{(t) => (
-										<span class="tick" style={{ bottom: pct(ax().y.at(t)) }}>
-											{tickDuration(t)}
-										</span>
-									)}
-								</For>
-							</div>
-						</div>
-						<div class="op-xaxis" aria-hidden="true">
-							<XTicks ticks={ax().x.ticks} at={ax().x.at} label={tickRate} />
-						</div>
-						<figcaption class="op-legend">
-							<For each={curves()}>
-								{(c) => (
-									<span class="lg" onPointerEnter={() => setHover(c.key)} onPointerLeave={() => setHover(null)}>
-										<span class="sw" style={{ background: c.color }} aria-hidden="true" />
-										{c.label}
+							)}
+						</For>
+						<div class="op-yaxis" aria-hidden="true">
+							<For each={y().ticks}>
+								{(t) => (
+									<span class="tick" style={{ bottom: pct(y().at(t)) }}>
+										{props.tick(t)}
 									</span>
 								)}
 							</For>
-						</figcaption>
-					</figure>
-				)}
+						</div>
+					</div>
+					<div class="op-xaxis" aria-hidden="true">
+						<XTicks ticks={m().sweepValues} at={at()} label={String} />
+					</div>
+				</figure>
+			)}
+		</Show>
+	);
+}
+
+/** What the sweep counts, as the axis names it. */
+const sweepNoun = (sweep: string) => (sweep === "queue_depth" ? "queue depth" : sweep === "concurrency" ? "connections" : sweep.replace(/_/g, " "));
+
+/**
+ * A sweep page's saturation chart (the model: ./saturation.ts), one sweep value selected across
+ * all of it: on load the wall most curves share, then the one the reader hovers, clicks or steps to.
+ * Two linked panels, throughput and P99 against the sweep on one log₂ axis, the band past a shared
+ * wall shaded; below them each curve's figures at the selected value; and, where the sweep is a
+ * queue depth at one request size, the cost of queueing past the wall by Little's Law: the latency
+ * each extra queued I/O adds, the P50 against queue depth on linear scales with the model's line,
+ * and each P50 split into service and waiting. A point checks or unchecks its row.
+ */
+export function SaturationSweepChart(props: { op: OpData; rows: () => OpRow[]; filter: () => Record<string, Scalar | null>; checked: () => readonly string[]; onToggle: (row: OpRow) => void }) {
+	const model = createMemo(() => buildSaturationModel(props.op, props.rows(), props.filter(), props.checked()));
+	const [pinnedAt, setPinnedAt] = createSignal<number | null>(null);
+	const [hoverSweep, setHoverSweep] = createSignal<number | null>(null);
+	const [hoverCurve, setHoverCurve] = createSignal<string | null>(null);
+	const maxSweep = () => model().sweepValues.at(-1) ?? 1;
+	const minSweep = () => model().sweepValues[0] ?? 1;
+	/** The pinned sweep value while the model holds it (any whole queue depth in range where Little's Law applies, else a measured value); else the model's default. */
+	const pinned = () => {
+		const p = pinnedAt();
+		const m = model();
+		const holds = p !== null && (m.hasQueueModel ? p >= 1 && p <= maxSweep() : m.sweepValues.includes(p));
+		return holds ? p! : m.defaultSweep;
+	};
+	const active = () => hoverSweep() ?? pinned();
+	const measured = () => model().sweepValues.includes(active());
+	const estimating = () => model().hasQueueModel && !measured();
+	const readout = () => readoutAt(model(), active(), estimating());
+	const short = (v: number) => sweepShortLabel(model().sweep, v);
+	const pin = (v: number) => {
+		setPinnedAt(v);
+		setHoverSweep(null);
+	};
+	const s: SweepState = { op: props.op, model, filter: props.filter, checked: props.checked, onToggle: props.onToggle, active, hoverCurve, setHoverCurve, setHoverSweep, pin };
+	const faded = (key: string) => hoverCurve() !== null && hoverCurve() !== key;
+	const iops = () => model().requestBytes !== null;
+	const t3 = (ns: number) => said(time(props.op, ns, 3));
+	const r3 = (bps: number) => said(formatRate(bps, { significant: 3 }));
+
+	// Little's Law, where it applies: P50 = max(service, queue depth ÷ ceiling IOPS).
+	const queued = () => model().curves.filter((c) => !c.singlePoint && c.idleP50 !== null && c.ceilingIops !== null && c.ceilingIops > 0);
+	const lawP50 = (c: SaturationCurve, q: number) => Math.max(c.idleP50!, (q / c.ceilingIops!) * 1e9);
+	/** Where a curve's model line ends: its own highest measured queue depth (past it, the line would only extrapolate). */
+	const lawEnd = (c: SaturationCurve) => c.points.at(-1)!.sweep;
+	const qx = (q: number) => 0.02 + 0.96 * (q / maxSweep());
+	const qy = () => {
+		const top = Math.max(0, ...model().curves.flatMap((c) => c.points.map((p) => p.p50 ?? 0)), ...queued().map((c) => lawP50(c, lawEnd(c)))) * 1.08;
+		return top > 0 ? top : 1;
+	};
+	const qTicks = () => linearTicks(0, qy(), 4).filter((t) => t > 0 && t / qy() <= 0.97);
+	const qxTicks = () => {
+		const vs = model().sweepValues;
+		const keep = narrowTicks(vs.map((v) => ({ share: qx(v), label: String(v) })));
+		return vs.filter((_, i) => keep[i]);
+	};
+	const slopes = () => model().curves.filter((c) => c.slopeUsPerIo !== null && c.ceilingIops !== null);
+	const bars = () => readout().filter((r) => !r.curve.singlePoint && r.curve.idleP50 !== null);
+	const barTop = () => Math.max(0, ...bars().map((r) => r.p50 ?? 0));
+	const nearestQ = (e: MouseEvent) => Math.min(maxSweep(), Math.max(1, Math.round(((shareOf(e) - 0.02) / 0.96) * maxSweep())));
+
+	return (
+		<section class="op-panel op-wide sat" aria-label="Saturation">
+			<div class="ins-title">
+				<h3>{saturationHeading(model().sweep)}</h3>
+				<span class="muted small">
+					one line per {model().isQueueDepth ? "disk and machine" : "bucket and machine"}; throughput and tail latency share one {sweepNoun(model().sweep)} axis, log scales
+				</span>
+			</div>
+			<Show when={model().total > model().curves.length}>
+				<p class="muted small op-omitted">{omittedNote(model().curves.length, model().total)}</p>
+			</Show>
+			<Show when={noP99Note(props.op, props.rows(), props.filter())}>{(note) => <p class="muted small op-omitted">{note()}</p>}</Show>
+			<Show when={model().curves.length > 0} fallback={<p class="muted op-empty">No Series in this filter has both a rate and a P99.</p>}>
+				<ul class="op-legend sat-legend">
+					<For each={model().curves}>
+						{(c) => (
+							<li class={{ lg: true, faded: faded(c.key) }} onPointerEnter={() => setHoverCurve(c.key)} onPointerLeave={() => setHoverCurve(null)}>
+								<CurveKey curve={c} />
+								<span>{c.label}</span>
+								<Show when={c.singlePoint}>
+									<span class="sat-only">
+										(<span>{short(c.points[0]!.sweep)}</span> only)
+									</span>
+								</Show>
+							</li>
+						)}
+					</For>
+				</ul>
+
+				<div class="sat-duo">
+					<SweepPanel s={s} title={iops() ? "Throughput (IOPS)" : "Throughput"} y={(p) => p.iops ?? p.rate} tick={iops() ? tickIops : tickRate} band focusable />
+					<SweepPanel s={s} title="P99 latency" y={(p) => p.p99} tick={tickDuration} band={false} focusable={false} />
+				</div>
+				<p class="sat-xname muted" aria-hidden="true">
+					{sweepNoun(model().sweep)}
+				</p>
+
+				<div class="sat-ro">
+					<div class="sat-ro-head">
+						<span class="sat-ro-at">{`At ${short(active())}`}</span>
+						<Show when={estimating()}>
+							<span class="muted small">Little's Law estimate</span>
+						</Show>
+						<div class="seg sat-steps" role="group" aria-label={`Pick a ${sweepNoun(model().sweep)}`}>
+							<For each={model().sweepValues}>
+								{(v) => (
+									<button type="button" aria-pressed={pinned() === v ? "true" : "false"} onClick={() => pin(v)}>
+										{String(v)}
+									</button>
+								)}
+							</For>
+						</div>
+					</div>
+					<div class={{ "sat-ro-grid": true, "with-iops": iops() }} role="table" aria-label={`Each curve at ${short(active())}`}>
+						<div class="sat-ro-row sat-ro-cols" role="row">
+							<span role="columnheader" class="sat-ro-name">
+								<span class="announcer">Curve</span>
+							</span>
+							<Show when={iops()}>
+								<span role="columnheader">IOPS</span>
+							</Show>
+							<span role="columnheader">Throughput</span>
+							<span role="columnheader">P50</span>
+							<span role="columnheader">P99</span>
+							<span role="columnheader">P99.9</span>
+							<span role="columnheader">P99/P50</span>
+							<span role="columnheader" class="sat-ro-state">State</span>
+						</div>
+						<For each={readout()}>
+							{(r) => {
+								const t = () => (r.p50 !== null && r.p99 !== null ? tail(r.p50, r.p99) : null);
+								const fig = (text: string | null, title?: string) => (text === null ? <span class="dash">—</span> : <span title={r.point ? title : undefined}>{text}</span>);
+								return (
+									<div class={{ "sat-ro-row": true, faded: faded(r.curve.key), est: r.estimated, none: r.rate === null }} role="row" onPointerEnter={() => setHoverCurve(r.curve.key)} onPointerLeave={() => setHoverCurve(null)}>
+										<span role="rowheader" class="sat-ro-name">
+											<CurveKey curve={r.curve} />
+											<span>{r.curve.label}</span>
+										</span>
+										<Show when={iops()}>
+											<span role="cell" class="num" data-k="IOPS">
+												{fig(r.iops !== null ? formatIops(r.iops) : null)}
+											</span>
+										</Show>
+										<span role="cell" class="num" data-k="Throughput">
+											{fig(r.rate !== null ? r3(r.rate) : null, r.point ? exactly(rate(r.point.rate)) : undefined)}
+										</span>
+										<span role="cell" class="num" data-k="P50">
+											{fig(r.p50 !== null ? t3(r.p50) : null, r.p50 !== null ? exactly(time(props.op, r.p50)) : undefined)}
+										</span>
+										<span role="cell" class="num" data-k="P99">
+											{fig(r.p99 !== null ? t3(r.p99) : null, r.p99 !== null ? exactly(time(props.op, r.p99)) : undefined)}
+										</span>
+										<span role="cell" class="num" data-k="P99.9">
+											{fig(r.p999 !== null ? t3(r.p999) : null, r.p999 !== null ? exactly(time(props.op, r.p999)) : undefined)}
+										</span>
+										<span role="cell" class="num" data-k="P99/P50">
+											{fig(t()?.text ?? null, t() ? `P99/P50 = ${t()!.ratio.toFixed(2)}` : undefined)}
+										</span>
+										<span role="cell" class="sat-ro-state" data-k="State">
+											<span class={{ "sat-state": true, wall: r.stateText === "at the wall", queue: r.stateText === "queueing" }}>{r.stateText}</span>
+										</span>
+									</div>
+								);
+							}}
+						</For>
+					</div>
+				</div>
+
+				<Show when={model().hasQueueModel}>
+					<div class="sat-queue">
+						<div class="ins-title">
+							<h4>Queueing cost</h4>
+							<span class="muted small">Little's Law approximation: past the wall, each extra queued I/O adds roughly one service slot of mean wait</span>
+						</div>
+						<ul class="sat-slopes">
+							<For each={slopes()}>
+								{(c) => (
+									<li class={{ "sat-tile": true, faded: faded(c.key) }} onPointerEnter={() => setHoverCurve(c.key)} onPointerLeave={() => setHoverCurve(null)}>
+										<span class="sat-tile-name">
+											<CurveKey curve={c} />
+											<span>{c.label}</span>
+										</span>
+										<span class="sat-slope" title={`Little's Law: 1 s / ${formatCount(Math.round(c.ceilingIops!)).full} IOPS = ${formatSlopeUs(c.slopeUsPerIo!)} per queued I/O`}>
+											{formatSlopeUs(c.slopeUsPerIo!)}
+										</span>
+										<span class="muted small">per queued I/O</span>
+										<span class="muted small">{`${formatIops(c.ceilingIops!)} IOPS cap`}</span>
+									</li>
+								)}
+							</For>
+						</ul>
+
+						<label class="sat-slider">
+							<span class="sat-slider-name">Queue depth</span>
+							<input
+								type="range"
+								min={minSweep()}
+								max={maxSweep()}
+								step="1"
+								value={active()}
+								aria-valuetext={short(active())}
+								onInput={(e) => pin(Number((e.currentTarget as HTMLInputElement).value))}
+							/>
+							<output class="sat-slider-at">{short(active())}</output>
+							<span class="muted small sat-slider-src">{measured() ? "measured" : "Little's Law estimate"}</span>
+						</label>
+
+						<div class="sat-qgrid">
+							<figure class="op-fig sat-fig">
+								<figcaption class="sat-ptitle">P50 latency</figcaption>
+								<div class="op-plot sat-plot" onPointerMove={(e) => setHoverSweep(nearestQ(e))} onPointerLeave={() => setHoverSweep(null)} onClick={(e) => pin(nearestQ(e))}>
+									<For each={qTicks()}>{(t) => <span class="op-grid" style={{ bottom: pct(t / qy()) }} aria-hidden="true" />}</For>
+									<span class="sat-cross" style={{ left: pct(qx(active())) }} aria-hidden="true" />
+									<svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
+										<For each={queued()}>
+											{(c) => {
+												const knee = () => Math.min(lawEnd(c), (c.idleP50! * c.ceilingIops!) / 1e9);
+												const pt = (q: number, ns: number) => `${(qx(q) * 1000).toFixed(1)} ${((1 - ns / qy()) * 1000).toFixed(1)}`;
+												return (
+													<path
+														class={{ "op-line": true, "sat-law": true, "sat-dash": c.dashed, faded: faded(c.key) }}
+														style={{ stroke: colorOf(c.colorIndex) }}
+														vector-effect="non-scaling-stroke"
+														stroke-dasharray={c.dashed ? "5 3" : undefined}
+														d={`M${pt(0, c.idleP50!)}L${pt(knee(), c.idleP50!)}L${pt(lawEnd(c), lawP50(c, lawEnd(c)))}`}
+													/>
+												);
+											}}
+										</For>
+									</svg>
+									<For each={model().curves}>
+										{(c) => (
+											<For each={c.points.filter((p) => p.p50 !== null)}>
+												{(p) => (
+													<span
+														class={{ "op-dot": true, "sat-dot": true, hollow: c.dashed, faded: faded(c.key) }}
+														style={{ left: pct(qx(p.sweep)), bottom: pct(p.p50! / qy()), "--c": colorOf(c.colorIndex) }}
+														title={sweepTitle(props.op, p.row, props.filter())}
+														onPointerEnter={() => setHoverCurve(c.key)}
+														onPointerLeave={() => setHoverCurve(null)}
+													/>
+												)}
+											</For>
+										)}
+									</For>
+									<div class="op-yaxis" aria-hidden="true">
+										<For each={qTicks()}>
+											{(t) => (
+												<span class="tick" style={{ bottom: pct(t / qy()) }}>
+													{tickDuration(t)}
+												</span>
+											)}
+										</For>
+									</div>
+								</div>
+								<div class="op-xaxis" aria-hidden="true">
+									<XTicks ticks={qxTicks()} at={qx} label={String} />
+								</div>
+								<p class="sat-xname muted" aria-hidden="true">
+									queue depth, linear; lines: Little's Law approx., dots: measured
+								</p>
+							</figure>
+
+							<div class="sat-split">
+								<p class="sat-ptitle">P50: idle baseline vs. added delay</p>
+								<ul class="sat-bars">
+									<For each={bars()}>
+										{(r) => (
+											<li class={{ "sat-bar": true, faded: faded(r.curve.key) }} onPointerEnter={() => setHoverCurve(r.curve.key)} onPointerLeave={() => setHoverCurve(null)}>
+												<span class="sat-bar-name">
+													<CurveKey curve={r.curve} />
+													<span>{r.curve.label}</span>
+												</span>
+												<Show when={r.p50 !== null && r.serviceNs !== null && r.waitNs !== null && r.waitPct !== null} fallback={<span class="muted small sat-bar-none">{r.stateText}</span>}>
+													<span class="sat-bar-track" style={{ "--c": colorOf(r.curve.colorIndex) }} aria-hidden="true">
+														<span class="sat-svc" style={{ width: pct(barTop() > 0 ? Math.min(r.serviceNs!, r.p50!) / barTop() : 0) }} />
+														<span class="sat-wait" style={{ width: pct(barTop() > 0 ? r.waitNs! / barTop() : 0) }} />
+													</span>
+													<span class="sat-bar-fig">
+														<span>{t3(r.p50!)}</span>
+														<span class="muted">{`${r.waitPct}% above idle`}</span>
+													</span>
+													<span class="sat-bar-split muted small">{`${t3(r.serviceNs!)} idle + ${t3(r.waitNs!)} added`}</span>
+												</Show>
+											</li>
+										)}
+									</For>
+								</ul>
+								<ul class="sat-bar-keys muted small" aria-hidden="true">
+									<li>
+										<span class="sat-k svc" />
+										idle baseline
+									</li>
+									<li>
+										<span class="sat-k wait" />
+										added above idle
+									</li>
+								</ul>
+							</div>
+						</div>
+					</div>
+				</Show>
 			</Show>
 		</section>
 	);

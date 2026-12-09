@@ -25,9 +25,20 @@ import {
 	scheduledEvent,
 	unscheduledType,
 } from "../infra/runs/launch-event";
-import { LAUNCH_SCHEDULES, launchPlan, launchSchedules, PEER_ZONE, S3_EXPRESS_ZONE, SCHEDULE, TARGETS, ZONE } from "../infra/runs/placement";
-import { MAX_AGE_MS, staleBoxes, staleVolumes } from "../infra/runs/reap-boxes";
-import { PEER_PORT_COUNT, PEER_PORT_FIRST } from "../infra/runs/schedule";
+import { REMOTE_S3_REGIONS } from "../infra/runs/fixtures";
+import { LAUNCH_SCHEDULES, launchPlan, launchSchedules, PEER_ZONE, REMOTE_TARGETS, S3_EXPRESS_ZONE, SCHEDULE, TARGETS, ZONE } from "../infra/runs/placement";
+import { MAX_AGE_MS, MAX_EXTENDED_AGE_MS, maxAgeMsFor, staleBoxes, staleVolumes } from "../infra/runs/reap-boxes";
+import {
+	DEFAULT_RUN_MINUTES,
+	MAX_AGE_MINUTES_TAG,
+	MAX_BOX_AGE_MINUTES,
+	MAX_EXTENDED_BOX_AGE_MINUTES,
+	PEER_PORT_COUNT,
+	PEER_PORT_FIRST,
+	SHUTDOWN_GRACE_MINUTES,
+	targetMaxBoxAgeMinutes,
+	targetShutdownMinutes,
+} from "../infra/runs/schedule";
 import { BOX_MARKER, buildUserData, USER_DATA_LIMIT_BYTES } from "../infra/runs/user-data";
 
 const BOX_SH = readFileSync(join(import.meta.dir, "..", "runner", "box.sh"), "utf8");
@@ -256,16 +267,54 @@ describe("the reaper", () => {
 		expect(staleBoxes(instances, "smr-runs", now)).toEqual(["i-stuck"]);
 	});
 
-	test("waits past the box's own 65-minute timer, which follows its 55-minute budget and the peers' 63 minutes", () => {
-		const timer = Number(/^if shutdown -h \+(\d+) /m.exec(BOX_SH)?.[1]);
+	test("waits past the box's own shutdown timer (65m default / 95m for 85m targets), which follows its work budget and peers' 2m margin", () => {
+		const timer = Number(/^SHUTDOWN_MINUTES="\$\{LEDGERMATH_SHUTDOWN_MINUTES:-(\d+)\}"$/m.exec(BOX_SH)?.[1]);
+		expect(timer).toBe(DEFAULT_RUN_MINUTES + SHUTDOWN_GRACE_MINUTES);
 		expect(timer).toBe(65);
-		expect(BOX_SH).toContain(`nohup sh -c 'sleep ${timer * 60}; poweroff -f'`);
+		expect(BOX_SH).toContain('SHUTDOWN_SECONDS=$((SHUTDOWN_MINUTES * 60))');
+		expect(BOX_SH).toContain('if shutdown -h "+$SHUTDOWN_MINUTES"');
+		expect(BOX_SH).toContain('nohup sh -c "sleep $SHUTDOWN_SECONDS; poweroff -f"');
 		expect(BOX_SH).toContain("${LEDGERMATH_RUN_SECONDS:-3300}");
-		expect(BOX_SH).toContain("$((BOX_STARTED + 3780 - $(date +%s)))");
+		expect(BOX_SH).toContain("PEER_SECONDS=$((SHUTDOWN_SECONDS - 120))");
+		expect(BOX_SH).toContain("$((BOX_STARTED + PEER_SECONDS - $(date +%s)))");
 		// The budget, then 10 minutes for the TERM's grace and the uploads; a peer stops 2 minutes before the timer.
 		expect(3300 + 10 * 60).toBe(timer * 60);
-		expect(3780 + 2 * 60).toBe(timer * 60);
 		expect(MAX_AGE_MS).toBeGreaterThan(timer * 60 * 1000);
+		// Extended 85m targets: 85m work -> 95m shutdown -> 100m reaper (clamped at 105m max).
+		expect(targetShutdownMinutes({ run_minutes: 85 })).toBe(95);
+		expect(targetMaxBoxAgeMinutes({ run_minutes: 85 })).toBe(100);
+		expect(MAX_EXTENDED_AGE_MS).toBe(MAX_EXTENDED_BOX_AGE_MINUTES * 60 * 1000);
+	});
+
+	test("honors ledgermath-max-age-minutes tags for extended-budget boxes and volumes, clamped to MAX_EXTENDED_BOX_AGE_MINUTES", () => {
+		const extendedTags = boxTags("smr-runs", COMMIT, 100);
+		expect(extendedTags).toContainEqual({ Key: MAX_AGE_MINUTES_TAG, Value: "100" });
+		expect(boxTags("smr-runs", COMMIT, MAX_BOX_AGE_MINUTES).map((t) => t.Key)).not.toContain(MAX_AGE_MINUTES_TAG);
+		const bogusTags = [...boxTags("smr-runs", COMMIT), { Key: MAX_AGE_MINUTES_TAG, Value: "99999" }];
+		const invalidTags = [...boxTags("smr-runs", COMMIT), { Key: MAX_AGE_MINUTES_TAG, Value: "never" }];
+		expect(maxAgeMsFor({ Tags: extendedTags })).toBe(100 * 60_000);
+		expect(maxAgeMsFor({ Tags: bogusTags })).toBe(MAX_EXTENDED_AGE_MS);
+		expect(maxAgeMsFor({ Tags: invalidTags })).toBe(MAX_AGE_MS);
+
+		const instances = [
+			instance("i-ext-ok-75m", extendedTags, 75),
+			instance("i-ext-ok-99m", extendedTags, 99),
+			instance("i-ext-stale-101m", extendedTags, 101),
+			instance("i-bogus-clamped-106m", bogusTags, 106),
+			instance("i-invalid-default-71m", invalidTags, 71),
+		];
+		expect(staleBoxes(instances, "smr-runs", now)).toEqual(["i-ext-stale-101m", "i-bogus-clamped-106m", "i-invalid-default-71m"]);
+
+		const volume = (id: string, tags: Tag[], minutesOld: number): Volume => ({
+			VolumeId: id,
+			Tags: tags,
+			State: "available",
+			CreateTime: new Date(now - minutesOld * 60 * 1000),
+			Attachments: [],
+		});
+		expect(
+			staleVolumes([volume("vol-ext-ok", extendedTags, 95), volume("vol-ext-stale", extendedTags, 101)], "smr-runs", now),
+		).toEqual(["vol-ext-stale"]);
 	});
 
 	test("a box never carries the tag July's reaper selects on", () => {
@@ -594,6 +643,25 @@ describe("the launch of a box, its volumes and its peers", () => {
 		expect(azUserData).not.toContain("LEDGERMATH_PEER_CROSS_AZ");
 	});
 
+	test("launches an extended-budget target (c8gn.24xlarge, 85m) with 5100s run budget, 95m shutdown timer, and 100m reaper tag on instance and volumes", async () => {
+		const ec2 = fakeEc2();
+		await launch(
+			delivered("2026-11-12T00:15:00Z", "c8gn.24xlarge"),
+			new Date("2026-11-12T00:15:01Z"),
+			ec2.client,
+			{ ...SETTINGS, targetTypes: [...SETTINGS.targetTypes, "c8gn.24xlarge"] },
+		);
+		const input = ec2.sent[0]?.input ?? {};
+		expect(input.ImageId).toBe(SETTINGS.imageIdArm64);
+		expect(headerOf(input)).toContain("export LEDGERMATH_RUN_SECONDS=5100");
+		expect(headerOf(input)).toContain("export LEDGERMATH_SHUTDOWN_MINUTES=95");
+		expect(input.TagSpecifications).toEqual([
+			{ ResourceType: "instance", Tags: boxTags("smr-runs", COMMIT, 100) },
+			{ ResourceType: "volume", Tags: boxTags("smr-runs", COMMIT, 100) },
+		]);
+		expect(Buffer.byteLength(userDataOf(input))).toBeLessThan(USER_DATA_LIMIT_BYTES * 0.75);
+	});
+
 	test("is given every setting it reads by the stack", () => {
 		for (const name of [
 			"LEDGERMATH_IMAGE_ID_ARM64: IMAGE_ID_ARM64,",
@@ -620,6 +688,23 @@ describe("the security group", () => {
 		expect(group).not.toMatch(/ingress: \[[^\]]*cidrBlocks/);
 		expect(PEER_PORT_FIRST).toBe(19700);
 		expect(PEER_PORT_COUNT).toBe(2);
+	});
+	test("provisions Gateway VPC Endpoints for Ohio S3 Standard, Ohio S3 Express, and all 6 remote Regions' S3 Standard", () => {
+		expect(STACK).toContain('const s3GatewayEndpoint = new aws.ec2.VpcEndpoint("S3GatewayEndpoint", {');
+		expect(STACK).toContain('const s3ExpressGatewayEndpoint = new aws.ec2.VpcEndpoint("S3ExpressGatewayEndpoint", {');
+		expect(STACK).toContain("serviceName: `com.amazonaws.${region}.s3express`,");
+		expect(STACK).toContain("s3ExpressGatewayEndpoint: s3ExpressGatewayEndpoint.id,");
+		const remoteSection = STACK.slice(STACK.indexOf("const remoteS3GatewayEndpoints = new Map"), STACK.indexOf("// Default subnets for additional primary-Region AZ probe targets"));
+		expect(remoteSection).toContain("aws.ec2.getRouteTablesOutput(");
+		expect(remoteSection).toContain('{ name: "association.main", values: ["true"] }');
+		expect(remoteSection).toContain("`RemoteS3GatewayEndpoint${suffix}`");
+		expect(remoteSection).toContain("serviceName: `com.amazonaws.${remoteRegion}.s3`,");
+		expect(remoteSection).toContain('vpcEndpointType: "Gateway",');
+		expect(remoteSection).toContain("routeTableIds: remoteRouteTables.ids,");
+		expect(remoteSection).toContain("{ provider },");
+		expect(STACK).toContain("remoteS3GatewayEndpoints:");
+		const remoteTargetRegions = [...new Set(REMOTE_TARGETS.map((target) => target.zone.slice(0, -1)))];
+		expect(remoteTargetRegions).toEqual([...REMOTE_S3_REGIONS]);
 	});
 });
 
@@ -648,24 +733,26 @@ describe("where and when the stage launches", () => {
 		expect(S3_EXPRESS_ZONE).toBe("us-east-2b");
 	});
 
-	test("gives each type its image's architecture, its volumes and its peers; a type launched by hand the architecture it names", () => {
-		expect(launchPlan("c8g.2xlarge")).toEqual({ arch: "arm64", volumes: [], peers: ["same_az", "cross_az"] });
-		expect(launchPlan("c8gn.16xlarge")).toEqual({ arch: "arm64", volumes: [], peers: ["same_az", "cross_az"] });
-		expect(launchPlan("i4g.2xlarge")).toEqual({ arch: "arm64", volumes: [], peers: [] });
-		expect(launchPlan("c6i.8xlarge")).toEqual({ arch: "x86_64", volumes: [], peers: [] });
+	test("gives each type its image's architecture, its volumes, its peers, and its work budget; a type launched by hand the architecture it names", () => {
+		expect(launchPlan("c8g.2xlarge")).toEqual({ arch: "arm64", volumes: [], peers: ["same_az", "cross_az"], runMinutes: 55 });
+		expect(launchPlan("c8gn.16xlarge")).toEqual({ arch: "arm64", volumes: [], peers: ["same_az", "cross_az"], runMinutes: 55 });
+		expect(launchPlan("i4g.2xlarge")).toEqual({ arch: "arm64", volumes: [], peers: [], runMinutes: 55 });
+		expect(launchPlan("c6i.8xlarge")).toEqual({ arch: "x86_64", volumes: [], peers: [], runMinutes: 55 });
 		expect(launchPlan("m6id.2xlarge").volumes.map((volume) => volume.name)).toEqual(["gp3_16k", "io2_16k", "io2_32k"]);
 		expect(launchPlan("c8gn.24xlarge").volumes.map((volume) => volume.name)).toEqual(["gp3_16k", "io2_16k", "io2_32k"]);
+		expect(launchPlan("c8gn.24xlarge").runMinutes).toBe(85);
+		expect(launchPlan("c8i.24xlarge").runMinutes).toBe(85);
 		// A target's own arch wins over what a payload says.
 		expect(launchPlan("c8g.2xlarge", "x86_64").arch).toBe("arm64");
-		expect(launchPlan("c7g.large", "arm64")).toEqual({ arch: "arm64", volumes: [], peers: [] });
-		expect(launchPlan("c7i.large")).toEqual({ arch: "x86_64", volumes: [], peers: [] });
+		expect(launchPlan("c7g.large", "arm64")).toEqual({ arch: "arm64", volumes: [], peers: [], runMinutes: 55 });
+		expect(launchPlan("c7i.large")).toEqual({ arch: "x86_64", volumes: [], peers: [], runMinutes: 55 });
 	});
 
 	test("is one EventBridge schedule per target, a cron of its boot times, invoking the launch with the scheduled time and the type", () => {
 		const payload = (instanceType: string, zone?: string) =>
 			zone === undefined ? { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType } : { scheduledTime: "<aws.scheduler.scheduled-time>", instanceType, zone };
 		expect(LAUNCH_SCHEDULES).toEqual([
-			{ name: "BoxLaunchC6i8xlargeAt30", instanceType: "c6i.8xlarge", zone: "us-east-2c", boots: ["00:30", "06:30", "12:30", "18:30"], expression: "cron(30 0,6,12,18 * * ? *)", event: payload("c6i.8xlarge") },
+			{ name: "BoxLaunchC6i8xlargeAt30", instanceType: "c6i.8xlarge", zone: "us-east-2c", boots: ["04:30", "10:30", "16:30", "22:30"], expression: "cron(30 4,10,16,22 * * ? *)", event: payload("c6i.8xlarge") },
 			{ name: "BoxLaunchM5LargeAt35", instanceType: "m5.large", zone: "us-east-2c", boots: ["00:35", "06:35", "12:35", "18:35"], expression: "cron(35 0,6,12,18 * * ? *)", event: payload("m5.large") },
 			{ name: "BoxLaunchC8i2xlargeAt40", instanceType: "c8i.2xlarge", zone: "us-east-2c", boots: ["00:40", "06:40", "12:40", "18:40"], expression: "cron(40 0,6,12,18 * * ? *)", event: payload("c8i.2xlarge") },
 			{ name: "BoxLaunchC8a2xlargeAt45", instanceType: "c8a.2xlarge", zone: "us-east-2c", boots: ["00:45", "06:45", "12:45", "18:45"], expression: "cron(45 0,6,12,18 * * ? *)", event: payload("c8a.2xlarge") },

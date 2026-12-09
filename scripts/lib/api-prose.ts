@@ -285,6 +285,7 @@ const SKIP_POINTERS: Readonly<Record<Kind, readonly string[]>> = {
 		"/derivations/*/derived_by",
 		"/derivations/*/profile",
 		"/derivations/*/volume",
+		"/derivations/*/volume_by_group",
 		"/derivations/*/cpu",
 		"/derivations/*/cpu_by_group",
 		"/derivations/*/basis",
@@ -698,6 +699,7 @@ export function buildProductionFindingsFixture(): {
 			runs: [
 				{ ns: 100_000_000, bytes: 10_000_000_000 },
 				{ ns: 100_000_000, bytes: 10_000_000_000 },
+				{ ns: 100_000_000, bytes: 10_000_000_000 },
 			],
 		}),
 		makeSeries({
@@ -709,6 +711,7 @@ export function buildProductionFindingsFixture(): {
 			runs: [
 				{ ns: 50_000_000, bytes: 20_000_000_000 },
 				{ ns: 50_000_000, bytes: 20_000_000_000 },
+				{ ns: 50_000_000, bytes: 20_000_000_000 },
 			],
 		}),
 		// 12. best_value: usd_per_10k_iops (disk_read_random across 2 priced instance types with root volume evidence)
@@ -717,14 +720,14 @@ export function buildProductionFindingsFixture(): {
 			params: { disk: "root_volume", request_bytes: 8192, span_bytes: 1073741824 },
 			instanceType: "m5.large",
 			zone: "use2-az3",
-			runs: [{ ns: 250_000 }, { ns: 250_000 }],
+			runs: [{ ns: 250_000 }, { ns: 250_000 }, { ns: 250_000 }],
 		}),
 		makeSeries({
 			benchmark: "disk_read_random",
 			params: { disk: "root_volume", request_bytes: 8192, span_bytes: 1073741824 },
 			instanceType: "c6i.8xlarge",
 			zone: "use2-az3",
-			runs: [{ ns: 125_000 }, { ns: 125_000 }],
+			runs: [{ ns: 125_000 }, { ns: 125_000 }, { ns: 125_000 }],
 		}),
 		// 13. best_value: compute_usd_per_1m_ops (hash across 2 priced instance types)
 		makeSeries({
@@ -732,14 +735,14 @@ export function buildProductionFindingsFixture(): {
 			params: { algorithm: "crc32", size_bytes: 64 },
 			instanceType: "m5.large",
 			zone: "use2-az3",
-			runs: [{ ns: 20 }, { ns: 20 }],
+			runs: [{ ns: 20 }, { ns: 20 }, { ns: 20 }],
 		}),
 		makeSeries({
 			benchmark: "hash",
 			params: { algorithm: "crc32", size_bytes: 64 },
 			instanceType: "c6i.8xlarge",
 			zone: "use2-az3",
-			runs: [{ ns: 10 }, { ns: 10 }],
+			runs: [{ ns: 10 }, { ns: 10 }, { ns: 10 }],
 		}),
 		// 14. Uncovered economics branches (non-AWS provider, unreadable zone, unpriced instance, missing/disagreeing volume & CPU)
 		makeSeries({

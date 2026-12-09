@@ -77,7 +77,7 @@ describe("comparing schedule.json with AWS", () => {
 		expect(lines[0]).toContain("x86_64 in AWS's");
 		expect(lines.find((line) => line.startsWith("c8g.2xlarge"))).toContain("offered in us-east-2b for its peer");
 		expect(lines.find((line) => line.startsWith("c8gn.16xlarge"))).toContain("offered in us-east-2b for its peer");
-		expect(lines.at(-1)).toBe("at most 232 up at once (from 02:50 UTC) + reserved 0 = 232 of 256");
+		expect(lines.at(-1)).toBe("at most 240 up at once (from 04:40 UTC) + reserved 0 = 240 of 256");
 	});
 
 	test("reports a target whose vcpus differ from AWS's DefaultVCpus, or which AWS does not know", () => {

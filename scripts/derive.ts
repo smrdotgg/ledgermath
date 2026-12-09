@@ -276,6 +276,7 @@ async function main(): Promise<void> {
 	let ok = true;
 	/** Each Method's Derivations as a reader of its file has them, parsed from the bytes written: what the Methods made from them read. */
 	let runsFile: RunsFile | null = null;
+	let opsFile: ops.DerivationsFile | null = null;
 	const others: Array<economics.OtherDerivations> = [];
 	if (values.out) {
 		const out = values.out;
@@ -326,6 +327,7 @@ async function main(): Promise<void> {
 				const counted = points.filter((point) => point.counted).length;
 				const metrics = new Set(derivations.derivations.flatMap((d) => Object.keys(d.pool.metrics)));
 				const text = ops.serialize(derivations);
+				opsFile = JSON.parse(text) as ops.DerivationsFile;
 				others.push(seriesOf(derivations));
 				return {
 					text,
@@ -388,8 +390,8 @@ async function main(): Promise<void> {
 				const runs = runsFile as RunsFile | null;
 				if (runs === null) throw new Error(`it is made from Method runs v1's Derivations, which failed (${failurePath(values.out as string)})`);
 				const prices = readPriceDirectory(pricesDir);
-				const evidence = await economics.gather(files, runs, fetchBlob, { concurrency: READS_IN_FLIGHT });
-				const file = economics.derive({ runs, prices, evidence, others });
+				const evidence = await economics.gather(files, runs, fetchBlob, { concurrency: READS_IN_FLIGHT, ops: opsFile });
+				const file = economics.derive({ runs, prices, evidence, ops: opsFile, others });
 				const text = economics.serialize(file);
 				economicsFile = JSON.parse(text) as economics.EconomicsFile;
 				const covered = file.derivations.filter((d) => d.covered).length;
@@ -425,7 +427,7 @@ async function main(): Promise<void> {
 				if (runs === null) throw new Error(`it is made from Method runs v1's Derivations, which failed (${failurePath(values.out as string)})`);
 				const priced = economicsFile as economics.EconomicsFile | null;
 				if (values["economics-out"] && priced === null) throw new Error(`it is made from Method economics v1's Derivations too, which failed (${failurePath(values["economics-out"])})`);
-				const file = findingsV2.derive({ runs, economics: priced, others });
+				const file = findingsV2.derive({ runs, ops: opsFile, economics: priced, others });
 				const severities = (["high", "medium", "info"] as const).map((severity) => `${file.findings.filter((finding) => finding.severity === severity).length} ${severity}`).join(", ");
 				return {
 					text: findingsV2.serialize(file),

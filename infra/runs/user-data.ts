@@ -12,6 +12,7 @@
  */
 
 import { REMOTE_S3_REGIONS, remoteS3EndpointEnvVar, type RemoteS3Region } from "./fixtures";
+import { DEFAULT_RUN_MINUTES, MAX_RUN_MINUTES, targetShutdownMinutes } from "./schedule";
 
 /** EC2 rejects user-data larger than this, before base64. */
 export const USER_DATA_LIMIT_BYTES = 16384;
@@ -51,6 +52,8 @@ export interface BoxVariables {
 	peers?: { sameAz?: { host: string; zone: string }; crossAz?: { host: string; zone: string } };
 	/** When launched as an additional primary-Region AZ probe (schedule.json's az_targets), its intended zone so runner/run.py fails closed even if IMDS lacks placement/availability-zone. */
 	azZone?: string;
+	/** Per-boot work budget in minutes when extended beyond DEFAULT_RUN_MINUTES (55): exports LEDGERMATH_RUN_SECONDS and LEDGERMATH_SHUTDOWN_MINUTES for runner/box.sh. */
+	runMinutes?: number;
 }
 
 /** Characters that need no quoting in a shell word. */
@@ -94,6 +97,15 @@ export function boxAssignments(variables: BoxVariables): Array<[string, string]>
 	if (sameAz !== undefined) assignments.push(["LEDGERMATH_PEER_SAME_AZ", sameAz.host], ["LEDGERMATH_PEER_SAME_AZ_ZONE", sameAz.zone]);
 	if (crossAz !== undefined) assignments.push(["LEDGERMATH_PEER_CROSS_AZ", crossAz.host], ["LEDGERMATH_PEER_CROSS_AZ_ZONE", crossAz.zone]);
 	if (variables.azZone !== undefined) assignments.push(["LEDGERMATH_AZ_ZONE", variables.azZone]);
+	if (variables.runMinutes !== undefined && variables.runMinutes !== DEFAULT_RUN_MINUTES) {
+		if (!Number.isInteger(variables.runMinutes) || variables.runMinutes < DEFAULT_RUN_MINUTES || variables.runMinutes > MAX_RUN_MINUTES) {
+			throw new Error(`runMinutes must be a whole number from ${DEFAULT_RUN_MINUTES} to ${MAX_RUN_MINUTES}, got ${JSON.stringify(variables.runMinutes)}`);
+		}
+		assignments.push(
+			["LEDGERMATH_RUN_SECONDS", String(variables.runMinutes * 60)],
+			["LEDGERMATH_SHUTDOWN_MINUTES", String(targetShutdownMinutes({ run_minutes: variables.runMinutes }))],
+		);
+	}
 	return assignments;
 }
 

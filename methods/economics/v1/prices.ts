@@ -413,3 +413,24 @@ export function regionOfZoneId(zoneId: string | null | undefined): string | null
 	if (direction === undefined) return null;
 	return `${match[1]}-${direction}-${match[3]}`;
 }
+
+/** The home AWS Region hosting LedgerMath's un-suffixed S3 Services (s3_fixtures, s3_scratch, s3_express). */
+export const HOME_S3_REGION = "us-east-2";
+
+const HOME_S3_SERVICES: ReadonlySet<string> = new Set(["s3_fixtures", "s3_scratch", "s3_express"]);
+const REGIONAL_S3_SERVICE = /^s3_(?:fixtures|scratch|express)_([a-z]{2}_[a-z]+_[0-9]+)$/;
+
+/**
+ * The AWS Region of the S3 bucket named by `service`, or null when `service`
+ * is not an S3 Service. Home Services (`s3_fixtures`, `s3_scratch`, `s3_express`)
+ * live in `us-east-2`; suffixed Services (`s3_fixtures_us_west_2`, etc.) name
+ * their bucket's Region with underscores instead of hyphens. When `service` is
+ * null, returns `clientRegion`.
+ */
+export function bucketRegionOf(service: string | null, clientRegion: string | null = null): string | null {
+	if (service === null) return clientRegion;
+	if (HOME_S3_SERVICES.has(service)) return HOME_S3_REGION;
+	const match = REGIONAL_S3_SERVICE.exec(service);
+	if (match !== null) return (match[1] as string).replaceAll("_", "-");
+	return null;
+}

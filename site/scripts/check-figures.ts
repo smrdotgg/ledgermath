@@ -99,6 +99,7 @@ import { overlaps, type Flag, rowFlags, type SiteWindow, WINDOW_LABELS, windowed
 import { matchesRow } from "../src/data/timetable";
 import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
 import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
+import { buildSaturationModel, SATURATION_HEADING, saturationKnownTexts, saturationKnownTitles } from "../src/op/saturation";
 import { costShown, duration, exactly, type PerTb, perTbSaid, rate, roundCounts, said, tail } from "../src/home/format";
 import { basisFigure } from "../src/data/corecost";
 import { COMPARE, FINDINGS, HOME, MACHINES, MATH, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
@@ -763,6 +764,7 @@ const OP_FIXED = new Set([
 	"P99/P50",
 	"Tail: P50 → P99.9",
 	"Saturation: throughput against P99",
+	SATURATION_HEADING,
 	"each phase's own P50, one scale",
 	"newest counted Runs, each Run's P50",
 	...PERCENTILES,
@@ -770,7 +772,7 @@ const OP_FIXED = new Set([
 ]);
 
 /** An axis label: a round number and its unit, drawing only (where a tick falls), never a figure of the data. */
-const TICK = /^\d+(\.\d+)? (ns|µs|ms|s|B\/s|kB\/s|MB\/s|GB\/s|TB\/s)$/;
+const TICK = /^\d+(\.\d+)?( (ns|µs|ms|s|B\/s|kB\/s|MB\/s|GB\/s|TB\/s|IOPS)|[kM]( IOPS)?)$/;
 
 /**
  * Checks the figures of BENCHMARK's operation page (op/<benchmark>/index.html) against TREE, as the
@@ -882,6 +884,9 @@ export function checkOpFigures(html: string, tree: Tree, benchmark: string, repo
 		if (total > curves.length) texts.add(omittedNote(curves.length, total));
 		const missing = noP99Note(op, shown, filter);
 		if (missing) texts.add(missing);
+		const model = buildSaturationModel(op, shown, filter, op.checked);
+		for (const t of saturationKnownTexts(model, op)) texts.add(t);
+		for (const t of saturationKnownTitles(model, op)) titles.add(t);
 	}
 	for (const row of shown) {
 		titles.add(sweepTitle(op, row, filter));
