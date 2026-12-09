@@ -1054,9 +1054,10 @@ describe("layout 4: CloudFront edge routing and site tree reader / fetcher", () 
 		expect(w1.per_physical_core.usd_per_hour.covered).toBe(true);
 		expect(w1.per_physical_core.usd_per_hour.value).toBeCloseTo(boxHourly / 8, 12);
 
-		// Legacy pre-core-aware economics v1 derivation (missing cpu, cpu_by_group, per_physical_core, per_vcpu, profile.single_threaded_cpu) normalizes cleanly and passes closed checkApi.
+		// Legacy pre-core-aware / pre-volume_by_group economics v1 derivation (missing cpu, cpu_by_group, volume_by_group, per_physical_core, per_vcpu, profile.single_threaded_cpu) normalizes cleanly and passes closed checkApi.
 		const legacyEcon = structuredClone(fx.economics) as unknown as Json;
 		for (const d of legacyEcon.derivations as Json[]) {
+			delete d.volume_by_group;
 			delete d.cpu;
 			delete d.cpu_by_group;
 			delete d.per_physical_core;
@@ -1101,6 +1102,202 @@ describe("layout 4: CloudFront edge routing and site tree reader / fetcher", () 
 			expect(legacyCheck.problems).toEqual([]);
 		} finally {
 			rmSync(legacyDir, { recursive: true, force: true });
+		}
+	});
+
+	test("EBS volume_by_group: multi-group sliding windows stay covered when groups share the same spec, stay uncovered when specs differ, and preserve legacy conservative behavior", async () => {
+		const made = new HandMade();
+		// Series 1: disk_read_random on io2_16k — Group A (15d..14d ago, kernel 1) and Group B (0.5d..0d ago, kernel 2) share identical io2 spec.
+		for (const [d, kernel, ns] of [
+			[15, "6.1.100", 80_000],
+			[14, "6.1.100", 82_000],
+			[0.5, "6.1.200", 100_000],
+			[0, "6.1.200", 102_000],
+		] as const) {
+			made.run({
+				startedAt: atDaysAgo(d),
+				benchmark: "disk_read_random",
+				binary: "disk-rand",
+				kernel,
+				instanceType: "c6i.8xlarge",
+				params: { disk: "io2_16k", request_bytes: 4096 },
+				samplesNs: [ns, ns + 1000, ns - 1000],
+				bytesPerRepetition: null,
+			});
+		}
+		// Series 2: disk_read_random on gp3_16k — Group A (15d ago, 64 GiB) and Group B (0.25d ago, 32 GiB) have DIFFERENT volume specs.
+		made.run({
+			startedAt: atDaysAgo(15),
+			benchmark: "disk_read_random",
+			binary: "disk-rand",
+			kernel: "6.1.100",
+			instanceType: "c6i.8xlarge",
+			params: { disk: "gp3_16k", request_bytes: 4096 },
+			samplesNs: [90_000, 91_000, 89_000],
+			bytesPerRepetition: null,
+		});
+		made.run({
+			startedAt: atDaysAgo(0.25),
+			benchmark: "disk_read_random",
+			binary: "disk-rand",
+			kernel: "6.1.200",
+			instanceType: "c6i.8xlarge",
+			params: { disk: "gp3_16k", request_bytes: 4096 },
+			samplesNs: [110_000, 111_000, 109_000],
+			bytesPerRepetition: null,
+		});
+
+		const ebsRunsDir = mkdtempSync(join(tmpdir(), "api-windows-ebs-runs-"));
+		const ebsTreeDir = mkdtempSync(join(tmpdir(), "api-windows-ebs-tree-"));
+		const legacyTreeDir = mkdtempSync(join(tmpdir(), "api-windows-ebs-legacy-tree-"));
+		try {
+			for (const file of made.files) {
+				mkdirSync(dirname(join(ebsRunsDir, file.path)), { recursive: true });
+				writeFileSync(join(ebsRunsDir, file.path), `${JSON.stringify(file.record, null, 2)}\n`);
+			}
+			const priceRel = "prices/2026/11/11/aws.json";
+			mkdirSync(dirname(join(ebsRunsDir, priceRel)), { recursive: true });
+			copyFileSync(SAMPLE_FILE, join(ebsRunsDir, priceRel));
+
+			const files = [...made.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+			const runsV1 = JSON.parse(runsMethod.serialize(runsMethod.derive(files, await runsMethod.gather(files, made.fetch)))) as RunsFile;
+			const requestsV1File = JSON.parse(requestsV1.serialize(requestsV1.derive(files, await requestsV1.gather(files, made.fetch)))) as RequestsV1File;
+
+			const io2Series = runsV1.derivations.find((d) => d.series.params.disk === "io2_16k")!;
+			const gp3Series = runsV1.derivations.find((d) => d.series.params.disk === "gp3_16k")!;
+
+			const io2Spec: economics.ObservedVolume = { type: "io2", size_gib: 32, iops: 16000, source: "ec2_volumes" };
+			const gp3SpecA: economics.ObservedVolume = { type: "gp3", size_gib: 64, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" };
+			const gp3SpecB: economics.ObservedVolume = { type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" };
+
+			const volEvidence: Record<string, economics.RunVolume> = {};
+			for (const p of io2Series.points) {
+				volEvidence[p.run] = { volume: io2Spec, reason: null };
+			}
+			for (const p of gp3Series.points) {
+				volEvidence[p.run] = { volume: p.group === "A" ? gp3SpecA : gp3SpecB, reason: null };
+			}
+
+			const prices = readPriceDirectory(join(ebsRunsDir, "prices"));
+			const econFile = JSON.parse(
+				economics.serialize(economics.derive({ runs: runsV1, prices, evidence: { runs: volEvidence } })),
+			) as economics.EconomicsFile;
+
+			const tree = buildApi({
+				base: DEFAULT_BASE,
+				docs: "https://example.test/docs",
+				runsV1,
+				requests: requestsV1File,
+				economics: econFile,
+				prices: readPriceFiles(ebsRunsDir),
+				boots: readBootSummaries(ebsRunsDir),
+				bootFiles: readBootFiles(ebsRunsDir),
+				schemas: readApiSchemas(),
+			});
+			for (const [path, bytes] of tree) {
+				mkdirSync(dirname(join(ebsTreeDir, path)), { recursive: true });
+				writeFileSync(join(ebsTreeDir, path), bytes);
+			}
+			const checked = checkApi({
+				tree: ebsTreeDir,
+				runs: ebsRunsDir,
+				base: DEFAULT_BASE,
+				runsV1,
+				requests: requestsV1File,
+				economics: econFile,
+			});
+			expect(checked.problems).toEqual([]);
+
+			// (a) Same-spec multi-group EBS Series (io2_16k): volume_by_group has both A and B, and 30d window stays covered with finite figures!
+			const io2Detail = readJson(tree, seriesPath(io2Series.series.id)).derivations.economics_v1;
+			expect(io2Detail.group_id).toBe("B");
+			expect(io2Detail.volume).toEqual({ name: "io2_16k", ...io2Spec });
+			expect(io2Detail.volume_by_group).toEqual({
+				A: { name: "io2_16k", ...io2Spec },
+				B: { name: "io2_16k", ...io2Spec },
+			});
+			const io2W30 = io2Detail.windows["30d"];
+			expect(io2W30.groups).toEqual(["A", "B"]);
+			expect(io2W30.ratios.volume_usd_per_month.covered).toBe(true);
+			expect(io2W30.ratios.volume_usd_per_hour.covered).toBe(true);
+			expect(io2W30.ratios.total_usd_per_hour.covered).toBe(true);
+			expect(io2W30.ratios.usd_per_10k_iops.covered).toBe(true);
+			expect(Number.isFinite(io2W30.figures.total_usd_per_hour)).toBe(true);
+			expect(Number.isFinite(io2W30.figures.usd_per_10k_iops)).toBe(true);
+			expect(io2W30.figures.total_usd_per_hour).toBeCloseTo(io2Detail.ratios.total_usd_per_hour.value, 12);
+			// Both older group A and newest group B in by_group stay covered (A was faster, so cheaper per 10k IOPS):
+			expect(Number.isFinite(io2W30.by_group.A.figures.total_usd_per_hour)).toBe(true);
+			expect(Number.isFinite(io2W30.by_group.A.figures.usd_per_10k_iops)).toBe(true);
+			expect(Number.isFinite(io2W30.by_group.B.figures.usd_per_10k_iops)).toBe(true);
+			expect(io2W30.by_group.A.figures.usd_per_10k_iops).toBeLessThan(io2W30.by_group.B.figures.usd_per_10k_iops);
+			// Compact v1/windows/30d.json also carries finite total_usd_per_hour and usd_per_10k_iops!
+			const win30RowIo2 = (readJson(tree, windowPath("30d")).series as Json[]).find((r) => r.id === io2Series.series.id)!;
+			expect(win30RowIo2.derivations.economics_v1.figures.total_usd_per_hour).toBeCloseTo(io2W30.figures.total_usd_per_hour, 12);
+			expect(win30RowIo2.derivations.economics_v1.figures.usd_per_10k_iops).toBeCloseTo(io2W30.figures.usd_per_10k_iops, 12);
+
+			// (b) Differing-spec multi-group EBS Series (gp3_16k): volume_by_group records each group's spec; mixed 30d window and older group A stay uncovered, while newest group B (and 1d) stay covered!
+			const gp3Detail = readJson(tree, seriesPath(gp3Series.series.id)).derivations.economics_v1;
+			expect(gp3Detail.group_id).toBe("B");
+			expect(gp3Detail.volume).toEqual({ name: "gp3_16k", ...gp3SpecB });
+			expect(gp3Detail.volume_by_group).toEqual({
+				A: { name: "gp3_16k", ...gp3SpecA },
+				B: { name: "gp3_16k", ...gp3SpecB },
+			});
+			const gp3W30 = gp3Detail.windows["30d"];
+			expect(gp3W30.groups).toEqual(["A", "B"]);
+			expect(gp3W30.ratios.volume_usd_per_month.covered).toBe(false);
+			expect(gp3W30.ratios.volume_usd_per_month.reason).toContain("different EBS volume specs");
+			expect(gp3W30.ratios.total_usd_per_hour.covered).toBe(false);
+			expect(gp3W30.figures.total_usd_per_hour).toBeNull();
+			expect(gp3W30.figures.usd_per_10k_iops).toBeNull();
+			expect(gp3W30.figures.usd_per_hour).toBeGreaterThan(0);
+			expect(gp3W30.by_group.A.figures.total_usd_per_hour).toBeNull();
+			expect(gp3W30.by_group.A.figures.usd_per_10k_iops).toBeNull();
+			expect(gp3W30.by_group.B.figures.total_usd_per_hour).toBeCloseTo(gp3Detail.ratios.total_usd_per_hour.value, 12);
+			expect(gp3W30.by_group.B.figures.usd_per_10k_iops).toBeGreaterThan(0);
+			const gp3W1 = gp3Detail.windows["1d"];
+			expect(gp3W1.groups).toEqual(["B"]);
+			expect(gp3W1.ratios.total_usd_per_hour.covered).toBe(true);
+			expect(gp3W1.figures.usd_per_10k_iops).toBeGreaterThan(0);
+
+			// (c) Legacy economics_v1 derivation missing volume_by_group normalizes cleanly, passes checkApi, and stays conservatively uncovered on multi-group / older-group EBS windows.
+			const legacyEcon = structuredClone(econFile) as unknown as Json;
+			for (const d of legacyEcon.derivations as Json[]) delete d.volume_by_group;
+			const legacyTree = buildApi({
+				base: DEFAULT_BASE,
+				docs: "https://example.test/docs",
+				runsV1,
+				requests: requestsV1File,
+				economics: legacyEcon as unknown as economics.EconomicsFile,
+				prices: readPriceFiles(ebsRunsDir),
+				boots: readBootSummaries(ebsRunsDir),
+				bootFiles: readBootFiles(ebsRunsDir),
+				schemas: readApiSchemas(),
+			});
+			for (const [path, bytes] of legacyTree) {
+				mkdirSync(dirname(join(legacyTreeDir, path)), { recursive: true });
+				writeFileSync(join(legacyTreeDir, path), bytes);
+			}
+			const legacyCheck = checkApi({
+				tree: legacyTreeDir,
+				runs: ebsRunsDir,
+				base: DEFAULT_BASE,
+				runsV1,
+				requests: requestsV1File,
+				economics: legacyEcon as unknown as economics.EconomicsFile,
+			});
+			expect(legacyCheck.problems).toEqual([]);
+			const legacyIo2 = readJson(legacyTree, seriesPath(io2Series.series.id)).derivations.economics_v1;
+			expect(legacyIo2.volume_by_group).toEqual({ B: { name: "io2_16k", ...io2Spec } });
+			expect(legacyIo2.windows["30d"].ratios.total_usd_per_hour.covered).toBe(false);
+			expect(legacyIo2.windows["30d"].ratios.total_usd_per_hour.reason).toContain("recorded an EBS volume spec");
+			expect(legacyIo2.windows["30d"].figures.usd_per_10k_iops).toBeNull();
+			expect(legacyIo2.windows["30d"].by_group.A.figures.usd_per_10k_iops).toBeNull();
+			expect(legacyIo2.windows["30d"].by_group.B.figures.usd_per_10k_iops).toBeGreaterThan(0);
+		} finally {
+			rmSync(ebsRunsDir, { recursive: true, force: true });
+			rmSync(ebsTreeDir, { recursive: true, force: true });
+			rmSync(legacyTreeDir, { recursive: true, force: true });
 		}
 	});
 });

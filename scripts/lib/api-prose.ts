@@ -285,6 +285,7 @@ const SKIP_POINTERS: Readonly<Record<Kind, readonly string[]>> = {
 		"/derivations/*/derived_by",
 		"/derivations/*/profile",
 		"/derivations/*/volume",
+		"/derivations/*/volume_by_group",
 		"/derivations/*/cpu",
 		"/derivations/*/cpu_by_group",
 		"/derivations/*/basis",
