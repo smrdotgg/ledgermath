@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { metricOf, opData } from "../data/ops";
+import { historyPlot, tailPlot, tickDuration } from "./axes";
 import { historyOf, tallyOf } from "./files";
 import { readTree, type SeriesRow } from "../data/tree";
 import { grouped, isMissing, runsSortValue, sortRows } from "../tables/sort";
@@ -69,6 +70,50 @@ describe("mutex says its times per critical section", () => {
 		expect(spread).not.toContain("per repetition");
 		const history = historyTitle(op, row, "c6i.8xlarge", "19 Nov 2026, 16:18 UTC", row.runs![1]!);
 		expect(history).toEndWith(" per critical section");
+	});
+
+	// Series daf180637ec1 (m5.large): 175,036 ns a repetition of 10,000 critical sections, 17.5 ns each.
+	const m5 = op.rows.find((r) => r.id === "daf180637ec1")!;
+	const nsTicks = (labels: string[]) => {
+		expect(labels.length).toBeGreaterThan(1);
+		for (const t of labels) expect(t).toMatch(/^\d+(\.\d+)? ns$/);
+	};
+
+	test("its spread chart plots and ticks per critical section (about 17.5 ns), never per repetition (about 175 µs)", () => {
+		const plot = tailPlot(op, [m5]);
+		expect(plot.spread).toBe(true);
+		const p50 = plot.lines[0]!.points.find((p) => p.name === "P50")!;
+		expect(p50.ns).toBe(m5.runs![1]!);
+		expect(p50.v).toBeCloseTo(17.5, 1);
+		const ticks = plot.axis!.ticks.map(tickDuration);
+		nsTicks(ticks);
+		expect(ticks).toEqual(["16 ns", "18 ns"]);
+		expect(ticks.some((t) => t.includes("µs"))).toBe(false);
+		// Every point within the axis's ticks' reach, its title still saying the table's figure.
+		for (const p of plot.lines[0]!.points) expect(plot.axis!.at(p.v)).toBeGreaterThan(0);
+		expect(spreadTitle(op, "m5.large", "P50", p50.ns)).toContain("17.5");
+	});
+
+	test("its history chart plots and ticks per critical section, each title the Run's own figure", () => {
+		const points = [175081.79, 172900.12, 177300.5].map((ns, i) => ({ counted: true, started_at: `2026-12-0${i + 1}T00:00:00Z`, time_per_repetition_ns: ns }));
+		const file = { derivations: { runs_v1: { newest_points: points } } };
+		const plot = historyPlot(op, [{ row: m5, points: historyOf(op, m5, file) }]);
+		const ticks = plot.bounds!.y.ticks.map(tickDuration);
+		nsTicks(ticks);
+		expect(ticks.some((t) => t.includes("µs"))).toBe(false);
+		const first = plot.lines[0]!.points[0]!;
+		expect(first.ns).toBe(175081.79);
+		expect(first.v).toBeCloseTo(17.508, 3);
+		expect(historyTitle(op, m5, "m5.large", "1 Dec 2026, 00:00 UTC", first.ns)).toContain("17.508179 ns (the data: 175081.79 ns) per critical section");
+	});
+
+	test("a showdown's spread of rows of several benchmarks plots each per what its own table says", () => {
+		const sort = opData("sort", series, "us-east-2");
+		const s = sort.rows.find((x) => x.runs !== null)!;
+		const plot = tailPlot(op, [m5, s], (row) => (row === s ? sort : op));
+		const v = (row: typeof m5) => plot.lines.find((l) => l.row === row)!.points.find((p) => p.name === "P50")!.v;
+		expect(v(m5)).toBeCloseTo(m5.runs![1]! / 10_000, 6);
+		expect(v(s)).toBe(s.runs![1]!);
 	});
 
 	test("while a loop with no parts says per repetition", () => {

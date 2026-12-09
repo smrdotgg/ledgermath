@@ -31,6 +31,8 @@
  *  - Each operation page (`op/<benchmark>/index.html`, checkOpFigures): one for each benchmark of
  *    the tree and no other; its table's rows the Series its default filter shows, each figure
  *    and title as the tree gives it; the charts' marks' titles, the checked rows' labels, the
+ *    tail chart's time axis (tailTickProblems: per what the table says it per, so mutex's ticks
+ *    are nanoseconds per critical section, never microseconds per repetition), the
  *    README's words and the code and configuration of the row checked last; and its race
  *    (src/race/lanes.ts's opRace, raceProblems), when the checked rows make one: a lane a row,
  *    each lane's name whole, its figure and its title the tree's, each ball at the freeze-frame's
@@ -92,7 +94,7 @@ import {
 	type TimetableCell,
 	type TimetableRow,
 } from "../src/data";
-import { dimValue, isGraviton, opBenchmarks, opData, type AboutSegment, type OpRow, paramsOf } from "../src/data/ops";
+import { dimValue, isGraviton, opBenchmarks, opData, type AboutSegment, type OpData, type OpRow, paramsOf } from "../src/data/ops";
 import { statusOf } from "../src/data/compare";
 import { readTree, type Tree } from "../src/data/tree";
 import { overlaps, type Flag, rowFlags, type SiteWindow, WINDOW_LABELS, windowedTree, windowInfo, windowTitle, type WindowInfo } from "../src/data/windows";
@@ -100,6 +102,7 @@ import { matchesRow } from "../src/data/timetable";
 import { EXCERPTS, excerptId, githubUrl, isArm } from "../src/home/excerpts";
 import { badgeDims, configLines, differing, groupName, hostTitle as opHostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowBadges, rowCells, seriesLabel, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, spreadSubtitle, historySubtitle, sweepTitle, tailTitle, valueLabel } from "../src/op/said";
 import { buildSaturationModel, SATURATION_HEADING, saturationKnownTexts, saturationKnownTitles } from "../src/op/saturation";
+import { tailPlot, tickDuration } from "../src/op/axes";
 import { costShown, duration, exactly, type PerTb, perTbSaid, rate, roundCounts, said, tail } from "../src/home/format";
 import { basisFigure } from "../src/data/corecost";
 import { COMPARE, FINDINGS, HOME, MACHINES, MATH, PAGES, REGIONS, SHOWDOWN_PAGES } from "../src/pages.text";
@@ -784,6 +787,43 @@ const TICK = /^\d+(\.\d+)?( (ns|µs|ms|s|B\/s|kB\/s|MB\/s|GB\/s|TB\/s|IOPS)|[kM]
  */
 const squash = (text: string) => text.replace(/\s+/g, "");
 
+const TICK_UNITS: Record<string, number> = { ns: 1, "µs": 1e3, ms: 1e6, s: 1e9 };
+
+/**
+ * What is wrong with the tail chart's time axis (src/op/charts.tsx's TailPercentileCurve) inside
+ * EL, for ROWS (OPOF a row's own benchmark, in a showdown): its ticks are the ones src/op/axes.ts's
+ * tailPlot draws, and, held to the tree's figures without it, each falls within the padded range of
+ * the times the table says, per what it says them per. A benchmark whose repetition holds many
+ * parts (mutex: 10,000 critical sections) is plotted per part, as its cells say it: a tick at the
+ * repetition's time (175 µs, where the table says 17.5 ns) is refused.
+ */
+export function tailTickProblems(el: Element | undefined, op: OpData, rows: readonly OpRow[], where: string, opOf?: (row: OpRow) => OpData): string[] {
+	const panel = el ? elements(el, (e) => e.tag === "section" && e.attributes.get("aria-label") === "Tail")[0] : undefined;
+	if (!panel) return [];
+	const shown = elements(panel, (e) => hasClass(e, "tick") && !!e.parent && hasClass(e.parent, "op-yaxis")).map((e) => normalizeSpace(textOf(e)));
+	const plot = tailPlot(op, rows, opOf);
+	const want = plot.axis ? plot.axis.ticks.map(tickDuration) : [];
+	const problems: string[] = [];
+	if (shown.join(" | ") !== want.join(" | ")) problems.push(`${where}'s tail chart's axis says ${JSON.stringify(shown)}; expected ${JSON.stringify(want)}`);
+	// Independently of tailPlot: the times the table says, per operation or per part of a repetition.
+	const spread = rows.every((row) => !row.q);
+	const times = rows.flatMap((row) => {
+		const per = (opOf?.(row) ?? op).perCount?.count ?? 1;
+		const values = spread ? (row.runs?.slice(0, 3) ?? []) : (row.q ?? []);
+		return values.flatMap((v) => (typeof v === "number" && v > 0 ? [v / per] : []));
+	});
+	if (times.length === 0) return problems;
+	const lo = Math.min(...times);
+	const hi = Math.max(...times);
+	const pad = 10 ** Math.max(Math.log10(hi / lo) * 0.08, 0.05) * 1.01;
+	for (const t of shown) {
+		const m = /^(\d+(?:\.\d+)?) (ns|µs|ms|s)$/.exec(t);
+		const ns = m ? Number(m[1]) * TICK_UNITS[m[2]!]! : NaN;
+		if (!(ns >= lo / pad && ns <= hi * pad)) problems.push(`${where}'s tail chart has a tick at ${JSON.stringify(t)}, outside the times its table says (${tickDuration(lo)} to ${tickDuration(hi)}${spread && op.perCount ? ` per ${op.perCount.of}` : ""})`);
+	}
+	return problems;
+}
+
 /**
  * What is wrong with the race charts (src/race) inside EL, against RACE, the race the build draws
  * there (null: none): one chart, one ball per lane, each lane named by its label and titled with
@@ -879,6 +919,7 @@ export function checkOpFigures(html: string, tree: Tree, benchmark: string, repo
 	const race = opRace(op, checkedRows, label, (row) => colorOf(Math.max(0, op.checked.indexOf(row.id))));
 	if (race) for (const t of raceTexts(race)) texts.add(t);
 	problems.push(...raceProblems(body, race, page));
+	problems.push(...tailTickProblems(body, op, checkedRows, page));
 	if (op.kind === "sweep") {
 		const { curves, total } = sweepCurves(op, shown, op.checked);
 		if (total > curves.length) texts.add(omittedNote(curves.length, total));
@@ -1171,6 +1212,7 @@ export function checkCompareFigures(html: string, tree: Tree, slug: string | nul
 			const rows = sectionRows(show, section);
 			const marks: [string, string[]][] = [];
 			if (section.charts.includes("tail")) {
+				if (rows.length > 0) problems.push(...tailTickProblems(el, rows[0]!.op, rows.map(({ row }) => row), `${page}: section ${section.key}`, (row) => rows.find((r) => r.row === row)?.op ?? rows[0]!.op));
 				const spread = rows.every(({ row }) => !row.q);
 				marks.push([
 					"tail",
