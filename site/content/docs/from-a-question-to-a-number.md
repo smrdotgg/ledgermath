@@ -82,6 +82,16 @@ For example, to estimate memory scanning on a full `c6i.8xlarge`, [memory_read](
 - `build`: On `avx2`, the 2026-11-18 check showed no difference between builds. On `scalar`, differences on some Intel types traced to code alignment rather than linking style. Never cite these builds to claim one linking mode is faster.
 - `size_bytes`: Compare buffer size against machine caches in dump sections `lscpu` and `sys_cpu`. A buffer that fits in cache measures cache speed, not DRAM.
 
+### Workload scope limits
+
+Keep five hardware and service boundaries in mind before extrapolating a Series to production:
+
+- **Burst vs sustained network and S3:** Short 1.5 to 5-second windows and 6-minute soaks on burstable instances (`c8g.2xlarge`, `c8i.2xlarge`, `m6id.2xlarge`) measure burst capacity, not indefinite sustained baseline. Those types carry 3.125 to 3.75 Gbps baseline bandwidth and 12.5 to 15 Gbps burst.
+- **1 GiB vs 16 GiB DRAM:** On large-LLC boxes (`c8a.24xlarge` 384 MiB L3, `c8i.24xlarge` 480 MiB L3), 1 GiB memory passes include measurable L3 contribution. Use 16 GiB passes or `memory_stream` 4 GiB arrays for pure DRAM bandwidth.
+- **S3 Express prefixes:** S3 Express One Zone favors dense reusable directories. On 4 KiB PUTs, random `spread_prefix` keys incur higher latency and lower throughput than `single_prefix`, matching AWS guidance.
+- **EBS instance caps and fresh NVMe:** `m6id.2xlarge` (12,000 baseline EBS IOPS) exposes the instance EBS cap rather than provisioned volume ceilings, which `c8gn.24xlarge` isolates. NVMe instance-store runs use an 8 GiB scratch file on a fresh filesystem (0.23% occupancy). That measures fresh-SSD speed rather than an 80%-full steady-state drive.
+- **Aged S3 keys:** `"2-day aged"` or `"aged"` S3 keys (`aged_days: 2`) use objects dated two UTC calendar days earlier, not strictly 48.0 elapsed hours.
+
 ## Read a figure rightly
 
 Each Method publishes authoritative definitions in the API, summarized in [Methods](/docs/methods). Keep six rules in mind when reading figures:

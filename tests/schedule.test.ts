@@ -376,7 +376,20 @@ describe("schedule.json", () => {
 						const part = Number(params.part_bytes);
 						const numParts = Math.ceil(obj / part);
 						if (numParts > 1) expect(part).toBeGreaterThanOrEqual(5 * 1024 * 1024);
+						expect(Number(params.concurrency)).toBeLessThanOrEqual(numParts);
 					}
+				}
+			}
+		}
+	});
+
+	test("never schedules more Range GET workers than slices in the object", () => {
+		for (const entry of FILE.benchmarks.filter((candidate) => candidate.name === "s3_throughput")) {
+			for (const params of entry.params) {
+				const range = Number(params.range_bytes ?? 0);
+				if (range > 0) {
+					const slices = Math.ceil(Number(params.object_bytes) / range);
+					expect(Number(params.concurrency)).toBeLessThanOrEqual(slices);
 				}
 			}
 		}
