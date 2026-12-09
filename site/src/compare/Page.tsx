@@ -23,6 +23,7 @@ import { RaceChart } from "../race/RaceChart";
 import { tallyOf } from "../race/lanes";
 import { CodeExcerpt } from "../home/Provenance";
 import { excerptId, isArm } from "../home/excerpts";
+import { perOne } from "../op/axes";
 import { colorOf, type Held, LatencyHistogramOverlay, PhaseBars, SaturationSweepChart, TailPercentileCurve } from "../op/charts";
 import { configLines, hostTitle, isFig } from "../op/said";
 import { CODE } from "virtual:ledgermath-excerpts";
@@ -291,7 +292,8 @@ const TICK_NAMES: Record<number, string> = { 0: "1 ns", 1: "10 ns", 2: "100 ns",
  */
 function LatencyLadder(props: { items: { label: string; badges: readonly string[]; row: OpRow; op: OpData }[] }) {
 	const items = props.items.map((it) => ({ ...it, v: ladderValues(it.row) })).filter((it) => it.v.p50 !== null && it.v.p50 > 0);
-	const all = items.flatMap((it) => [it.v.p50!, ...(it.v.p99 ? [it.v.p99] : [])]);
+	// Each mark at its time per what its table says it per (mutex: per critical section), as its title says it.
+	const all = items.flatMap((it) => [perOne(it.op, it.v.p50!), ...(it.v.p99 ? [perOne(it.op, it.v.p99)] : [])]);
 	if (all.length === 0) return null;
 	const lo = Math.floor(Math.log10(Math.min(...all)));
 	const hi = Math.max(lo + 1, Math.ceil(Math.log10(Math.max(...all))));
@@ -309,8 +311,8 @@ function LatencyLadder(props: { items: { label: string; badges: readonly string[
 						<div class="cmp-rung">
 							<span class="cmp-rung-name">{it.label}</span>
 							<span class="cmp-rung-track">
-								<span class="cmp-rung-bar" style={{ width: at(it.v.p50!) }} title={ladderTitle(it.op, it.label, "P50", it.v.p50!)} />
-								<Show when={it.v.p99}>{(p99) => <span class="cmp-rung-p99" style={{ left: at(p99()) }} title={ladderTitle(it.op, it.label, "P99", p99())} />}</Show>
+								<span class="cmp-rung-bar" style={{ width: at(perOne(it.op, it.v.p50!)) }} title={ladderTitle(it.op, it.label, "P50", it.v.p50!)} />
+								<Show when={it.v.p99}>{(p99) => <span class="cmp-rung-p99" style={{ left: at(perOne(it.op, p99())) }} title={ladderTitle(it.op, it.label, "P99", p99())} />}</Show>
 							</span>
 						</div>
 					)}

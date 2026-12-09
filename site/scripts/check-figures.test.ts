@@ -346,6 +346,23 @@ describe("the operation pages", () => {
 		expect(opProblems(toggle, "http_get")).toEqual([`${where} has 0 Playback switches; it has one`]);
 	});
 
+	test("mutex's spread chart ticks per critical section (ns), as its table says; ticks per repetition (µs) are refused", () => {
+		const html = opHtml(fixture, "mutex");
+		const yaxis = /<section[^>]* aria-label="Tail"[\s\S]*?<div class="op-yaxis"[^>]*>[\s\S]*?<\/div>/.exec(html)?.[0] ?? "";
+		const ticks = [...yaxis.matchAll(/<span[^>]* class="tick"[^>]*>([^<]*)<\/span>/g)].map((m) => m[1]!);
+		// The fixture's checked Series run about 10 to 18 ns a critical section (100 to 180 µs a repetition).
+		expect(ticks.length).toBeGreaterThan(1);
+		for (const t of ticks) expect(t).toMatch(/^\d+ ns$/);
+		expect(opProblems(html, "mutex")).toEqual([]);
+		// The same chart drawn per repetition of 10,000 critical sections: 100 µs where the table says 10 ns.
+		const wrong = ticks.map((t) => `${Number(t.split(" ")[0]) * 10} µs`);
+		const perRepetition = html.replace(yaxis, yaxis.replace(/(<span[^>]* class="tick"[^>]*>)(\d+) ns</g, (_, open: string, n: string) => `${open}${Number(n) * 10} µs<`));
+		expect(perRepetition).not.toBe(html);
+		const problems = opProblems(perRepetition, "mutex");
+		expect(problems).toContainEqual(`op/mutex/index.html's tail chart's axis says ${JSON.stringify(wrong)}; expected ${JSON.stringify(ticks)}`);
+		expect(problems.filter((p) => p.includes("outside the times its table says")).length).toBe(ticks.length);
+	});
+
 	test("refuse a Series' configuration changed", () => {
 		const html = opHtml(fixture, "hash");
 		const changed = html.replace(/(<span class="muted">params\.size_bytes<\/span><span>)(\d+)/, (_, open: string, n: string) => `${open}${Number(n) + 1}`);
