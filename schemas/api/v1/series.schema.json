@@ -1028,7 +1028,7 @@
       "type": "object",
       "required": ["hours_per_month", "gp3_included_iops", "gp3_included_throughput_mib_s", "io2_tiers", "operations_per_repetition"],
       "properties": {
-        "hours_per_month": { "description": "The hours a month is priced as.", "type": "number" },
+        "hours_per_month": { "description": "Normalized average month in hours (365 × 24 / 12 = 730) used to compute comparable hourly EBS rates.", "type": "number" },
         "gp3_included_iops": { "description": "The IOPS a gp3 volume includes.", "type": "number" },
         "gp3_included_throughput_mib_s": { "description": "The throughput, in MiB/s, a gp3 volume includes.", "type": "number" },
         "io2_tiers": {
@@ -1119,10 +1119,10 @@
                 { "type": "null" }
               ]
             },
-            "transfer": { "description": "Data transfer charge category (`cross_az`, `same_az`, `s3_express_retrieval`, or `s3_express_upload`), or null when none applies.", "$ref": "#/$defs/string_or_null" },
+            "transfer": { "description": "Data transfer charge category (`cross_az`, `same_az`, `s3_express_retrieval`, `s3_express_upload`, or `s3_inter_region`), or null when none applies.", "$ref": "#/$defs/string_or_null" },
             "network": { "description": "The benchmark moves data over a network.", "type": "boolean" },
             "disk": { "description": "The name of the disk the benchmark used, when it names one.", "$ref": "#/$defs/string_or_null" },
-            "single_threaded_cpu": { "description": "True when the benchmark is a single-threaded CPU or memory compute benchmark that also receives per-physical-core and per-vCPU unit economics.", "type": "boolean" }
+            "single_threaded_cpu": { "description": "True when the benchmark is a single-threaded CPU compute benchmark that also receives per-physical-core and per-vCPU unit economics.", "type": "boolean" }
           }
         },
         "volume": {
@@ -1164,7 +1164,7 @@
           "properties": {
             "usd_per_hour": { "description": "The On-Demand price per hour of the instance type in its Region.", "$ref": "#/$defs/figure" },
             "volume_usd_per_month": { "description": "Monthly price of the measured EBS volume (root or attached), or null for instance-store and non-disk benchmarks.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
-            "volume_usd_per_hour": { "description": "Hourly EBS volume price (monthly price divided by 730), or null for instance-store and non-disk benchmarks.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+            "volume_usd_per_hour": { "description": "Hourly EBS volume price (monthly price divided by a normalized 730-hour average month), or null for instance-store and non-disk benchmarks.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
             "total_usd_per_hour": { "description": "Hourly machine cost while the benchmark runs: On-Demand instance price plus any measured EBS volume (root or attached). Uses the instance price alone for instance-store and non-disk benchmarks.", "$ref": "#/$defs/figure" },
             "usd_per_gb_s": { "description": "Hourly price per GB/s of sustained throughput, or null when the benchmark has no sustained bandwidth rate.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
             "usd_per_tb_transferred": { "description": "Machine time cost to transfer `10^12` bytes at sustained throughput, or null when the benchmark has no sustained bandwidth rate.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
@@ -1172,7 +1172,7 @@
             "usd_per_10k_iops_month": { "description": "Monthly price per 10,000 IOPS, or null when a repetition is not one I/O.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
             "usd_per_1m_ops": { "description": "Price per million operations (AWS request rate for S3 request benchmarks, machine time otherwise), or null when not applicable.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
             "compute_usd_per_1m_ops": { "description": "Machine time cost per million operations, or null when a repetition is not a fixed operation count.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
-            "transfer_usd_per_gb": { "description": "AWS per-GB data transfer charge for bytes moved by the benchmark, or null when none applies.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
+            "transfer_usd_per_gb": { "description": "AWS per-GB data transfer charge for bytes moved by the benchmark (marked not covered for unpriced inter-Region S3 transfer), or null when none applies.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] },
             "internet_egress_usd_per_gb": { "description": "Reference rate for network benchmarks: first paid tier of Region-to-internet data transfer, or null for non-network benchmarks.", "anyOf": [{ "$ref": "#/$defs/figure" }, { "type": "null" }] }
           }
         },
@@ -1722,7 +1722,7 @@
         {
           "if": { "properties": { "kind": { "const": "cloud_step" } }, "required": ["kind"] },
           "then": {
-            "description": "A permanent contiguous mid-group step-change.",
+            "description": "A sustained contiguous mid-group step change.",
             "required": ["group", "direction", "pct_change", "variance_explained", "before", "after"],
             "properties": {
               "id": true, "kind": true, "severity": true, "started_at": true, "ended_at": true, "series_id": true, "benchmark": true, "params": true, "build": true, "service": true, "target": true, "summary": true,

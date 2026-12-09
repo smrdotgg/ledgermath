@@ -13,7 +13,7 @@
 import scheduleFile from "../../schedule.json";
 
 import { type ScheduledEvent, scheduledEvent } from "./launch-event";
-import { type Arch, type AzTarget, parseSchedule, type PeerScope, peerScopes, type RemoteTarget, type Schedule, type Target, type TargetVolume, targetArch } from "./schedule";
+import { type Arch, type AzTarget, DEFAULT_RUN_MINUTES, parseSchedule, type PeerScope, peerScopes, type RemoteTarget, type Schedule, type Target, targetArch, targetRunMinutes, type TargetVolume } from "./schedule";
 import { isScheduledStage } from "./stages";
 
 /** schedule.json, checked. */
@@ -37,17 +37,19 @@ export const PEER_ZONE: string | null = SCHEDULE.peer_zone ?? null;
 /** The zone of the S3 Express directory bucket, or null when the schedule names none (it then has no s3_express entry). */
 export const S3_EXPRESS_ZONE: string | null = SCHEDULE.s3_express_zone ?? null;
 
-/** What a launch of one instance type needs from the schedule: its image's architecture, its volumes and its peers. */
+/** What a launch of one instance type needs from the schedule: its image's architecture, its volumes, its peers, and its work budget. */
 export interface LaunchPlan {
 	arch: Arch;
 	volumes: TargetVolume[];
 	peers: PeerScope[];
+	runMinutes: number;
 }
 
 /**
  * The launch plan of a type: a target's own; for any other type, launched by
  * hand, the architecture the payload names (x86_64 when it names none), no
- * volumes, and the peers the entries for every type would need.
+ * volumes, the peers the entries for every type would need, and the default
+ * work budget.
  */
 export function launchPlan(instanceType: string, requestedArch?: Arch, schedule: Schedule = SCHEDULE): LaunchPlan {
 	const target = schedule.targets.find((candidate) => candidate.instance_type === instanceType);
@@ -55,6 +57,7 @@ export function launchPlan(instanceType: string, requestedArch?: Arch, schedule:
 		arch: target !== undefined ? targetArch(target) : (requestedArch ?? "x86_64"),
 		volumes: target?.volumes ?? [],
 		peers: peerScopes(schedule, instanceType),
+		runMinutes: target !== undefined ? targetRunMinutes(target) : DEFAULT_RUN_MINUTES,
 	};
 }
 

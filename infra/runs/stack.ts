@@ -239,6 +239,16 @@ export async function runsStack() {
 		vpcEndpointType: "Gateway",
 		routeTableIds: vpcRouteTables.ids,
 	});
+	// Free S3 Express One Zone VPC Gateway Endpoint ($0.00/hr, $0.00/GB)
+	// attached to the same default VPC route tables so EC2 boxes reach S3
+	// Express directory buckets over AWS's private network rather than over
+	// the Internet Gateway.
+	const s3ExpressGatewayEndpoint = new aws.ec2.VpcEndpoint("S3ExpressGatewayEndpoint", {
+		vpcId: vpc.id,
+		serviceName: `com.amazonaws.${region}.s3express`,
+		vpcEndpointType: "Gateway",
+		routeTableIds: vpcRouteTables.ids,
+	});
 
 	// The s3_fixtures and s3_scratch Services (infra/runs/fixtures.ts). Its
 	// bucket holds the Fixtures, the key pools, and scratch/, which http_put
@@ -570,9 +580,11 @@ export async function runsStack() {
 	// keeping its name and its log group (where #38's dated checks read the
 	// launches), instead of deleting it and making a new one. Once every
 	// -runs stage has been deployed with it, the alias does nothing.
-	// Remote-region network setup (default VPC subnet + egress-only security group) for remote_targets.
+	// Remote-region network setup (default VPC subnet, egress-only security group,
+	// and S3 Gateway VPC Endpoint) for remote_targets.
 	const remoteZoneEntries: Array<[string, $util.Input<{ region: string; subnetId: string; securityGroupId: string; imageId: string; imageIdArm64: string }>]> = [];
 	const remoteSgs = new Map<string, aws.ec2.SecurityGroup>();
+	const remoteS3GatewayEndpoints = new Map<string, aws.ec2.VpcEndpoint>();
 	for (const remoteZone of [...new Set(REMOTE_TARGETS.map((target) => target.zone))]) {
 		const remoteRegion = remoteZone.slice(0, -1);
 		const provider = remoteProviders.get(remoteRegion)!;
@@ -605,6 +617,29 @@ export async function runsStack() {
 				{ provider },
 			);
 			remoteSgs.set(remoteRegion, remoteSg);
+		}
+		if (!remoteS3GatewayEndpoints.has(remoteRegion)) {
+			// Free S3 VPC Gateway Endpoint ($0.00/hr, $0.00/GB) attached to each
+			// remote default VPC's main route table so all 6 remote Regions route
+			// same-Region S3 traffic over AWS's private network just like us-east-2.
+			const remoteRouteTables = aws.ec2.getRouteTablesOutput(
+				{
+					vpcId: remoteVpc.id,
+					filters: [{ name: "association.main", values: ["true"] }],
+				},
+				{ provider },
+			);
+			const remoteS3GatewayEndpoint = new aws.ec2.VpcEndpoint(
+				`RemoteS3GatewayEndpoint${suffix}`,
+				{
+					vpcId: remoteVpc.id,
+					serviceName: `com.amazonaws.${remoteRegion}.s3`,
+					vpcEndpointType: "Gateway",
+					routeTableIds: remoteRouteTables.ids,
+				},
+				{ provider },
+			);
+			remoteS3GatewayEndpoints.set(remoteRegion, remoteS3GatewayEndpoint);
 		}
 		remoteZoneEntries.push([
 			remoteZone,
@@ -867,6 +902,8 @@ export async function runsStack() {
 		fixturesBucket: fixturesBucket.name,
 		fixturesRole: fixturesRole.arn,
 		s3GatewayEndpoint: s3GatewayEndpoint.id,
+		s3ExpressGatewayEndpoint: s3ExpressGatewayEndpoint.id,
+		remoteS3GatewayEndpoints: Object.fromEntries([...remoteS3GatewayEndpoints.entries()].map(([remoteRegion, endpoint]) => [remoteRegion, endpoint.id])),
 		remoteFixturesBuckets: Object.fromEntries([...remoteFixturesBuckets.entries()].map(([region, b]) => [region, b.bucket])),
 		remoteTargets: REMOTE_TARGETS.map((target) => ({
 			instanceType: target.instance_type,

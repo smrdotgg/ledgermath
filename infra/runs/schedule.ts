@@ -76,6 +76,8 @@ export interface Target {
 	arch?: Arch;
 	/** EBS volumes attached at launch, beside the root volume. */
 	volumes?: TargetVolume[];
+	/** Per-boot work budget in minutes (DEFAULT_RUN_MINUTES = 55 when omitted; up to MAX_RUN_MINUTES = 90). */
+	run_minutes?: number;
 }
 
 export interface BenchmarkEntry {
@@ -218,7 +220,7 @@ const TIME = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 const WORD = /^[a-z][a-z0-9_]*$/;
 const DEVICE = /^\/dev\/sd[f-p]$/;
 
-const TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc", "arch", "volumes"]);
+const TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc", "arch", "volumes", "run_minutes"]);
 const AZ_TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc", "arch", "benchmarks"]);
 const REMOTE_TARGET_KEYS = new Set(["instance_type", "zone", "boots_utc", "arch", "benchmarks"]);
 const VOLUME_KEYS = new Set(["name", "device", "type", "size_gib", "iops", "throughput_mib_s"]);
@@ -226,31 +228,66 @@ const ENTRY_KEYS = new Set(["name", "builds", "samples", "timeout_seconds", "par
 const SCHEDULE_KEYS = new Set(["vcpu_quota", "peer_zone", "s3_express_zone", "targets", "az_targets", "remote_targets", "benchmarks"]);
 const QUOTA_KEYS = new Set(["limit", "reserved_outside_schedule"]);
 
+/** Default per-boot work budget in minutes (runner/box.sh, LEDGERMATH_RUN_SECONDS). */
+export const DEFAULT_RUN_MINUTES = 55;
+/** Minutes between the work budget ending and the box's own shutdown timer (3m TERM grace + 7m upload). */
+export const SHUTDOWN_GRACE_MINUTES = 10;
+/** Minutes after the box's shutdown timer before the reaper ends a stuck box. */
+export const REAPER_GRACE_MINUTES = 5;
+/** Upper bound on any target's per-boot work budget in minutes. */
+export const MAX_RUN_MINUTES = 90;
+/** EC2 instance/volume tag carrying a target's extended reaper age in minutes (infra/runs/reap-boxes.ts). */
+export const MAX_AGE_MINUTES_TAG = "ledgermath-max-age-minutes";
 /** A scheduled launch may start this late, and no later (infra/runs/launch-event.ts, LATEST_START_MS). */
 export const MAX_LATENESS_MINUTES = 10;
-/** A box (or peer) older than this is ended by the reaper (infra/runs/reap-boxes.ts, MAX_AGE_MS). */
-export const MAX_BOX_AGE_MINUTES = 70;
+/** Default age at which a box (or peer) is ended by the reaper (infra/runs/reap-boxes.ts, MAX_AGE_MS). */
+export const MAX_BOX_AGE_MINUTES = DEFAULT_RUN_MINUTES + SHUTDOWN_GRACE_MINUTES + REAPER_GRACE_MINUTES;
+/** Upper bound on any box's reaper age in minutes, even when tagged for an extended run_minutes target. */
+export const MAX_EXTENDED_BOX_AGE_MINUTES = MAX_RUN_MINUTES + SHUTDOWN_GRACE_MINUTES + REAPER_GRACE_MINUTES;
 /** How often the reaper runs (infra/runs/stack.ts, REAP_SCHEDULE). */
 export const REAPER_INTERVAL_MINUTES = 5;
 /** From TerminateInstances until the instance no longer counts against the vCPU quota. */
 export const TERMINATION_MARGIN_MINUTES = 5;
 /**
- * How long rule A counts a box, and its peers, as up from its scheduled boot:
- * the latest a launch may start, plus the longest it can then live (its own
- * 65-minute timer as a rule (runner/box.sh); the reaper ends it once it is
- * older than MAX_BOX_AGE_MINUTES, on a run up to REAPER_INTERVAL_MINUTES later),
- * plus the time a terminated instance still counts. 10 + 70 + 5 + 5 = 90
- * minutes: a box scheduled at 01:10 may hold its vCPUs until 02:40, so a boot at
- * 02:30 is counted beside it. With rule A and rule B no box the schedule launches can
- * be refused for the quota.
+ * How long rule A counts a default-budget box, and its peers, as up from its
+ * scheduled boot: the latest a launch may start, plus the longest it can then
+ * live (its own 65-minute timer as a rule (runner/box.sh); the reaper ends it
+ * once it is older than MAX_BOX_AGE_MINUTES, on a run up to
+ * REAPER_INTERVAL_MINUTES later), plus the time a terminated instance still
+ * counts. 10 + 70 + 5 + 5 = 90 minutes: a box scheduled at 01:10 may hold its
+ * vCPUs until 02:40, so a boot at 02:30 is counted beside it. Targets with an
+ * explicit `run_minutes` use targetBoxWindowMinutes(target) (e.g. 85m work ->
+ * 95m shutdown -> 100m reaper -> 120m window). With rule A and rule B no box
+ * the schedule launches can be refused for the quota.
  */
 export const BOX_WINDOW_MINUTES = MAX_LATENESS_MINUTES + MAX_BOX_AGE_MINUTES + REAPER_INTERVAL_MINUTES + TERMINATION_MARGIN_MINUTES;
 /**
- * Two boots of one target are at least this far apart, across midnight too, so
- * a box has ended, by the same reckoning, before the next of its type starts.
+ * Two boots of one default-budget target are at least this far apart, across
+ * midnight too, so a box has ended, by the same reckoning, before the next of
+ * its type starts.
  */
 export const MIN_BOOT_GAP_MINUTES = BOX_WINDOW_MINUTES;
 const MINUTES_PER_DAY = 24 * 60;
+
+/** Work budget for a target in minutes: DEFAULT_RUN_MINUTES (55) when run_minutes is omitted. */
+export function targetRunMinutes(target: Pick<Target, "run_minutes">): number {
+	return target.run_minutes ?? DEFAULT_RUN_MINUTES;
+}
+
+/** Shutdown backstop timer for a target in minutes: work budget + SHUTDOWN_GRACE_MINUTES (65 default, 95 for 85m). */
+export function targetShutdownMinutes(target: Pick<Target, "run_minutes">): number {
+	return targetRunMinutes(target) + SHUTDOWN_GRACE_MINUTES;
+}
+
+/** Reaper age threshold for a target in minutes: shutdown timer + REAPER_GRACE_MINUTES (70 default, 100 for 85m). */
+export function targetMaxBoxAgeMinutes(target: Pick<Target, "run_minutes">): number {
+	return targetShutdownMinutes(target) + REAPER_GRACE_MINUTES;
+}
+
+/** How long rule A and rule B count a target's boot (and its peers) against the vCPU quota. */
+export function targetBoxWindowMinutes(target: Pick<Target, "run_minutes">): number {
+	return MAX_LATENESS_MINUTES + targetMaxBoxAgeMinutes(target) + REAPER_INTERVAL_MINUTES + TERMINATION_MARGIN_MINUTES;
+}
 
 /** The architecture of a target: x86_64 when it does not say. */
 export function targetArch(target: Pick<Target, "arch">): Arch {
@@ -295,9 +332,10 @@ export function peakVcpus(schedule: Pick<Schedule, "benchmarks" | "targets" | "a
 	const who: string[][] = Array.from({ length: MINUTES_PER_DAY }, () => []);
 	for (const target of schedule.targets) {
 		const vcpus = bootVcpus(schedule, target);
+		const window = targetBoxWindowMinutes(target);
 		for (const time of target.boots_utc) {
 			const start = minuteOfDay(time);
-			for (let offset = 0; offset < BOX_WINDOW_MINUTES; offset++) {
+			for (let offset = 0; offset < window; offset++) {
 				const minute = (start + offset) % MINUTES_PER_DAY;
 				held[minute] = (held[minute] as number) + vcpus;
 				(who[minute] as string[]).push(`${target.instance_type} at ${time}`);
@@ -441,6 +479,9 @@ function checkTarget(where: string, target: unknown, problems: string[]): target
 		problems.push(`${where}: arch must be one of ${ARCHES.join(", ")} (x86_64 when absent), got ${show(target.arch)}`);
 	}
 	if (target.volumes !== undefined) checkVolumes(where, target.volumes, problems);
+	if (target.run_minutes !== undefined && (!isCount(target.run_minutes, DEFAULT_RUN_MINUTES) || target.run_minutes > MAX_RUN_MINUTES)) {
+		problems.push(`${where}: run_minutes must be a whole number from ${DEFAULT_RUN_MINUTES} to ${MAX_RUN_MINUTES}, got ${show(target.run_minutes)}`);
+	}
 	const boots = target.boots_utc;
 	if (!Array.isArray(boots) || boots.length === 0) {
 		problems.push(`${where}: boots_utc must be a non-empty list of times such as "22:10"`);
@@ -612,15 +653,16 @@ export function scheduleProblems(value: unknown): string[] {
 	// Rule B: a target never overlaps itself.
 	let overlapsItself = false;
 	for (const target of targets) {
+		const minGap = targetBoxWindowMinutes(target);
 		const minutes = target.boots_utc.map(minuteOfDay).sort((a, b) => a - b);
 		if (minutes.length < 2) continue;
 		minutes.forEach((minute, index) => {
 			const next = index + 1 < minutes.length ? (minutes[index + 1] as number) : (minutes[0] as number) + MINUTES_PER_DAY;
-			if (next - minute >= MIN_BOOT_GAP_MINUTES) return;
+			if (next - minute >= minGap) return;
 			overlapsItself = true;
 			const time = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 			problems.push(
-				`targets: ${target.instance_type} boots at ${time(minute)} and ${time(next)}, ${next - minute} minute${next - minute === 1 ? "" : "s"} apart; a target's boots must be at least ${MIN_BOOT_GAP_MINUTES} minutes apart, across midnight too, so one box has ended before the next starts`,
+				`targets: ${target.instance_type} boots at ${time(minute)} and ${time(next)}, ${next - minute} minute${next - minute === 1 ? "" : "s"} apart; a target's boots must be at least ${minGap} minutes apart, across midnight too, so one box has ended before the next starts`,
 			);
 		});
 	}
@@ -752,8 +794,11 @@ export function scheduleProblems(value: unknown): string[] {
 		const { limit, reserved_outside_schedule: reserved } = quota as unknown as VcpuQuota;
 		const peak = peakVcpus(valid);
 		if (peak.vcpus + reserved > limit) {
+			const maxWindow = Math.max(BOX_WINDOW_MINUTES, ...targets.map((target) => targetBoxWindowMinutes(target)));
+			const windowDesc =
+				maxWindow === BOX_WINDOW_MINUTES ? `${BOX_WINDOW_MINUTES} minutes` : `up to ${maxWindow} minutes`;
 			problems.push(
-				`targets: at ${clock(peak.minute)} UTC the boxes up (${peak.boots.join(", ")}, each with its peers, each counted for ${BOX_WINDOW_MINUTES} minutes from its boot) hold ${peak.vcpus} vCPUs; with the ${reserved} reserved outside the schedule that makes ${peak.vcpus + reserved}, over the quota of ${limit}, so a launch would be refused`,
+				`targets: at ${clock(peak.minute)} UTC the boxes up (${peak.boots.join(", ")}, each with its peers, each counted for ${windowDesc} from its boot) hold ${peak.vcpus} vCPUs; with the ${reserved} reserved outside the schedule that makes ${peak.vcpus + reserved}, over the quota of ${limit}, so a launch would be refused`,
 			);
 		}
 	}
