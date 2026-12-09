@@ -501,6 +501,7 @@ describe("trimSeries", () => {
 				severity: "high",
 				started_at: "2026-12-07T00:00:00Z",
 				ended_at: "2026-12-07T00:00:00Z",
+				metric: "compute_usd_per_1m_ops",
 				advantage: 2.51,
 				leader: { instance_type: "c8g.2xlarge", value: 0.00123 },
 				runner_up: { instance_type: "c8i.2xlarge", value: 0.00309 },
@@ -519,6 +520,7 @@ describe("trimSeries", () => {
 			{ id: "i1", kind: "multimodal_levels", severity: "medium", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", group: "A", summary: "Only one valid level", levels: [{ median_ns: 100, runs: 4 }] },
 			{ id: "i2", kind: "code_or_kernel_shift", severity: "medium", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", cause: "unknown_cause", pct_change: 10, direction: "slower", before: { group: "A", median_ns: 100 }, after: { group: "B", median_ns: 110 }, summary: "Shift fallback" },
 			{ id: "i3", kind: "best_value", severity: "high", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", advantage: 2.0, leader: { instance_type: "a", value: 1 }, runner_up: { value: 2 }, summary: "Missing runner_up type" },
+			{ id: "i4", kind: "best_value", severity: "high", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", advantage: 2.0, leader: { value: 1 }, runner_up: { instance_type: "b", value: 2 }, summary: "Missing leader type" },
 		];
 		const t = trimSeries({ ...FILE, derivations: { findings_v2: { findings } } });
 		expect(t.derivations.findings_v2.findings).toEqual([
@@ -526,6 +528,7 @@ describe("trimSeries", () => {
 			{ id: "i1", kind: "multimodal_levels", severity: "medium", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", group: "A", summary: "Only one valid level" },
 			{ id: "i2", kind: "code_or_kernel_shift", severity: "medium", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", after: { group: "B" }, summary: "Shift fallback" },
 			{ id: "i3", kind: "best_value", severity: "high", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", summary: "Missing runner_up type" },
+			{ id: "i4", kind: "best_value", severity: "high", started_at: "2026-12-01T00:00:00Z", ended_at: "2026-12-02T00:00:00Z", summary: "Missing leader type" },
 		]);
 	});
 

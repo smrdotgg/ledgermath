@@ -1,7 +1,7 @@
 // Concise, scannable formatting of Method findings v2 entries for the details drawer strip.
 // Works on both trimmed findings from the drawers pack (src/data/drawers.ts) and full findings
 // from the API Series JSON. Plain TypeScript, so tests and UI share one formatter.
-import { formatCount, formatDuration, formatMoment, plain, roundSignificant, type TimetableRow, trim } from "../data";
+import { COST_UNITS, type CostKey, formatCount, formatDuration, formatMoment, plain, roundSignificant, type TimetableRow, trim } from "../data";
 import { duration, exactly, said, usd } from "./format";
 
 type Loose = Record<string, any>;
@@ -178,7 +178,9 @@ function formatSegments(f: Loose, kind: string, row?: Pick<TimetableRow, "perCou
 		}
 		case "best_value": {
 			if (!isNum(f.advantage) || !isNum(f.leader?.value) || !isNum(f.runner_up?.value) || !isStr(f.leader?.instance_type) || !isStr(f.runner_up?.instance_type)) return null;
-			return [{ text: f.leader.instance_type, strong: true }, { text: " is " }, advSeg(f.advantage), { text: ` than ${f.runner_up.instance_type} (` }, usdSeg(f.leader.value, true), { text: " vs " }, usdSeg(f.runner_up.value, false), { text: ")" }];
+			const unit = isStr(f.metric) && f.metric in COST_UNITS ? COST_UNITS[f.metric as CostKey].short : isStr(f.unit) ? f.unit : "";
+			const unitSuffix = unit ? ` ${unit})` : ")";
+			return [{ text: f.leader.instance_type, strong: true }, { text: " is " }, advSeg(f.advantage), { text: ` than ${f.runner_up.instance_type} (` }, usdSeg(f.leader.value, true), { text: " vs " }, usdSeg(f.runner_up.value, false), { text: unitSuffix }];
 		}
 		default:
 			return null;

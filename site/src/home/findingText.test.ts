@@ -274,13 +274,14 @@ describe("formatFinding", () => {
 		expect(textOf(both.segments)).toBe("−22.1% faster after binary & kernel change (B → C): 200 µs → 155.8 µs");
 	});
 
-	test("best_value with rounded and exact figures", () => {
+	test("best_value with rounded and exact figures and metric unit", () => {
 		const res = formatFinding({
 			id: "bv1",
 			kind: "best_value",
 			severity: "high",
 			started_at: "2026-12-07T00:00:00Z",
 			ended_at: "2026-12-07T00:00:00Z",
+			metric: "compute_usd_per_1m_ops",
 			advantage: 2.5142,
 			leader: { instance_type: "c8g.2xlarge", value: 0.001234 },
 			runner_up: { instance_type: "c8i.2xlarge", value: 0.00309 },
@@ -288,11 +289,24 @@ describe("formatFinding", () => {
 		expect(res.label).toBe("Best value");
 		expect(res.flagClass).toBe("groups");
 		expect(res.group).toBeNull();
-		expect(textOf(res.segments)).toBe("c8g.2xlarge is 2.51× cheaper than c8i.2xlarge ($0.00123 vs $0.00309)");
+		expect(textOf(res.segments)).toBe("c8g.2xlarge is 2.51× cheaper than c8i.2xlarge ($0.00123 vs $0.00309 /1M ops)");
 		expect(strongTexts(res.segments)).toEqual(["c8g.2xlarge", "2.51× cheaper", "$0.00123"]);
 		expect(res.segments[2]?.title).toBe("2.5142× cheaper");
 		expect(res.segments[4]?.title).toBe("$0.001234");
 		expect(res.segments[6]?.title).toBeUndefined();
+
+		const iops = formatFinding({
+			id: "bv2",
+			kind: "best_value",
+			severity: "high",
+			started_at: "2026-12-07T00:00:00Z",
+			ended_at: "2026-12-07T00:00:00Z",
+			metric: "usd_per_10k_iops",
+			advantage: 3.74,
+			leader: { instance_type: "m6id.2xlarge", value: 1.19 },
+			runner_up: { instance_type: "c8gn.24xlarge", value: 4.449 },
+		});
+		expect(textOf(iops.segments)).toBe("m6id.2xlarge is 3.74× cheaper than c8gn.24xlarge ($1.19 vs $4.45 /10k IOPS·h)");
 	});
 
 	test("scales durations using row.perCount", () => {

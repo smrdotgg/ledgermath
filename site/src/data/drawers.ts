@@ -465,9 +465,10 @@ function trimFinding(raw: unknown): Loose {
 			};
 		}
 		case "best_value": {
-			if (!isNum(f.advantage) || !isNum(f.leader?.value) || !isNum(f.runner_up?.value) || !isStr(f.runner_up?.instance_type)) return fallback();
+			if (!isNum(f.advantage) || !isNum(f.leader?.value) || !isNum(f.runner_up?.value) || !isStr(f.leader?.instance_type) || !isStr(f.runner_up?.instance_type)) return fallback();
 			return {
 				...base,
+				...pick(f, isStr(f.metric) ? ["metric"] : ["unit"]),
 				advantage: f.advantage,
 				leader: pick(f.leader, ["instance_type", "value"]),
 				runner_up: pick(f.runner_up, ["instance_type", "value"]),
