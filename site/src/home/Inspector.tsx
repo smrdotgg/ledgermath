@@ -9,7 +9,7 @@
 // file's newest points and, for a window that reaches further back, the months of Runs it overlaps,
 // fetched while the drawer shows them (./runpoints.ts); the pooled histograms the drawers pack leaves
 // out come with the Series' own file, fetched when the drawer draws one.
-import { createEffect, createMemo, createSignal, For, type Signal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, type Signal, Show } from "solid-js";
 import { type CostKey, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
 import { opPath } from "../data/ops";
 import { RUN_ID, runPath } from "../runs/address";
@@ -22,9 +22,9 @@ import { FindingsPanel, GroupStrip } from "./Groups";
 import { type CostBases, type Figures, windowView } from "./groupview";
 import { basesSaid, basisCostSaid, basisLong, costShown, duration, exactly, rate, said, usd } from "./format";
 import { smtSaid, topologySaid } from "../data/corecost";
-import { axisTicks, barsOf, domainOf, type Mark, type Range, RANGES, range, rangesOf, setRange, shareOf, viewOf } from "./histogram";
+import { axisTicks, BODY, barsOf, bodyOf, domainOf, type Mark, placeMarks, type Range, range, rangesOf, setRange, shareOf } from "./histogram";
 import { type Bounds, inBounds, mergedPoints, monthsNeeded, ofGroup, pointValue, type RunPoint, runPoints } from "./runpoints";
-import { machineLines, pathOf, plotOf } from "./trend";
+import { machineLines, pathOf, plotOf, steadySpread } from "./trend";
 
 type Loose = Record<string, any>;
 
@@ -388,9 +388,16 @@ function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; fil
 					const bars = () => barsOf(t().histogram);
 					const hasBins = () => bars().length > 0;
 					/** The reader's range (held for the tab, ./histogram.ts) as this tally shows it: Max where it lacks the mark; none hidden without a histogram. */
-					const view = () => viewOf(bars(), marks(), range());
+					const view = () => bodyOf(bars(), marks(), range());
 					const shown = (): Range => view().range;
-					const hidden = () => view().hidden;
+					const unitOf = (n: number) => `${ops() ? "op" : "request"}${n === 1 ? "" : "s"}`;
+					const hiddenSaid = () => {
+						const v = view();
+						const parts: string[] = [];
+						if (v.below > 0) parts.push(`${formatCount(v.below).full} below ${v.lowName}`);
+						if (v.above > 0) parts.push(`${formatCount(v.above).full} above ${v.highName}`);
+						return parts.length ? `${parts.join(" · ")} hidden` : "";
+					};
 					return (
 						<>
 							<div class="ins-title">
@@ -419,8 +426,8 @@ function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; fil
 										<div class="seg" role="group" aria-label="Range">
 											<For each={rangesOf(marks())}>
 												{([r, label]) => (
-													<button type="button" aria-pressed={shown() === r ? "true" : "false"} onClick={() => setRange(r)}>
-														{label}
+													<button type="button" aria-pressed={shown() === r ? "true" : "false"} title={BODY[r].title} onClick={() => setRange(r)}>
+														{BODY[r].label}
 													</button>
 												)}
 											</For>
@@ -457,7 +464,7 @@ function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; fil
 									)
 								}
 							>
-								<LatencyHistogram bins={t().histogram as [number, number][]} marks={marks()} log={log()} range={range()} />
+								<LatencyHistogram bins={t().histogram as [number, number][]} marks={marks()} log={log()} range={range()} min={min()} max={max()} />
 							</Show>
 							<p class="ins-facts">
 								<span>
@@ -467,9 +474,9 @@ function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; fil
 									<span title={failuresSaid(pool()!.failures)}>{formatCount(failed()).full} failed</span>
 								</Show>
 								<span>{formatCount(runsCount()).full} runs</span>
-								<Show when={hidden() > 0}>
-									<span class="hist-hidden">
-										{`${formatCount(hidden()).full} ${ops() ? "op" : "request"}${hidden() === 1 ? "" : "s"} above ${RANGES.find(([r]) => r === shown())![1]} hidden`}
+								<Show when={hiddenSaid()}>
+									<span class="hist-hidden" title={`${formatCount(view().below + view().above).full} ${unitOf(view().below + view().above)} outside the body drawn; Max draws every bin`}>
+										{hiddenSaid()}
 									</span>
 								</Show>
 								{min() !== null && max() !== null && (
@@ -488,16 +495,54 @@ function Distribution(props: { row: TimetableRow; cell: () => TimetableCell; fil
 
 const W = 1000;
 const H = 180;
+const MH = 24;
 
 /**
- * A tally's histogram with its percentiles marked, on a log or linear axis. RANGE cuts the axis
- * at P99 or P99.9 (Max where the tally lacks that percentile), leaving off the bins past the one
- * that holds it and the marks past it (P99.9's always, at P99); the legend still says every mark.
+ * A tally's histogram with its percentiles marked, on a log or linear axis. RANGE draws the body
+ * (bodyOf, ./histogram.ts): P1–P99 or P0.1–P99.9 trims both tails to the bins holding those
+ * quantiles and leaves off the marks past them; Max (or a tally lacking the high mark) draws every
+ * bin. Mark labels sit in as many rows as they need never to touch (placeMarks). Zoomed, a strip
+ * under the axis draws every bin from MIN to MAX on a log axis and boxes the body drawn above. The
+ * legend still says every mark.
  */
-export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[]; log?: boolean; range?: Range }) {
+export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[]; log?: boolean; range?: Range; min?: number | null; max?: number | null }) {
 	const isLog = () => props.log ?? true;
-	const view = () => viewOf(barsOf(props.bins), props.marks, props.range ?? "max");
+	const view = () => bodyOf(barsOf(props.bins), props.marks, props.range ?? "max");
 	const bars = () => view().bars;
+	// The plot's width in px, so that mark labels can be laid out clear of each other.
+	const [width, setWidth] = createSignal(800);
+	const measure = (el: HTMLElement) => {
+		if (typeof ResizeObserver === "undefined") return;
+		const ro = new ResizeObserver((es) => setWidth(es[0]!.contentRect.width || 800));
+		ro.observe(el);
+		onCleanup(() => ro.disconnect());
+	};
+	const layout = () => placeMarks(view().marks.map((m) => ({ ...m, at: x(m.ns) })), width());
+	// The minimap: every bin on a log axis from the fastest op to the slowest, the body drawn above boxed in it.
+	const all = () => barsOf(props.bins);
+	const fullDomain = () => {
+		const b = all();
+		const lo = Math.max(props.min ?? b[0]?.lo ?? 1, 1);
+		const hi = Math.max(props.max ?? b.at(-1)?.hi ?? lo, lo + 1);
+		return { lo, hi };
+	};
+	const mx = (v: number) => shareOf(v, fullDomain(), true);
+	const miniPath = () => {
+		const b = all();
+		const most = Math.log1p(Math.max(...b.map((bar) => bar.count)));
+		return b
+			.map((bar) => {
+				const x0 = mx(bar.lo) * W;
+				const x1 = Math.max(mx(bar.hi) * W, x0 + 1.5);
+				const h = Math.max((Math.log1p(bar.count) / most) * MH, 1);
+				return `M${x0.toFixed(2)} ${MH}V${(MH - h).toFixed(2)}H${x1.toFixed(2)}V${MH}Z`;
+			})
+			.join("");
+	};
+	const win = () => {
+		const b = bars();
+		return { from: mx(b[0]?.lo ?? 1), to: mx(b.at(-1)?.hi ?? 1) };
+	};
 	const domain = () => domainOf(bars(), view().marks, isLog());
 	const x = (v: number) => shareOf(v, domain(), isLog());
 	const path = () => {
@@ -515,13 +560,13 @@ export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[
 	const ticks = () => axisTicks(domain(), isLog(), (v) => `${formatDuration(v, { significant: 3 }).short} ${formatDuration(v).unit}`);
 	return (
 		<figure class="hist">
-			<div class="hist-plot">
+			<div class="hist-plot" ref={measure} style={{ "--mark-rows": String(layout().rows) }}>
 				<svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
 					<path class="hist-bars" d={path()} />
 				</svg>
-				<For each={view().marks}>
-					{(m, i) => (
-						<span class={`hist-mark row${i() % 3}`} style={{ left: `${(x(m.ns) * 100).toFixed(3)}%` }}>
+				<For each={layout().placed}>
+					{(m) => (
+						<span class={{ "hist-mark": true, flip: m.flip }} style={{ left: `${(m.at * 100).toFixed(3)}%`, "--row": String(m.row) }}>
 							<span>{m.name}</span>
 						</span>
 					)}
@@ -530,6 +575,21 @@ export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[
 			<div class="hist-axis" aria-hidden="true">
 				<For each={ticks()}>{(t) => <span style={{ left: `${(t.at * 100).toFixed(3)}%` }}>{t.label}</span>}</For>
 			</div>
+			<Show when={view().range !== "max" && all().length > 1}>
+				<div class="hist-mini" title="Every bin, fastest to slowest, on a log axis; the box is the body drawn above">
+					<div class="hist-mini-strip">
+						<svg viewBox={`0 0 ${W} ${MH}`} preserveAspectRatio="none" aria-hidden="true">
+							<path d={miniPath()} />
+						</svg>
+						<span class="hist-mini-win" style={{ left: `${(win().from * 100).toFixed(3)}%`, width: `${Math.max((win().to - win().from) * 100, 0.4).toFixed(3)}%` }} />
+					</div>
+					<div class="hist-mini-axis">
+						<span>{said(formatDuration(fullDomain().lo))}</span>
+						<span class="muted">full range · log</span>
+						<span>{said(formatDuration(fullDomain().hi))}</span>
+					</div>
+				</div>
+			</Show>
 			<figcaption class="hist-legend">
 				<For each={props.marks}>
 					{(m) => (
@@ -727,12 +787,31 @@ function OverTime(props: {
 	const unit = () => (props.row.perCount ? props.row.perCount.of : props.row.metric ? "op" : isRequests(props.cell().method) ? "request" : (props.row.per ?? "repetition"));
 	const pct = (share: number) => `${(share * 100).toFixed(3)}%`;
 	const hasPlot = () => plot() !== null;
+	/**
+	 * Whether the Runs drawn read the same, within 1% of their middle value (steadySpread, ./trend.ts:
+	 * a histogram's bins quantise each Run's P50, so a steady disk reads one bin or its neighbour):
+	 * then the chart folds to a short strip with one dashed line at the middle value, and the title
+	 * says "steady", or "steady ±x%" when they spread at all. Never with every machine drawn.
+	 */
+	const steady = createMemo(() => {
+		if (showAll() || plot() === null) return null;
+		const s = steadySpread(shown());
+		if (!s?.steady) return null;
+		const { lo, hi } = plot()!.raw;
+		const title = s.pct === 0 ? `Every Run reads ${said(duration(s.mid, props.row))}` : `${said(duration(lo, props.row))} – ${said(duration(hi, props.row))} across ${formatCount(shown().length).full} runs`;
+		return { mid: s.mid, text: s.pct === 0 ? "steady" : `steady ±${s.pct.toFixed(1)}%`, title };
+	});
+	/** The dashed line: at the middle value when steady, else at runs v1's median with no Group picked. */
+	const lineAt = () => steady()?.mid ?? (!showAll() && picked() === null ? median() : null);
 	const activeMachine = () => (props.across ? props.across.machines[props.across.active()] : undefined);
 
 	return (
 		<>
 			<div class="ins-title">
-				<h3>{loop() ? "Over time" : "Each Run's P50"}</h3>
+				<h3>
+					{loop() ? "Over time" : "Each Run's P50"}
+					<Show when={steady()}>{(st) => <span class="badge trend-badge" title={st().title}>{st().text}</span>}</Show>
+				</h3>
 				<div class="ins-controls">
 					<Show when={loadingCount() > 0 || props.months() === "loading"}>
 						<span class="muted small" role="status">
@@ -775,11 +854,11 @@ function OverTime(props: {
 				</div>
 			</div>
 			<Show when={hasPlot()} fallback={<p class="muted">{props.months() === "loading" ? "Loading runs…" : props.windowed() ? (picked() === null ? "No run in this window." : `No run of group ${picked()} in this window.`) : "No runs recorded yet."}</p>}>
-				<figure class="trend">
+				<figure class={{ trend: true, steady: !!steady() }}>
 					<div class={{ "trend-plot": true, multi: showAll() }}>
 						<svg viewBox={`0 0 ${SW} ${SH}`} preserveAspectRatio="none" aria-hidden="true">
-							<Show when={!showAll() && picked() === null && median() !== null}>
-								<line class="trend-median" x1="0" x2={SW} y1={y(median()!) * SH} y2={y(median()!) * SH} vector-effect="non-scaling-stroke" />
+							<Show when={lineAt() !== null}>
+								<line class="trend-median" x1="0" x2={SW} y1={y(lineAt()!) * SH} y2={y(lineAt()!) * SH} vector-effect="non-scaling-stroke" />
 							</Show>
 							<Show when={showAll()} fallback={<path class="trend-line" d={path(shown())} vector-effect="non-scaling-stroke" />}>
 								<For each={allSeries()}>{(s) => <path class={s.selected ? "trend-line sel" : "trend-line other"} d={path(s.points)} style={{ stroke: s.color }} vector-effect="non-scaling-stroke" />}</For>
@@ -836,12 +915,25 @@ function OverTime(props: {
 								)}
 							</For>
 						</Show>
-						<span class="trend-y top" aria-hidden="true">
-							{said(duration(yDomain()!.hi, props.row, 3))}
-						</span>
-						<span class="trend-y bottom" aria-hidden="true">
-							{said(duration(yDomain()!.lo, props.row, 3))}
-						</span>
+						<Show
+							when={steady()}
+							fallback={
+								<>
+									<span class="trend-y top" aria-hidden="true">
+										{said(duration(yDomain()!.hi, props.row, 3))}
+									</span>
+									<span class="trend-y bottom" aria-hidden="true">
+										{said(duration(yDomain()!.lo, props.row, 3))}
+									</span>
+								</>
+							}
+						>
+							{(st) => (
+								<span class="trend-y mid" style={{ top: `calc(.5rem + ${y(st().mid).toFixed(4)} * (100% - 1rem))` }}>
+									{said(duration(st().mid, props.row))}
+								</span>
+							)}
+						</Show>
 					</div>
 					<div class="trend-x" aria-hidden="true">
 						<span>{shortDateTime(timeBounds()!.min.started)}</span>

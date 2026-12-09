@@ -22,10 +22,81 @@ export const RANGES: readonly [Range, string][] = [
 
 /**
  * The reader's range, held once for the tab: every drawer and the operation pages' overlay read and
- * set it, so a choice made in one carries to the next. Max until chosen, so a prerendered page shows
- * the whole distribution. A histogram without the chosen percentile shows Max, and the choice stays.
+ * set it, so a choice made in one carries to the next. P0.1–P99.9 (p99_9) until chosen, so the
+ * drawer opens zoomed on the middle 99.8%. A histogram without the chosen percentile shows Max, and
+ * the choice stays.
  */
-export const [range, setRange] = createSignal<Range>("max");
+export const [range, setRange] = createSignal<Range>("p99_9");
+
+/** The body each range keeps, trimmed symmetrically: P1–P99, P0.1–P99.9, or every bin. */
+export const BODY: Record<Range, { low: [string, number] | null; label: string; title: string }> = {
+	p99: { low: ["P1", 0.01], label: "P1–P99", title: "The middle 98%: bins from the one holding P1 to the one holding P99" },
+	p99_9: { low: ["P0.1", 0.001], label: "P0.1–P99.9", title: "The middle 99.8%: bins from the one holding P0.1 to the one holding P99.9" },
+	max: { low: null, label: "Max", title: "Every bin, from the fastest op to the slowest" },
+};
+
+/** The index of the bar holding the SHARE quantile of BARS' observations (0 for none). */
+export function quantileBar(bars: readonly Bar[], share: number): number {
+	const total = bars.reduce((n, b) => n + b.count, 0);
+	if (!(total > 0)) return 0;
+	const target = share * total;
+	let cum = 0;
+	for (let i = 0; i < bars.length; i++) {
+		cum += bars[i]!.count;
+		if (cum > target) return i;
+	}
+	return bars.length - 1;
+}
+
+/**
+ * The body a range shows: bars from the one holding the low quantile (BODY[range].low) to the one
+ * holding the high mark, and how many observations each tail leaves off. Max, or a tally without the
+ * high mark, keeps every bar (matching viewOf and rangesOf).
+ */
+export function bodyOf(bars: readonly Bar[], marks: readonly Mark[], range: Range): { range: Range; bars: Bar[]; marks: Mark[]; below: number; above: number; lowName: string | null; highName: string | null; lowNs: number | null } {
+	const cut = cutOf(marks, range);
+	if (cut === undefined || bars.length === 0) return { range: "max", bars: [...bars], marks: [...marks], below: 0, above: 0, lowName: null, highName: null, lowNs: null };
+	const low = BODY[range].low!;
+	const first = quantileBar(bars, low[1]);
+	let last = bars.length - 1;
+	while (last > first && bars[last]!.lo > cut) last--;
+	let below = 0;
+	let above = 0;
+	for (let i = 0; i < first; i++) below += bars[i]!.count;
+	for (let i = last + 1; i < bars.length; i++) above += bars[i]!.count;
+	const lowNs = bars[first]!.lo;
+	const highName = RANGES.find(([r]) => r === range)![1];
+	const kept = marks.filter((m) => m.ns >= lowNs && m.ns <= cut && !(range === "p99" && m.name === "P99.9"));
+	return { range, bars: bars.slice(first, last + 1), marks: kept, below, above, lowName: low[0], highName, lowNs };
+}
+
+/** A mark placed above the plot: its row (0 at the top) and whether its label sits left of its line. */
+export type Placed = Mark & { at: number; row: number; flip: boolean };
+
+/**
+ * Labels for MARKS at shares AT along a plot WIDTH px wide that never overlap: each label sits right
+ * of its line, or left of it where it would run past the right edge (provided flipping keeps it on
+ * or right of 0), in the first row where it is clear of every label already there by GAP px. CHAR is
+ * the width of a character of the label's font. Returns the marks placed and how many rows they take.
+ */
+export function placeMarks(marks: readonly (Mark & { at: number })[], width: number, char = 6.7, gap = 8): { placed: Placed[]; rows: number } {
+	const rows: [number, number][][] = [];
+	const placed: Placed[] = [];
+	for (const m of [...marks].sort((a, b) => a.at - b.at)) {
+		const w = m.name.length * char;
+		const x = m.at * width;
+		const flip = x + 4 + w > width && x - 4 - w >= 0;
+		const span: [number, number] = flip ? [x - 4 - w, x] : [x, x + 4 + w];
+		let row = rows.findIndex((r) => r.every(([a, b]) => span[1] + gap <= a || span[0] >= b + gap));
+		if (row < 0) {
+			rows.push([]);
+			row = rows.length - 1;
+		}
+		rows[row]!.push(span);
+		placed.push({ ...m, row, flip });
+	}
+	return { placed, rows: Math.max(rows.length, 1) };
+}
 
 /** A tally's histogram, `[bin, count]` pairs, as bars over the values each bin holds; none for a tally without one. */
 export const barsOf = (bins: unknown): Bar[] => (Array.isArray(bins) ? (bins as [number, number][]).map(([bin, count]) => ({ lo: binLower(bin), hi: binLower(bin) + binWidth(bin), count })) : []);

@@ -22,6 +22,9 @@ export const shortDay = (iso: string | null) => {
 	const m = iso ? /^\d{4}-(\d{2})-(\d{2})/.exec(iso) : null;
 	return m ? `${SHORT_MONTHS[Number(m[1]) - 1]} ${Number(m[2])}` : "";
 };
+/** The facts that changed other than the runner: those alone earn the amber flag (a runner change is routine). */
+const notRunner = (changed: string[] | null) => (changed ?? []).filter((w) => w !== "runner");
+const changeSaid = (changed: string[] | null, prev: string | undefined, where: string) => (changed === null ? `: the first ${where}` : changed.length ? `: ${listSaid(changed)} changed from group ${prev}` : "");
 const spanSaid = (a: string | null, b: string | null) => (a && b ? (shortDay(a) === shortDay(b) ? shortDay(a) : `${shortDay(a)} – ${shortDay(b)}`) : "");
 
 /** The figures of one set of Runs, in a line: P50, P99, P99.9, rate, unit cost. */
@@ -58,9 +61,11 @@ function FigureLine(props: { figures: Figures; row: TimetableRow; cell: Timetabl
 }
 
 /**
- * The Groups of the window: one quiet line when there is one, and its figures; else a pill for every Run in the
- * window and one per Group, each saying its span, its Runs and what changed from the Group before
- * it, and under them the figures of the one picked. Picking a Group filters the drawer to its Runs.
+ * The Groups of the window: one quiet line when there is one, and its figures; else one line that
+ * wraps: the count, a pill for every Run in the window and a letter pill per Group (amber when more
+ * than the runner changed from the Group before it; its span, Runs and changes in its title), then
+ * the figures of the set picked and, for a Group, its span and what changed. Picking a Group
+ * filters the drawer to its Runs.
  */
 export function GroupStrip(props: { view: () => WindowView; row: TimetableRow; cell: () => TimetableCell; group: () => string | null; onGroup: (id: string | null) => void }) {
 	const v = () => props.view();
@@ -86,32 +91,46 @@ export function GroupStrip(props: { view: () => WindowView; row: TimetableRow; c
 					</>
 				}
 			>
-				<div class="ins-title">
-					<h3>
-						{formatCount(v().groups.length).full} groups {where()}
-					</h3>
-				</div>
-				<div class="gs-pills" role="group" aria-label="Group to show">
-					<button type="button" class="gs-pill" aria-pressed={props.group() === null ? "true" : "false"} onClick={() => props.onGroup(null)}>
-						<b>All in window</b>
-						<span class="muted">{formatCount(v().total.runs).full} runs</span>
-					</button>
-					<For each={v().groups}>
-						{(g) => (
-							<button type="button" class="gs-pill" data-group={g.id} aria-pressed={props.group() === g.id ? "true" : "false"} onClick={() => props.onGroup(props.group() === g.id ? null : g.id)} title={g.changed === null ? `Group ${g.id}: the first ${where()}` : g.changed.length ? `Group ${g.id}: ${listSaid(g.changed)} changed from group ${v().groups[v().groups.indexOf(g) - 1]?.id}` : `Group ${g.id}`}>
-								<b>{g.id}</b>
-								<span class="muted">{spanSaid(g.first, g.newest)}</span>
-								<span class="muted">{formatCount(g.figures.runs).full} runs</span>
-								<Show when={g.changed && g.changed.length > 0}>
-									<span class="gs-diff">{listSaid(g.changed!)} changed</span>
-								</Show>
-							</button>
-						)}
-					</For>
-				</div>
-				<p class="gs-line">
-					<span class="gs-who">{picked() ? `Group ${picked()!.id}` : "All in window"}</span>
+				<p class="gs-row">
+					<span class="gs-lead">
+						{formatCount(v().groups.length).full} groups {where()}:
+					</span>
+					<span class="gs-pills" role="group" aria-label="Group to show">
+						<button type="button" class="gs-pill" aria-pressed={props.group() === null ? "true" : "false"} onClick={() => props.onGroup(null)} title={`Every Run ${where()}: ${formatCount(v().total.runs).full} runs`}>
+							<b>All</b>
+							<span class="muted">{formatCount(v().total.runs).full}</span>
+						</button>
+						<For each={v().groups}>
+							{(g, i) => (
+								<button type="button" class={{ "gs-pill": true, diff: notRunner(g.changed).length > 0 }} data-group={g.id} aria-pressed={props.group() === g.id ? "true" : "false"} onClick={() => props.onGroup(props.group() === g.id ? null : g.id)} title={`Group ${g.id} · ${spanSaid(g.first, g.newest)} · ${formatCount(g.figures.runs).full} runs${changeSaid(g.changed, v().groups[i() - 1]?.id, where())}`}>
+									<b>{g.id}</b>
+									<Show when={props.group() === g.id}>
+										<span class="muted">{formatCount(g.figures.runs).full}</span>
+									</Show>
+								</button>
+							)}
+						</For>
+					</span>
 					<FigureLine figures={picked()?.figures ?? v().total} row={props.row} cell={props.cell()} />
+					<Show when={picked()}>
+						{(g) => (
+							<span class="gs-why muted">
+								{spanSaid(g().first, g().newest)}
+								<Show when={g().changed && g().changed!.length > 0}>
+									{" · "}
+									<For each={g().changed!}>
+										{(w, j) => (
+											<>
+												{j() === 0 ? "" : j() === g().changed!.length - 1 ? " and " : ", "}
+												<span class={w === "runner" ? undefined : "gs-diff"}>{w}</span>
+											</>
+										)}
+									</For>
+									{" changed"}
+								</Show>
+							</span>
+						)}
+					</Show>
 				</p>
 			</Show>
 		</section>
