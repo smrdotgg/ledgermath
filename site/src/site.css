@@ -191,7 +191,7 @@ table { width: 100%; border-collapse: collapse; white-space: nowrap; font-varian
 th, td { padding: .45rem 0 .45rem 1.5rem; font: inherit; text-align: right; vertical-align: middle; }
 th:first-child, td:first-child { padding-left: 0; text-align: left; }
 .tt { table-layout: fixed; min-width: 66rem; font-size: .875rem; }
-.tt .c-p50 { width: 10.5rem; }
+.tt .c-p50 { width: 12rem; }
 .tt .c-p99 { width: 8.5rem; }
 .tt .c-rate { width: 6.75rem; }
 .tt .c-cost { width: 11.5rem; }
