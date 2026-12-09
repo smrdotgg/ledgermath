@@ -24,7 +24,7 @@
  *    - Beside the caption, the "still collecting" words (src/regions/said.ts's collecting) when the
  *      default matrix has more than eight dashes, and none otherwise.
  *    - Matrix (`table.mx`): all 7×7 AWS Region pairs for the default view (S3 throughput,
- *      16 connections), every figure and dash title matching the tree's Series.
+ *      64 connections), every figure and dash title matching the tree's Series.
  *    - Same AZ vs cross AZ (`table.az-table`): its two column headers, Same AZ then Cross AZ; every row (RTT P50, P99 and P99/P50, throughput by
  *      streams, the transfer price) linking to its operation page, each scope's figure and title
  *      (or dash and its reason) the tree's, and the note's Region and machine types.
@@ -528,7 +528,7 @@ export function checkFigures(
 			const t = normalizeSpace(textOf(pill));
 			if (CONTROL_WORDS.includes(t)) claim(pill);
 		}
-		const matrix = matrices.find((m) => m.key === "s3-throughput-16")!;
+		const matrix = matrices.find((m) => m.key === "s3-throughput-64")!;
 		const what = elements(body, (e) => hasClass(e, "rg-what"))[0];
 		const expectedWhat = caption("throughput", matrix.row, "p50");
 		if (!what || normalizeSpace(textOf(what)) !== expectedWhat) say(`/regions caption is ${JSON.stringify(what ? normalizeSpace(textOf(what)) : "")}; expected ${JSON.stringify(expectedWhat)}`);

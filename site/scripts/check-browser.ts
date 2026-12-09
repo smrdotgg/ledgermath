@@ -1972,7 +1972,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 							const over = await page.evaluate(() => document.documentElement.scrollWidth - 390);
 							if (over > 0) seen.problems.push(`${where}: the page scrolls sideways by ${over} px at 390 px wide`);
 						}
-						const mark = chart.locator("svg [data-open]").first();
+						const mark = chart.locator("svg [data-open]").last();
 						if (opened.has(choice.measure) || (await mark.count()) === 0) continue;
 						opened.add(choice.measure);
 						const label = (await mark.getAttribute("aria-label")) ?? "";
@@ -2186,7 +2186,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 					const name = ((await from.nth(i).textContent()) ?? "").trim();
 					await from.nth(i).click();
 					const where = `/regions, Race, TCP RTT from ${name}, at ${size.name} size`;
-					if ((await chart.count()) === 0) {
+					if ((await chart.locator("svg").count()) === 0) {
 						if ((await view.locator(".rg-none").count()) === 0) seen.problems.push(`${where}: no race and no word why`);
 						continue;
 					}
@@ -2221,8 +2221,8 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				api = 0;
 				// Live tail takes each lane's own Series file for its histogram, which the pack leaves out.
 				if (full && pack && (await chart.count()) > 0) seen.problems.push(...(await raceProblems(page, chart, `/regions, Race, TCP RTT from us-east-2, at ${size.name} size`, true, () => api, true)));
-				// The percentile changed while a lane's drawer is open: the lane keeps its element, and Close still gives the focus back to it.
-				if ((await chart.count()) > 0) {
+				// The percentile changed while a lane's drawer is open: when P99 still draws lanes, the lane keeps its element, and Close still gives the focus back to it.
+				if ((await chart.locator("svg").count()) > 0) {
 					const where = `/regions, Race, TCP RTT from us-east-2, at ${size.name} size`;
 					const lane = chart.locator("svg .rc-lane[data-open]").first();
 					const el = await lane.elementHandle();
@@ -2230,9 +2230,10 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 					await page.keyboard.press("Enter");
 					await page.locator(".rg-detail .inspector").waitFor({ timeout: 10000 });
 					await pill("rg-pct", "P99").click();
-					if (!(await el!.evaluate((e) => e.isConnected))) seen.problems.push(`${where}: P99, with a lane's drawer open, replaced the lane's element`);
+					const hasP99 = (await chart.locator("svg").count()) > 0;
+					if (hasP99 && !(await el!.evaluate((e) => e.isConnected))) seen.problems.push(`${where}: P99, with a lane's drawer open, replaced the lane's element`);
 					await page.locator(".rg-detail-head button.rg-close").click();
-					if (!(await el!.evaluate((e) => e === document.activeElement))) seen.problems.push(`${where}: Close, after P99 was chosen with a lane's drawer open, did not give the focus back to the lane`);
+					if (hasP99 && !(await el!.evaluate((e) => e === document.activeElement))) seen.problems.push(`${where}: Close, after P99 was chosen with a lane's drawer open, did not give the focus back to the lane`);
 					await pill("rg-pct", "P50").click();
 				}
 				// One slow-motion factor for P50, P99 and P99.9 of each latency matrix, so that a higher percentile is always slower on screen.
@@ -2241,7 +2242,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 					const factors: string[] = [];
 					for (const p of PCTS) {
 						await pill("rg-pct", p.pill).click();
-						if ((await chart.count()) === 0) continue;
+						if ((await chart.locator("svg").count()) === 0) continue;
 						const said = /([\d,.]+)× slow motion/.exec(((await chart.locator(".rc-scale").textContent()) ?? "").trim())?.[1];
 						if (said) factors.push(`${p.pill} ${said}×`);
 					}
