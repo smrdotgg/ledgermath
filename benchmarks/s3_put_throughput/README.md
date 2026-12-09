@@ -20,7 +20,7 @@ Every Run emits one `op_histogram` covering counted samples: `put_latency` in `p
 - Cleanup calls (`DELETE /<key>` after completion, `AbortMultipartUpload` on failure, or both after an ambiguous `CompleteMultipartUpload` failure) run outside the timed sample window inside a reserved cleanup budget. Cleanup latency never enters `throughput_bps` or `complete_ns`.
 - Use `http_put` for single-request phase breakdowns (`dns`, `connect`, `tls`, `first_byte`) and conditional CAS writes (`If-Match`, `If-None-Match`).
 - With `payload_hash` set to `unsigned`, the client skips per-byte SHA-256 hashing and sends `UNSIGNED-PAYLOAD`, matching high-throughput AWS CRT clients.
-- Burst vs sustained bandwidth: short 1.5 to 2-second windows on burstable instances (`c8i.2xlarge`) measure burst capacity, not indefinite sustained baseline. `c8i.2xlarge` carries 3.125 Gbps baseline bandwidth and 12.5 Gbps burst.
+- Burst vs sustained bandwidth: short 1.5 to 2-second windows on burstable instances (`c8i.2xlarge`) measure burst capacity, not indefinite sustained baseline. `c8i.2xlarge` carries 3.75 Gbps baseline bandwidth and 15 Gbps burst.
 - S3 Express prefix layout: S3 Express One Zone favors dense reusable directories. On 4 KiB PUTs, random `spread_prefix` keys incur higher latency and lower throughput than `single_prefix`, matching AWS guidance.
 
 ## Parameters

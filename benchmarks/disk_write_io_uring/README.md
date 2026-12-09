@@ -14,8 +14,8 @@ The `op_histogram` records every operation reaped during the counted samples. Ea
 - A histogram duration runs from submission to reap and includes any time a completion waited in the ring while the thread handled another. It is not the device's internal service time.
 - Timing each request costs two clock reads per repetition inside the measured loop (`clock_read_ns` in `started` each).
 - With `sync` set to `none`, a write completes once the device accepts it, including in a volatile cache if present.
-- EBS instance cap vs volume ceiling: `m6id.2xlarge` (12,000 baseline EBS IOPS) exposes the instance EBS cap rather than provisioned volume ceilings. Use `c8gn.24xlarge` to isolate the volume ceiling.
-- Fresh NVMe vs steady state: NVMe instance-store runs use an 8 GiB scratch file on a fresh filesystem (0.23% occupancy). That measures fresh-SSD performance rather than an 80%-full steady-state drive.
+- EBS instance burst vs sustained volume ceiling: `m6id.2xlarge` carries 12,000 baseline EBS IOPS and 40,000 burst IOPS. Provisioned 16k and 32k volumes stay volume-limited while burst credits last, then drop to the instance baseline. Use `c8gn.24xlarge` for sustained headroom without EBS burst credits.
+- Fresh NVMe vs steady state: NVMe instance-store runs use 1 GiB to 8 GiB scratch files on a fresh filesystem (8 GiB is 0.23% of the 3,750 GB drives on `i7i.4xlarge` and `i8g.4xlarge`). That measures fresh-SSD performance rather than an 80%-full steady-state drive.
 
 ## Parameters
 
