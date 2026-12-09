@@ -131,30 +131,34 @@ export interface Observation {
 	ns: number;
 }
 
-/** The counted Runs of a Series with a finite time per repetition, in time order (runs v1 lists its points so). When ops v1 is supplied, uncounted runs v1 points with positive ops v1 bytes_per_repetition and bytes_per_second contribute their equivalent time per repetition (bytes_per_repetition × 10^9 / bytes_per_second). */
+function opsEquivalentNs(op: OpsSeries["points"][number] | undefined): number | null {
+	if (
+		op === undefined ||
+		!op.counted ||
+		op.bytes_per_repetition === null ||
+		!Number.isFinite(op.bytes_per_repetition) ||
+		op.bytes_per_repetition <= 0 ||
+		op.bytes_per_second === null ||
+		!Number.isFinite(op.bytes_per_second) ||
+		op.bytes_per_second <= 0
+	) {
+		return null;
+	}
+	const ns = (op.bytes_per_repetition * 1e9) / op.bytes_per_second;
+	return Number.isFinite(ns) && ns > 0 ? ns : null;
+}
+
+/** The counted Runs of a Series with a finite time per repetition, in time order (runs v1 lists its points so). When ops v1 is supplied and observes positive bytes_per_second for a Series, every counted Run of that Series uses ops v1's equivalent time per repetition (bytes_per_repetition × 10^9 / bytes_per_second) so exit-0 and exit-4 Runs share one consistent statistic. */
 export function observations(series: SeriesDerivation, opsSeries?: OpsSeries | null): Observation[] {
 	const opsByRun = opsSeries ? new Map(opsSeries.points.map((point) => [point.run, point])) : null;
+	const useOpsThroughput = opsByRun !== null && series.points.some((point) => opsEquivalentNs(opsByRun.get(point.run)) !== null);
 	return series.points.flatMap((point) => {
+		if (useOpsThroughput && opsByRun !== null) {
+			const ns = opsEquivalentNs(opsByRun.get(point.run));
+			return ns !== null ? [{ run: point.run, group: point.group, started_at: point.started_at, ns }] : [];
+		}
 		if (point.counted && point.time_per_repetition_ns !== null && Number.isFinite(point.time_per_repetition_ns)) {
 			return [{ run: point.run, group: point.group, started_at: point.started_at, ns: point.time_per_repetition_ns }];
-		}
-		if (opsByRun !== null) {
-			const op = opsByRun.get(point.run);
-			if (
-				op !== undefined &&
-				op.counted &&
-				op.bytes_per_repetition !== null &&
-				Number.isFinite(op.bytes_per_repetition) &&
-				op.bytes_per_repetition > 0 &&
-				op.bytes_per_second !== null &&
-				Number.isFinite(op.bytes_per_second) &&
-				op.bytes_per_second > 0
-			) {
-				const ns = (op.bytes_per_repetition * 1e9) / op.bytes_per_second;
-				if (Number.isFinite(ns) && ns > 0) {
-					return [{ run: point.run, group: point.group, started_at: point.started_at, ns }];
-				}
-			}
 		}
 		return [];
 	});
