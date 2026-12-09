@@ -336,7 +336,7 @@ export const DEFERRED_HISTOGRAMS = "histograms";
  * figures and its Groups' (layout 4); of economics v1 the ratios a row may show, with the price file their first citation
  * names, and each window's figures and its Groups'; of a single-threaded CPU Series (per_physical_core given) also the box's
  * hourly price, its CPU topology, and its hourly price and ratios per physical core (over every Run with their formulas, or why not
- * covered) and per vCPU, over every Run and in each window (else each a number, null ones and the duplicate usd_per_1m_ops left out, and why the hourly price is not covered); and of findings v2 each finding's kind, dates, Group and summary. The tests hold the drawers to it
+ * covered) and per vCPU, over every Run and in each window (else each a number, null ones and the duplicate usd_per_1m_ops left out, and why the hourly price is not covered); and of findings v2 each finding's id, kind, severity, dates, Group and the compact structured figures src/home/findingText.ts reads (dropping `summary` when valid, keeping `summary` as fallback for unknown or incomplete findings). The tests hold the drawers to it
  * (src/data/drawers.test.ts).
  */
 export function trimSeries(file: Loose, { histograms = false }: { histograms?: boolean } = {}): Loose {
@@ -388,10 +388,92 @@ export function trimSeries(file: Loose, { histograms = false }: { histograms?: b
 			}),
 		);
 	}
-	// Method findings v2's findings of the Series (a drawer's findings panel), without their evidence.
+	// Method findings v2's findings of the Series (a drawer's findings strip), keeping only compact structured figures.
 	const found = from.findings_v2?.findings;
-	if (Array.isArray(found)) derivations.findings_v2 = { findings: found.map((f: unknown) => ({ ...pick(f, ["id", "kind", "severity", "started_at", "ended_at", "group", "summary"]), ...((f as Loose)?.after?.group ? { after: { group: (f as Loose).after.group } } : {}) })) };
+	if (Array.isArray(found)) derivations.findings_v2 = { findings: found.map(trimFinding) };
 	out.derivations = derivations;
 	if (trim.deferred > 0) out.deferred = [DEFERRED_HISTOGRAMS];
 	return out;
+}
+
+const FINDING_BASE = ["id", "kind", "severity", "started_at", "ended_at", "group"] as const;
+const SHIFT_CAUSES = new Set(["binary", "kernel", "binary_and_kernel"]);
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isDir = (v: unknown): v is "faster" | "slower" => v === "faster" || v === "slower";
+const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+
+/**
+ * One finding of Method findings v2 as the drawers pack keeps it: its identity, kind, severity,
+ * dates, Group, and the compact structured fields src/home/findingText.ts reads, dropping heavy
+ * evidence and prose (`summary`). Keeps `summary` (and `after.group` when present) as a fallback
+ * when `kind` is unrecognized or any required structured field is missing or invalid.
+ */
+function trimFinding(raw: unknown): Loose {
+	const f = (raw ?? {}) as Loose;
+	const base = pick(f, FINDING_BASE);
+	const fallback = (): Loose => ({
+		...base,
+		...(typeof f.after?.group === "string" ? { after: { group: f.after.group } } : {}),
+		...pick(f, ["summary"]),
+	});
+	switch (f.kind) {
+		case "multimodal_levels": {
+			const levels = Array.isArray(f.levels)
+				? f.levels
+						.filter((l: unknown): l is Loose => !!l && typeof l === "object" && isNum((l as Loose).median_ns) && isNum((l as Loose).runs))
+						.map((l) => ({ median_ns: l.median_ns, runs: l.runs }))
+				: [];
+			return levels.length >= 2 ? { ...base, levels } : fallback();
+		}
+		case "cloud_step": {
+			if (!isNum(f.pct_change) || !isDir(f.direction) || !isNum(f.before?.median_ns) || !isNum(f.after?.median_ns)) return fallback();
+			return {
+				...base,
+				pct_change: f.pct_change,
+				direction: f.direction,
+				before: pick(f.before, ["median_ns", "runs"]),
+				after: pick(f.after, ["group", "median_ns", "runs"]),
+			};
+		}
+		case "cloud_drift": {
+			if (!isNum(f.pct_change) || !isDir(f.direction) || !isNum(f.baseline?.median_ns) || !isNum(f.recent?.median_ns) || (f.window !== "newest_run" && !isNum(f.recent?.runs))) return fallback();
+			return {
+				...base,
+				...pick(f, ["pct_change", "direction", "window"]),
+				recent: pick(f.recent, ["median_ns", "runs"]),
+				baseline: pick(f.baseline, ["median_ns", "runs"]),
+			};
+		}
+		case "transient_spike": {
+			if (!isNum(f.pct_change) || !isNum(f.spike?.median_ns) || !isNum(f.spike?.runs) || !isNum(f.baseline?.median_ns)) return fallback();
+			return {
+				...base,
+				...pick(f, ["pct_change", "direction"]),
+				spike: pick(f.spike, ["median_ns", "runs"]),
+				baseline: pick(f.baseline, ["median_ns", "runs"]),
+			};
+		}
+		case "code_or_kernel_shift": {
+			if (!isStr(f.cause) || !SHIFT_CAUSES.has(f.cause) || !isNum(f.pct_change) || !isDir(f.direction) || !isNum(f.before?.median_ns) || !isNum(f.after?.median_ns)) return fallback();
+			return {
+				...base,
+				cause: f.cause,
+				pct_change: f.pct_change,
+				direction: f.direction,
+				before: pick(f.before, ["group", "median_ns", "runs"]),
+				after: pick(f.after, ["group", "median_ns", "runs"]),
+			};
+		}
+		case "best_value": {
+			if (!isNum(f.advantage) || !isNum(f.leader?.value) || !isNum(f.runner_up?.value) || !isStr(f.runner_up?.instance_type)) return fallback();
+			return {
+				...base,
+				advantage: f.advantage,
+				leader: pick(f.leader, ["instance_type", "value"]),
+				runner_up: pick(f.runner_up, ["instance_type", "value"]),
+			};
+		}
+		default:
+			return fallback();
+	}
 }
