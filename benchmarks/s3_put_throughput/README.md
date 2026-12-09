@@ -20,13 +20,15 @@ Every Run emits one `op_histogram` covering counted samples: `put_latency` in `p
 - Cleanup calls (`DELETE /<key>` after completion, `AbortMultipartUpload` on failure, or both after an ambiguous `CompleteMultipartUpload` failure) run outside the timed sample window inside a reserved cleanup budget. Cleanup latency never enters `throughput_bps` or `complete_ns`.
 - Use `http_put` for single-request phase breakdowns (`dns`, `connect`, `tls`, `first_byte`) and conditional CAS writes (`If-Match`, `If-None-Match`).
 - With `payload_hash` set to `unsigned`, the client skips per-byte SHA-256 hashing and sends `UNSIGNED-PAYLOAD`, matching high-throughput AWS CRT clients.
+- Burst vs sustained bandwidth: short 1.5 to 2-second windows on burstable instances (`c8i.2xlarge`) measure burst capacity, not indefinite sustained baseline. `c8i.2xlarge` carries 3.75 Gbps baseline bandwidth and 15 Gbps burst.
+- S3 Express prefix layout: S3 Express One Zone favors dense reusable directories. On 4 KiB PUTs, random `spread_prefix` keys incur higher latency and lower throughput than `single_prefix`, matching AWS guidance.
 
 ## Parameters
 
 Find the benchmark's Series and figures at
 [https://api.ledgermath.com/v1/benchmarks/s3_put_throughput.json](https://api.ledgermath.com/v1/benchmarks/s3_put_throughput.json).
 
-In `us-east-2`, the schedule runs `s3_put_throughput` on `c8gn.24xlarge`, `c8i.24xlarge`, `c6i.8xlarge`, and `c8i.2xlarge` against `s3_scratch` (S3 Standard) and `s3_express` (S3 Express One Zone). The `put` matrix covers `16 MiB` sweeps (`c = 1, 16, 64`, plus `c = 128` on `c8i.24xlarge` and `c = 256` on `c8gn.24xlarge`) and `64 MiB` sweeps (`c = 64` and `256`). It also compares `single_prefix` vs `spread_prefix`, `crc32c` vs `unsigned`, `4 KiB` write RPS (`c = 64`), and `https` vs `http` on `c8i.24xlarge`. The `mpu` matrix runs `1 GiB` and `10 GiB` uploads (`64 MiB` parts on `c8gn.24xlarge` and `c8i.24xlarge`, plus `16 MiB` parts on `c8i.24xlarge`). Scheduled `s3_express` Runs cap `timeout_seconds` at `240` s so credentials stay inside S3 Express's 5-minute session window.
+In `us-east-2`, the schedule runs `s3_put_throughput` on `c8gn.24xlarge`, `c8i.24xlarge`, `c6i.8xlarge`, and `c8i.2xlarge` against `s3_scratch` (S3 Standard) and `s3_express` (S3 Express One Zone). The `put` matrix covers `16 MiB` sweeps (`c = 1, 16, 64`, plus `c = 128` on `c8i.24xlarge` and `c = 256` on `c8gn.24xlarge`) and `64 MiB` sweeps (`c = 64` and `256`). It also compares `single_prefix` vs `spread_prefix`, `crc32c` vs `unsigned`, `4 KiB` write RPS (`c = 64`), and `https` vs `http` on `c8i.24xlarge`. The `mpu` matrix runs `1 GiB` uploads (`64 MiB` parts at `c = 16` on `c8gn.24xlarge` and `c8i.24xlarge`, plus `16 MiB` parts at `c = 64` on `c8i.24xlarge`) and `10 GiB` uploads (`64 MiB` parts at `c = 128`). Scheduled `s3_express` Runs cap `timeout_seconds` at `240` s so credentials stay inside S3 Express's 5-minute session window.
 
 | Variable | Quick default | Meaning |
 |---|---|---|

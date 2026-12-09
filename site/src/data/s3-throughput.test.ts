@@ -355,13 +355,13 @@ describe("a filter pill never empties the table", () => {
 		expect(filtered(put, back).map((r) => r.id)).toEqual(opening.map((r) => r.id));
 	});
 
-	test("a whole-object GET's Object to 1 GiB takes the CRC32C GETs it was scheduled with; a Range to the 1 GiB object; a Window back to whole objects", () => {
+	test("a whole-object GET's Object to 1 GiB takes the CRC32C GETs it was scheduled with; a Range to the 10 GiB object; a Window back to whole objects", () => {
 		const big = chooseFilter(get, get.defaults, "object_bytes", 1073741824);
 		expect(filtered(get, big).length).toBeGreaterThan(0);
 		expect(big).toMatchObject({ object_bytes: 1073741824, range_bytes: 0, checksum: "crc32c", service: "s3_fixtures" });
 		const ranged = chooseFilter(get, get.defaults, "range_bytes", 16777216);
 		expect(filtered(get, ranged).length).toBeGreaterThan(0);
-		expect(ranged).toMatchObject({ range_bytes: 16777216, object_bytes: 1073741824, checksum: "crc32c" });
+		expect(ranged).toMatchObject({ range_bytes: 16777216, object_bytes: 10737418240, checksum: "crc32c" });
 		// A window picked while a Range GET is set: back to whole objects, the 16 MiB one the page opened on.
 		const windowed = chooseFilter(get, { ...ranged, duration_ms: null }, "duration_ms", 3000);
 		expect(filtered(get, windowed).length).toBeGreaterThan(0);
