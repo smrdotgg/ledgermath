@@ -72,7 +72,8 @@ const SEVERITY_ORDER: Readonly<Record<Severity, number>> = { high: 0, medium: 1,
 export const DEFINITIONS: Record<string, string> = {
 	applies_to:
 		"Every Series of Method runs v1, read from counted Run times, start timestamps in time order, and split-fact groups. " +
-		"When Method ops v1 is given and observes positive bytes per second for a Series, every counted Run of that Series uses ops v1's equivalent time per repetition so exit-0 and exit-4 Runs share one statistic. " +
+		"When Method ops v1 observes positive bytes per second for a Series, every counted Run uses ops v1's equivalent time per repetition. " +
+		"This keeps exit-0 and exit-4 Runs on one statistic. " +
 		"For best_value, also reads every Series priced by Method economics v1. " +
 		"Every finding carries UTC started_at and ended_at timestamps from its underlying Runs so any window can select overlapping findings. " +
 		"Every finding follows a fixed deterministic rule, so anyone can reproduce it.",
