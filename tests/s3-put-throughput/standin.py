@@ -235,7 +235,7 @@ def verify_payload_headers(req, body):
     return None, None
 
 
-def handle_request(conn, req, log_path, scheme):
+def handle_request(conn, req, log_path, scheme, conn_reqs=1):
     host = header(req, "host") or ""
     what = scenario_of(host)
     num = next_req_id()
@@ -429,6 +429,9 @@ def handle_request(conn, req, log_path, scheme):
     if method == "PUT" and "uploadId" in qs and "partNumber" in qs:
         uid = qs["uploadId"][0]
         part_num = int(qs["partNumber"][0])
+        if what == "always503":
+            conn.sendall(xml_error(503, "Slow Down", "SlowDown", "Please reduce your request rate.", request_id))
+            return True
         if what == "partfail" and part_num == 2:
             conn.sendall(xml_error(500, "Internal Server Error", "InternalError", "Simulated part failure", request_id))
             return True
@@ -462,6 +465,12 @@ def handle_request(conn, req, log_path, scheme):
 
     # 4. Single-object PUT: PUT /<key>
     if method == "PUT":
+        if what == "always503":
+            conn.sendall(xml_error(503, "Slow Down", "SlowDown", "Please reduce your request rate.", request_id))
+            return True
+        if what == "alwaysstall" or (what == "cutafterok" and not path.endswith("/0")):
+            time.sleep(2.0)
+            return False
         if what == "putfail":
             conn.sendall(xml_error(500, "Internal Server Error", "InternalError", "Simulated PUT failure", request_id))
             return True
@@ -525,10 +534,14 @@ def serve_conn(raw, context, log_path, scheme):
             raw.close()
             return
     buffered = b""
+    conn_reqs = 0
     try:
         while True:
             req, buffered = read_request(conn, buffered)
-            if req is None or not handle_request(conn, req, log_path, scheme):
+            if req is None:
+                break
+            conn_reqs += 1
+            if not handle_request(conn, req, log_path, scheme, conn_reqs):
                 break
     except (ssl.SSLError, OSError, ValueError):
         pass

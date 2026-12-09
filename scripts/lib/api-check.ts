@@ -1474,7 +1474,7 @@ export function checkApi(sources: CheckSources): CheckResult {
 		const opsWindows = ofOps === undefined || !sources.ops ? undefined : buildOpsWindows(ofOps, boundsMap, sources.records);
 		const requestsV2Windows = ofRequestsV2 === undefined || !sources.requestsV2 ? undefined : buildRequestsWindows(ofRequestsV2, boundsMap, sources.records?.requestsV2);
 		const probesWindows = ofProbes === undefined || !sources.probes ? undefined : buildProbesWindows(ofProbes, boundsMap, sources.records);
-		const economicsWindows = ofEconomics === undefined || !sources.economics || runsWindows === undefined ? undefined : buildEconomicsWindows(ofEconomics, runsWindows);
+		const economicsWindows = ofEconomics === undefined || !sources.economics || runsWindows === undefined ? undefined : buildEconomicsWindows(ofEconomics, runsWindows, opsWindows);
 
 		const seriesWindowRows = {} as Record<WindowName, Json>;
 		for (const w of WINDOW_NAMES) {

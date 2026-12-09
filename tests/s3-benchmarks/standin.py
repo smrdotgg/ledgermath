@@ -280,7 +280,7 @@ def xml_error(status, reason, code, message, request_id, extra="", head_only=Fal
     return head if head_only else head + body
 
 
-def handle_request(conn, req, log_path):
+def handle_request(conn, req, log_path, conn_reqs=1):
     host = header(req, "host") or ""
     what = scenario_of(host.split(":")[0])
     num = next_req_id()
@@ -442,6 +442,22 @@ def handle_request(conn, req, log_path):
         return what != "close"
 
     # GET (whole-object)
+    if what == "fresheof":
+        # Close immediately after reading headers without sending any bytes (0-byte EOF on fresh conn).
+        return False
+    if what == "stalekeepalive" and conn_reqs == 2:
+        # Served request #1 with 200 OK on keep-alive; drop socket with 0-byte EOF on request #2.
+        return False
+    if what == "midbodyeof":
+        head = (b"HTTP/1.1 200 OK\r\nx-amz-request-id: " + request_id.encode() +
+                b"\r\nx-amz-id-2: c3RhbmQtaW4=\r\nDate: " + http_date().encode() +
+                b"\r\nETag: " + etag.encode() +
+                b"\r\nContent-Type: application/octet-stream\r\n" +
+                b"Content-Length: %d\r\nServer: ledgermath-s3-standin\r\n\r\n" % size)
+        conn.sendall(head + body[:max(1, size // 2)])
+        return False
+    if what == "cutafterok" and conn_reqs >= 2:
+        what = "trickle"
     if what == "always503":
         conn.sendall(("HTTP/1.1 503 Slow Down\r\nx-amz-request-id: %s\r\nx-amz-id-2: c3RhbmQtaW4=\r\n"
                       "Date: %s\r\nContent-Length: 0\r\nServer: ledgermath-s3-standin\r\n\r\n"
@@ -513,10 +529,14 @@ def serve_connection(raw, context, log_path):
     else:
         conn = raw
     buffered = b""
+    conn_reqs = 0
     try:
         while True:
             req, buffered = read_request(conn, buffered)
-            if req is None or not handle_request(conn, req, log_path):
+            if req is None:
+                break
+            conn_reqs += 1
+            if not handle_request(conn, req, log_path, conn_reqs):
                 break
     except (ssl.SSLError, OSError, ValueError):
         pass

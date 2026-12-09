@@ -31,6 +31,7 @@
  * files by their own fetch time, whatever order they come in.
  */
 
+import type { DerivationsFile as OpsFile, SeriesDerivation as OpsSeries } from "../../ops/v1/index";
 import { canonicalJson, compareText } from "../../run";
 import type { DerivationsFile as RunsFile, SeriesDerivation as RunsSeries } from "../../runs/v1/output";
 import { type CitedRun, compareSeries, type SeriesIdentity } from "../../series";
@@ -89,7 +90,8 @@ export const DEFINITIONS: Record<string, string> = {
 	basis:
 		"Uses the split-fact group of the Series' newest counted Run from Method runs v1. " +
 		"Takes that group's 50th percentiles across counted Runs for time per repetition in nanoseconds and, when observed, bytes per second. " +
-		"Every figure is computed from these medians and cites the Runs behind them.",
+		"For a sustained-bandwidth Series in Method ops v1, uses ops v1's newest positive-throughput group when it is newer or counts more Runs. " +
+		"Every figure uses these medians and cites the Runs behind them.",
 	prices:
 		"Each price comes from the newest price file that holds it, ordered by fetch time. " +
 		"Prices match AWS attributes (product family, Region, instance or volume type, group, usage type, unit) regardless of rule set version. " +
@@ -176,6 +178,8 @@ export interface EconomicsInput {
 	prices: readonly LoadedPriceFile[];
 	/** What each Run of the newest group of a Series on an EBS disk recorded of its volume, as gather() read it; none gathered, none recorded. */
 	evidence?: VolumeEvidence;
+	/** Method ops v1's Derivations, when present, for sustained-bandwidth Series whose newest group has positive ops v1 throughput. */
+	ops?: OpsFile | null;
 	/** Other Methods' files (ops, requests), read only for which Series each derived. */
 	others?: readonly OtherDerivations[];
 }
@@ -282,11 +286,12 @@ function deriveSeries(
 	files: readonly IndexedPriceFile[],
 	evidence: VolumeEvidence | undefined,
 	derivedBy: ReadonlyMap<string, Array<{ name: string; version: number }>>,
+	opsSeries?: OpsSeries,
 ): SeriesEconomics {
 	const identity = series.series;
 	const { target } = identity;
 	const profile = profileOf(identity.benchmark, identity.params, identity.service);
-	const { basis, group, groupRuns, seriesRuns, runs } = basisOf(series, profile);
+	const { basis, group, groupRuns, seriesRuns, runs } = basisOf(series, profile, opsSeries);
 	const instanceType = target.provider === "aws" ? (target.instance_type ?? null) : null;
 	const region = target.provider === "aws" ? regionOfZoneId(target.availability_zone_id) : null;
 	const ebs = isEbsDisk(profile.disk) ? profile.disk : null;
@@ -527,8 +532,12 @@ function regionReference(files: readonly IndexedPriceFile[], region: string): Re
  */
 export function derive(input: EconomicsInput): EconomicsFile {
 	const files = newestFirst(input.prices);
-	const derivedBy = derivedByIndex(input.others ?? []);
-	const derivations = input.runs.derivations.map((series) => deriveSeries(series, files, input.evidence, derivedBy)).sort((a, b) => compareSeries(a.series, b.series));
+	const others = input.ops ? [...(input.others ?? []), input.ops] : (input.others ?? []);
+	const derivedBy = derivedByIndex(others);
+	const opsBySeries = new Map((input.ops?.derivations ?? []).map((derivation) => [derivation.series.id, derivation]));
+	const derivations = input.runs.derivations
+		.map((series) => deriveSeries(series, files, input.evidence, derivedBy, opsBySeries.get(series.series.id)))
+		.sort((a, b) => compareSeries(a.series, b.series));
 	const regions = [...new Set(derivations.flatMap((derivation) => (derivation.region === null ? [] : [derivation.region])))].sort(compareText);
 	return {
 		schema: "ledgermath.derivations/1",

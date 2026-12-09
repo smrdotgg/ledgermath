@@ -188,6 +188,7 @@ typedef struct {
     uint64_t sample_ok;
     uint64_t sample_failed;
     uint64_t sample_cut;
+    uint64_t sample_stale_retries;
     uint64_t sample_mismatch;
     uint64_t sample_conns_opened;
     uint64_t sample_slowest_range_ns;
@@ -1191,21 +1192,6 @@ static bool crc32c_header_matches(const unsigned char *value, size_t len, uint32
 static bool worker_one_request(worker_t *w, bool has_range, uint64_t slice_idx, bool *server_answered, unsigned *out_status) {
     *server_answered = false;
     *out_status = 0;
-    if (w->conn.open && !conn_is_idle(w)) {
-        worker_close_conn(w, false);
-    }
-    if (!w->conn.open) {
-        int fk = LM_S3_F_SYSTEM;
-        if (!worker_open_conn(w, &fk, true)) {
-            if (lm_s3_monotonic_ns() >= g_sample_hard_deadline_ns) {
-                fk = LM_S3_F_TIMEOUT;
-                w->sample_cut++;
-            }
-            w->sample_failed++;
-            w->sample_failures[fk]++;
-            return false;
-        }
-    }
 
     uint64_t slice_start = 0, slice_end = 0, expected_bytes = P.object_bytes;
     if (has_range) {
@@ -1216,253 +1202,310 @@ static bool worker_one_request(worker_t *w, bool has_range, uint64_t slice_idx, 
     }
 
     const char *target = pick_target();
-    char req_buf[16384];
-    size_t req_len = build_get_request(target, has_range, slice_start, slice_end, req_buf, sizeof(req_buf));
 
-    lm_http_response resp;
-    lm_http_init(&resp, NULL, 0, LM_S3_MAX_HEAD);
-
-    trace_t *tr = w->traces < w->trace_quota ? &w->trace[w->traces] : NULL;
-    lm_progress *pg = &w->untraced;
-    if (tr != NULL) {
-        lm_progress_init(&tr->progress, expected_bytes);
-        pg = &tr->progress;
-    }
-
-    uint64_t t0 = lm_now_ns();
-    int wfk = conn_write_all(w, req_buf, req_len);
-    OPENSSL_cleanse(req_buf, req_len);
-    if (wfk >= 0) {
-        if (lm_s3_monotonic_ns() >= g_sample_hard_deadline_ns) {
-            wfk = LM_S3_F_TIMEOUT;
-            w->sample_cut++;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (w->conn.open && !conn_is_idle(w)) {
+            worker_close_conn(w, false);
         }
-        w->sample_failed++;
-        w->sample_failures[wfk]++;
-        worker_close_conn(w, false);
-        lm_http_free(&resp);
-        return false;
-    }
-
-    /* Phase 1: read and parse HTTP response headers via lm_http_feed. */
-    size_t leftover_off = 0, leftover_len = 0;
-    int fail_kind = -1;
-    bool late = false;
-    while (resp.state == LM_HTTP_HEAD) {
-        long n = bounded_read(w, w->buf, sizeof(w->buf), &late);
-        if (n > 0) {
-            size_t used = lm_http_feed(&resp, w->buf, (size_t)n);
-            if (resp.state == LM_HTTP_ERROR) {
-                fail_kind = LM_S3_F_PROTOCOL;
-                break;
-            }
-            if (resp.state != LM_HTTP_HEAD) {
-                if (tr != NULL && resp.state == LM_HTTP_BODY) tr->head = lm_now_ns();
-                leftover_off = used;
-                leftover_len = (size_t)n - used;
-            }
-        } else if (n == 0) {
-            fail_kind = LM_S3_F_EOF;
-            break;
-        } else {
-            fail_kind = read_failure(w, n, late);
-            break;
-        }
-    }
-
-    if (fail_kind >= 0) {
-        w->sample_failed++;
-        if (late) w->sample_cut++;
-        w->sample_failures[fail_kind]++;
-        worker_close_conn(w, false);
-        lm_http_free(&resp);
-        return false;
-    }
-
-    if (resp.state != LM_HTTP_BODY) tr = NULL;
-
-    bool ok_status = has_range ? (resp.status == 206) : (resp.status >= 200 && resp.status < 300);
-    bool range_hdr_ok = true;
-    if (ok_status && has_range) {
-        size_t cr_len = 0;
-        const unsigned char *cr = lm_http_get(&resp, "content-range", &cr_len);
-        uint64_t rs = 0, re = 0, rt = 0;
-        range_hdr_ok = parse_content_range(cr, cr_len, &rs, &re, &rt) &&
-                       rs == slice_start && re == slice_end && rt == P.object_bytes;
-    }
-    bool track_range_p95 = has_range && ok_status && range_hdr_ok;
-    uint64_t range_credited = 0;
-    body_hash_t bh;
-    body_hash_init(&bh, ok_status);
-    uint64_t body_len = 0;
-
-    /* Phase 2: stream body through w->buf (64 KiB) with incremental verification. */
-    if (resp.state == LM_HTTP_DONE || resp.framing == LM_HTTP_NONE) {
-        if (leftover_len > 0 || conn_pending(w) > 0) fail_kind = LM_S3_F_PROTOCOL;
-    } else if (resp.framing == LM_HTTP_LENGTH) {
-        uint64_t remaining = resp.content_length;
-        if (leftover_len > 0) {
-            if (leftover_len > remaining) {
-                fail_kind = LM_S3_F_PROTOCOL;
-            } else {
-                body_hash_update(&bh, w->buf + leftover_off, leftover_len);
-                body_len += leftover_len;
-                remaining -= leftover_len;
-                note_chunk_bytes(w, leftover_len, ok_status, track_range_p95, expected_bytes, &range_credited);
-                lm_progress_note(pg, body_len);
+        /* RFC 9112: only a reused keep-alive connection that already served a
+         * response may retry an idempotent GET once if the peer closed the
+         * idle socket before sending any response bytes. */
+        bool reused = (attempt == 0) && w->conn.open && w->conn.requests > 0;
+        if (!w->conn.open) {
+            int fk = LM_S3_F_SYSTEM;
+            if (!worker_open_conn(w, &fk, true)) {
+                bool cut = lm_s3_monotonic_ns() >= g_sample_hard_deadline_ns;
+                if (cut) {
+                    w->sample_cut++;
+                    if (!has_range) return false;
+                    fk = LM_S3_F_TIMEOUT;
+                }
+                w->sample_failed++;
+                w->sample_failures[fk]++;
+                return false;
             }
         }
-        while (fail_kind < 0 && remaining > 0) {
-            size_t want = remaining < sizeof(w->buf) ? (size_t)remaining : sizeof(w->buf);
-            long n = bounded_read(w, w->buf, want, &late);
-            if (n > 0) {
-                body_hash_update(&bh, w->buf, (size_t)n);
-                body_len += (uint64_t)n;
-                remaining -= (uint64_t)n;
-                note_chunk_bytes(w, (uint64_t)n, ok_status, track_range_p95, expected_bytes, &range_credited);
-                lm_progress_note(pg, body_len);
-            } else if (n == 0) {
-                fail_kind = LM_S3_F_EOF;
-            } else {
-                fail_kind = read_failure(w, n, late);
-            }
+
+        char req_buf[16384];
+        size_t req_len = build_get_request(target, has_range, slice_start, slice_end, req_buf, sizeof(req_buf));
+
+        lm_http_response resp;
+        lm_http_init(&resp, NULL, 0, LM_S3_MAX_HEAD);
+
+        trace_t *tr = w->traces < w->trace_quota ? &w->trace[w->traces] : NULL;
+        lm_progress *pg = &w->untraced;
+        if (tr != NULL) {
+            lm_progress_init(&tr->progress, expected_bytes);
+            pg = &tr->progress;
         }
-        if (fail_kind < 0 && conn_pending(w) > 0) fail_kind = LM_S3_F_PROTOCOL;
-    } else if (resp.framing == LM_HTTP_CHUNKED) {
-        stream_chunked sc;
-        memset(&sc, 0, sizeof(sc));
-        sc.hash = &bh;
-        if (leftover_len > 0) {
-            uint64_t prev_len = sc.body_len;
-            size_t used = stream_chunked_feed(&sc, w->buf + leftover_off, leftover_len);
-            if (sc.state < 0) fail_kind = LM_S3_F_PROTOCOL;
-            else if (sc.state == 4 && used < leftover_len) fail_kind = LM_S3_F_PROTOCOL;
-            if (sc.body_len > prev_len) {
-                note_chunk_bytes(w, sc.body_len - prev_len, ok_status, track_range_p95, expected_bytes, &range_credited);
+
+        uint64_t t0 = lm_now_ns();
+        int wfk = conn_write_all(w, req_buf, req_len);
+        OPENSSL_cleanse(req_buf, req_len);
+        if (wfk >= 0) {
+            bool cut = lm_s3_monotonic_ns() >= g_sample_hard_deadline_ns;
+            worker_close_conn(w, false);
+            lm_http_free(&resp);
+            if (reused && !cut &&
+                (wfk == LM_S3_F_EOF || wfk == LM_S3_F_RESET || wfk == LM_S3_F_TLS)) {
+                w->sample_stale_retries++;
+                continue;
             }
-            lm_progress_note(pg, sc.body_len);
+            if (cut) {
+                w->sample_cut++;
+                if (!has_range) return false;
+                wfk = LM_S3_F_TIMEOUT;
+            }
+            w->sample_failed++;
+            w->sample_failures[wfk]++;
+            return false;
         }
-        while (fail_kind < 0 && sc.state < 4) {
+
+        /* Phase 1: read and parse HTTP response headers via lm_http_feed. */
+        size_t leftover_off = 0, leftover_len = 0;
+        size_t resp_bytes_received = 0;
+        int fail_kind = -1;
+        bool late = false;
+        while (resp.state == LM_HTTP_HEAD) {
             long n = bounded_read(w, w->buf, sizeof(w->buf), &late);
             if (n > 0) {
+                resp_bytes_received += (size_t)n;
+                size_t used = lm_http_feed(&resp, w->buf, (size_t)n);
+                if (resp.state == LM_HTTP_ERROR) {
+                    fail_kind = LM_S3_F_PROTOCOL;
+                    break;
+                }
+                if (resp.state != LM_HTTP_HEAD) {
+                    if (tr != NULL && resp.state == LM_HTTP_BODY) tr->head = lm_now_ns();
+                    leftover_off = used;
+                    leftover_len = (size_t)n - used;
+                }
+            } else if (n == 0) {
+                fail_kind = LM_S3_F_EOF;
+                break;
+            } else {
+                fail_kind = read_failure(w, n, late);
+                break;
+            }
+        }
+
+        if (fail_kind >= 0) {
+            bool past_deadline = late || lm_s3_monotonic_ns() >= g_sample_hard_deadline_ns;
+            if (reused && !past_deadline && resp_bytes_received == 0 &&
+                (fail_kind == LM_S3_F_EOF || fail_kind == LM_S3_F_RESET)) {
+                worker_close_conn(w, false);
+                lm_http_free(&resp);
+                w->sample_stale_retries++;
+                continue;
+            }
+            if (late) {
+                w->sample_cut++;
+                if (!has_range) {
+                    worker_close_conn(w, false);
+                    lm_http_free(&resp);
+                    return false;
+                }
+            }
+            w->sample_failed++;
+            w->sample_failures[fail_kind]++;
+            worker_close_conn(w, false);
+            lm_http_free(&resp);
+            return false;
+        }
+
+        if (resp.state != LM_HTTP_BODY) tr = NULL;
+
+        bool ok_status = has_range ? (resp.status == 206) : (resp.status >= 200 && resp.status < 300);
+        bool range_hdr_ok = true;
+        if (ok_status && has_range) {
+            size_t cr_len = 0;
+            const unsigned char *cr = lm_http_get(&resp, "content-range", &cr_len);
+            uint64_t rs = 0, re = 0, rt = 0;
+            range_hdr_ok = parse_content_range(cr, cr_len, &rs, &re, &rt) &&
+                           rs == slice_start && re == slice_end && rt == P.object_bytes;
+        }
+        bool track_range_p95 = has_range && ok_status && range_hdr_ok;
+        uint64_t range_credited = 0;
+        body_hash_t bh;
+        body_hash_init(&bh, ok_status);
+        uint64_t body_len = 0;
+
+        /* Phase 2: stream body through w->buf (64 KiB) with incremental verification. */
+        if (resp.state == LM_HTTP_DONE || resp.framing == LM_HTTP_NONE) {
+            if (leftover_len > 0 || conn_pending(w) > 0) fail_kind = LM_S3_F_PROTOCOL;
+        } else if (resp.framing == LM_HTTP_LENGTH) {
+            uint64_t remaining = resp.content_length;
+            if (leftover_len > 0) {
+                if (leftover_len > remaining) {
+                    fail_kind = LM_S3_F_PROTOCOL;
+                } else {
+                    body_hash_update(&bh, w->buf + leftover_off, leftover_len);
+                    body_len += leftover_len;
+                    remaining -= leftover_len;
+                    note_chunk_bytes(w, leftover_len, ok_status, track_range_p95, expected_bytes, &range_credited);
+                    lm_progress_note(pg, body_len);
+                }
+            }
+            while (fail_kind < 0 && remaining > 0) {
+                size_t want = remaining < sizeof(w->buf) ? (size_t)remaining : sizeof(w->buf);
+                long n = bounded_read(w, w->buf, want, &late);
+                if (n > 0) {
+                    body_hash_update(&bh, w->buf, (size_t)n);
+                    body_len += (uint64_t)n;
+                    remaining -= (uint64_t)n;
+                    note_chunk_bytes(w, (uint64_t)n, ok_status, track_range_p95, expected_bytes, &range_credited);
+                    lm_progress_note(pg, body_len);
+                } else if (n == 0) {
+                    fail_kind = LM_S3_F_EOF;
+                } else {
+                    fail_kind = read_failure(w, n, late);
+                }
+            }
+            if (fail_kind < 0 && conn_pending(w) > 0) fail_kind = LM_S3_F_PROTOCOL;
+        } else if (resp.framing == LM_HTTP_CHUNKED) {
+            stream_chunked sc;
+            memset(&sc, 0, sizeof(sc));
+            sc.hash = &bh;
+            if (leftover_len > 0) {
                 uint64_t prev_len = sc.body_len;
-                size_t used = stream_chunked_feed(&sc, w->buf, (size_t)n);
+                size_t used = stream_chunked_feed(&sc, w->buf + leftover_off, leftover_len);
                 if (sc.state < 0) fail_kind = LM_S3_F_PROTOCOL;
-                else if (sc.state == 4 && used < (size_t)n) fail_kind = LM_S3_F_PROTOCOL;
+                else if (sc.state == 4 && used < leftover_len) fail_kind = LM_S3_F_PROTOCOL;
                 if (sc.body_len > prev_len) {
                     note_chunk_bytes(w, sc.body_len - prev_len, ok_status, track_range_p95, expected_bytes, &range_credited);
                 }
                 lm_progress_note(pg, sc.body_len);
-            } else if (n == 0) {
-                fail_kind = LM_S3_F_EOF;
-            } else {
-                fail_kind = read_failure(w, n, late);
             }
-        }
-        body_len = sc.body_len;
-        if (fail_kind < 0 && conn_pending(w) > 0) fail_kind = LM_S3_F_PROTOCOL;
-    } else { /* LM_HTTP_CLOSE */
-        if (leftover_len > 0) {
-            body_hash_update(&bh, w->buf + leftover_off, leftover_len);
-            body_len += leftover_len;
-            note_chunk_bytes(w, leftover_len, ok_status, track_range_p95, expected_bytes, &range_credited);
-            lm_progress_note(pg, body_len);
-        }
-        while (fail_kind < 0) {
-            long n = bounded_read(w, w->buf, sizeof(w->buf), &late);
-            if (n > 0) {
-                body_hash_update(&bh, w->buf, (size_t)n);
-                body_len += (uint64_t)n;
-                note_chunk_bytes(w, (uint64_t)n, ok_status, track_range_p95, expected_bytes, &range_credited);
+            while (fail_kind < 0 && sc.state < 4) {
+                long n = bounded_read(w, w->buf, sizeof(w->buf), &late);
+                if (n > 0) {
+                    uint64_t prev_len = sc.body_len;
+                    size_t used = stream_chunked_feed(&sc, w->buf, (size_t)n);
+                    if (sc.state < 0) fail_kind = LM_S3_F_PROTOCOL;
+                    else if (sc.state == 4 && used < (size_t)n) fail_kind = LM_S3_F_PROTOCOL;
+                    if (sc.body_len > prev_len) {
+                        note_chunk_bytes(w, sc.body_len - prev_len, ok_status, track_range_p95, expected_bytes, &range_credited);
+                    }
+                    lm_progress_note(pg, sc.body_len);
+                } else if (n == 0) {
+                    fail_kind = LM_S3_F_EOF;
+                } else {
+                    fail_kind = read_failure(w, n, late);
+                }
+            }
+            body_len = sc.body_len;
+            if (fail_kind < 0 && conn_pending(w) > 0) fail_kind = LM_S3_F_PROTOCOL;
+        } else { /* LM_HTTP_CLOSE */
+            if (leftover_len > 0) {
+                body_hash_update(&bh, w->buf + leftover_off, leftover_len);
+                body_len += leftover_len;
+                note_chunk_bytes(w, leftover_len, ok_status, track_range_p95, expected_bytes, &range_credited);
                 lm_progress_note(pg, body_len);
-            } else if (n == 0) {
-                break;
+            }
+            while (fail_kind < 0) {
+                long n = bounded_read(w, w->buf, sizeof(w->buf), &late);
+                if (n > 0) {
+                    body_hash_update(&bh, w->buf, (size_t)n);
+                    body_len += (uint64_t)n;
+                    note_chunk_bytes(w, (uint64_t)n, ok_status, track_range_p95, expected_bytes, &range_credited);
+                    lm_progress_note(pg, body_len);
+                } else if (n == 0) {
+                    break;
+                } else {
+                    fail_kind = read_failure(w, n, late);
+                }
+            }
+        }
+
+        uint64_t t1 = lm_now_ns();
+        w->conn.requests++;
+        if (tr != NULL) {
+            tr->t0 = t0;
+            tr->t1 = t1;
+            tr->bytes = body_len;
+            tr->status = resp.status;
+            tr->outcome = fail_kind < 0 ? "complete" : late ? "cut" : LM_S3_FAILURE_NAMES[fail_kind];
+            w->traces++;
+        }
+
+        if (fail_kind >= 0) {
+            if (late) {
+                w->sample_cut++;
+                if (!has_range) {
+                    worker_close_conn(w, false);
+                    lm_http_free(&resp);
+                    return false;
+                }
+            }
+            w->sample_failed++;
+            w->sample_failures[fail_kind]++;
+            worker_close_conn(w, false);
+            lm_http_free(&resp);
+            return false;
+        }
+
+        *server_answered = true;
+        *out_status = resp.status;
+        w->sample_statuses[resp.status]++;
+
+        if (ok_status) {
+            bool fixture_ok = false;
+            bool csum_ok = true;
+            unsigned char digest[32];
+            if (P.checksum == CHECKSUM_SHA256) {
+                SHA256_Final(digest, &bh.sha);
+                const unsigned char *expected_dig = has_range ? g_slice_sha256[slice_idx] : g_fixture_sha256;
+                fixture_ok = (body_len == expected_bytes && memcmp(digest, expected_dig, 32) == 0);
+                if (!has_range) {
+                    size_t csum_len = 0;
+                    const unsigned char *csum = lm_http_get(&resp, "x-amz-checksum-sha256", &csum_len);
+                    /* Verify full-object x-amz-checksum-sha256; ignore composite multipart forms ("<b64>-<parts>"). */
+                    if (csum != NULL && !has_hyphen(csum, csum_len)) {
+                        csum_ok = lm_s3_checksum_matches(csum, csum_len, digest);
+                    }
+                }
             } else {
-                fail_kind = read_failure(w, n, late);
-            }
-        }
-    }
-
-    uint64_t t1 = lm_now_ns();
-    w->conn.requests++;
-    if (tr != NULL) {
-        tr->t0 = t0;
-        tr->t1 = t1;
-        tr->bytes = body_len;
-        tr->status = resp.status;
-        tr->outcome = fail_kind < 0 ? "complete" : late ? "cut" : LM_S3_FAILURE_NAMES[fail_kind];
-        w->traces++;
-    }
-
-    if (fail_kind >= 0) {
-        w->sample_failed++;
-        if (late) w->sample_cut++;
-        w->sample_failures[fail_kind]++;
-        worker_close_conn(w, false);
-        lm_http_free(&resp);
-        return false;
-    }
-
-    *server_answered = true;
-    *out_status = resp.status;
-    w->sample_statuses[resp.status]++;
-
-    if (ok_status) {
-        bool fixture_ok = false;
-        bool csum_ok = true;
-        unsigned char digest[32];
-        if (P.checksum == CHECKSUM_SHA256) {
-            SHA256_Final(digest, &bh.sha);
-            const unsigned char *expected_dig = has_range ? g_slice_sha256[slice_idx] : g_fixture_sha256;
-            fixture_ok = (body_len == expected_bytes && memcmp(digest, expected_dig, 32) == 0);
-            if (!has_range) {
-                size_t csum_len = 0;
-                const unsigned char *csum = lm_http_get(&resp, "x-amz-checksum-sha256", &csum_len);
-                /* Verify full-object x-amz-checksum-sha256; ignore composite multipart forms ("<b64>-<parts>"). */
-                if (csum != NULL && !has_hyphen(csum, csum_len)) {
-                    csum_ok = lm_s3_checksum_matches(csum, csum_len, digest);
+                uint32_t expected_crc = has_range ? g_slice_crc32c[slice_idx] : g_fixture_crc32c;
+                fixture_ok = (body_len == expected_bytes && bh.crc == expected_crc);
+                if (!has_range) {
+                    size_t csum_len = 0;
+                    const unsigned char *csum = lm_http_get(&resp, "x-amz-checksum-crc32c", &csum_len);
+                    if (csum != NULL && !has_hyphen(csum, csum_len)) {
+                        csum_ok = crc32c_header_matches(csum, csum_len, bh.crc);
+                    }
                 }
             }
-        } else {
-            uint32_t expected_crc = has_range ? g_slice_crc32c[slice_idx] : g_fixture_crc32c;
-            fixture_ok = (body_len == expected_bytes && bh.crc == expected_crc);
-            if (!has_range) {
-                size_t csum_len = 0;
-                const unsigned char *csum = lm_http_get(&resp, "x-amz-checksum-crc32c", &csum_len);
-                if (csum != NULL && !has_hyphen(csum, csum_len)) {
-                    csum_ok = crc32c_header_matches(csum, csum_len, bh.crc);
-                }
-            }
-        }
 
-        bool verified = range_hdr_ok && fixture_ok && csum_ok;
-        if (tr != NULL) tr->outcome = verified ? "verified" : "mismatch";
-        if (verified) {
-            uint64_t dur = t1 >= t0 ? t1 - t0 : 0;
-            w->sample_ok++;
-            w->sample_bytes += body_len;
-            if (P.checksum == CHECKSUM_SHA256) SHA256_Update(&w->digest_acc, digest, 32);
-            else SHA256_Update(&w->digest_acc, &bh.crc, sizeof(bh.crc));
-            if (g_sample_counted) lm_hist_add(&w->lat, dur);
-            if (has_range && dur > w->sample_slowest_range_ns) {
-                w->sample_slowest_range_ns = dur;
+            bool verified = range_hdr_ok && fixture_ok && csum_ok;
+            if (tr != NULL) tr->outcome = verified ? "verified" : "mismatch";
+            if (verified) {
+                uint64_t dur = t1 >= t0 ? t1 - t0 : 0;
+                w->sample_ok++;
+                w->sample_bytes += body_len;
+                if (P.checksum == CHECKSUM_SHA256) SHA256_Update(&w->digest_acc, digest, 32);
+                else SHA256_Update(&w->digest_acc, &bh.crc, sizeof(bh.crc));
+                if (g_sample_counted) lm_hist_add(&w->lat, dur);
+                if (has_range && dur > w->sample_slowest_range_ns) {
+                    w->sample_slowest_range_ns = dur;
+                }
+            } else {
+                w->sample_mismatch++;
+                w->sample_failed++;
             }
-        } else {
+        } else if (has_range && resp.status == 200) {
+            /* Server ignored Range header and sent 200 OK instead of 206 Partial Content. */
+            if (tr != NULL) tr->outcome = "mismatch";
             w->sample_mismatch++;
             w->sample_failed++;
+        } else {
+            w->sample_failed++;
         }
-    } else if (has_range && resp.status == 200) {
-        /* Server ignored Range header and sent 200 OK instead of 206 Partial Content. */
-        if (tr != NULL) tr->outcome = "mismatch";
-        w->sample_mismatch++;
-        w->sample_failed++;
-    } else {
-        w->sample_failed++;
-    }
 
-    if (!resp.keep_alive) worker_close_conn(w, true);
-    lm_http_free(&resp);
-    return true;
+        if (!resp.keep_alive) worker_close_conn(w, true);
+        lm_http_free(&resp);
+        return true;
+    }
+    return false;
 }
 
 static void on_deadline_signal(int sig) { (void)sig; }
@@ -1534,6 +1577,7 @@ static void *worker_main(void *arg) {
         w->sample_ok = 0;
         w->sample_failed = 0;
         w->sample_cut = 0;
+        w->sample_stale_retries = 0;
         w->sample_mismatch = 0;
         w->sample_conns_opened = 0;
         w->sample_slowest_range_ns = 0;
@@ -1757,7 +1801,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    uint64_t total_ok = 0, total_failed = 0, total_cut = 0, total_bytes = 0, total_conns = 0;
+    uint64_t total_ok = 0, total_failed = 0, total_cut = 0, total_stale_retries = 0, total_bytes = 0, total_conns = 0;
     bool body_mismatch = false, any_error = false;
     unsigned statuses[1000] = { 0 };
     unsigned failures[LM_S3_F_COUNT] = { 0 };
@@ -1819,12 +1863,13 @@ int main(int argc, char **argv) {
         uint64_t t_end = lm_now_ns();
         getrusage(RUSAGE_SELF, &ru_after);
 
-        uint64_t s_bytes = 0, s_ok = 0, s_failed = 0, s_cut = 0, s_mismatch = 0, s_conns = 0;
+        uint64_t s_bytes = 0, s_ok = 0, s_failed = 0, s_cut = 0, s_stale_retries = 0, s_mismatch = 0, s_conns = 0;
         for (unsigned i = 0; i < P.concurrency; i++) {
             s_bytes += workers[i].sample_bytes;
             s_ok += workers[i].sample_ok;
             s_failed += workers[i].sample_failed;
             s_cut += workers[i].sample_cut;
+            s_stale_retries += workers[i].sample_stale_retries;
             s_mismatch += workers[i].sample_mismatch;
             s_conns += workers[i].sample_conns_opened;
             for (unsigned c = 0; c < 1000; c++) statuses[c] += workers[i].sample_statuses[c];
@@ -1833,6 +1878,7 @@ int main(int argc, char **argv) {
         total_ok += s_ok;
         total_failed += s_failed;
         total_cut += s_cut;
+        total_stale_retries += s_stale_retries;
         total_bytes += s_bytes;
         total_conns += s_conns;
         if (s_mismatch > 0) body_mismatch = true;
@@ -1968,6 +2014,7 @@ int main(int argc, char **argv) {
     lm_lines_u64(&g_out, "requests_ok", total_ok);
     lm_lines_u64(&g_out, "requests_failed", total_failed);
     lm_lines_u64(&g_out, "requests_cut_at_deadline", total_cut);
+    lm_lines_u64(&g_out, "stale_keepalive_retries", total_stale_retries);
     lm_lines_u64(&g_out, "total_bytes", total_bytes);
     lm_lines_bool(&g_out, "body_mismatch", body_mismatch);
     lm_lines_u64(&g_out, "connections_opened", total_conns);

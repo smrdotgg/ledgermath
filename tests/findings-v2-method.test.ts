@@ -31,6 +31,7 @@ import {
 } from "../methods/findings/v2";
 import { detectCloudStep, detectLevels, detectTransientSpikes, episodesPerLabel, isTrulyInterleaved } from "../methods/findings/v2/detect";
 import type { ParamValue } from "../methods/run";
+import type { DerivationsFile as OpsFile, SeriesDerivation as OpsSeries } from "../methods/ops/v1";
 import { percentile } from "../methods/runs/v1/numbers";
 import type { DerivationsFile, Group, Point, SeriesDerivation, Stat } from "../methods/runs/v1/output";
 import { seriesIdentity } from "../methods/series";
@@ -527,5 +528,88 @@ describe("Method findings v2: best_value, determinism, closed schema, and word h
 		for (const f of out1.findings) {
 			expect([f.kind, referencesIn(f.summary)]).toEqual([f.kind, []]);
 		}
+	});
+
+	test("observes ops_v1 exit-4 throughput Runs for timeline detectors (cloud_step) and best_value", () => {
+		const bytesPerRep = 16_777_216;
+		// 12 runs all exited 4 (runs_v1 uncounted), with a clean 2x throughput drop mid-group in ops_v1:
+		const beforeRates = [2.0e9, 2.01e9, 1.99e9, 2.0e9, 2.02e9, 1.98e9];
+		const afterRates = [1.0e9, 1.01e9, 0.99e9, 1.0e9, 1.01e9, 0.99e9];
+		const allRates = [...beforeRates, ...afterRates];
+
+		const sFast = makeSeries({
+			benchmark: "s3_put_throughput",
+			params: { mode: "put", object_bytes: bytesPerRep, concurrency: 64 },
+			instanceType: "c6i.8xlarge",
+			service: "s3_express",
+			runs: allRates.map(() => ({ ns: null })),
+		});
+		const sSlow = makeSeries({
+			benchmark: "s3_put_throughput",
+			params: { mode: "put", object_bytes: bytesPerRep, concurrency: 64 },
+			instanceType: "m5.large",
+			service: "s3_express",
+			runs: [1, 2, 3].map(() => ({ ns: null })),
+		});
+
+		const toOps = (series: SeriesDerivation, rates: number[]): OpsSeries => {
+			const points = series.points.map((point, i) => ({
+				run: point.run,
+				path: point.path,
+				started_at: point.started_at,
+				boot: point.boot,
+				group: point.group,
+				counted: true,
+				failure: null,
+				exit_code: 4,
+				counted_samples: 3,
+				metrics: {},
+				bytes_per_repetition: bytesPerRep,
+				bytes_per_second: rates[i]!,
+			}));
+			const sorted = [...rates].sort((a, b) => a - b);
+			const bps = { runs: sorted.length, min: sorted[0]!, p50: percentile(sorted, 50), max: sorted[sorted.length - 1]! };
+			return {
+				method: { name: "ops", version: 1 },
+				series: series.series,
+				runs: series.runs,
+				points,
+				pool: { runs: points.length, metrics: {}, bytes_per_second: bps },
+				groups: [{ id: "A", facts: FACTS, runs: points.map((p) => p.run), pool: { runs: points.length, metrics: {}, bytes_per_second: bps } }],
+			};
+		};
+		const opsFile: OpsFile = {
+			schema: "ledgermath.derivations/1",
+			method: { name: "ops", version: 1 },
+			definitions: {},
+			percentiles: [],
+			histogram: { bins_per_doubling: 64, exact_below_ns: 128, precision: 0.015625, definition: "" },
+			split_on: [],
+			left_out: [],
+			runs_read: sFast.runs.length + sSlow.runs.length,
+			unreadable: [],
+			derivations: [toOps(sFast, allRates), toOps(sSlow, [0.2e9, 0.2e9, 0.2e9])],
+		};
+		const runs = runsFile([sFast, sSlow]);
+		const economics = deriveEconomics({ runs, prices: [loaded(V1_PATH, V1)], ops: opsFile });
+
+		// Without ops, neither cloud_step nor best_value can fire on all-exit-4 runs.
+		const econNoOps = deriveEconomics({ runs, prices: [loaded(V1_PATH, V1)] });
+		expect(derive({ runs, economics: econNoOps }).findings).toEqual([]);
+
+		// With ops + ops-aware economics, BOTH cloud_step and best_value fire cleanly!
+		const out = derive({ runs, ops: opsFile, economics });
+		const steps = out.findings.filter((f): f is StepFinding => f.kind === "cloud_step");
+		expect(steps.length).toBe(1);
+		expect(steps[0]!.series_id).toBe(sFast.series.id);
+		expect(steps[0]!.direction).toBe("slower");
+		expect(steps[0]!.pct_change).toBeCloseTo(100, 0);
+		expect(steps[0]!.started_at).toBe(sFast.points[6]!.started_at);
+
+		const values = out.findings.filter((f): f is ValueFinding => f.kind === "best_value");
+		expect(values.length).toBe(1);
+		expect(values[0]!.metric).toBe("usd_per_gb_s");
+		expect(values[0]!.instance_types).toEqual(["c6i.8xlarge", "m5.large"]);
+		expect(out.inputs).toContainEqual({ name: "ops", version: 1 });
 	});
 });

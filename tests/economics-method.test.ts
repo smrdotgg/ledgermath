@@ -37,6 +37,7 @@ import {
 	volumeOfRun,
 } from "../methods/economics/v1";
 import { regionOfZoneId } from "../methods/economics/v1/prices";
+import type { DerivationsFile as OpsFile, SeriesDerivation as OpsSeries } from "../methods/ops/v1";
 import * as runsMethod from "../methods/runs/v1";
 import { percentile } from "../methods/runs/v1/numbers";
 import type { DerivationsFile, Group, Point, SeriesDerivation, Stat } from "../methods/runs/v1/output";
@@ -1793,5 +1794,141 @@ describe("core-aware single-threaded CPU economics (per_physical_core & per_vcpu
 		};
 		const r6 = cpuOfRun({ lscpu: partialConsistent, ec2_instance: validEc2 });
 		expect(r6).toEqual({ cpu: { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "ec2_instance" }, reason: null });
+	});
+});
+
+describe("Method economics v1: ops_v1 sustained-bandwidth basis", () => {
+	function makeOpsFile(entries: Array<{ series: SeriesDerivation; rates: Array<number | null> }>): OpsFile {
+		const derivations: OpsSeries[] = entries.map(({ series, rates }) => {
+			const points = series.points.map((point, i) => {
+				const rate = rates[i] ?? null;
+				const counted = rate !== null;
+				return {
+					run: point.run,
+					path: point.path,
+					started_at: point.started_at,
+					boot: point.boot,
+					group: point.group,
+					counted,
+					failure: counted ? null : "failed",
+					exit_code: counted ? (point.counted ? 0 : 4) : 1,
+					counted_samples: counted ? 3 : null,
+					metrics: {},
+					bytes_per_repetition: counted ? 16_777_216 : null,
+					bytes_per_second: rate,
+				};
+			});
+			const bpsPool = (subset: typeof points) => {
+				const vals = subset
+					.filter((p) => p.counted && p.bytes_per_second !== null)
+					.map((p) => p.bytes_per_second as number)
+					.sort((a, b) => a - b);
+				if (vals.length === 0) return null;
+				return { runs: vals.length, min: vals[0]!, p50: percentile(vals, 50), max: vals[vals.length - 1]! };
+			};
+			const groups = series.groups.map((g) => {
+				const members = points.filter((p) => p.group === g.id);
+				return {
+					id: g.id,
+					facts: g.facts,
+					runs: members.map((p) => p.run),
+					pool: { runs: members.filter((p) => p.counted).length, metrics: {}, bytes_per_second: bpsPool(members) },
+				};
+			});
+			return {
+				method: { name: "ops", version: 1 },
+				series: series.series,
+				runs: series.runs,
+				points,
+				pool: { runs: points.filter((p) => p.counted).length, metrics: {}, bytes_per_second: bpsPool(points) },
+				groups,
+			};
+		});
+		return {
+			schema: "ledgermath.derivations/1",
+			method: { name: "ops", version: 1 },
+			definitions: {},
+			percentiles: [],
+			histogram: { bins_per_doubling: 64, exact_below_ns: 128, precision: 0.015625, definition: "" },
+			split_on: [],
+			left_out: [],
+			runs_read: derivations.reduce((sum, d) => sum + d.runs.length, 0),
+			unreadable: [],
+			derivations,
+		};
+	}
+
+	test("prices s3_put_throughput from ops_v1 when all runs exited 4 (zero runs_v1 counted Runs) without fabricating time_per_repetition_ns or iops", () => {
+		const s = makeSeries({
+			benchmark: "s3_put_throughput",
+			params: { mode: "put", object_bytes: 16_777_216, concurrency: 64 },
+			instanceType: "c6i.8xlarge",
+			service: "s3_express",
+			runs: [
+				{ ns: null, counted: false },
+				{ ns: null, counted: false },
+				{ ns: null, counted: false },
+			],
+		});
+		const opsFile = makeOpsFile([{ series: s, rates: [1.8e9, 2.0e9, 2.2e9] }]);
+		const prices = [loaded(V2_PATH, v2File())];
+
+		// Without ops: uncovered bandwidth ratios.
+		const withoutOps = only(economics([s], prices), "s3_put_throughput");
+		expect(withoutOps.basis.bytes_per_second).toBeNull();
+		expect(withoutOps.ratios.usd_per_gb_s?.covered).toBe(false);
+
+		// With ops: covered using ops_v1 median (2.0 GB/s), citing all 3 counted ops_v1 runs, leaving time/iops null.
+		const withOps = only(economics([s], prices, { ops: opsFile }), "s3_put_throughput");
+		expect(withOps.group_id).toBe("A");
+		expect(withOps.group_run_count).toBe(3);
+		expect(withOps.series_run_count).toBe(3);
+		expect(withOps.runs.map((r) => r.id)).toEqual(s.points.map((p) => p.run));
+		expect(withOps.basis).toEqual({
+			time_per_repetition_ns: null,
+			bytes_per_second: 2.0e9,
+			operations_per_repetition: 1,
+			operations_per_second: null,
+			iops: null,
+		});
+		const hourly = covered(withOps.ratios.total_usd_per_hour).value;
+		expect(covered(withOps.ratios.usd_per_gb_s).value).toBeCloseTo(hourly / 2.0, 10);
+		expect(covered(withOps.ratios.usd_per_tb_transferred).value).toBeCloseTo((hourly * (1e12 / 2.0e9)) / 3600, 10);
+		expect(withOps.derived_by).toContainEqual({ name: "ops", version: 1 });
+	});
+
+	test("uses ops_v1 pooled median over all runs when ops_v1 counts additional exit-4 runs (preventing survivorship bias) and ignores 0-throughput runs", () => {
+		const mixed = makeSeries({
+			benchmark: "s3_throughput",
+			params: { object_bytes: 67_108_864, concurrency: 64 },
+			instanceType: "c6i.8xlarge",
+			service: "s3_fixtures",
+			runs: [
+				{ ns: 13_421_772.8, bytes: 5.0e9, counted: true }, // 1 lucky exit-0 run
+				{ ns: null, counted: false },
+				{ ns: null, counted: false },
+			],
+		});
+		const stalled = makeSeries({
+			benchmark: "s3_put_throughput",
+			params: { mode: "put", object_bytes: 16_777_216, concurrency: 64 },
+			instanceType: "m5.large",
+			service: "s3_scratch",
+			runs: [{ ns: null, counted: false }],
+		});
+		const opsFile = makeOpsFile([
+			{ series: mixed, rates: [5.0e9, 2.0e9, 2.5e9] },
+			{ series: stalled, rates: [0] },
+		]);
+		const file = economics([mixed, stalled], [loaded(V2_PATH, v2File())], { ops: opsFile });
+
+		const gotMixed = only(file, "s3_throughput");
+		expect(gotMixed.basis.bytes_per_second).toBe(2.5e9);
+		expect(gotMixed.group_run_count).toBe(3);
+		expect(gotMixed.runs.length).toBe(3);
+
+		const gotStalled = only(file, "s3_put_throughput");
+		expect(gotStalled.basis.bytes_per_second).toBeNull();
+		expect(gotStalled.ratios.usd_per_gb_s?.covered).toBe(false);
 	});
 });
