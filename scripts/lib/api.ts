@@ -74,7 +74,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 
-import { type EconomicsFile, type Figure, normalizeSeriesEconomics, type SeriesEconomics } from "../../methods/economics/v1";
+import { type EconomicsFile, type Figure, normalizeSeriesEconomics, type SeriesEconomics, usesOpsBasis } from "../../methods/economics/v1";
 import type { Finding, FindingsFile } from "../../methods/findings/v1";
 import type { Finding as FindingV2, FindingsFile as FindingsV2File } from "../../methods/findings/v2";
 import type { MetricSummary, DerivationsFile as OpsFile, SeriesDerivation as OpsDerivation, Point as OpsPoint, Pool as OpsPool } from "../../methods/ops/v1";
@@ -2051,8 +2051,9 @@ function recoverable(id: string, ofRuns: RunsDerivation | undefined, ofRequests:
  *   every point in one group;
  * - the Runs behind economics v1's basis: runs v1's counted points of the
  *   group economics v1 names (group_id), as runs v1 cites them, in order;
- *   none when it names none. Those are the Runs behind that group's
- *   percentiles of time per repetition, which economics v1 reads.
+ *   or, when economics v1 takes a bandwidth Series' basis from ops v1
+ *   (usesOpsBasis()), ops v1's counted points with bytes_per_second of that
+ *   group, as ops v1 cites them, in order; none when group_id is null.
  */
 function recoverableToo(id: string, ofRuns: RunsDerivation | undefined, ofOps: OpsDerivation | undefined, ofRequestsV2: RequestsV2Derivation | undefined, ofProbes: ProbesDerivation | undefined, ofEconomics: SeriesEconomics | undefined): void {
 	const ids = (points: readonly { run: string }[]): string[] => points.map((point) => point.run);
@@ -2076,10 +2077,17 @@ function recoverableToo(id: string, ofRuns: RunsDerivation | undefined, ofOps: O
 	}
 	if (ofEconomics !== undefined) {
 		if (ofRuns === undefined) throw new Error(`Series ${id}: economics v1 prices it, but runs v1 does not derive it`);
-		const behind = ofEconomics.group_id === null ? [] : ofRuns.points.flatMap((point, i) => (point.counted && point.group === ofEconomics.group_id ? [ofRuns.runs[i]] : []));
+		const opsBasis = usesOpsBasis(ofRuns, ofEconomics.profile, ofOps);
+		const sourceName = opsBasis ? "ops v1" : "runs v1";
+		const behind =
+			ofEconomics.group_id === null
+				? []
+				: opsBasis && ofOps !== undefined
+					? ofOps.points.flatMap((point, i) => (point.counted && point.group === ofEconomics.group_id && point.bytes_per_second !== null ? [ofOps.runs[i]] : []))
+					: ofRuns.points.flatMap((point, i) => (point.counted && point.group === ofEconomics.group_id ? [ofRuns.runs[i]] : []));
 		if (canonicalJson(ofEconomics.runs) !== canonicalJson(behind)) {
 			throw new Error(
-				`Series ${id}: economics v1 cites other Runs (${ofEconomics.runs.length}) than runs v1's counted points of its group ${String(ofEconomics.group_id)} (${behind.length}); the tree leaves that list out, so it must be recoverable`,
+				`Series ${id}: economics v1 cites other Runs (${ofEconomics.runs.length}) than ${sourceName}'s counted points of its group ${String(ofEconomics.group_id)} (${behind.length}); the tree leaves that list out, so it must be recoverable`,
 			);
 		}
 	}

@@ -155,7 +155,7 @@ import { join, relative, resolve, sep } from "node:path";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020";
 
 import { isServedKey } from "../../infra/runs/public-blobs";
-import { type EconomicsFile, normalizeSeriesEconomics } from "../../methods/economics/v1";
+import { type EconomicsFile, normalizeSeriesEconomics, usesOpsBasis } from "../../methods/economics/v1";
 import type { FindingsFile } from "../../methods/findings/v1";
 import type { FindingsFile as FindingsV2File } from "../../methods/findings/v2";
 import type { DerivationsFile as OpsFile } from "../../methods/ops/v1";
@@ -386,7 +386,7 @@ export const CEILINGS: ReadonlyArray<{ kind: string; path: RegExp; bytes: number
 		path: /^v1\/series\.json$/,
 		bytes: 13_894_000,
 		whenHit:
-			"derived directly from the writer (apiJson with the series-list schema) in tests/api-ceilings.test.ts for all 2,630 published Series (2,166 active scheduled + 464 retained historical Series: 522 requests_v1, 1,159 ops_v1, 95 requests v2, 31 probes v1, 263 EBS volume specs, 7 Regions, 20 dump sections) with full base rows (runs_v1 + schedule.json worst-case identity/params), full requests_v1 summaries, all other Method summaries (ops_v1, requests_v2, probes_v1, economics_v1 with core-aware figures, findings_v1, findings_v2), and full headers (13,893,437 bytes worst-case bound -> 13,894,000-byte ceiling; replaces the earlier incremental deltas stacked on layout 3's fixed 1,155,000-byte base allowance); a schedule that makes more Series or longer params fails tests/api-ceilings.test.ts before it brings the list here; one Run's unbounded params can bring it here sooner, which #81 is to bound; splitting the list (by benchmark, say) changes what v1/series.json holds, a v2 change, so decide it with the maintainer; each benchmark's list already holds its rows, so a reader seldom needs this one",
+			"derived directly from the writer (apiJson with the series-list schema) in tests/api-ceilings.test.ts for all 2,630 published Series (2,166 active scheduled + 464 retained historical Series: 522 requests_v1, 1,159 ops_v1, 95 requests v2, 31 probes v1, 263 EBS volume specs, 7 Regions, 20 dump sections) with full base rows (runs_v1 + schedule.json worst-case identity/params), full requests_v1 summaries, all other Method summaries (ops_v1, requests_v2, probes_v1, economics_v1 with core-aware figures, findings_v1, findings_v2), and full headers (13,893,552 bytes worst-case bound -> 13,894,000-byte ceiling; replaces the earlier incremental deltas stacked on layout 3's fixed 1,155,000-byte base allowance); a schedule that makes more Series or longer params fails tests/api-ceilings.test.ts before it brings the list here; one Run's unbounded params can bring it here sooner, which #81 is to bound; splitting the list (by benchmark, say) changes what v1/series.json holds, a v2 change, so decide it with the maintainer; each benchmark's list already holds its rows, so a reader seldom needs this one",
 	},
 	{
 		kind: "a benchmark's list of Series",
@@ -1408,13 +1408,35 @@ export function checkApi(sources: CheckSources): CheckResult {
 				const points = pointsInOrder.get(key) as Json[];
 				for (const group of of.groups) recovered(`${WORDS[key]}'s group ${group.id}`, group.runs, points.filter((point) => point.group === group.id), `the points of group ${group.id}`);
 			}
-			// The Runs behind economics v1's basis: runs v1's counted points of the group it names, as runs v1 cites them.
+			// The Runs behind economics v1's basis: runs v1's counted points of the group it names,
+			// or ops v1's counted points with bytes_per_second when economics v1 takes its bandwidth basis from ops v1.
 			if (ofEconomics !== undefined && ofRuns !== undefined) {
-				const points = pointsInOrder.get("runs_v1") as Json[];
-				const behind = ofEconomics.group_id === null ? [] : points.filter((point) => point.counted === true && point.group === ofEconomics.group_id);
-				recovered(`economics v1's basis`, ofEconomics.runs.map((run) => run.id), behind, `the counted points of runs v1's group ${String(ofEconomics.group_id)}`);
-				const cited = new Map(ofRuns.runs.map((run) => [run.id, run] as const));
-				for (const run of ofEconomics.runs) if (canonical(cited.get(run.id)) !== canonical(run)) problems.push(`${seriesFile(id)}: economics v1 cites Run ${run.id} otherwise than runs v1 does`);
+				const opsBasis = usesOpsBasis(ofRuns, ofEconomics.profile, ofOps);
+				if (opsBasis && ofOps !== undefined) {
+					const points = pointsInOrder.get("ops_v1") as Json[];
+					const behind =
+						ofEconomics.group_id === null
+							? []
+							: points.filter((point) => point.counted === true && point.group === ofEconomics.group_id && point.bytes_per_second !== null);
+					recovered(
+						`economics v1's basis`,
+						ofEconomics.runs.map((run) => run.id),
+						behind,
+						`the counted points with bytes_per_second of ops v1's group ${String(ofEconomics.group_id)}`,
+					);
+					const cited = new Map(ofOps.runs.map((run) => [run.id, run] as const));
+					for (const run of ofEconomics.runs) {
+						if (canonical(cited.get(run.id)) !== canonical(run)) {
+							problems.push(`${seriesFile(id)}: economics v1 cites Run ${run.id} otherwise than ops v1 does`);
+						}
+					}
+				} else {
+					const points = pointsInOrder.get("runs_v1") as Json[];
+					const behind = ofEconomics.group_id === null ? [] : points.filter((point) => point.counted === true && point.group === ofEconomics.group_id);
+					recovered(`economics v1's basis`, ofEconomics.runs.map((run) => run.id), behind, `the counted points of runs v1's group ${String(ofEconomics.group_id)}`);
+					const cited = new Map(ofRuns.runs.map((run) => [run.id, run] as const));
+					for (const run of ofEconomics.runs) if (canonical(cited.get(run.id)) !== canonical(run)) problems.push(`${seriesFile(id)}: economics v1 cites Run ${run.id} otherwise than runs v1 does`);
+				}
 			}
 		}
 

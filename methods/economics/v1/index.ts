@@ -72,6 +72,7 @@ import {
 export type { Citation, LoadedPriceFile, PriceFileLike } from "./prices";
 export { bucketRegionOf, HOME_S3_REGION, loadPriceFile, SHA256, sha256Of } from "./prices";
 export type { Basis } from "./basis";
+export { usesOpsBasis } from "./basis";
 export type { CpuSections, CpuSource, CpuTopology, Gathered, GatherOptions, ObservedCpu, ObservedVolume, RunCpu, RunVolume, VolumeEvidence, VolumeSections, VolumeSource } from "./evidence";
 export { cpuOfGroup, cpuOfRun, cpuText, gather, isEbsDisk, volumeOfGroup, volumeOfRun } from "./evidence";
 export type { Figure, Profile, UnitBasis, UnitRatios, VolumeSpec } from "./ratios";
@@ -128,7 +129,8 @@ export const DEFINITIONS: Record<string, string> = {
 		"For instance-store and non-disk benchmarks, this equals the instance hourly price alone. " +
 		"Every ratio below builds from this figure.",
 	usd_per_gb_s:
-		"Hourly machine cost per GB/s (10^9 bytes/s) of sustained throughput: total_usd_per_hour divided by GB/s. " +
+		"Hourly machine cost per GB/s (10^9 bytes/s) measured over the benchmark's sample window: total_usd_per_hour divided by GB/s. " +
+		"Short windows on burstable instances measure burst bandwidth, not sustained baseline capacity. " +
 		"On S3 Series, this covers EC2 client compute alone. " +
 		"It excludes S3 request fees, S3 Express data charges in transfer_usd_per_gb, inter-Region S3 transfer, and storage. " +
 		"On net_throughput, this prices the client EC2 instance alone, so a dedicated equal-sized peer receiver doubles machine cost.",
