@@ -31,7 +31,7 @@ export const findingsDocs = (version: 1 | 2) => `/docs/methods#method-findings-v
 
 /** The kinds, in the order of the page's tabs, each with its tab's name and what its rule finds. */
 export const KIND_TABS: readonly { kind: FindingKind; tab: string; rule: string }[] = [
-	{ kind: "cloud_step", tab: "Cloud Steps", rule: "within one group, every split fact unchanged, a permanent contiguous step-change between two regimes" },
+	{ kind: "cloud_step", tab: "Cloud Steps", rule: "within one group, every split fact unchanged, a sustained contiguous step change between two regimes" },
 	{ kind: "cloud_drift", tab: "Cloud Drift", rule: "within one group, every split fact unchanged, the newest Runs moved away from the Runs before them" },
 	{ kind: "transient_spike", tab: "Transient Spikes", rule: "within one group, an isolated anomalous burst that subsequently recovered back to baseline" },
 	{ kind: "code_or_kernel_shift", tab: "Code / Kernel Shifts", rule: "the median moved where the binary or the kernel changed" },

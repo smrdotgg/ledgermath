@@ -1719,7 +1719,7 @@
         {
           "if": { "properties": { "kind": { "const": "cloud_step" } }, "required": ["kind"] },
           "then": {
-            "description": "A permanent contiguous mid-group step-change.",
+            "description": "A sustained contiguous mid-group step change.",
             "required": ["group", "direction", "pct_change", "variance_explained", "before", "after"],
             "properties": {
               "id": true, "kind": true, "severity": true, "started_at": true, "ended_at": true, "series_id": true, "benchmark": true, "params": true, "build": true, "service": true, "target": true, "summary": true,

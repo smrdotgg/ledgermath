@@ -12,6 +12,8 @@
 
 import { canonicalJson, compareText } from "../../run";
 import type { Figure, SeriesEconomics } from "../../economics/v1/index";
+import { regionOfZoneId } from "../../economics/v1/prices";
+import { S3_EXPRESS_SERVICE } from "../../economics/v1/ratios";
 import { SPLIT_FACTS } from "../../runs/v1/facts";
 import { median } from "../../runs/v1/numbers";
 import type { Group, SeriesDerivation } from "../../runs/v1/output";
@@ -26,7 +28,7 @@ export const THRESHOLDS = Object.freeze({
 	/** code_or_kernel_shift: the change must exceed this many times the larger of the two groups' median absolute deviations. */
 	shift_mad_multiple: 2,
 	/** cloud_step: counted Runs each side of the contiguous split needs. */
-	step_min_segment_runs: 3,
+	step_min_segment_runs: 4,
 	/** cloud_step: the least relative change of the median between before and after regimes. */
 	step_min_relative: 0.1,
 	/** cloud_step: the change must exceed this many times the larger of the two segments' median absolute deviations. */
@@ -45,6 +47,10 @@ export const THRESHOLDS = Object.freeze({
 	drift_newest_min_z: 4,
 	/** cloud_drift: the least relative change of the median. */
 	drift_min_relative: 0.05,
+	/** cloud_drift: the least relative change of the median when the baseline standard deviation is 0. */
+	drift_zero_sd_min_relative: 0.15,
+	/** Relative scale floor (fraction of baseline median) used to compute finite z-scores when the baseline standard deviation is 0. */
+	zero_sd_scale_floor: 0.01,
 	/** transient_spike: counted Runs the group needs. */
 	spike_min_runs: 8,
 	/** transient_spike: normal Runs required immediately before and immediately after the burst. */
@@ -64,23 +70,31 @@ export const THRESHOLDS = Object.freeze({
 	/** The scale that makes a median absolute deviation estimate a standard deviation for normal data. */
 	mad_scale: 1.4826,
 	/** multimodal_levels: counted Runs the group needs. */
-	levels_min_runs: 6,
+	levels_min_runs: 15,
 	/** multimodal_levels: Runs each level needs. */
-	levels_min_level_runs: 2,
+	levels_min_level_runs: 4,
 	/** multimodal_levels: the least share of the group's Runs each level must hold, so rare holiday bursts stay transient_spike rather than multimodal_levels. */
 	levels_min_share: 0.15,
 	/** multimodal_levels: adjacent levels' medians must differ by at least this, relative to the lower. */
-	levels_min_separation: 0.1,
+	levels_min_separation: 0.15,
 	/** multimodal_levels: the gap between adjacent levels must exceed this many times the larger of their median absolute deviations. */
 	levels_gap_mad_multiple: 2,
-	/** multimodal_levels: the least share of the variance the levels explain. */
-	levels_min_variance_explained: 0.8,
+	/** multimodal_levels: adjacent levels' medians must differ by at least this many times their pooled within-level scale. */
+	levels_separation_scale_multiple: 5,
+	/** multimodal_levels: the least share of the variance two levels explain. */
+	levels_min_variance_explained: 0.85,
+	/** multimodal_levels: the least share of the variance three levels explain. */
+	levels_min_variance_explained_three: 0.92,
 	/** multimodal_levels: three levels are chosen over two only when they explain at least this much more of the variance. */
 	levels_min_third_gain: 0.12,
 	/** multimodal_levels: at least two distinct levels must each appear in at least this many separate contiguous episodes in time. */
 	levels_min_interleaved_episodes: 2,
 	/** best_value: distinct instance types needed. */
 	best_value_min_instance_types: 2,
+	/** best_value: counted Runs required in the newest group of each compared Series. */
+	best_value_min_runs: 3,
+	/** best_value: the least advantage (runner_up / leader) required so near-ties are not crowned as wins. */
+	best_value_min_advantage: 1.05,
 });
 
 /** The median absolute deviation from the median. */
@@ -364,13 +378,18 @@ function levelOf(members: readonly Observation[], total: number): Level {
 	};
 }
 
-function separated(levels: readonly Level[]): boolean {
+function separated(levels: readonly Level[], stddevs: readonly number[]): boolean {
 	for (let i = 1; i < levels.length; i++) {
 		const lower = levels[i - 1] as Level;
 		const upper = levels[i] as Level;
 		if (!(lower.median_ns > 0)) return false;
-		if (!((upper.median_ns - lower.median_ns) / lower.median_ns >= THRESHOLDS.levels_min_separation)) return false;
+		const medianGap = upper.median_ns - lower.median_ns;
+		if (!(medianGap / lower.median_ns >= THRESHOLDS.levels_min_separation)) return false;
 		if (!(upper.min_ns - lower.max_ns > THRESHOLDS.levels_gap_mad_multiple * Math.max(lower.mad_ns, upper.mad_ns))) return false;
+		const lowerScale = Math.max(THRESHOLDS.mad_scale * lower.mad_ns, stddevs[i - 1] as number);
+		const upperScale = Math.max(THRESHOLDS.mad_scale * upper.mad_ns, stddevs[i] as number);
+		const pooledScale = Math.sqrt((lowerScale * lowerScale + upperScale * upperScale) / 2);
+		if (pooledScale > 0 && !(medianGap / pooledScale >= THRESHOLDS.levels_separation_scale_multiple)) return false;
 	}
 	return true;
 }
@@ -389,29 +408,30 @@ export function detectLevels(members: readonly Observation[]): Levels | null {
 	const values = sorted.map((entry) => entry.member.ns);
 	const one = partition(values, 1, 1);
 	if (one === null || !(one.sse > 0)) return null;
-	const evaluate = (k: 2 | 3): { levels: Level[]; explained: number; labels: number[] } | null => {
+	const evaluate = (k: 2 | 3): { levels: Level[]; stddevs: number[]; explained: number; labels: number[] } | null => {
 		const found = partition(values, k, THRESHOLDS.levels_min_level_runs);
 		if (found === null) return null;
 		const split = parts(sorted, found.starts);
 		const levels = split.map((part) => levelOf(part.map((entry) => entry.member), n));
+		const stddevs = split.map((part) => stddev(part.map((entry) => entry.member.ns)));
 		const labels = new Array<number>(n).fill(0);
 		split.forEach((part, level) => {
 			for (const entry of part) labels[entry.index] = level;
 		});
-		return { levels, explained: 1 - found.sse / one.sse, labels };
+		return { levels, stddevs, explained: 1 - found.sse / one.sse, labels };
 	};
 	const two = evaluate(2);
 	const three = evaluate(3);
-	const qualifies = (candidate: typeof two): boolean =>
+	const qualifies = (candidate: typeof two, k: 2 | 3): boolean =>
 		candidate !== null &&
-		candidate.explained >= THRESHOLDS.levels_min_variance_explained &&
+		candidate.explained >= (k === 3 ? THRESHOLDS.levels_min_variance_explained_three : THRESHOLDS.levels_min_variance_explained) &&
 		candidate.levels.every((level) => level.share >= THRESHOLDS.levels_min_share) &&
-		separated(candidate.levels) &&
+		separated(candidate.levels, candidate.stddevs) &&
 		Number.isFinite(candidate.explained);
 	const twoExplained = two?.explained ?? 0;
 	let chosen: { k: 2 | 3; found: NonNullable<typeof two> } | null = null;
-	if (three !== null && qualifies(three) && three.explained - twoExplained >= THRESHOLDS.levels_min_third_gain) chosen = { k: 3, found: three };
-	else if (two !== null && qualifies(two)) chosen = { k: 2, found: two };
+	if (three !== null && qualifies(three, 3) && three.explained - twoExplained >= THRESHOLDS.levels_min_third_gain) chosen = { k: 3, found: three };
+	else if (two !== null && qualifies(two, 2)) chosen = { k: 2, found: two };
 	if (chosen === null) return null;
 	if (!isTrulyInterleaved(chosen.found.labels, chosen.k)) return null;
 	return {
@@ -463,7 +483,7 @@ function stepSegment(members: readonly Observation[]): StepSegment {
 }
 
 /**
- * Whether a group's time-ordered counted Runs undergo a permanent contiguous
+ * Whether a group's time-ordered counted Runs undergo a sustained contiguous
  * mid-group step-change (A..A -> B..B) with every split fact unchanged.
  * Finds the contiguous split minimizing within-segment SSE where both sides
  * have at least step_min_segment_runs counted Runs, medians differ by at least
@@ -590,8 +610,8 @@ export function detectTransientSpikes(members: readonly Observation[]): Transien
 			if (!(baseMed > 0)) continue;
 			const baseMad = mad(outside);
 			const baseStd = stddev(outside);
-			if (!(baseStd > 0)) continue;
-			const robustScale = baseMad > 0 ? THRESHOLDS.mad_scale * baseMad : baseStd;
+			const effectiveStd = baseStd > 0 ? baseStd : baseMed * THRESHOLDS.zero_sd_scale_floor;
+			const robustScale = baseMad > 0 ? THRESHOLDS.mad_scale * baseMad : effectiveStd;
 			if (robustScale / baseMed > THRESHOLDS.spike_max_baseline_cv) continue;
 
 			const firstVal = (members[start] as Observation).ns;
@@ -667,8 +687,9 @@ export function detectTransientSpikes(members: readonly Observation[]): Transien
 	const baseMed = median(baselineValues);
 	const baseMad = mad(baselineValues);
 	const baseStd = stddev(baselineValues);
-	if (!(baseMed > 0) || !(baseStd > 0)) return [];
-	const robustScale = baseMad > 0 ? THRESHOLDS.mad_scale * baseMad : baseStd;
+	if (!(baseMed > 0)) return [];
+	const effectiveStd = baseStd > 0 ? baseStd : baseMed * THRESHOLDS.zero_sd_scale_floor;
+	const robustScale = baseMad > 0 ? THRESHOLDS.mad_scale * baseMad : effectiveStd;
 	if (robustScale / baseMed > THRESHOLDS.spike_max_baseline_cv) return [];
 
 	const spikes: TransientSpike[] = [];
@@ -678,7 +699,7 @@ export function detectTransientSpikes(members: readonly Observation[]): Transien
 		const spikeMed = median(burstVals);
 		const delta = spikeMed - baseMed;
 		const rel = Math.abs(delta) / baseMed;
-		const z = Math.abs(delta) / baseStd;
+		const z = Math.abs(delta) / effectiveStd;
 		const robust = Math.abs(delta) / robustScale;
 		const pct = (delta / baseMed) * 100;
 		if (![pct, z, robust].every(Number.isFinite)) continue;
@@ -733,12 +754,14 @@ function windowTest(baseline: readonly Observation[], recent: readonly Observati
 	const center = median(base);
 	const spread = stddev(base);
 	const deviation = mad(base);
-	if (!(center > 0) || !(spread > 0)) return null;
+	if (!(center > 0)) return null;
 	const delta = median(tail) - center;
 	const relative = Math.abs(delta) / center;
-	if (!(relative >= THRESHOLDS.drift_min_relative)) return null;
-	const z = Math.abs(delta) / spread;
-	const robustScale = deviation > 0 ? THRESHOLDS.mad_scale * deviation : spread;
+	const minRelative = spread > 0 ? THRESHOLDS.drift_min_relative : THRESHOLDS.drift_zero_sd_min_relative;
+	if (!(relative >= minRelative)) return null;
+	const effectiveSpread = spread > 0 ? spread : center * THRESHOLDS.zero_sd_scale_floor;
+	const z = Math.abs(delta) / effectiveSpread;
+	const robustScale = deviation > 0 ? THRESHOLDS.mad_scale * deviation : effectiveSpread;
 	const robust = Math.abs(delta) / robustScale;
 	const passes = window === "tail" ? z > minZ && robust > minZ : z >= minZ && robust >= minZ;
 	if (!passes) return null;
@@ -799,6 +822,8 @@ export interface ValueEntry {
 export interface BestValue {
 	metric: ValueMetric;
 	unit: string;
+	region: string | null;
+	availability_zone_id: string | null;
 	leader: ValueEntry;
 	runner_up: ValueEntry;
 	advantage: number;
@@ -808,19 +833,44 @@ export interface BestValue {
 	candidate_series_ids: string[];
 }
 
+function isZoneSensitive(derivation: SeriesEconomics): boolean {
+	const { service, params } = derivation.series;
+	if (service !== null && (service === S3_EXPRESS_SERVICE || service.startsWith(`${S3_EXPRESS_SERVICE}_`) || /_az\b/.test(service))) {
+		return true;
+	}
+	if (params.scope === "same_az" || params.scope === "cross_az") return true;
+	return derivation.profile.transfer !== null;
+}
+
 export function detectBestValue(derivations: readonly SeriesEconomics[]): BestValue[] {
-	const sets = new Map<string, SeriesEconomics[]>();
+	const sets = new Map<string, { region: string | null; zoneId: string | null; members: SeriesEconomics[] }>();
 	for (const derivation of derivations) {
 		if (!derivation.covered) continue;
+		if (derivation.group_run_count < THRESHOLDS.best_value_min_runs) continue;
 		const { series } = derivation;
-		const key = canonicalJson({ benchmark: series.benchmark, params: series.params, build: series.build, service: series.service, provider: series.target.provider });
-		const members = sets.get(key) ?? [];
-		members.push(derivation);
-		sets.set(key, members);
+		const rawZone = typeof series.target.availability_zone_id === "string" ? series.target.availability_zone_id : null;
+		const region = derivation.region ?? regionOfZoneId(rawZone);
+		if (series.target.provider === "aws" && region === null) continue;
+		const zoneSensitive = isZoneSensitive(derivation);
+		if (zoneSensitive && rawZone === null) continue;
+		const zoneScope = zoneSensitive ? rawZone : null;
+		const key = canonicalJson({
+			benchmark: series.benchmark,
+			params: series.params,
+			build: series.build,
+			service: series.service,
+			provider: series.target.provider,
+			region,
+			availability_zone_id: zoneScope,
+		});
+		const bucket = sets.get(key);
+		if (bucket === undefined) sets.set(key, { region, zoneId: zoneScope, members: [derivation] });
+		else bucket.members.push(derivation);
 	}
 	const found: BestValue[] = [];
 	for (const key of [...sets.keys()].sort(compareText)) {
-		const members = (sets.get(key) as SeriesEconomics[]).slice().sort((a, b) => compareSeries(a.series, b.series));
+		const bucket = sets.get(key) as { region: string | null; zoneId: string | null; members: SeriesEconomics[] };
+		const members = bucket.members.slice().sort((a, b) => compareSeries(a.series, b.series));
 		for (const metric of VALUE_METRICS) {
 			const entries: ValueEntry[] = members.flatMap((series) => {
 				const f = series.ratios[metric];
@@ -831,12 +881,15 @@ export function detectBestValue(derivations: readonly SeriesEconomics[]): BestVa
 			if (types.length < THRESHOLDS.best_value_min_instance_types) continue;
 			const ranked = entries.slice().sort((a, b) => a.value - b.value || compareSeries(a.series.series, b.series.series));
 			const leader = ranked[0] as ValueEntry;
-			const runner = ranked.find((entry) => entry.instance_type !== leader.instance_type) as ValueEntry;
+			const runner = ranked.find((entry) => entry.instance_type !== leader.instance_type);
+			if (runner === undefined) continue;
 			const advantage = runner.value / leader.value;
-			if (Number.isFinite(advantage)) {
+			if (Number.isFinite(advantage) && advantage >= THRESHOLDS.best_value_min_advantage) {
 				found.push({
 					metric,
 					unit: leader.figure.unit,
+					region: bucket.region,
+					availability_zone_id: bucket.zoneId,
 					leader,
 					runner_up: runner,
 					advantage,

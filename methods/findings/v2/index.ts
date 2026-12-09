@@ -11,7 +11,7 @@
  *
  * - code_or_kernel_shift: a Series' median moved when its binary or kernel
  *   changed (a new split-fact group), dated to the after group's counted Runs.
- * - cloud_step: within one group, every split fact unchanged, a permanent
+ * - cloud_step: within one group, every split fact unchanged, a sustained
  *   contiguous step-change from one regime to another, staying detected as
  *   further Runs arrive.
  * - cloud_drift: within one group not explained by cloud_step or interleaved
@@ -81,8 +81,8 @@ export const DEFINITIONS: Record<string, string> = {
 		"Dated with started_at and ended_at from the after group's first and newest counted Runs. " +
 		"pct_change is (after − before) / before × 100, where negative values are faster.",
 	cloud_step:
-		"Scans one group's full time-ordered counted Runs (unchanged split facts, not interleaved multimodal_levels) for a permanent contiguous step change. " +
-		"Both before and after segments need at least 3 counted Runs, with medians differing by at least 10% and over twice the larger segment's MAD. " +
+		"Scans one group's full time-ordered counted Runs (unchanged split facts, not interleaved multimodal_levels) for a sustained contiguous step change. " +
+		"Both before and after segments need at least 4 counted Runs, with medians differing by at least 10% and over twice the larger segment's MAD. " +
 		"The split must explain at least 80% of variance, and at least 90% of each segment's Runs must sit closer to their own median. " +
 		"Stays detected as further Runs arrive in the post-step regime. " +
 		"Dated with started_at and ended_at from the post-step regime's first and newest counted Runs.",
@@ -91,26 +91,28 @@ export const DEFINITIONS: Record<string, string> = {
 		"Fires when the tail median shifts from the prior baseline by at least 5%, over 2 baseline standard deviations (z_score), and over 2 robust standard deviations (MAD × 1.4826). " +
 		"When MAD is 0, robust_z_score uses baseline standard deviation, and every tail Run must fall on the same side of the baseline median. " +
 		"Otherwise, checks the newest Run alone against all prior Runs at z-scores of at least 4 and outside the prior min or max. " +
-		"Dated with started_at and ended_at from the tail's first and newest Runs. " +
-		"Suppressed when the baseline standard deviation is 0.",
+		"When baseline standard deviation is 0, requires at least a 15% relative shift and scales z-scores by 1% of the baseline median. " +
+		"Dated with started_at and ended_at from the tail's first and newest Runs.",
 	transient_spike:
 		"Scans one group's full timeline (unchanged split facts, not cloud_step or interleaved multimodal_levels, at least 8 counted Runs) for isolated bursts of 1 to 8 Runs. " +
 		"Requires at least 2 normal Runs before and after the burst and at least 6 baseline Runs outside bursts. " +
 		"Every burst Run must deviate from the baseline median on the same side by at least 15% and 4 robust standard deviations. " +
 		"The burst median must reach at least 3 standard deviations and 4 robust standard deviations, with baseline relative robust spread at most 25%. " +
-		"Dated with started_at and ended_at from the burst's first and last Runs. " +
-		"Suppressed when the baseline standard deviation is 0.",
+		"When baseline standard deviation is 0, scales z-scores by 1% of the baseline median while keeping the 15% relative threshold. " +
+		"Dated with started_at and ended_at from the burst's first and last Runs.",
 	multimodal_levels:
-		"Within one group with at least 6 counted Runs, partitions Run times into k = 2 or 3 levels minimizing sum of squared deviations. " +
-		"Each level needs at least 2 Runs and at least 15% of the group's Runs. " +
-		"Qualifies when adjacent medians differ by at least 10% of the lower, the gap exceeds twice the larger MAD, and levels explain at least 80% of variance. " +
-		"Three levels are chosen only when they add at least 12% explained variance over two. " +
+		"Within one group with at least 15 counted Runs, partitions Run times into k = 2 or 3 levels minimizing sum of squared deviations. " +
+		"Each level needs at least 4 Runs and at least 15% of the group's Runs. " +
+		"Adjacent medians must differ by at least 15% of the lower and by at least 5 times their pooled within-level spread. " +
+		"The gap between adjacent levels must also exceed twice the larger MAD. " +
+		"Two levels must explain at least 85% of variance, and three levels need at least 92% and a 12% gain over two. " +
 		"At least two levels must appear in 2 or more separate contiguous episodes (contiguous steps report as cloud_step instead). " +
 		"Dated with started_at and ended_at from the group's first and newest counted Runs.",
 	best_value:
-		"Compares priced economics v1 Series sharing a benchmark, params, build, Service, and provider. " +
+		"Compares priced economics v1 Series sharing a benchmark, params, build, Service, provider, and Region (and Availability Zone for zone-pinned Services such as s3_express). " +
+		"Requires at least 3 counted Runs in the newest group of each compared Series. " +
 		"Picks the first of usd_per_gb_s, usd_per_10k_iops, or compute_usd_per_1m_ops covered on at least 2 instance types. " +
-		"Reports the lowest value (leader), the next lowest instance type (runner_up), their price citations, and advantage (runner_up / leader). " +
+		"Reports leader, runner_up, citations, and advantage (runner_up / leader) only when advantage is at least 1.05. " +
 		"Dated with started_at and ended_at from the oldest and newest of the compared Series' newest Run timestamps.",
 	severity:
 		"code_or_kernel_shift and cloud_drift are high at 20% or more, medium at 10% or more, and info below (single newest Run is always info). " +
@@ -307,7 +309,7 @@ function shiftFinding(series: SeriesIdentity, shift: Shift): ShiftFinding {
 
 function stepFinding(series: SeriesIdentity, group: string, step: CloudStep): StepFinding {
 	const summary =
-		`${seriesText(series)}. Permanent step change in group ${group} with no recorded fact changing: ${pctText(step.pct_change)} ${step.direction}. ` +
+		`${seriesText(series)}. Sustained step change in group ${group} with no recorded fact changing: ${pctText(step.pct_change)} ${step.direction}. ` +
 		`Median went from ${timeText(step.before.median_ns)} across ${runsText(step.before.runs)} to ${timeText(step.after.median_ns)} across ${runsText(step.after.runs)}.`;
 	return {
 		id: findingId({ kind: "cloud_step", series_id: series.id, group, change_run: step.after.first_run }),
@@ -399,8 +401,14 @@ function valueFinding(best: BestValue, startedAt: string, endedAt: string): Valu
 	const build = wordable(series.build) ? `, ${series.build} build` : "";
 	const service = series.service !== null && wordable(series.service) ? `, against ${series.service}` : "";
 	const benchmark = wordable(series.benchmark) ? series.benchmark : "a benchmark";
+	const scopeText =
+		best.availability_zone_id !== null && /^[a-z0-9-]{1,64}$/.test(best.availability_zone_id) && followable(best.availability_zone_id)
+			? ` in zone ${best.availability_zone_id}`
+			: best.region !== null && /^[a-z0-9-]{1,64}$/.test(best.region) && followable(best.region)
+				? ` in ${best.region}`
+				: "";
 	const summary =
-		`${benchmark}${params === "" ? "" : ` (${params})`}${build}${service}. Of ${best.instance_types.length} priced instance types, ${instanceTypeText(best.leader.instance_type)} has the ` +
+		`${benchmark}${params === "" ? "" : ` (${params})`}${build}${service}${scopeText}. Of ${best.instance_types.length} priced instance types, ${instanceTypeText(best.leader.instance_type)} has the ` +
 		`lowest ${METRIC_WORDS[best.metric]} at ${usdText(best.leader.value)}. That is ${best.advantage.toFixed(2)} times less than ${instanceTypeText(best.runner_up.instance_type)} at ${usdText(best.runner_up.value)}.`;
 	return {
 		id: findingId({ kind: "best_value", series_id: series.id, benchmark: series.benchmark, params: series.params, build: series.build, service: series.service, metric: best.metric }),
@@ -451,7 +459,7 @@ function seriesFindings(derivation: SeriesDerivation): Finding[] {
 	const groups = byGroup(observations(derivation));
 	for (const group of [...groups.keys()].sort(compareText)) {
 		const members = groups.get(group) as ReturnType<typeof observations>;
-		// 1. Permanent contiguous step-change (90% segment purity on both sides rejects interleaved hosts).
+		// 1. Sustained contiguous step-change (90% segment purity on both sides rejects interleaved hosts).
 		const step = detectCloudStep(members);
 		if (step !== null) {
 			found.push(stepFinding(series, group, step));
