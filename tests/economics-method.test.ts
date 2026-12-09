@@ -24,6 +24,7 @@ import {
 	type Figure,
 	type LoadedPriceFile,
 	loadPriceFile,
+	normalizeSeriesEconomics,
 	type ObservedCpu,
 	type ObservedVolume,
 	type PriceFileLike,
@@ -37,6 +38,7 @@ import {
 	volumeOfRun,
 } from "../methods/economics/v1";
 import { regionOfZoneId } from "../methods/economics/v1/prices";
+import type { DerivationsFile as OpsFile, SeriesDerivation as OpsSeries } from "../methods/ops/v1";
 import * as runsMethod from "../methods/runs/v1";
 import { percentile } from "../methods/runs/v1/numbers";
 import type { DerivationsFile, Group, Point, SeriesDerivation, Stat } from "../methods/runs/v1/output";
@@ -1197,7 +1199,7 @@ describe("a Series' volume: what every counted Run of its newest group recorded"
 	});
 });
 
-describe("gather: the dumps of the newest group's Runs of each Series on an EBS disk, each blob once", () => {
+describe("gather: the dumps of every group's Runs of each Series on an EBS disk, each blob once", () => {
 	const BOOT_A = "boot-a";
 	const BOOT_B = "boot-b";
 	const decode = (bytes: Uint8Array | undefined): unknown => JSON.parse(new TextDecoder().decode(bytes));
@@ -1223,7 +1225,7 @@ describe("gather: the dumps of the newest group's Runs of each Series on an EBS 
 			made.run({ startedAt, boot, benchmark: "disk_read_random", params, samplesNs: [100_000, 100_000, 100_000], bytesPerRepetition: null, diskSections: {}, ...(kernel === undefined ? {} : { kernel }) });
 		const gp3 = { disk: "gp3_16k", request_bytes: 4096 };
 		const root = { disk: "root_volume", request_bytes: 4096 };
-		// An older group (another kernel) on boot B, whose dumps are not read; then the newest group, three Runs on boot A.
+		// An older group (another kernel) on boot B, whose EBS volume sections are read for volume_by_group (without reading its CPU topology); then the newest group, three Runs on boot A.
 		disk("2026-11-20T04:00:00Z", BOOT_B, gp3, "6.1.100-1.amzn2023.x86_64");
 		for (const minute of ["01", "02", "03"]) disk(`2026-11-21T04:${minute}:00Z`, BOOT_A, gp3);
 		for (const minute of ["04", "05"]) disk(`2026-11-21T04:${minute}:00Z`, BOOT_A, root);
@@ -1231,12 +1233,12 @@ describe("gather: the dumps of the newest group's Runs of each Series on an EBS 
 		made.run({ startedAt: "2026-11-21T04:07:00Z", boot: BOOT_A, samplesNs: [1e6, 1e6, 1e6] });
 		const files = runsWith(made, {
 			[BOOT_A]: { ec2_volumes: ec2Volumes([ROOT_VOLUME, GP3_VOLUME]), ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), provision: provision([GP3_ENTRY]) },
-			[BOOT_B]: { ec2_volumes: ec2Volumes([ROOT_VOLUME, { ...GP3_VOLUME, Size: 64 }]), ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), provision: provision([GP3_ENTRY]) },
+			[BOOT_B]: { ec2_volumes: ec2Volumes([ROOT_VOLUME, { ...GP3_VOLUME, Size: 64 }]), ec2_instance: ec2Instance("/dev/xvda", [...MAPPINGS, { DeviceName: "/dev/xvdg", Ebs: { VolumeId: "vol-0bootb-only" } }]), provision: provision([GP3_ENTRY]) },
 		});
 		return { made, files };
 	}
 
-	test("reads each blob it needs once, and no other: not the older group's dumps, and deduplicates shared boot sections across EBS and CPU Series", async () => {
+	test("reads each blob it needs once across all groups of EBS Series, skips older-group CPU sections, and populates volume_by_group", async () => {
 		const { made, files } = fixture();
 		const runs = JSON.parse(runsMethod.serialize(runsMethod.derive(files, await runsMethod.gather(files, made.fetch)))) as DerivationsFile;
 		const fetched: string[] = [];
@@ -1247,34 +1249,97 @@ describe("gather: the dumps of the newest group's Runs of each Series on an EBS 
 		const evidence = await gather(files, runs, counting);
 		const byId = new Map(files.map((file) => [(file.record as Run).id, file.record as Run]));
 		const wanted = Object.keys(evidence.runs).map((id) => byId.get(id) as Run);
-		expect(wanted.map((run) => [run.params.disk, run.boot])).toEqual([
+		expect(wanted.map((run) => [run.params.disk, run.boot]).sort((a, b) => `${a[0]}:${a[1]}`.localeCompare(`${b[0]}:${b[1]}`))).toEqual([
 			["gp3_16k", BOOT_A],
 			["gp3_16k", BOOT_A],
 			["gp3_16k", BOOT_A],
+			["gp3_16k", BOOT_B],
 			["root_volume", BOOT_A],
 			["root_volume", BOOT_A],
 		]);
 		const wantedCpu = Object.keys(evidence.cpu).map((id) => byId.get(id) as Run);
-		// Every AWS Series' newest group on BOOT_A (7 Runs), never the older group's Run on BOOT_B.
+		// Every AWS Series' newest group on BOOT_A (7 Runs), never the older disk group's Run on BOOT_B.
 		expect(wantedCpu.every((run) => run.boot === BOOT_A)).toBe(true);
 		expect(wantedCpu.length).toBe(7);
 		expect(new Set(fetched).size).toBe(fetched.length);
 		expect(evidence.blobs_read).toBe(fetched.length);
-		const sections = (decode(made.blobs.get(wanted[0]?.environment.before as string)) as DumpIndex).sections;
-		// Seven dump indexes on BOOT_A, plus BOOT_A's shared sections (ec2_volumes, ec2_instance, provision, lscpu), each fetched once.
+		const runBootA = wanted.find((run) => run.boot === BOOT_A) as Run;
+		const runBootB = wanted.find((run) => run.boot === BOOT_B) as Run;
+		const sectionsA = (decode(made.blobs.get(runBootA.environment.before)) as DumpIndex).sections;
+		const sectionsB = (decode(made.blobs.get(runBootB.environment.before)) as DumpIndex).sections;
+		// Seven dump indexes on BOOT_A + BOOT_B's gp3 Run dump index, BOOT_A's shared sections (ec2_volumes, ec2_instance, provision, lscpu),
+		// and BOOT_B's attached-volume sections ONLY (ec2_volumes, provision — never BOOT_B's ec2_instance or lscpu), each fetched once.
 		expect(new Set(fetched)).toEqual(
-			new Set([...wantedCpu.map((run) => run.environment.before), sections.ec2_volumes, sections.ec2_instance, sections.provision, sections.lscpu] as string[]),
+			new Set([
+				...wantedCpu.map((run) => run.environment.before),
+				runBootB.environment.before,
+				sectionsA.ec2_volumes,
+				sectionsA.ec2_instance,
+				sectionsA.provision,
+				sectionsA.lscpu,
+				sectionsB.ec2_volumes,
+				sectionsB.provision,
+			] as string[]),
 		);
+		expect(fetched).not.toContain(sectionsB.ec2_instance as string);
 		for (const run of wanted) {
 			const expected: ObservedVolume =
-				run.params.disk === "root_volume" ? { type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" } : { type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" };
+				run.params.disk === "root_volume"
+					? { type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" }
+					: { type: "gp3", size_gib: run.boot === BOOT_B ? 64 : 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" };
 			expect(evidence.runs[run.id]).toEqual({ volume: expected, reason: null });
 		}
 		const file = derive({ runs, prices: [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], evidence });
 		const gp3 = file.derivations.find((d) => d.series.params.disk === "gp3_16k") as SeriesEconomics;
 		expect(gp3.volume).toEqual({ name: "gp3_16k", type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" });
+		expect(gp3.volume_by_group).toEqual({
+			A: { name: "gp3_16k", type: "gp3", size_gib: 64, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" },
+			B: { name: "gp3_16k", type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" },
+		});
 		const root = file.derivations.find((d) => d.series.params.disk === "root_volume") as SeriesEconomics;
 		expect(covered(root.ratios.volume_usd_per_month).value).toBe(ROOT_MONTHLY);
+		expect(root.volume_by_group).toEqual({
+			A: { name: "root_volume", type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" },
+		});
+		const instStore = file.derivations.find((d) => d.series.params.disk === "instance_store") as SeriesEconomics;
+		expect(instStore.volume).toBeNull();
+		expect(instStore.volume_by_group).toEqual({});
+		const nonDisk = file.derivations.find((d) => d.series.params.disk === undefined) as SeriesEconomics;
+		expect(nonDisk.volume).toBeNull();
+		expect(nonDisk.volume_by_group).toEqual({});
+	});
+
+	test("volume_by_group records identical specs across split-fact groups and normalizeSeriesEconomics handles legacy derivations without volume_by_group", async () => {
+		const made = new HandMade();
+		// Group A (kernel 1) and Group B (kernel 2) share the exact same io2_16k volume spec.
+		made.run({ startedAt: "2026-11-20T04:00:00Z", boot: BOOT_A, benchmark: "disk_read_random", params: { disk: "io2_16k", request_bytes: 4096 }, samplesNs: [100_000, 100_000, 100_000], bytesPerRepetition: null, diskSections: {}, kernel: "6.1.100-1.amzn2023.x86_64" });
+		made.run({ startedAt: "2026-11-21T04:00:00Z", boot: BOOT_B, benchmark: "disk_read_random", params: { disk: "io2_16k", request_bytes: 4096 }, samplesNs: [105_000, 105_000, 105_000], bytesPerRepetition: null, diskSections: {}, kernel: "6.1.200-1.amzn2023.x86_64" });
+		made.run({ startedAt: "2026-11-21T04:05:00Z", boot: BOOT_B, benchmark: "memory_read", params: { size_bytes: 1024 }, samplesNs: [1000, 1000, 1000], bytesPerRepetition: 1024 });
+		const files = runsWith(made, {
+			[BOOT_A]: { ec2_volumes: ec2Volumes([IO2_VOLUME]), provision: provision([IO2_ENTRY]) },
+			[BOOT_B]: { ec2_volumes: ec2Volumes([IO2_VOLUME]), provision: provision([IO2_ENTRY]) },
+		});
+		const runs = JSON.parse(runsMethod.serialize(runsMethod.derive(files, await runsMethod.gather(files, made.fetch)))) as DerivationsFile;
+		const evidence = await gather(files, runs, made.fetch);
+		const derived = derive({ runs, prices: [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], evidence });
+
+		const io2 = derived.derivations.find((d) => d.series.params.disk === "io2_16k") as SeriesEconomics;
+		const expectedIo2 = { name: "io2_16k", type: "io2", size_gib: 32, iops: 16000, source: "ec2_volumes" as const };
+		expect(io2.group_id).toBe("B");
+		expect(io2.volume).toEqual(expectedIo2);
+		expect(io2.volume_by_group).toEqual({ A: expectedIo2, B: expectedIo2 });
+
+		// Legacy derivation without volume_by_group normalizes conservatively: only newest group_id for EBS, {} for non-EBS.
+		const legacyIo2 = structuredClone(io2) as unknown as Record<string, unknown>;
+		delete legacyIo2.volume_by_group;
+		const normalizedIo2 = normalizeSeriesEconomics(legacyIo2 as unknown as SeriesEconomics);
+		expect(normalizedIo2.volume_by_group).toEqual({ B: expectedIo2 });
+
+		const mem = derived.derivations.find((d) => d.series.benchmark === "memory_read") as SeriesEconomics;
+		const legacyMem = structuredClone(mem) as unknown as Record<string, unknown>;
+		delete legacyMem.volume_by_group;
+		const normalizedMem = normalizeSeriesEconomics(legacyMem as unknown as SeriesEconomics);
+		expect(normalizedMem.volume_by_group).toEqual({});
 	});
 
 	test("the same bytes whatever order the blobs arrive in and however many are read at once", async () => {
@@ -1793,5 +1858,141 @@ describe("core-aware single-threaded CPU economics (per_physical_core & per_vcpu
 		};
 		const r6 = cpuOfRun({ lscpu: partialConsistent, ec2_instance: validEc2 });
 		expect(r6).toEqual({ cpu: { vcpus: 96, physical_cores: 48, threads_per_core: 2, source: "ec2_instance" }, reason: null });
+	});
+});
+
+describe("Method economics v1: ops_v1 sustained-bandwidth basis", () => {
+	function makeOpsFile(entries: Array<{ series: SeriesDerivation; rates: Array<number | null> }>): OpsFile {
+		const derivations: OpsSeries[] = entries.map(({ series, rates }) => {
+			const points = series.points.map((point, i) => {
+				const rate = rates[i] ?? null;
+				const counted = rate !== null;
+				return {
+					run: point.run,
+					path: point.path,
+					started_at: point.started_at,
+					boot: point.boot,
+					group: point.group,
+					counted,
+					failure: counted ? null : "failed",
+					exit_code: counted ? (point.counted ? 0 : 4) : 1,
+					counted_samples: counted ? 3 : null,
+					metrics: {},
+					bytes_per_repetition: counted ? 16_777_216 : null,
+					bytes_per_second: rate,
+				};
+			});
+			const bpsPool = (subset: typeof points) => {
+				const vals = subset
+					.filter((p) => p.counted && p.bytes_per_second !== null)
+					.map((p) => p.bytes_per_second as number)
+					.sort((a, b) => a - b);
+				if (vals.length === 0) return null;
+				return { runs: vals.length, min: vals[0]!, p50: percentile(vals, 50), max: vals[vals.length - 1]! };
+			};
+			const groups = series.groups.map((g) => {
+				const members = points.filter((p) => p.group === g.id);
+				return {
+					id: g.id,
+					facts: g.facts,
+					runs: members.map((p) => p.run),
+					pool: { runs: members.filter((p) => p.counted).length, metrics: {}, bytes_per_second: bpsPool(members) },
+				};
+			});
+			return {
+				method: { name: "ops", version: 1 },
+				series: series.series,
+				runs: series.runs,
+				points,
+				pool: { runs: points.filter((p) => p.counted).length, metrics: {}, bytes_per_second: bpsPool(points) },
+				groups,
+			};
+		});
+		return {
+			schema: "ledgermath.derivations/1",
+			method: { name: "ops", version: 1 },
+			definitions: {},
+			percentiles: [],
+			histogram: { bins_per_doubling: 64, exact_below_ns: 128, precision: 0.015625, definition: "" },
+			split_on: [],
+			left_out: [],
+			runs_read: derivations.reduce((sum, d) => sum + d.runs.length, 0),
+			unreadable: [],
+			derivations,
+		};
+	}
+
+	test("prices s3_put_throughput from ops_v1 when all runs exited 4 (zero runs_v1 counted Runs) without fabricating time_per_repetition_ns or iops", () => {
+		const s = makeSeries({
+			benchmark: "s3_put_throughput",
+			params: { mode: "put", object_bytes: 16_777_216, concurrency: 64 },
+			instanceType: "c6i.8xlarge",
+			service: "s3_express",
+			runs: [
+				{ ns: null, counted: false },
+				{ ns: null, counted: false },
+				{ ns: null, counted: false },
+			],
+		});
+		const opsFile = makeOpsFile([{ series: s, rates: [1.8e9, 2.0e9, 2.2e9] }]);
+		const prices = [loaded(V2_PATH, v2File())];
+
+		// Without ops: uncovered bandwidth ratios.
+		const withoutOps = only(economics([s], prices), "s3_put_throughput");
+		expect(withoutOps.basis.bytes_per_second).toBeNull();
+		expect(withoutOps.ratios.usd_per_gb_s?.covered).toBe(false);
+
+		// With ops: covered using ops_v1 median (2.0 GB/s), citing all 3 counted ops_v1 runs, leaving time/iops null.
+		const withOps = only(economics([s], prices, { ops: opsFile }), "s3_put_throughput");
+		expect(withOps.group_id).toBe("A");
+		expect(withOps.group_run_count).toBe(3);
+		expect(withOps.series_run_count).toBe(3);
+		expect(withOps.runs.map((r) => r.id)).toEqual(s.points.map((p) => p.run));
+		expect(withOps.basis).toEqual({
+			time_per_repetition_ns: null,
+			bytes_per_second: 2.0e9,
+			operations_per_repetition: 1,
+			operations_per_second: null,
+			iops: null,
+		});
+		const hourly = covered(withOps.ratios.total_usd_per_hour).value;
+		expect(covered(withOps.ratios.usd_per_gb_s).value).toBeCloseTo(hourly / 2.0, 10);
+		expect(covered(withOps.ratios.usd_per_tb_transferred).value).toBeCloseTo((hourly * (1e12 / 2.0e9)) / 3600, 10);
+		expect(withOps.derived_by).toContainEqual({ name: "ops", version: 1 });
+	});
+
+	test("uses ops_v1 pooled median over all runs when ops_v1 counts additional exit-4 runs (preventing survivorship bias) and ignores 0-throughput runs", () => {
+		const mixed = makeSeries({
+			benchmark: "s3_throughput",
+			params: { object_bytes: 67_108_864, concurrency: 64 },
+			instanceType: "c6i.8xlarge",
+			service: "s3_fixtures",
+			runs: [
+				{ ns: 13_421_772.8, bytes: 5.0e9, counted: true }, // 1 lucky exit-0 run
+				{ ns: null, counted: false },
+				{ ns: null, counted: false },
+			],
+		});
+		const stalled = makeSeries({
+			benchmark: "s3_put_throughput",
+			params: { mode: "put", object_bytes: 16_777_216, concurrency: 64 },
+			instanceType: "m5.large",
+			service: "s3_scratch",
+			runs: [{ ns: null, counted: false }],
+		});
+		const opsFile = makeOpsFile([
+			{ series: mixed, rates: [5.0e9, 2.0e9, 2.5e9] },
+			{ series: stalled, rates: [0] },
+		]);
+		const file = economics([mixed, stalled], [loaded(V2_PATH, v2File())], { ops: opsFile });
+
+		const gotMixed = only(file, "s3_throughput");
+		expect(gotMixed.basis.bytes_per_second).toBe(2.5e9);
+		expect(gotMixed.group_run_count).toBe(3);
+		expect(gotMixed.runs.length).toBe(3);
+
+		const gotStalled = only(file, "s3_put_throughput");
+		expect(gotStalled.basis.bytes_per_second).toBeNull();
+		expect(gotStalled.ratios.usd_per_gb_s?.covered).toBe(false);
 	});
 });

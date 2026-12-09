@@ -63,6 +63,9 @@
 #define MAX_SAMPLE_SECS 1024
 #define MAX_DISTINCT_IPS 256
 #define DEADLINE_REPEAT_MS 5
+/* Exponential jittered backoff on HTTP 503 SlowDown (2 ms doubling to 50 ms). */
+#define BACKOFF_INITIAL_US 2000ULL
+#define BACKOFF_MAX_US 50000ULL
 #define PUT_CLEANUP_BUDGET_MS 15000
 #define DEFAULT_COMPLETE_TIMEOUT_MS 120000ULL
 #define DEFAULT_CLEANUP_RESERVE_MS 20000ULL
@@ -181,6 +184,8 @@ typedef struct {
     unsigned char resp_body[RESP_BODY_CAP];
     SHA256_CTX digest_acc;
     lm_hist lat;
+    uint64_t backoff_rng;
+    uint64_t backoff_us;
 
     /* Per-sample counters (worker writes during sample, main reads after end_barrier). */
     uint64_t sample_bytes;
@@ -1267,6 +1272,45 @@ static void arm_deadline_timer(worker_t *w, uint64_t at_ns) {
     }
 }
 
+/* ---- exponential jittered backoff on HTTP 503 SlowDown ---- */
+
+static uint64_t worker_next_rand(worker_t *w) {
+    uint64_t x = w->backoff_rng;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    w->backoff_rng = x;
+    return x * 2685821657736338717ULL;
+}
+
+/* Exponential jittered backoff on HTTP 503 SlowDown, clamped strictly to
+ * stop_deadline_ns so backoff never overruns the sample window or cleanup reserve. */
+static void worker_backoff_503(worker_t *w, uint64_t stop_deadline_ns) {
+    uint64_t cap_us = w->backoff_us == 0 ? BACKOFF_INITIAL_US : w->backoff_us * 2ULL;
+    if (cap_us > BACKOFF_MAX_US) cap_us = BACKOFF_MAX_US;
+    w->backoff_us = cap_us;
+
+    uint64_t half_us = cap_us / 2ULL;
+    uint64_t jitter_us = half_us + (worker_next_rand(w) % (cap_us - half_us + 1ULL));
+    uint64_t sleep_ns = jitter_us * 1000ULL;
+
+    uint64_t now = lm_s3_monotonic_ns();
+    if (stop_deadline_ns != 0) {
+        if (now >= stop_deadline_ns) return;
+        uint64_t rem_ns = stop_deadline_ns - now;
+        if (sleep_ns > rem_ns) sleep_ns = rem_ns;
+    }
+
+    uint64_t target_ns = now + sleep_ns;
+    struct timespec ts = {
+        .tv_sec = (time_t)(target_ns / 1000000000ULL),
+        .tv_nsec = (long)(target_ns % 1000000000ULL),
+    };
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {
+        if (stop_deadline_ns != 0 && lm_s3_monotonic_ns() >= stop_deadline_ns) break;
+    }
+}
+
 /* ---- worker main loop ---- */
 
 static void worker_run_put_sample(worker_t *w) {
@@ -1282,6 +1326,7 @@ static void worker_run_put_sample(worker_t *w) {
 
     arm_deadline_timer(w, g_sample_hard_deadline_ns);
     unsigned consec_fail = 0;
+    w->backoff_us = 0;
     uint64_t my_done = 0;
     char target[3 * 1024 + 32];
 
@@ -1305,17 +1350,22 @@ static void worker_run_put_sample(worker_t *w) {
             consec_fail = 0;
             if (status < 1000) w->sample_statuses[status]++;
             if (status >= 200 && status < 300) {
+                w->backoff_us = 0;
                 w->sample_ok++;
                 w->sample_bytes += P.object_bytes;
                 record_sec_bytes(w, t1, P.object_bytes);
                 if (g_sample_counted) lm_hist_add(&w->lat, t1 >= t0 ? (t1 - t0) : 0);
             } else {
                 w->sample_failed++;
+                if (status == 503) {
+                    worker_backoff_503(w, min_deadline(g_sample_deadline_ns, g_sample_hard_deadline_ns));
+                }
             }
+        } else if (late) {
+            w->sample_cut++;
         } else {
             consec_fail++;
             w->sample_failed++;
-            if (late) w->sample_cut++;
             if (fk >= 0 && fk < LM_S3_F_COUNT) w->sample_failures[fk]++;
         }
         my_done++;
@@ -1351,6 +1401,7 @@ static void worker_run_mpu_parts(worker_t *w) {
     memset(w->sample_sec_bytes, 0, sizeof(w->sample_sec_bytes));
     memset(w->sample_statuses, 0, sizeof(w->sample_statuses));
     memset(w->sample_failures, 0, sizeof(w->sample_failures));
+    w->backoff_us = 0;
 
     char query[3200];
     for (;;) {
@@ -1383,6 +1434,7 @@ static void worker_run_mpu_parts(worker_t *w) {
         if (answered) {
             if (status < 1000) w->sample_statuses[status]++;
             if (status >= 200 && status < 300 && res->etag[0] != '\0') {
+                w->backoff_us = 0;
                 uint64_t lat = t1 >= t0 ? (t1 - t0) : 0;
                 res->ok = true;
                 res->done_ns = t1;
@@ -1394,6 +1446,9 @@ static void worker_run_mpu_parts(worker_t *w) {
                 if (g_sample_counted) lm_hist_add(&w->lat, lat);
             } else {
                 w->sample_failed++;
+                if (status == 503) {
+                    worker_backoff_503(w, g_mpu_work_deadline_ns);
+                }
                 atomic_store_explicit(&g_mpu_abort, true, memory_order_release);
             }
         } else {
@@ -2194,6 +2249,8 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < P.concurrency; i++) {
         workers[i].id = i;
         workers[i].conn.fd = -1;
+        uint64_t seed = lm_fixture_word((uint64_t)(i + 1) * 8ULL);
+        workers[i].backoff_rng = seed != 0 ? seed : 0x9e3779b97f4a7c15ULL;
         SHA256_Init(&workers[i].digest_acc);
         lm_hist_init(&workers[i].lat);
         if (pthread_create(&workers[i].thread, NULL, worker_main, &workers[i]) != 0) {
