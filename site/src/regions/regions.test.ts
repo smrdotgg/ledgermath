@@ -111,12 +111,13 @@ describe("the /regions matrices", () => {
 		expect(cellTitle("aged", m.row, "us-east-1", "us-east-2", null, "p50", none.absent)).toBe("us-east-1 → us-east-2: not measured from us-east-1 to us-east-2");
 	});
 
-	test("pickMatrixMachine flips from c8i.2xlarge to c8gn.8xlarge only once all 49/49 cells have counted figures across all 4 core matrices", () => {
+	test("pickMatrixMachine flips from c8i.2xlarge to c8gn.8xlarge once a majority of origin Regions (4/7) have counted figures across all 4 core matrices", () => {
 		expect(MATRIX_MACHINE).toBe("c8gn.8xlarge");
 		expect(MATRIX_MACHINES).toEqual(["c8gn.8xlarge", "c8i.2xlarge"]);
 
 		const allPairs: Array<[string, string]> = AWS_REGIONS.flatMap((origin) => AWS_REGIONS.map((destination): [string, string] => [origin, destination]));
 		const diagonalPairs: Array<[string, string]> = AWS_REGIONS.map((region) => [region, region]);
+		const pairsForOrigins = (origins: readonly string[]): Array<[string, string]> => origins.flatMap((origin) => AWS_REGIONS.map((destination): [string, string] => [origin, destination]));
 
 		const coreSeriesForPairs = (type: string, cellPairs: ReadonlyArray<readonly [string, string]>, countedRuns = 3, opts: { absent?: boolean } = {}): SeriesRow[] =>
 			cellPairs.flatMap(([origin, destination]) => [
@@ -153,32 +154,43 @@ describe("the /regions matrices", () => {
 		expect(regionMatrices([]).machine).toBe("c8gn.8xlarge");
 		expect(regionMatrices([]).matrices.every((m) => m.row.ref.length === 1 && m.row.ref[0] === "c8gn.8xlarge")).toBe(true);
 
-		// 7/49 c8gn.8xlarge (diagonal only: 1 destination per origin) vs 49/49 c8i.2xlarge stays on c8i.2xlarge.
+		// 7/49 c8gn.8xlarge (diagonal only: 0 complete origins) vs 49/49 c8i.2xlarge stays on c8i.2xlarge.
 		const sevenOf49 = [...coreSeriesForPairs("c8gn.8xlarge", diagonalPairs), ...fullC8i];
 		expect(pickMatrixMachine(sevenOf49)).toBe("c8i.2xlarge");
 		const sevenData = regionMatrices(sevenOf49);
 		expect(sevenData.machine).toBe("c8i.2xlarge");
 		expect(sevenData.matrices.every((m) => m.row.ref.length === 1 && m.row.ref[0] === "c8i.2xlarge")).toBe(true);
 
-		// 48/49 c8gn.8xlarge vs 49/49 c8i.2xlarge stays on c8i.2xlarge.
-		const fortyEightOf49 = [...coreSeriesForPairs("c8gn.8xlarge", allPairs.slice(0, 48)), ...fullC8i];
-		expect(pickMatrixMachine(fortyEightOf49)).toBe("c8i.2xlarge");
+		// 3/7 complete origins (below majority) vs 7/7 c8i.2xlarge stays on c8i.2xlarge.
+		const threeOrigins = [...coreSeriesForPairs("c8gn.8xlarge", pairsForOrigins(AWS_REGIONS.slice(0, 3))), ...fullC8i];
+		expect(pickMatrixMachine(threeOrigins)).toBe("c8i.2xlarge");
 
-		// 49/49 c8gn.8xlarge where the 49th cell has 0 counted Runs or absent figure still stays on 49/49 c8i.2xlarge.
-		const uncounted49th = [...coreSeriesForPairs("c8gn.8xlarge", allPairs.slice(0, 48), 3), ...coreSeriesForPairs("c8gn.8xlarge", [allPairs[48]!], 0), ...fullC8i];
-		expect(pickMatrixMachine(uncounted49th)).toBe("c8i.2xlarge");
-		const absent49th = [...coreSeriesForPairs("c8gn.8xlarge", allPairs.slice(0, 48), 3), ...coreSeriesForPairs("c8gn.8xlarge", [allPairs[48]!], 1, { absent: true }), ...fullC8i];
-		expect(pickMatrixMachine(absent49th)).toBe("c8i.2xlarge");
+		// 4th origin with an uncounted or absent cell does not count as complete, staying on c8i.2xlarge.
+		const fourthOriginPairs = pairsForOrigins([AWS_REGIONS[3]!]);
+		const uncounted4th = [...threeOrigins, ...coreSeriesForPairs("c8gn.8xlarge", fourthOriginPairs.slice(0, 6), 3), ...coreSeriesForPairs("c8gn.8xlarge", [fourthOriginPairs[6]!], 0)];
+		expect(pickMatrixMachine(uncounted4th)).toBe("c8i.2xlarge");
+		const absent4th = [...threeOrigins, ...coreSeriesForPairs("c8gn.8xlarge", fourthOriginPairs.slice(0, 6), 3), ...coreSeriesForPairs("c8gn.8xlarge", [fourthOriginPairs[6]!], 1, { absent: true })];
+		expect(pickMatrixMachine(absent4th)).toBe("c8i.2xlarge");
 
-		// Partial grids (neither has 49/49): picks the fuller grid; 42/49 c8gn.8xlarge vs 0/49 c8i.2xlarge picks c8gn.8xlarge.
-		const fortyTwoC8gnOnly = coreSeriesForPairs("c8gn.8xlarge", allPairs.slice(0, 42));
-		expect(pickMatrixMachine(fortyTwoC8gnOnly)).toBe("c8gn.8xlarge");
-		const sparserC8gnVsFullerC8i = [...coreSeriesForPairs("c8gn.8xlarge", diagonalPairs), ...coreSeriesForPairs("c8i.2xlarge", allPairs.slice(0, 42))];
+		// 6/7 complete origins (e.g. ap-northeast-1 missing capacity) flips to c8gn.8xlarge and renders the missing Region's row as absent dashes.
+		const withoutTokyo = [...coreSeriesForPairs("c8gn.8xlarge", pairsForOrigins(AWS_REGIONS.filter((r) => r !== "ap-northeast-1"))), ...fullC8i];
+		expect(pickMatrixMachine(withoutTokyo)).toBe("c8gn.8xlarge");
+		const withoutTokyoData = regionMatrices(withoutTokyo);
+		expect(withoutTokyoData.machine).toBe("c8gn.8xlarge");
+		const tokyoIdx = AWS_REGIONS.indexOf("ap-northeast-1");
+		const tp16NoTokyo = withoutTokyoData.matrices.find((m) => m.key === "s3-throughput-16")!;
+		expect(tp16NoTokyo.cells[tokyoIdx]!.every((c) => "absent" in c && c.absent !== null)).toBe(true);
+		expect((tp16NoTokyo.cells[0]![tokyoIdx] as TimetableCell).rate).toBe(4e9);
+
+		// Partial grids below majority (neither has 4/7): picks the fuller grid; ties prefer c8gn.8xlarge.
+		const threeC8gnOnly = coreSeriesForPairs("c8gn.8xlarge", pairsForOrigins(AWS_REGIONS.slice(0, 3)));
+		expect(pickMatrixMachine(threeC8gnOnly)).toBe("c8gn.8xlarge");
+		const sparserC8gnVsFullerC8i = [...coreSeriesForPairs("c8gn.8xlarge", diagonalPairs), ...coreSeriesForPairs("c8i.2xlarge", pairsForOrigins(AWS_REGIONS.slice(0, 3)))];
 		expect(pickMatrixMachine(sparserC8gnVsFullerC8i)).toBe("c8i.2xlarge");
-		const tiedPartialGrids = [...coreSeriesForPairs("c8gn.8xlarge", allPairs.slice(0, 42)), ...coreSeriesForPairs("c8i.2xlarge", allPairs.slice(0, 42))];
+		const tiedPartialGrids = [...threeC8gnOnly, ...coreSeriesForPairs("c8i.2xlarge", pairsForOrigins(AWS_REGIONS.slice(0, 3)))];
 		expect(pickMatrixMachine(tiedPartialGrids)).toBe("c8gn.8xlarge");
 
-		// 49/49 c8gn.8xlarge vs 49/49 c8i.2xlarge flips to c8gn.8xlarge.
+		// 7/7 c8gn.8xlarge vs 7/7 c8i.2xlarge flips to c8gn.8xlarge.
 		const completeRollout = [...fullC8i, ...coreSeriesForPairs("c8gn.8xlarge", allPairs)];
 		expect(pickMatrixMachine(completeRollout)).toBe("c8gn.8xlarge");
 		const completeData = regionMatrices(completeRollout);
