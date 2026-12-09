@@ -24,6 +24,7 @@ import {
 	type Figure,
 	type LoadedPriceFile,
 	loadPriceFile,
+	normalizeSeriesEconomics,
 	type ObservedCpu,
 	type ObservedVolume,
 	type PriceFileLike,
@@ -1197,7 +1198,7 @@ describe("a Series' volume: what every counted Run of its newest group recorded"
 	});
 });
 
-describe("gather: the dumps of the newest group's Runs of each Series on an EBS disk, each blob once", () => {
+describe("gather: the dumps of every group's Runs of each Series on an EBS disk, each blob once", () => {
 	const BOOT_A = "boot-a";
 	const BOOT_B = "boot-b";
 	const decode = (bytes: Uint8Array | undefined): unknown => JSON.parse(new TextDecoder().decode(bytes));
@@ -1223,7 +1224,7 @@ describe("gather: the dumps of the newest group's Runs of each Series on an EBS 
 			made.run({ startedAt, boot, benchmark: "disk_read_random", params, samplesNs: [100_000, 100_000, 100_000], bytesPerRepetition: null, diskSections: {}, ...(kernel === undefined ? {} : { kernel }) });
 		const gp3 = { disk: "gp3_16k", request_bytes: 4096 };
 		const root = { disk: "root_volume", request_bytes: 4096 };
-		// An older group (another kernel) on boot B, whose dumps are not read; then the newest group, three Runs on boot A.
+		// An older group (another kernel) on boot B, whose EBS volume sections are read for volume_by_group (without reading its CPU topology); then the newest group, three Runs on boot A.
 		disk("2026-11-20T04:00:00Z", BOOT_B, gp3, "6.1.100-1.amzn2023.x86_64");
 		for (const minute of ["01", "02", "03"]) disk(`2026-11-21T04:${minute}:00Z`, BOOT_A, gp3);
 		for (const minute of ["04", "05"]) disk(`2026-11-21T04:${minute}:00Z`, BOOT_A, root);
@@ -1231,12 +1232,12 @@ describe("gather: the dumps of the newest group's Runs of each Series on an EBS 
 		made.run({ startedAt: "2026-11-21T04:07:00Z", boot: BOOT_A, samplesNs: [1e6, 1e6, 1e6] });
 		const files = runsWith(made, {
 			[BOOT_A]: { ec2_volumes: ec2Volumes([ROOT_VOLUME, GP3_VOLUME]), ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), provision: provision([GP3_ENTRY]) },
-			[BOOT_B]: { ec2_volumes: ec2Volumes([ROOT_VOLUME, { ...GP3_VOLUME, Size: 64 }]), ec2_instance: ec2Instance("/dev/xvda", MAPPINGS), provision: provision([GP3_ENTRY]) },
+			[BOOT_B]: { ec2_volumes: ec2Volumes([ROOT_VOLUME, { ...GP3_VOLUME, Size: 64 }]), ec2_instance: ec2Instance("/dev/xvda", [...MAPPINGS, { DeviceName: "/dev/xvdg", Ebs: { VolumeId: "vol-0bootb-only" } }]), provision: provision([GP3_ENTRY]) },
 		});
 		return { made, files };
 	}
 
-	test("reads each blob it needs once, and no other: not the older group's dumps, and deduplicates shared boot sections across EBS and CPU Series", async () => {
+	test("reads each blob it needs once across all groups of EBS Series, skips older-group CPU sections, and populates volume_by_group", async () => {
 		const { made, files } = fixture();
 		const runs = JSON.parse(runsMethod.serialize(runsMethod.derive(files, await runsMethod.gather(files, made.fetch)))) as DerivationsFile;
 		const fetched: string[] = [];
@@ -1247,34 +1248,97 @@ describe("gather: the dumps of the newest group's Runs of each Series on an EBS 
 		const evidence = await gather(files, runs, counting);
 		const byId = new Map(files.map((file) => [(file.record as Run).id, file.record as Run]));
 		const wanted = Object.keys(evidence.runs).map((id) => byId.get(id) as Run);
-		expect(wanted.map((run) => [run.params.disk, run.boot])).toEqual([
+		expect(wanted.map((run) => [run.params.disk, run.boot]).sort((a, b) => `${a[0]}:${a[1]}`.localeCompare(`${b[0]}:${b[1]}`))).toEqual([
 			["gp3_16k", BOOT_A],
 			["gp3_16k", BOOT_A],
 			["gp3_16k", BOOT_A],
+			["gp3_16k", BOOT_B],
 			["root_volume", BOOT_A],
 			["root_volume", BOOT_A],
 		]);
 		const wantedCpu = Object.keys(evidence.cpu).map((id) => byId.get(id) as Run);
-		// Every AWS Series' newest group on BOOT_A (7 Runs), never the older group's Run on BOOT_B.
+		// Every AWS Series' newest group on BOOT_A (7 Runs), never the older disk group's Run on BOOT_B.
 		expect(wantedCpu.every((run) => run.boot === BOOT_A)).toBe(true);
 		expect(wantedCpu.length).toBe(7);
 		expect(new Set(fetched).size).toBe(fetched.length);
 		expect(evidence.blobs_read).toBe(fetched.length);
-		const sections = (decode(made.blobs.get(wanted[0]?.environment.before as string)) as DumpIndex).sections;
-		// Seven dump indexes on BOOT_A, plus BOOT_A's shared sections (ec2_volumes, ec2_instance, provision, lscpu), each fetched once.
+		const runBootA = wanted.find((run) => run.boot === BOOT_A) as Run;
+		const runBootB = wanted.find((run) => run.boot === BOOT_B) as Run;
+		const sectionsA = (decode(made.blobs.get(runBootA.environment.before)) as DumpIndex).sections;
+		const sectionsB = (decode(made.blobs.get(runBootB.environment.before)) as DumpIndex).sections;
+		// Seven dump indexes on BOOT_A + BOOT_B's gp3 Run dump index, BOOT_A's shared sections (ec2_volumes, ec2_instance, provision, lscpu),
+		// and BOOT_B's attached-volume sections ONLY (ec2_volumes, provision — never BOOT_B's ec2_instance or lscpu), each fetched once.
 		expect(new Set(fetched)).toEqual(
-			new Set([...wantedCpu.map((run) => run.environment.before), sections.ec2_volumes, sections.ec2_instance, sections.provision, sections.lscpu] as string[]),
+			new Set([
+				...wantedCpu.map((run) => run.environment.before),
+				runBootB.environment.before,
+				sectionsA.ec2_volumes,
+				sectionsA.ec2_instance,
+				sectionsA.provision,
+				sectionsA.lscpu,
+				sectionsB.ec2_volumes,
+				sectionsB.provision,
+			] as string[]),
 		);
+		expect(fetched).not.toContain(sectionsB.ec2_instance as string);
 		for (const run of wanted) {
 			const expected: ObservedVolume =
-				run.params.disk === "root_volume" ? { type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" } : { type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" };
+				run.params.disk === "root_volume"
+					? { type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" }
+					: { type: "gp3", size_gib: run.boot === BOOT_B ? 64 : 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" };
 			expect(evidence.runs[run.id]).toEqual({ volume: expected, reason: null });
 		}
 		const file = derive({ runs, prices: [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], evidence });
 		const gp3 = file.derivations.find((d) => d.series.params.disk === "gp3_16k") as SeriesEconomics;
 		expect(gp3.volume).toEqual({ name: "gp3_16k", type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" });
+		expect(gp3.volume_by_group).toEqual({
+			A: { name: "gp3_16k", type: "gp3", size_gib: 64, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" },
+			B: { name: "gp3_16k", type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000, source: "ec2_volumes" },
+		});
 		const root = file.derivations.find((d) => d.series.params.disk === "root_volume") as SeriesEconomics;
 		expect(covered(root.ratios.volume_usd_per_month).value).toBe(ROOT_MONTHLY);
+		expect(root.volume_by_group).toEqual({
+			A: { name: "root_volume", type: "gp3", size_gib: 8, iops: 3000, throughput_mib_s: 125, source: "ec2_volumes" },
+		});
+		const instStore = file.derivations.find((d) => d.series.params.disk === "instance_store") as SeriesEconomics;
+		expect(instStore.volume).toBeNull();
+		expect(instStore.volume_by_group).toEqual({});
+		const nonDisk = file.derivations.find((d) => d.series.params.disk === undefined) as SeriesEconomics;
+		expect(nonDisk.volume).toBeNull();
+		expect(nonDisk.volume_by_group).toEqual({});
+	});
+
+	test("volume_by_group records identical specs across split-fact groups and normalizeSeriesEconomics handles legacy derivations without volume_by_group", async () => {
+		const made = new HandMade();
+		// Group A (kernel 1) and Group B (kernel 2) share the exact same io2_16k volume spec.
+		made.run({ startedAt: "2026-11-20T04:00:00Z", boot: BOOT_A, benchmark: "disk_read_random", params: { disk: "io2_16k", request_bytes: 4096 }, samplesNs: [100_000, 100_000, 100_000], bytesPerRepetition: null, diskSections: {}, kernel: "6.1.100-1.amzn2023.x86_64" });
+		made.run({ startedAt: "2026-11-21T04:00:00Z", boot: BOOT_B, benchmark: "disk_read_random", params: { disk: "io2_16k", request_bytes: 4096 }, samplesNs: [105_000, 105_000, 105_000], bytesPerRepetition: null, diskSections: {}, kernel: "6.1.200-1.amzn2023.x86_64" });
+		made.run({ startedAt: "2026-11-21T04:05:00Z", boot: BOOT_B, benchmark: "memory_read", params: { size_bytes: 1024 }, samplesNs: [1000, 1000, 1000], bytesPerRepetition: 1024 });
+		const files = runsWith(made, {
+			[BOOT_A]: { ec2_volumes: ec2Volumes([IO2_VOLUME]), provision: provision([IO2_ENTRY]) },
+			[BOOT_B]: { ec2_volumes: ec2Volumes([IO2_VOLUME]), provision: provision([IO2_ENTRY]) },
+		});
+		const runs = JSON.parse(runsMethod.serialize(runsMethod.derive(files, await runsMethod.gather(files, made.fetch)))) as DerivationsFile;
+		const evidence = await gather(files, runs, made.fetch);
+		const derived = derive({ runs, prices: [loaded(SAMPLE_V2_PATH, SAMPLE_V2)], evidence });
+
+		const io2 = derived.derivations.find((d) => d.series.params.disk === "io2_16k") as SeriesEconomics;
+		const expectedIo2 = { name: "io2_16k", type: "io2", size_gib: 32, iops: 16000, source: "ec2_volumes" as const };
+		expect(io2.group_id).toBe("B");
+		expect(io2.volume).toEqual(expectedIo2);
+		expect(io2.volume_by_group).toEqual({ A: expectedIo2, B: expectedIo2 });
+
+		// Legacy derivation without volume_by_group normalizes conservatively: only newest group_id for EBS, {} for non-EBS.
+		const legacyIo2 = structuredClone(io2) as unknown as Record<string, unknown>;
+		delete legacyIo2.volume_by_group;
+		const normalizedIo2 = normalizeSeriesEconomics(legacyIo2 as unknown as SeriesEconomics);
+		expect(normalizedIo2.volume_by_group).toEqual({ B: expectedIo2 });
+
+		const mem = derived.derivations.find((d) => d.series.benchmark === "memory_read") as SeriesEconomics;
+		const legacyMem = structuredClone(mem) as unknown as Record<string, unknown>;
+		delete legacyMem.volume_by_group;
+		const normalizedMem = normalizeSeriesEconomics(legacyMem as unknown as SeriesEconomics);
+		expect(normalizedMem.volume_by_group).toEqual({});
 	});
 
 	test("the same bytes whatever order the blobs arrive in and however many are read at once", async () => {
