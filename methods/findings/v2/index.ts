@@ -33,6 +33,7 @@ import { createHash } from "node:crypto";
 
 import { canonicalJson, compareText, type ParamValue } from "../../run";
 import type { Citation, EconomicsFile } from "../../economics/v1/index";
+import type { DerivationsFile as OpsFile, SeriesDerivation as OpsSeries } from "../../ops/v1/index";
 import type { DerivationsFile as RunsFile, SeriesDerivation } from "../../runs/v1/output";
 import type { SeriesIdentity, SeriesTarget } from "../../series";
 import {
@@ -71,6 +72,8 @@ const SEVERITY_ORDER: Readonly<Record<Severity, number>> = { high: 0, medium: 1,
 export const DEFINITIONS: Record<string, string> = {
 	applies_to:
 		"Every Series of Method runs v1, read from counted Run times, start timestamps in time order, and split-fact groups. " +
+		"When Method ops v1 observes positive bytes per second for a Series, every counted Run uses ops v1's equivalent time per repetition. " +
+		"This keeps exit-0 and exit-4 Runs on one statistic. " +
 		"For best_value, also reads every Series priced by Method economics v1. " +
 		"Every finding carries UTC started_at and ended_at timestamps from its underlying Runs so any window can select overlapping findings. " +
 		"Every finding follows a fixed deterministic rule, so anyone can reproduce it.",
@@ -198,6 +201,7 @@ export interface OtherDerivations {
 
 export interface FindingsInput {
 	runs: RunsFile;
+	ops?: OpsFile | null;
 	economics?: EconomicsFile | null;
 	others?: readonly OtherDerivations[];
 }
@@ -451,12 +455,12 @@ export function compareFindings(a: Finding, b: Finding): number {
 	);
 }
 
-/** The findings of one Series of runs v1. */
-function seriesFindings(derivation: SeriesDerivation): Finding[] {
+/** The findings of one Series of runs v1 (and, when given, ops v1). */
+function seriesFindings(derivation: SeriesDerivation, opsSeries?: OpsSeries | null): Finding[] {
 	const found: Finding[] = [];
 	const series = derivation.series;
-	for (const shift of detectShifts(derivation)) found.push(shiftFinding(series, shift));
-	const groups = byGroup(observations(derivation));
+	for (const shift of detectShifts(derivation, opsSeries)) found.push(shiftFinding(series, shift));
+	const groups = byGroup(observations(derivation, opsSeries));
 	for (const group of [...groups.keys()].sort(compareText)) {
 		const members = groups.get(group) as ReturnType<typeof observations>;
 		// 1. Sustained contiguous step-change (90% segment purity on both sides rejects interleaved hosts).
@@ -485,11 +489,12 @@ function seriesFindings(derivation: SeriesDerivation): Finding[] {
  * Pure: the same inputs give the same result.
  */
 export function derive(input: FindingsInput): FindingsFile {
-	const findings: Finding[] = input.runs.derivations.flatMap(seriesFindings);
+	const opsBySeries = new Map((input.ops?.derivations ?? []).map((derivation) => [derivation.series.id, derivation]));
+	const findings: Finding[] = input.runs.derivations.flatMap((derivation) => seriesFindings(derivation, opsBySeries.get(derivation.series.id)));
 	if (input.economics) {
 		const newestBySeries = new Map<string, string>();
 		for (const derivation of input.runs.derivations) {
-			const obs = observations(derivation);
+			const obs = observations(derivation, opsBySeries.get(derivation.series.id));
 			const newest = obs[obs.length - 1]?.started_at ?? derivation.points[derivation.points.length - 1]?.started_at;
 			if (newest !== undefined) newestBySeries.set(derivation.series.id, newest);
 		}
@@ -515,7 +520,12 @@ export function derive(input: FindingsInput): FindingsFile {
 	}
 	const bySeries: Record<string, string[]> = {};
 	for (const id of [...index.keys()].sort(compareText)) bySeries[id] = index.get(id) as string[];
-	const inputs = [input.runs.method, ...(input.economics ? [input.economics.method] : []), ...(input.others ?? []).map((other) => other.method)]
+	const inputs = [
+		input.runs.method,
+		...(input.ops ? [input.ops.method] : []),
+		...(input.economics ? [input.economics.method] : []),
+		...(input.others ?? []).map((other) => other.method),
+	]
 		.map((method) => ({ name: method.name, version: method.version }))
 		.filter((method, i, all) => all.findIndex((other) => other.name === method.name && other.version === method.version) === i)
 		.sort((a, b) => compareText(a.name, b.name) || a.version - b.version);

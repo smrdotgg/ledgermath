@@ -4,6 +4,7 @@
  * and gather(), which reads the evidence of those Runs alone.
  */
 
+import type { SeriesDerivation as OpsSeries } from "../../ops/v1/index";
 import type { SeriesDerivation as RunsSeries } from "../../runs/v1/output";
 import type { CitedRun } from "../../series";
 import type { Profile } from "./ratios";
@@ -20,22 +21,79 @@ export interface Basis {
 }
 
 /** The basis of a Series: its newest group's medians, and the Runs behind them. */
-export function basisOf(series: RunsSeries, profile: Profile): { basis: Basis; group: string | null; groupRuns: number; seriesRuns: number; runs: CitedRun[] } {
+export function basisOf(
+	series: RunsSeries,
+	profile: Profile,
+	opsSeries?: OpsSeries | null,
+): { basis: Basis; group: string | null; groupRuns: number; seriesRuns: number; runs: CitedRun[] } {
 	let newest: string | null = null;
-	for (const point of series.points) if (point.counted && point.time_per_repetition_ns !== null) newest = point.group;
+	let newestIndex = -1;
+	for (let i = 0; i < series.points.length; i++) {
+		const point = series.points[i]!;
+		if (point.counted && point.time_per_repetition_ns !== null) {
+			newest = point.group;
+			newestIndex = i;
+		}
+	}
 	const seriesRuns = series.percentiles.time_per_repetition_ns?.count ?? 0;
 	const group = newest === null ? undefined : series.groups.find((candidate) => candidate.id === newest);
 	const time = group?.percentiles.time_per_repetition_ns ?? null;
 	const bytes = group?.percentiles.bytes_per_second ?? null;
-	const t = time?.p50 ?? null;
+	const positive = (value: number | null): value is number => value !== null && Number.isFinite(value) && value > 0;
+	const finite = (value: number): number | null => (Number.isFinite(value) ? value : null);
 	const ops = profile.operations_per_repetition;
 	const cited = new Map(series.runs.map((run) => [run.id, run]));
+
+	if (profile.bandwidth && opsSeries != null) {
+		let opsNewest: string | null = null;
+		let opsNewestIndex = -1;
+		for (let i = 0; i < opsSeries.points.length; i++) {
+			const point = opsSeries.points[i]!;
+			if (point.counted && positive(point.bytes_per_second)) {
+				opsNewest = point.group;
+				opsNewestIndex = i;
+			}
+		}
+		const opsGroup = opsNewest === null ? undefined : opsSeries.groups.find((candidate) => candidate.id === opsNewest);
+		const opsBps = opsGroup?.pool.bytes_per_second ?? null;
+		const runsBpsCount = bytes?.count ?? 0;
+		const opsPrefer =
+			opsNewest !== null &&
+			opsBps !== null &&
+			positive(opsBps.p50) &&
+			opsNewestIndex >= newestIndex &&
+			(opsNewest !== newest || opsBps.runs > runsBpsCount);
+		if (opsPrefer) {
+			const opsCited = new Map(opsSeries.runs.map((run) => [run.id, run]));
+			const opsRunIds = opsSeries.points
+				.filter((point) => point.group === opsNewest && point.counted && point.bytes_per_second !== null)
+				.map((point) => point.run);
+			const runs = opsRunIds.flatMap((id) => {
+				const run = cited.get(id) ?? opsCited.get(id);
+				return run === undefined ? [] : [run];
+			});
+			const t = opsNewest === newest ? (time?.p50 ?? null) : null;
+			return {
+				basis: {
+					time_per_repetition_ns: t,
+					bytes_per_second: opsBps.p50,
+					operations_per_repetition: ops,
+					operations_per_second: positive(t) ? finite((1e9 * ops) / t) : null,
+					iops: profile.iops && positive(t) ? finite(1e9 / t) : null,
+				},
+				group: opsNewest,
+				groupRuns: opsBps.runs,
+				seriesRuns: opsSeries.pool.bytes_per_second?.runs ?? opsBps.runs,
+				runs,
+			};
+		}
+	}
+
+	const t = time?.p50 ?? null;
 	const runs = (time?.runs ?? []).flatMap((id) => {
 		const run = cited.get(id);
 		return run === undefined ? [] : [run];
 	});
-	const positive = (value: number | null): value is number => value !== null && Number.isFinite(value) && value > 0;
-	const finite = (value: number): number | null => (Number.isFinite(value) ? value : null);
 	return {
 		basis: {
 			time_per_repetition_ns: t,

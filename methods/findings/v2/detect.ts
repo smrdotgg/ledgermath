@@ -14,6 +14,7 @@ import { canonicalJson, compareText } from "../../run";
 import type { Figure, SeriesEconomics } from "../../economics/v1/index";
 import { regionOfZoneId } from "../../economics/v1/prices";
 import { S3_EXPRESS_SERVICE } from "../../economics/v1/ratios";
+import type { SeriesDerivation as OpsSeries } from "../../ops/v1/index";
 import { SPLIT_FACTS } from "../../runs/v1/facts";
 import { median } from "../../runs/v1/numbers";
 import type { Group, SeriesDerivation } from "../../runs/v1/output";
@@ -144,13 +145,37 @@ export interface Observation {
 	ns: number;
 }
 
-/** The counted Runs of a Series with a finite time per repetition, in time order (runs v1 lists its points so). */
-export function observations(series: SeriesDerivation): Observation[] {
-	return series.points.flatMap((point) =>
-		point.counted && point.time_per_repetition_ns !== null && Number.isFinite(point.time_per_repetition_ns)
-			? [{ run: point.run, group: point.group, started_at: point.started_at, ns: point.time_per_repetition_ns }]
-			: [],
-	);
+function opsEquivalentNs(op: OpsSeries["points"][number] | undefined): number | null {
+	if (
+		op === undefined ||
+		!op.counted ||
+		op.bytes_per_repetition === null ||
+		!Number.isFinite(op.bytes_per_repetition) ||
+		op.bytes_per_repetition <= 0 ||
+		op.bytes_per_second === null ||
+		!Number.isFinite(op.bytes_per_second) ||
+		op.bytes_per_second <= 0
+	) {
+		return null;
+	}
+	const ns = (op.bytes_per_repetition * 1e9) / op.bytes_per_second;
+	return Number.isFinite(ns) && ns > 0 ? ns : null;
+}
+
+/** The counted Runs of a Series with a finite time per repetition, in time order (runs v1 lists its points so). When ops v1 is supplied and observes positive bytes_per_second for a Series, every counted Run of that Series uses ops v1's equivalent time per repetition (bytes_per_repetition × 10^9 / bytes_per_second) so exit-0 and exit-4 Runs share one consistent statistic. */
+export function observations(series: SeriesDerivation, opsSeries?: OpsSeries | null): Observation[] {
+	const opsByRun = opsSeries ? new Map(opsSeries.points.map((point) => [point.run, point])) : null;
+	const useOpsThroughput = opsByRun !== null && series.points.some((point) => opsEquivalentNs(opsByRun.get(point.run)) !== null);
+	return series.points.flatMap((point) => {
+		if (useOpsThroughput && opsByRun !== null) {
+			const ns = opsEquivalentNs(opsByRun.get(point.run));
+			return ns !== null ? [{ run: point.run, group: point.group, started_at: point.started_at, ns }] : [];
+		}
+		if (point.counted && point.time_per_repetition_ns !== null && Number.isFinite(point.time_per_repetition_ns)) {
+			return [{ run: point.run, group: point.group, started_at: point.started_at, ns: point.time_per_repetition_ns }];
+		}
+		return [];
+	});
 }
 
 /** A group's counted Runs, in time order. */
@@ -232,8 +257,8 @@ function groupFigure(group: string, members: readonly Observation[]): GroupFigur
  * Run timestamps (so an A -> B -> A rollback compares A to B once when B
  * first appears, with B's exact active span).
  */
-export function detectShifts(series: SeriesDerivation): Shift[] {
-	const list = observations(series);
+export function detectShifts(series: SeriesDerivation, opsSeries?: OpsSeries | null): Shift[] {
+	const list = observations(series, opsSeries);
 	const groups = byGroup(list);
 	const facts = new Map<string, Group["facts"]>(series.groups.map((group) => [group.id, group.facts]));
 	const seen = new Set<string>();

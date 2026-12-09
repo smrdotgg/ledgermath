@@ -1044,6 +1044,22 @@
         "operations_per_repetition": { "description": "The operations one repetition of each benchmark makes, by the benchmark's name, where it is more than one.", "type": "object", "additionalProperties": { "description": "One benchmark's operations per repetition, under its name.", "type": "number" } }
       }
     },
+    "ebs_volume": {
+      "description": "EBS volume recorded in Run before-dumps from `ec2_volumes`. Root volumes match the root device name in `ec2_instance`, while attached volumes match their entry in `provision`. Never read from a schedule.",
+      "type": "object",
+      "required": ["name", "type", "size_gib", "source"],
+      "properties": {
+        "name": { "description": "The disk param that names it: root_volume, or an attached volume's name.", "type": "string" },
+        "type": { "description": "The EBS volume type, AWS's VolumeType: gp3 and io2 are priced, any other is not covered.", "type": "string", "pattern": "^[a-z0-9]+$" },
+        "size_gib": { "description": "Its size, in GiB.", "type": "number" },
+        "iops": { "description": "Its provisioned IOPS, where AWS gives one (gp3, io2).", "type": "number" },
+        "throughput_mib_s": { "description": "Its provisioned throughput, in MiB/s, where AWS gives one (gp3).", "type": "number" },
+        "source": {
+          "description": "Source of the volume spec: `ec2_volumes` when every counted Run came from `ec2_volumes` (what AWS bills), or `provision` when any Run fell back to its matching declared provision spec.",
+          "enum": ["ec2_volumes", "provision"]
+        }
+      }
+    },
     "cpu_topology": {
       "description": "The instance's CPU topology as every counted Run of the newest group recorded it (lscpu primary, ec2_instance CpuOptions fallback).",
       "type": "object",
@@ -1073,7 +1089,7 @@
     "economics_v1": {
       "description": "Method economics, version 1: the unit economics of the Series, each figure citing the AWS prices it was made from. Its basis is the newest group's medians, and the Runs behind them are runs v1's counted points of that group (group_id), as the month files hold them.",
       "type": "object",
-      "required": ["method", "definitions", "constants", "region", "group_id", "series_run_count", "group_run_count", "derived_by", "profile", "volume", "cpu", "cpu_by_group", "basis", "covered", "reason", "ratios", "per_physical_core", "per_vcpu"],
+      "required": ["method", "definitions", "constants", "region", "group_id", "series_run_count", "group_run_count", "derived_by", "profile", "volume", "volume_by_group", "cpu", "cpu_by_group", "basis", "covered", "reason", "ratios", "per_physical_core", "per_vcpu"],
       "properties": {
         "method": { "$ref": "#/$defs/method_economics" },
         "definitions": { "$ref": "#/$defs/definitions" },
@@ -1111,25 +1127,12 @@
         },
         "volume": {
           "description": "Measured EBS volume (`root_volume` or an attached volume, never `instance_store`), agreed across every counted Run of the newest group. Every volume figure uses this spec. Null for non-disk benchmarks, instance store, missing specs, or disagreeing specs (leaving volume figures uncovered with a reason).",
-          "anyOf": [
-            {
-              "description": "EBS volume recorded in Run before-dumps from `ec2_volumes`. Root volumes match the root device name in `ec2_instance`, while attached volumes match their entry in `provision`. Never read from a schedule.",
-              "type": "object",
-              "required": ["name", "type", "size_gib", "source"],
-              "properties": {
-                "name": { "description": "The disk param that names it: root_volume, or an attached volume's name.", "type": "string" },
-                "type": { "description": "The EBS volume type, AWS's VolumeType: gp3 and io2 are priced, any other is not covered.", "type": "string", "pattern": "^[a-z0-9]+$" },
-                "size_gib": { "description": "Its size, in GiB.", "type": "number" },
-                "iops": { "description": "Its provisioned IOPS, where AWS gives one (gp3, io2).", "type": "number" },
-                "throughput_mib_s": { "description": "Its provisioned throughput, in MiB/s, where AWS gives one (gp3).", "type": "number" },
-                "source": {
-                  "description": "Source of the volume spec: `ec2_volumes` when every counted Run came from `ec2_volumes` (what AWS bills), or `provision` when any Run fell back to its matching declared provision spec.",
-                  "enum": ["ec2_volumes", "provision"]
-                }
-              }
-            },
-            { "type": "null" }
-          ]
+          "anyOf": [{ "$ref": "#/$defs/ebs_volume" }, { "type": "null" }]
+        },
+        "volume_by_group": {
+          "description": "Recorded EBS volume spec per group keyed by runs v1 group letter, or null when missing, disagreeing, or non-AWS. Empty for non-EBS Series.",
+          "type": "object",
+          "additionalProperties": { "description": "One group's recorded EBS volume spec, or null.", "anyOf": [{ "$ref": "#/$defs/ebs_volume" }, { "type": "null" }] }
         },
         "cpu": {
           "description": "Instance CPU topology recorded by every counted Run of the newest group, or null when missing, disagreeing, or non-AWS.",
