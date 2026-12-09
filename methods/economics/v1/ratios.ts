@@ -8,9 +8,9 @@
  */
 
 import type { ParamValue } from "../../run";
-import { type Citation, citationOf, ebsIops, ebsStorage, ebsThroughput, type IndexedPriceFile, type Lookup, mibPerThroughputUnit, type PriceRow } from "./prices";
+import { bucketRegionOf, type Citation, citationOf, ebsIops, ebsStorage, ebsThroughput, type IndexedPriceFile, type Lookup, mibPerThroughputUnit, type PriceRow } from "./prices";
 
-/** Hours in a month, as AWS turns a monthly EBS price into an hourly one. */
+/** Normalized average month in hours (365 × 24 / 12 = 730) used to convert monthly EBS prices into comparable hourly rates; AWS prorates actual calendar-month seconds. */
 export const HOURS_PER_MONTH = 730;
 
 /** gp3's baseline, included in its storage price: IOPS and throughput are charged only above it. */
@@ -67,7 +67,7 @@ function dedupe(citations: readonly Citation[]): Citation[] {
 export type S3Request = { tier: "Tier1" | "Tier2"; verb: "GET" | "HEAD" | "PUT" };
 
 /** What kind of transfer charge a Series' bytes incur. */
-export type TransferKind = "cross_az" | "same_az" | "s3_express_retrieval" | "s3_express_upload";
+export type TransferKind = "cross_az" | "same_az" | "s3_express_retrieval" | "s3_express_upload" | "s3_inter_region";
 
 /** Which ratios apply to a Series, read from its benchmark, params and service. */
 export interface Profile {
@@ -86,7 +86,7 @@ export interface Profile {
 	network: boolean;
 	/** The name of the disk the benchmark used, when it names one. */
 	disk: string | null;
-	/** A single-threaded CPU or memory compute benchmark whose unit economics also have per-physical-core and per-vCPU bases. */
+	/** A single-threaded CPU compute benchmark whose unit economics also have per-physical-core and per-vCPU bases. */
 	single_threaded_cpu: boolean;
 }
 
@@ -121,24 +121,21 @@ const S3_REQUESTS: Readonly<Record<string, S3Request>> = Object.freeze({
 	http_put: { tier: "Tier1", verb: "PUT" },
 });
 const NETWORK: ReadonlySet<string> = new Set(["net_rtt", "net_throughput", "net_region_mesh", "tcp_echo", "http_get", "http_head", "http_put", "s3_throughput", "s3_put_throughput"]);
-/** CPU and memory compute benchmarks that run single-threaded when params.threads is absent or 1. */
+/** Benchmarks that talk to S3 and incur inter-Region transfer when the bucket and client live in different AWS Regions. */
+const S3_BENCHMARKS: ReadonlySet<string> = new Set(["s3_throughput", "s3_put_throughput", "http_get", "http_head", "http_put"]);
+/** CPU-compute-bound benchmarks that run single-threaded when params.threads is absent or 1. Excludes memory-bandwidth-bound benchmarks, whose DRAM channels do not scale linearly per core. */
 const SINGLE_THREADED_CPU: ReadonlySet<string> = new Set([
 	"syscall",
 	"hash",
-	"compressed_memory_read",
 	"compress",
 	"sort",
-	"memory_read",
-	"memory_write",
-	"memory_stream",
-	"memory_read_random",
 	"memory_latency",
 ]);
 
 /** The name of the Service that is S3 Express One Zone. */
 export const S3_EXPRESS_SERVICE = "s3_express";
 
-export function profileOf(benchmark: string, params: Readonly<Record<string, ParamValue>>, service: string | null): Profile {
+export function profileOf(benchmark: string, params: Readonly<Record<string, ParamValue>>, service: string | null, clientRegion: string | null = null): Profile {
 	const access = params.access;
 	const disk = typeof params.disk === "string" ? params.disk : null;
 	const ioUring = benchmark === "disk_read_io_uring";
@@ -148,8 +145,11 @@ export function profileOf(benchmark: string, params: Readonly<Record<string, Par
 	const iops = IOPS.has(benchmark) && !(ioUring && access === "sequential") && !buffered;
 	const perOperation = PER_OPERATION.has(benchmark) || benchmark.startsWith("disk_");
 	const s3Request = Object.hasOwn(S3_REQUESTS, benchmark) ? (S3_REQUESTS[benchmark] as S3Request) : null;
+	const bucketRegion = S3_BENCHMARKS.has(benchmark) ? bucketRegionOf(service, clientRegion) : null;
+	const isCrossRegionS3 = bucketRegion !== null && clientRegion !== null && bucketRegion !== clientRegion;
 	let transfer: TransferKind | null = null;
 	if ((benchmark === "net_rtt" || benchmark === "net_throughput") && (params.scope === "cross_az" || params.scope === "same_az")) transfer = params.scope;
+	else if (isCrossRegionS3) transfer = "s3_inter_region";
 	else if (service === S3_EXPRESS_SERVICE && (benchmark === "http_get" || benchmark === "s3_throughput")) transfer = "s3_express_retrieval";
 	else if (service === S3_EXPRESS_SERVICE && (benchmark === "http_put" || benchmark === "s3_put_throughput")) transfer = "s3_express_upload";
 	const threads = params.threads;

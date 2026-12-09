@@ -37,6 +37,7 @@ import { type CitedRun, compareSeries, type SeriesIdentity } from "../../series"
 import { type Basis, basisOf } from "./basis";
 import { cpuOfGroup, isEbsDisk, type ObservedCpu, type VolumeEvidence, type VolumeSource, volumeOfGroup } from "./evidence";
 import {
+	bucketRegionOf,
 	citationOf,
 	type IndexedPriceFile,
 	instanceHourly,
@@ -68,7 +69,7 @@ import {
 } from "./ratios";
 
 export type { Citation, LoadedPriceFile, PriceFileLike } from "./prices";
-export { loadPriceFile, SHA256, sha256Of } from "./prices";
+export { bucketRegionOf, HOME_S3_REGION, loadPriceFile, SHA256, sha256Of } from "./prices";
 export type { Basis } from "./basis";
 export type { CpuSections, CpuSource, CpuTopology, Gathered, GatherOptions, ObservedCpu, ObservedVolume, RunCpu, RunVolume, VolumeEvidence, VolumeSections, VolumeSource } from "./evidence";
 export { cpuOfGroup, cpuOfRun, cpuText, gather, isEbsDisk, volumeOfGroup, volumeOfRun } from "./evidence";
@@ -114,31 +115,39 @@ export const DEFINITIONS: Record<string, string> = {
 		"io2 includes no baseline IOPS and prices up to 32,000 IOPS, the next 32,000, and above 64,000 at three tiered rates. " +
 		"Other volume types are not covered. " +
 		"Null for non-disk benchmarks and instance store, which is included in the instance price.",
-	volume_usd_per_hour: "The volume's price per month divided by 730 hours.",
+	volume_usd_per_hour:
+		"Monthly EBS volume price divided by a normalized 730-hour average month (365 × 24 / 12) for comparable hourly rates. " +
+		"AWS prorates actual calendar-month seconds.",
 	total_usd_per_hour:
 		"What the machine costs per hour while running the benchmark: instance hourly price plus, for EBS disk benchmarks, the volume hourly price. " +
 		"For instance-store and non-disk benchmarks, this equals the instance hourly price alone. " +
 		"Every ratio below builds from this figure.",
 	usd_per_gb_s:
-		"For sustained-bandwidth benchmarks (memory read and write, sequential disk read, S3 throughput, network throughput): total_usd_per_hour divided by GB/s (10^9 bytes/s). " +
-		"Shows what 1 GB/s of sustained throughput costs for one hour.",
-	usd_per_tb_transferred: "Beside usd_per_gb_s: total_usd_per_hour × (10^12 / bytes per second) / 3,600, showing the machine cost to transfer 10^12 bytes.",
+		"Hourly machine cost per GB/s (10^9 bytes/s) of sustained throughput: total_usd_per_hour divided by GB/s. " +
+		"On S3 Series, this covers EC2 client compute alone. " +
+		"It excludes S3 request fees, S3 Express data charges in transfer_usd_per_gb, inter-Region S3 transfer, and storage. " +
+		"On net_throughput, this prices the client EC2 instance alone, so a dedicated equal-sized peer receiver doubles machine cost.",
+	usd_per_tb_transferred:
+		"Machine cost to transfer 10^12 bytes: total_usd_per_hour × (10^12 / bytes per second) / 3,600. " +
+		"On S3 Series, this covers EC2 client compute alone and excludes S3 request, data, inter-Region transfer, and storage charges. " +
+		"On net_throughput, this prices the client EC2 instance alone (an equal-sized peer receiver doubles machine cost).",
 	usd_per_10k_iops:
 		"For single-I/O disk benchmarks (excluding sequential io_uring reads and disk_write with sync none, which measure page cache): IOPS is 10^9 / time per repetition in nanoseconds. " +
 		"Computes total_usd_per_hour divided by (IOPS / 10,000).",
-	usd_per_10k_iops_month: "The same, per month: the total price per hour × 730 / (IOPS / 10,000).",
+	usd_per_10k_iops_month: "Monthly version of usd_per_10k_iops using a normalized 730-hour average month (365 × 24 / 12): total_usd_per_hour × 730 / (IOPS / 10,000).",
 	compute_usd_per_1m_ops:
 		"Applies to fixed-operation benchmarks (syscall, hash, sort, mutex at 10,000 critical sections, memory_latency, context_switch, disk I/O) and S3 request benchmarks. " +
 		"Computes machine cost per million operations: (total_usd_per_hour / 3,600) × (time_per_repetition_ns / operations_per_repetition / 10^9) × 10^6.",
 	usd_per_1m_ops:
-		"For S3 request benchmarks, gives AWS's price per million requests: GET and HEAD at Tier2, PUT at Tier1, on S3 Express One Zone or S3 Standard. " +
+		"For S3 request benchmarks, gives AWS's price per million requests in the bucket's Region: GET and HEAD at Tier2, PUT at Tier1. " +
 		"Machine compute time is reported separately in compute_usd_per_1m_ops. " +
 		"For all other benchmarks, machine time is the full cost, so this equals compute_usd_per_1m_ops.",
 	transfer_usd_per_gb:
 		"AWS per-GB data transfer charge for bytes moved by the benchmark. " +
-		"Cross-AZ traffic costs twice the intra-Region per-GB rate (billed out of one zone and into the other), while same-AZ private traffic costs 0. " +
-		"S3 Express One Zone uses its per-GB retrieval (GET) or upload (PUT) charge. " +
-		"Omitted where no transfer charge applies.",
+		"Cross-AZ traffic costs twice the intra-Region per-GB rate, while same-AZ private traffic costs 0. " +
+		"Same-Region S3 Express One Zone uses its per-GB retrieval (GET) or upload (PUT) charge. " +
+		"Cross-Region S3 traffic is marked not covered until price files include inter-Region S3 transfer rates. " +
+		"Null where no transfer charge applies.",
 	internet_egress_usd_per_gb:
 		"Reference rate beside network benchmarks: the first paid tier of data transfer out of the Region to the internet (lowest tier above zero).",
 	cpu:
@@ -151,13 +160,13 @@ export const DEFINITIONS: Record<string, string> = {
 		"Each group's recorded CPU topology, keyed by runs v1's group letter. " +
 		"Populated for the newest group of every AWS Series and every group of single-threaded CPU Series (null if missing, disagreeing, or non-AWS).",
 	per_physical_core:
-		"For single-threaded CPU or memory benchmarks (profile.single_threaded_cpu true), prices unit economics on one physical core (instance hourly price / physical_cores). " +
+		"For single-threaded CPU compute benchmarks (profile.single_threaded_cpu true), prices unit economics on one physical core (instance hourly price / physical_cores). " +
 		"Cites the same EC2 price row and reports usd_per_hour plus applicable usd_per_gb_s, usd_per_tb_transferred, compute_usd_per_1m_ops, and usd_per_1m_ops. " +
-		"Null for multi-threaded, disk, network, S3, and probe benchmarks.",
+		"Null for memory-bandwidth, multi-threaded, disk, network, S3, and probe benchmarks.",
 	per_vcpu:
-		"For single-threaded CPU or memory benchmarks (profile.single_threaded_cpu true), prices unit economics on one vCPU (instance hourly price / vcpus), citing the same EC2 price row. " +
+		"For single-threaded CPU compute benchmarks (profile.single_threaded_cpu true), prices unit economics on one vCPU (instance hourly price / vcpus), citing the same EC2 price row. " +
 		"On non-SMT instances (threads_per_core is 1, so vcpus equals physical_cores), values equal per_physical_core. " +
-		"Null for multi-threaded, disk, network, S3, and probe benchmarks.",
+		"Null for memory-bandwidth, multi-threaded, disk, network, S3, and probe benchmarks.",
 	covered:
 		"A figure that applies but cannot be computed (missing price, no counted Run, or non-finite division) is marked not covered with a reason. " +
 		"A figure that does not apply to the benchmark is null.",
@@ -285,10 +294,11 @@ function deriveSeries(
 ): SeriesEconomics {
 	const identity = series.series;
 	const { target } = identity;
-	const profile = profileOf(identity.benchmark, identity.params, identity.service);
-	const { basis, group, groupRuns, seriesRuns, runs } = basisOf(series, profile);
 	const instanceType = target.provider === "aws" ? (target.instance_type ?? null) : null;
 	const region = target.provider === "aws" ? regionOfZoneId(target.availability_zone_id) : null;
+	const bucketRegion = bucketRegionOf(identity.service, region);
+	const profile = profileOf(identity.benchmark, identity.params, identity.service, region);
+	const { basis, group, groupRuns, seriesRuns, runs } = basisOf(series, profile);
 	const ebs = isEbsDisk(profile.disk) ? profile.disk : null;
 	const runIds = runs.map((run) => run.id);
 	const measured = ebs === null || target.provider !== "aws" ? null : volumeOfGroup(ebs, runIds, evidence);
@@ -381,15 +391,19 @@ function deriveSeries(
 		const { tier, verb } = profile.s3_request;
 		const express = identity.service === S3_EXPRESS_SERVICE;
 		const kind = express ? "S3 Express One Zone" : "S3 Standard";
+		const s3Region = bucketRegion ?? region;
 		perMillion =
-			region === null
-				? uncovered("the Region of the Series' Availability Zone cannot be read")
-				: lookupFigure((express ? s3ExpressRequest : s3StandardRequest)(files, region, tier), 1e6, "USD per 10^6 requests", (price) => `${kind}'s ${tier} price (${verb}), ${price} per request × 10^6`);
+			target.provider !== "aws"
+				? uncovered(`the Series ran on provider ${target.provider}, and only AWS's prices are read`)
+				: s3Region === null
+					? uncovered("the Region of the Series' Availability Zone cannot be read")
+					: lookupFigure((express ? s3ExpressRequest : s3StandardRequest)(files, s3Region, tier), 1e6, "USD per 10^6 requests", (price) => `${kind}'s ${tier} price (${verb}), ${price} per request × 10^6`);
 	}
 
 	let transfer: Figure | null = null;
 	if (profile.transfer !== null) {
 		if (profile.transfer === "same_az") transfer = figure(0, "USD per GB", "data transferred between instances in one Availability Zone over private addresses is free", []);
+		else if (profile.transfer === "s3_inter_region") transfer = uncovered("inter-Region S3 transfer is not priced in this price file");
 		else if (region === null) transfer = uncovered("the Region of the Series' Availability Zone cannot be read");
 		else if (profile.transfer === "cross_az") {
 			const found = intraRegionTransfer(files, region);
@@ -398,7 +412,8 @@ function deriveSeries(
 				: uncovered(found.reason);
 		} else {
 			const kind = profile.transfer === "s3_express_retrieval" ? "Retrieval" : "Upload";
-			transfer = lookupFigure(s3ExpressData(files, region, kind), 1, "USD per GB", (price) => `S3 Express One Zone's price per GB of object ${kind.toLowerCase()}, ${price}`);
+			const expressRegion = bucketRegion ?? region;
+			transfer = lookupFigure(s3ExpressData(files, expressRegion, kind), 1, "USD per GB", (price) => `S3 Express One Zone's price per GB of object ${kind.toLowerCase()}, ${price}`);
 		}
 	}
 	const egress = profile.network
@@ -467,7 +482,7 @@ export function normalizeSeriesEconomics(raw: SeriesEconomics): SeriesEconomics 
 	const singleThreaded =
 		typeof raw.profile?.single_threaded_cpu === "boolean"
 			? raw.profile.single_threaded_cpu
-			: profileOf(raw.series.benchmark, raw.series.params, raw.series.service).single_threaded_cpu;
+			: profileOf(raw.series.benchmark, raw.series.params, raw.series.service, raw.region).single_threaded_cpu;
 	const profile: Profile = { ...raw.profile, single_threaded_cpu: singleThreaded };
 	const cpu: ObservedCpu | null = raw.cpu === undefined ? null : raw.cpu;
 	const cpuByGroup: Record<string, ObservedCpu | null> =
