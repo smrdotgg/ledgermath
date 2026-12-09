@@ -15,7 +15,7 @@ In legacy fixed-byte mode (`duration_ms` `0`), each sample sends `bytes_per_samp
 - Latency: see `net_rtt`.
 - Setup cost: sockets connect and finish TLS 1.3 handshakes before each sample starts.
 - Cluster Placement Group single-flow rates: `net_peer_same_az` uses standard same-AZ placement without a Cluster Placement Group. AWS ENA caps standard same-AZ and cross-AZ single flows at 5 Gbps instead of 10 Gbps in a Cluster Placement Group. Use `4`, `16`, `32`, or `64` streams to saturate instance bandwidth.
-- Sustained baseline on short windows: a 5-second window on burstable instances like `c8g.2xlarge` reflects burst credits. AWS documents typical burst periods of 5 to 60 minutes. The daily 6-minute (`duration_ms: 360000`) soak checks for a burst-credit drop in `per_second_bps`.
+- Sustained baseline on burstable instances: 3 to 5-second windows and 6-minute soaks on `c8g.2xlarge`, `c8i.2xlarge`, and `m6id.2xlarge` measure burst capacity. Those types carry 3.125–3.75 Gbps baseline and 12.5–15 Gbps burst for 5–60 min; `per_second_bps` tracks any credit drop.
 
 ## Parameters
 

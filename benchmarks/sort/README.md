@@ -8,7 +8,7 @@ Each repetition copies `size_bytes` of unsorted 64-bit keys into a scratch buffe
 
 With `threads` omitted or set to `1`, the main thread pins itself to the first allowed CPU, then copies and sorts the keys. With `threads` set to `all`, one pinned worker thread per allowed CPU runs a parallel 8-pass LSD radix sort. Each pass computes per-thread histograms, derives exact global prefix offsets, and scatters keys in parallel. Before timing starts, each worker first-touches its slices of the scratch and temporary buffers on its local CPU.
 
-Method `runs` v1 reports `time_per_repetition_ns` as the median across counted samples. The harness reads the clock at the edges of each sample, warms up until a sample lasts at least one second, and runs 10 counted samples. Method `runs` v1 derives `bytes_per_second` from `bytes_per_repetition` and publishes the 5th, 50th, and 95th percentiles per Series ([Methods](https://ledgermath.com/docs/methods)).
+Method `runs` v1 reports `time_per_repetition_ns` as the median across counted samples. The harness reads the clock at sample edges, warms up to at least one second, and runs 10 counted samples. Method `runs` v1 derives `bytes_per_second` from `bytes_per_repetition` and publishes the 5th, 50th, and 95th percentiles per Series ([Methods](https://ledgermath.com/docs/methods)).
 
 So a figure is the time one thread or all allowed CPUs take to copy and sort `size_bytes` of keys on one instance type.
 
@@ -18,23 +18,23 @@ So a figure is the time one thread or all allowed CPUs take to copy and sort `si
 - The keys are bare 64-bit integers with no attached records.
 - Each repetition copies the input and reads a sample of sorted keys for its checksum, so the figure is not the sort alone.
 - Every repetition sorts the same pseudo-random keys from a fixed seed. Total memory across the input, scratch copy, and temporary buffer is `3 * size_bytes`. Check `lscpu` and `sys_cpu` in the Run record for cache sizes.
-- 1 MiB, 64 MiB, and 512 MiB of keys are scheduled. At 512 MiB (1.5 GiB total across input, scratch, and temporary buffers), the working set exceeds 384 MiB last-level caches so every pass streams through DRAM.
-- With `threads` set to `all`, barrier synchronization and prefix sums are included in each repetition's measured time.
+- The schedule runs 1 MiB, 64 MiB, and 512 MiB of keys. At 64 MiB (192 MiB total), keys fit inside 320 to 480 MiB L3 caches on `i7i`, `c8a.24xlarge`, and `c8i`. At 512 MiB (1.5 GiB total), the working set exceeds every scheduled L3 cache so every pass streams through DRAM.
+- With `threads` set to `all`, each repetition's measured time includes barrier synchronization and prefix sums.
 
 ## Parameters
 
 Each parameter set runs on its scheduled instance types. Each parameter set and instance type forms a separate Series.
 
-The benchmark's Series and figures are listed at [https://api.ledgermath.com/v1/benchmarks/sort.json](https://api.ledgermath.com/v1/benchmarks/sort.json), which says in `left_out` how many it leaves out.
+Find the benchmark's Series and figures at [https://api.ledgermath.com/v1/benchmarks/sort.json](https://api.ledgermath.com/v1/benchmarks/sort.json), which reports omitted rows in `left_out`.
 
 | Variable | Scheduled | Meaning |
 |---|---|---|
-| `LM_PARAM_SIZE_BYTES` | `1048576`, `67108864` (all), `536870912` (flagship targets) | Bytes of keys copied and sorted per repetition (positive multiple of 8) |
+| `LM_PARAM_SIZE_BYTES` | `1048576`, `67108864` (all), `536870912` (flagship and `i7i.4xlarge` targets) | Bytes of keys copied and sorted per repetition (positive multiple of 8) |
 | `LM_PARAM_THREADS` | omitted (1 MiB, 64 MiB), `1`, `all` (512 MiB) | Optional thread count: `1` (default when unset) runs on one thread, and `all` runs one pinned thread per allowed CPU |
 
 `--quick` uses 1 MiB when `LM_PARAM_SIZE_BYTES` is unset. The keys are the first *n* outputs of `xorshift64*` from a fixed seed, so every size is a prefix of the same sequence.
 
-1 MiB of keys (3 MiB total) fits the last-level cache of most scheduled targets. 64 MiB (192 MiB total) exceeds smaller caches, while 512 MiB (1.5 GiB total) exceeds 384 MiB L3 caches on 96-vCPU targets so every pass hits DRAM.
+1 MiB of keys (3 MiB total) fits the last-level cache of most scheduled targets. 64 MiB (192 MiB total) exceeds smaller caches, but stays inside 320 to 480 MiB L3 caches on `i7i.4xlarge`, `c8a.24xlarge`, and `c8i`. 512 MiB (1.5 GiB total) exceeds every scheduled L3 cache so every pass hits DRAM.
 
 ## Observed values
 
