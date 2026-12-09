@@ -112,8 +112,9 @@ describe("steadySpread", () => {
 
 		const oneBin = steadySpread([{ v: 100 }, { v: 100 }, { v: 100.8 }])!;
 		expect(oneBin.steady).toBe(true);
-		expect(oneBin.mid).toBe(100);
-		expect(oneBin.pct).toBeCloseTo(0.4, 6);
+		expect(oneBin.mid).toBeCloseTo(100.4, 6);
+		expect(oneBin.mid * (1 - oneBin.pct / 100)).toBeCloseTo(100, 6);
+		expect(oneBin.mid * (1 + oneBin.pct / 100)).toBeCloseTo(100.8, 6);
 	});
 
 	test("exact 1% spread (±0.5%) is steady; >1% spread is not steady", () => {
@@ -128,12 +129,12 @@ describe("steadySpread", () => {
 
 		const big = steadySpread(ABA)!;
 		expect(big.steady).toBe(false);
-		expect(big.mid).toBe(100);
-		expect(big.pct).toBeCloseTo(50, 6);
+		expect(big.mid).toBe(150);
+		expect(big.pct).toBeCloseTo(100 / 3, 6);
 	});
 
-	test("zero midpoint with non-zero spread is not steady and never NaN", () => {
-		const z = steadySpread([{ v: 0 }, { v: 0 }, { v: 1 }])!;
+	test("non-positive midpoint with non-zero spread is not steady and never NaN", () => {
+		const z = steadySpread([{ v: -1 }, { v: 0 }, { v: 1 }])!;
 		expect(z.steady).toBe(false);
 		expect(z.mid).toBe(0);
 		expect(Number.isNaN(z.pct)).toBe(false);

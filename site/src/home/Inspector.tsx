@@ -9,7 +9,7 @@
 // file's newest points and, for a window that reaches further back, the months of Runs it overlaps,
 // fetched while the drawer shows them (./runpoints.ts); the pooled histograms the drawers pack leaves
 // out come with the Series' own file, fetched when the drawer draws one.
-import { createEffect, createMemo, createSignal, For, type Signal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, type Signal, Show } from "solid-js";
 import { type CostKey, formatCount, formatDuration, formatMoment, type PageMachine, type TimetableCell, type TimetableRow } from "../data";
 import { opPath } from "../data/ops";
 import { RUN_ID, runPath } from "../runs/address";
@@ -513,16 +513,18 @@ export function LatencyHistogram(props: { bins: [number, number][]; marks: Mark[
 	const [width, setWidth] = createSignal(800);
 	const measure = (el: HTMLElement) => {
 		if (typeof ResizeObserver === "undefined") return;
-		new ResizeObserver((es) => setWidth(es[0]!.contentRect.width || 800)).observe(el);
+		const ro = new ResizeObserver((es) => setWidth(es[0]!.contentRect.width || 800));
+		ro.observe(el);
+		onCleanup(() => ro.disconnect());
 	};
 	const layout = () => placeMarks(view().marks.map((m) => ({ ...m, at: x(m.ns) })), width());
 	// The minimap: every bin on a log axis from the fastest op to the slowest, the body drawn above boxed in it.
 	const all = () => barsOf(props.bins);
 	const fullDomain = () => {
 		const b = all();
-		const lo = props.min ?? b[0]?.lo ?? 1;
-		const hi = props.max ?? b.at(-1)?.hi ?? lo;
-		return { lo: Math.max(lo, 1), hi: Math.max(hi, lo + 1) };
+		const lo = Math.max(props.min ?? b[0]?.lo ?? 1, 1);
+		const hi = Math.max(props.max ?? b.at(-1)?.hi ?? lo, lo + 1);
+		return { lo, hi };
 	};
 	const mx = (v: number) => shareOf(v, fullDomain(), true);
 	const miniPath = () => {

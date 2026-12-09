@@ -103,10 +103,13 @@ export const pathOf = (pts: readonly RunPoint[], plot: Plot, w: number, h: numbe
  */
 export function steadySpread(points: readonly { v: number }[]): { steady: boolean; mid: number; pct: number } | null {
 	if (points.length < 2) return null;
-	const vs = points.map((p) => p.v).sort((a, b) => a - b);
-	const lo = vs[0]!;
-	const hi = vs.at(-1)!;
-	const mid = vs[Math.floor(vs.length / 2)]!;
+	let lo = Infinity;
+	let hi = -Infinity;
+	for (const p of points) {
+		if (p.v < lo) lo = p.v;
+		if (p.v > hi) hi = p.v;
+	}
+	const mid = (lo + hi) / 2;
 	if (lo === hi) return { steady: true, mid, pct: 0 };
 	if (!(mid > 0)) return { steady: false, mid, pct: Number.POSITIVE_INFINITY };
 	const half = (hi - lo) / 2 / mid;

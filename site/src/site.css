@@ -1257,7 +1257,7 @@ span.flag { cursor: help; }
 .gs-pill { display: inline-flex; align-items: baseline; gap: .4rem; font: inherit; font-size: .75rem; line-height: 1.25; text-align: left; color: var(--fg); background: none; border: 1px solid var(--rule); padding: .15rem .5rem; cursor: pointer; transition: border-color .2s, background .2s; }
 .gs-pill + .gs-pill { margin-left: -1px; }
 .gs-pill.diff b { color: var(--flag); }
-.gs-why { white-space: nowrap; }
+.gs-why { overflow-wrap: anywhere; }
 .gs-row { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .9rem; margin: 0; }
 .gs-lead { font-size: .75rem; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin-right: -.4rem; }
 .gs-row .gs-pill { padding: .1rem .45rem; }
