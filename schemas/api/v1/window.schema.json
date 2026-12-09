@@ -385,7 +385,7 @@
                   "properties": {
                     "usd_per_hour": { "description": "On-Demand hourly price of the instance type, in USD.", "$ref": "#/$defs/number_or_null" },
                     "total_usd_per_hour": { "description": "Total hourly price of the box plus measured EBS volume, in USD.", "$ref": "#/$defs/number_or_null" },
-                    "usd_per_gb_s": { "description": "Hourly price per GB/s of sustained rate over this window, in USD.", "$ref": "#/$defs/number_or_null" },
+                    "usd_per_gb_s": { "description": "Hourly price per GB/s measured over the benchmark's sample window, in USD. Short windows on burstable instances measure burst bandwidth, not sustained baseline capacity.", "$ref": "#/$defs/number_or_null" },
                     "usd_per_10k_iops": { "description": "Hourly price per 10,000 IOPS over this window, in USD.", "$ref": "#/$defs/number_or_null" },
                     "usd_per_1m_ops": { "description": "Price per million operations over this window, in USD.", "$ref": "#/$defs/number_or_null" },
                     "compute_usd_per_1m_ops": { "description": "Box time cost per million operations over this window, in USD.", "$ref": "#/$defs/number_or_null" },

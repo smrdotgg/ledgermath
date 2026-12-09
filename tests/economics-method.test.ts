@@ -1951,6 +1951,8 @@ describe("cross-Region S3 transfer honesty, bucket-Region request pricing, and p
 	});
 
 	test("DEFINITIONS explicitly clarify S3 compute-only scope, net_throughput client-only scope, cross-Region S3 transfer, and 730-hour normalization", () => {
+		expect(DEFINITIONS.usd_per_gb_s).toContain("measured over the benchmark's sample window");
+		expect(DEFINITIONS.usd_per_gb_s).toContain("burst bandwidth, not sustained baseline capacity");
 		expect(DEFINITIONS.usd_per_gb_s).toContain("EC2 client compute alone");
 		expect(DEFINITIONS.usd_per_gb_s).toContain("net_throughput");
 		expect(DEFINITIONS.usd_per_gb_s).toContain("peer receiver doubles machine cost");
