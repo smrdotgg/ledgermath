@@ -231,7 +231,7 @@ const profileRow = (row: TimetableRow, def: RowDef | undefined, index: number, r
 		subsystem: row.subsystem,
 		label: row.label,
 		benchmark: row.benchmark,
-		...(row.per ? { per: row.per } : {}),
+		...((isMachineCell(cell) && cell.per) || row.per ? { per: (isMachineCell(cell) && cell.per) || row.per } : {}),
 		...(row.perCount ? { perCount: row.perCount } : {}),
 		...(row.rate ? { rate: row.rate } : {}),
 		cost: row.cost,

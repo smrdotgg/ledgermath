@@ -8,7 +8,7 @@
 // The application takes that over as it is and changes it only when the reader asks.
 import { createEffect, createSignal, For, onSettled, Show, type Signal } from "solid-js";
 import { benchmarkDocsUrl, formatCount, type PageData, type PageMachine, SUBSYSTEMS, type TimetableCell, type TimetableRow, formatUsd } from "../data";
-import { costShown, duration, exactly, rate, said, tail } from "./format";
+import { costShown, duration, exactly, perTbSaid, rate, said, tail } from "./format";
 import { type Activation, createLoader, Inspector } from "./Inspector";
 import { savesData } from "./loader";
 import type { Flag } from "../data/windows";
@@ -115,7 +115,7 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 							<th scope="col">P50</th>
 							<th scope="col">P99 (tail)</th>
 							<th scope="col">Rate</th>
-							<th scope="col" class="cost-head" title="Unit cost: economics v1, from the newest price file. A cost marked ·core is one physical core's share; other machine costs are whole box, and S3 or transfer rows show the AWS service fee">
+							<th scope="col" class="cost-head" title="Unit cost: economics v1, from the newest price file. A cost marked ·core is one physical core's share; other machine costs are whole box. S3 request rows show AWS's request price and transfer rows its per-GB charge. Throughput rows show EC2 machine time, with the cost per TB beneath: EC2 alone, or with the S3 Express or transfer fee added">
 								Unit cost
 							</th>
 							<th scope="col">Host</th>
@@ -216,7 +216,10 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 				"high",
 			);
 		};
-		const perLabel = () => (row.perCount ? `/ ${row.perCount.of}` : row.per ? `/ ${row.per}` : cell()?.method === "ops_v1" ? "/ op" : "/ request");
+		const perLabel = () => {
+			const per = cell()?.per ?? row.per;
+			return row.perCount ? `/ ${row.perCount.of}` : per ? `/ ${per}` : cell()?.method === "ops_v1" ? "/ op" : "/ request";
+		};
 		return (
 			<>
 				<tr
@@ -292,6 +295,13 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 						) : (
 							<Dash why={!row.cost ? "No unit cost for this benchmark" : cell() ? "Not covered by pricing" : picked().absent} />
 						)}
+						<Show when={cell() && perTbSaid(row.benchmark, cell()!.service ?? null, row.cost, cell()!.cost, cell()!.fee)}>
+							{(t) => (
+								<span class="per-tb" title={t().title}>
+									{t().short} <span class="u">{t().unit}</span>
+								</span>
+							)}
+						</Show>
 					</td>
 					<td class="host">
 						{host() && cell() ? <span title={hostTitle(host()!, cell()!.az)}>{host()!.instanceType}</span> : host() ? <span class="muted">{host()!.instanceType}</span> : <Dash why={picked().absent} />}

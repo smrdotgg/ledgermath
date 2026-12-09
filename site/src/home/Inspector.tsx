@@ -20,7 +20,7 @@ import { type Flag, type SiteWindow, WINDOW_LABELS, type WindowInfo } from "../d
 import { kept, windowOf } from "../windows";
 import { FindingsPanel, GroupStrip } from "./Groups";
 import { type CostBases, type Figures, windowView } from "./groupview";
-import { basesSaid, basisCostSaid, basisLong, costShown, duration, exactly, rate, said, usd } from "./format";
+import { basesSaid, basisCostSaid, basisLong, costShown, duration, exactly, type PerTb, perTbSaid, rate, said, usd } from "./format";
 import { smtSaid, topologySaid } from "../data/corecost";
 import { axisTicks, BODY, barsOf, bodyOf, domainOf, type Mark, placeMarks, type Range, range, rangesOf, setRange, shareOf } from "./histogram";
 import { type Bounds, inBounds, mergedPoints, monthsNeeded, ofGroup, pointValue, type RunPoint, runPoints } from "./runpoints";
@@ -301,7 +301,15 @@ export function Inspector(props: { row: TimetableRow; cell: () => TimetableCell;
 									</Show>
 									<NewestRuns row={row} cell={props.cell} points={() => ofGroup(points(), group())} scope={scope} />
 									<Show when={row.cost}>
-										<CostSummary costKey={row.cost!} figures={shownFigures} bases={() => view()?.bases ?? null} single={() => props.cell().core !== undefined} group={group} scope={scope} />
+										<CostSummary
+											costKey={row.cost!}
+											figures={shownFigures}
+											bases={() => view()?.bases ?? null}
+											single={() => props.cell().core !== undefined}
+											group={group}
+											scope={scope}
+											perTb={() => perTbSaid(row.benchmark, props.cell().service ?? null, row.cost, shownFigures()?.cost ?? null, props.cell().fee)}
+										/>
 									</Show>
 								</div>
 							</div>
@@ -784,7 +792,7 @@ function OverTime(props: {
 				["P95", r()?.p95],
 			] as const
 		).flatMap(([name, v]) => (typeof v === "number" ? [{ name, v }] : []));
-	const unit = () => (props.row.perCount ? props.row.perCount.of : props.row.metric ? "op" : isRequests(props.cell().method) ? "request" : (props.row.per ?? "repetition"));
+	const unit = () => (props.row.perCount ? props.row.perCount.of : props.row.metric ? "op" : isRequests(props.cell().method) ? "request" : (props.cell().per ?? props.row.per ?? "repetition"));
 	const pct = (share: number) => `${(share * 100).toFixed(3)}%`;
 	const hasPlot = () => plot() !== null;
 	/**
@@ -1116,7 +1124,7 @@ function NewestRuns(props: { row: TimetableRow; cell: () => TimetableCell; point
  * covered, the whole box's and the API's reason. A Group's cost is the whole box's: the API gives
  * no per-core figure of a Group.
  */
-function CostSummary(props: { costKey: CostKey; figures: () => Figures | null; bases: () => CostBases | null; single: () => boolean; group: () => string | null; scope: () => string | null }) {
+function CostSummary(props: { costKey: CostKey; figures: () => Figures | null; bases: () => CostBases | null; single: () => boolean; group: () => string | null; scope: () => string | null; perTb: () => PerTb | null }) {
 	const cost = () => props.figures()?.cost ?? null;
 	const line = () => basisCostSaid(props.costKey, cost()!, props.figures()!.basis, props.single());
 	const b = () => (props.group() === null ? props.bases() : null);
@@ -1143,6 +1151,13 @@ function CostSummary(props: { costKey: CostKey; figures: () => Figures | null; b
 					{line().short} <span class="muted">{line().unit}</span>
 					<Show when={line().note}>{(note) => <span class="muted"> {note()}</span>}</Show>
 				</p>
+				<Show when={props.perTb()}>
+					{(t) => (
+						<p class="econ-bases muted" title={t().title}>
+							{t().short} {t().unit}
+						</p>
+					)}
+				</Show>
 				<Show when={onCore()}>
 					<p class="econ-bases muted" title={basesSaid({ ...b()!, core: b()!.core! })}>
 						{smt() ? "per physical core" : "per core (1 vCPU = 1 core)"}

@@ -26,6 +26,7 @@
  * screen.
  */
 import { type CoreCost, coreCostOf, coreHourOf, onCore, shownCost } from "./corecost";
+import { perOfParams } from "./per";
 import type { SeriesRow } from "./tree";
 import { instanceTypeOf, regionOf } from "./tree";
 import { type Flag, rowFlags } from "./windows";
@@ -46,7 +47,7 @@ export type CostKey = "usd_per_gb_s" | "usd_per_10k_iops" | "usd_per_1m_ops" | "
 
 /** How each economics v1 figure is said beside its value (the Method's own units, shortened). */
 export const COST_UNITS: Record<CostKey, { short: string; long: string }> = {
-	usd_per_gb_s: { short: "/GB/s·h", long: "USD per hour per GB/s of the rate (economics v1, usd_per_gb_s)" },
+	usd_per_gb_s: { short: "/GB/s·h", long: "USD of machine time per hour per GB/s of the rate (economics v1, usd_per_gb_s)" },
 	usd_per_10k_iops: { short: "/10k IOPS·h", long: "USD per hour per 10,000 IOPS (economics v1, usd_per_10k_iops)" },
 	usd_per_1m_ops: { short: "/1M req", long: "USD per 10^6 requests: AWS's request price (economics v1, usd_per_1m_ops)" },
 	compute_usd_per_1m_ops: { short: "/1M ops", long: "USD per 10^6 operations of the box's time (economics v1, compute_usd_per_1m_ops)" },
@@ -620,7 +621,7 @@ export const TIMETABLE_ROWS: readonly RowDef[] = [
 		service: "s3_fixtures",
 		params: { auth: "sigv4", connection: "reused", object_bytes: 4096, aged_days: 2 },
 		cost: "usd_per_1m_ops",
-		badges: ["reused", "4 KiB", "48h aged", "read once"],
+		badges: ["reused", "4 KiB", "2-day aged", "read once"],
 		ref: S3,
 		pending: "aged Runs fail until objects seeded two days earlier exist",
 	},
@@ -746,6 +747,8 @@ export type TimetableCell = {
 	p99_9: number | null;
 	/** The successful operations the percentiles are of, pooled across counted Runs (ops v1's metric count, requests v1/v2's total count); absent for runs v1. */
 	ops?: number;
+	/** What its runs v1 time is per, from its Series' params (./per.ts: "16 GiB pass", "byte"); absent where the row's `per` stands. */
+	per?: string;
 	/** Runs v1's time per repetition across counted Runs, in nanoseconds. */
 	runs: { p5: number | null; p50: number | null; p95: number | null; count: number } | null;
 	/**
@@ -763,6 +766,10 @@ export type TimetableCell = {
 	cost: number | null;
 	/** A single-threaded CPU Series' figure on each basis (per physical core, per vCPU, whole box) and the box's topology; absent for any other Series, and on a tree written before the API gave them. */
 	core?: CoreCost;
+	/** Economics v1's transfer_usd_per_gb: the AWS charge per GB the bytes carry beside machine time (S3 Express, cross-AZ); absent where it gives none. */
+	fee?: number;
+	/** Its Series' Service ("s3_express"); absent for none. */
+	service?: string;
 	totalUsdPerHour: number | null;
 	/**
 	 * The hourly price of one physical core (economics v1's per_physical_core usd_per_hour), where
@@ -861,6 +868,7 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 	const box: number | null = def.cost && figures ? (figures[def.cost] ?? null) : null;
 	const core = coreCostOf(e, def.cost);
 	const coreHour = onCore(core) ? coreHourOf(e) : null;
+	const per = perOfParams(def.benchmark, row.params);
 	return {
 		id: row.id,
 		url: row.url,
@@ -873,11 +881,14 @@ export function cellOf(def: RowDef, row: SeriesRow): TimetableCell {
 		p99,
 		p99_9,
 		...(pooled !== undefined ? { ops: pooled } : {}),
+		...(per !== null ? { per } : {}),
 		runs,
 		rate,
 		rateMethod: rate === null ? null : opsRate != null ? "ops_v1" : "runs_v1",
 		cost: shownCost(box, core),
 		...(core ? { core } : {}),
+		...(typeof figures?.transfer_usd_per_gb === "number" ? { fee: figures.transfer_usd_per_gb as number } : {}),
+		...(row.service ? { service: row.service } : {}),
 		totalUsdPerHour: figures?.total_usd_per_hour ?? null,
 		...(coreHour !== null ? { coreUsdPerHour: coreHour } : {}),
 		newestRunStartedAt: (row.newest_run_started_at as string | undefined) ?? null,

@@ -28,6 +28,44 @@ export function costSaid(key: CostKey, value: number) {
 	return { short: `$${u.short}`, unit: COST_UNITS[key].short, title: `$${u.full} ${COST_UNITS[key].long}` };
 }
 
+/** The benchmarks whose usd_per_gb_s is EC2 machine time beside an AWS charge per GB the bytes may also carry (S3 Express, cross-AZ transfer). */
+export const DATA_FEE_BENCHMARKS: ReadonlySet<string> = new Set(["s3_throughput", "s3_put_throughput", "net_throughput"]);
+
+/** A unit cost's per-TB line: its figure and unit in sight, every digit and what it adds up in its title. */
+export type PerTb = { short: string; unit: string; title: string };
+
+/** Binary GB (GiB, 2^30 bytes) in one decimal TB (10^12 bytes): AWS bills S3 Express and data transfer per GiB. */
+const GIB_PER_TB = 1e12 / 1024 ** 3;
+
+/**
+ * What 10^12 bytes moved cost, for a throughput Series of DATA_FEE_BENCHMARKS whose unit cost is
+ * usd_per_gb_s (USD_PER_GB_S, EC2 machine time): that figure ÷ 3,600 × 1,000 (a change of unit,
+ * economics v1's usd_per_tb_transferred), plus the AWS charge per binary GB economics v1 gives
+ * beside it (FEE: transfer_usd_per_gb) × (10^12 ÷ 2^30) where it is above zero. So an S3 Express
+ * row says its total with the Express fee, and an S3 Standard row says it is EC2 time alone: the
+ * two are read in one unit. Null for any other benchmark or cost key.
+ */
+export function perTbSaid(benchmark: string, service: string | null, key: CostKey | null, usdPerGbS: number | null, fee: number | null | undefined): PerTb | null {
+	if (!DATA_FEE_BENCHMARKS.has(benchmark) || key !== "usd_per_gb_s" || usdPerGbS === null) return null;
+	const ec2 = usdPerGbS / 3.6;
+	const express = service === "s3_express";
+	const s3 = benchmark.startsWith("s3_");
+	const charge = express ? `S3 Express One Zone ${benchmark === "s3_put_throughput" ? "upload" : "retrieval"} charge` : "data transfer charge";
+	const requests = s3 ? " S3 request charges are not included." : "";
+	const machine = `$${usd(ec2).full} per TB (10^12 bytes) of EC2 machine time (usd_per_gb_s ÷ 3,600 × 1,000)`;
+	if (typeof fee === "number" && fee > 0) {
+		const feePerTb = fee * GIB_PER_TB;
+		const total = ec2 + feePerTb;
+		return {
+			short: `$${usd(total).short}`,
+			unit: `/TB with ${express ? "Express" : "transfer"} fee`,
+			title: `$${usd(total).full} per TB: ${machine} + $${usd(feePerTb).full} per TB ${charge} (transfer_usd_per_gb × 10^12 ÷ 2^30, AWS's binary GB).${requests}`,
+		};
+	}
+	if (express) return { short: `$${usd(ec2).short}`, unit: "/TB EC2 + Express fee", title: `${machine}. Economics v1 gives no price for the ${charge}, which comes on top.${requests}` };
+	return { short: `$${usd(ec2).short}`, unit: "/TB EC2", title: `${machine} alone${typeof fee === "number" ? `; the ${charge} is $0` : ""}.${requests}` };
+}
+
 /** What a cost key's unit is, in full, on a basis that is not the whole box's (COST_UNITS' words, the box's time the machine's). */
 export const basisLong = (key: CostKey) => COST_UNITS[key].long.replace("of the box's time", "of the machine's time");
 

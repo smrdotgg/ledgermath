@@ -36,7 +36,7 @@ describe("code excerpts", () => {
 		...TIMETABLE_ROWS.map((r) => ({ name: `timetable row ${r.key}`, benchmark: r.benchmark, params: r.params })),
 		...MATRICES.flatMap((m) => AWS_REGIONS.map((to) => ({ name: `/regions ${m.key} to ${to}`, benchmark: m.def.benchmark, params: { ...m.def.params, ...(m.to(to).params ?? {}) } }))),
 	];
-	test("the rows include every /regions matrix: TLS 1.3 handshakes and 48h-aged GETs among them", () => {
+	test("the rows include every /regions matrix: TLS 1.3 handshakes and 2-day-aged GETs among them", () => {
 		for (const key of ["s3-throughput-16", "s3-get-reused", "s3-get-aged-reused", "s3-get-aged-new", "tcp-rtt", "tls-rtt"]) {
 			expect(rows.filter((r) => r.name.startsWith(`/regions ${key} to `))).toHaveLength(AWS_REGIONS.length);
 		}

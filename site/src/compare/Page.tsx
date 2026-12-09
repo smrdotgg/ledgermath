@@ -175,7 +175,7 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 					<tbody>
 						<For each={shown()}>
 							{(item) => {
-								const { entry, row, cells, runs } = item;
+								const { entry, row, cells, perTb, runs } = item;
 								const i = item.i;
 								const m = props.machine(row?.type ?? null);
 								return (
@@ -217,6 +217,11 @@ function Section(props: { show: ShowdownData; section: CompareSection; loader: R
 														) : (
 															<span class="dash" title={`No figure: ${cell.why}.`}>
 																—
+															</span>
+														)}
+														{c === "cost" && perTb && (
+															<span class="per-tb" title={perTb.title}>
+																{perTb.short} <span class="u">{perTb.unit}</span>
 															</span>
 														)}
 													</td>

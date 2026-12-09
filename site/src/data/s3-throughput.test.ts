@@ -387,3 +387,29 @@ describe("a filter pill never empties the table", () => {
 		}
 	});
 });
+
+describe("S3 Express never reads as cheaper per TB than its EC2 time says", () => {
+	// The synthetic Series price machine time only (usd_per_gb_s); an Express one with its fee priced adds it.
+	const withFee = filled.map((row) => (row.service === "s3_express" && row.benchmark === "s3_throughput" ? { ...row, derivations: { ...row.derivations, economics_v1: { method: { name: "economics", version: 1 }, covered: true, figures: { usd_per_gb_s: 0.5, transfer_usd_per_gb: 0.0005 } } } } : row));
+	const full = compareData(withFee, data.region, machineOrder).find((s) => s.slug === "s3")!;
+	const section = full.sections.find((s) => s.key === "throughput")!;
+
+	test("every throughput row's unit cost carries a per-TB line: Standard EC2 alone, Express with its fee", () => {
+		const items = entryItems(full, section).filter((it) => it.row && isFig(it.cells.cost));
+		expect(items.length).toBeGreaterThan(0);
+		for (const it of items) {
+			const t = it.perTb!;
+			if (it.row!.service === "s3_express") {
+				expect(t.unit).toBe("/TB with Express fee");
+				expect(t.title).toContain("S3 Express One Zone retrieval charge");
+			} else expect(t.unit).toBe("/TB EC2");
+		}
+	});
+
+	test("the op page's rows say the same", () => {
+		const op = opData("s3_throughput", withFee, data.region, machineOrder);
+		const express = op.rows.find((r) => r.service === "s3_express")!;
+		expect(rowCells(op, express).perTb!.short).toBe("$0.605");
+		expect(rowCells(op, op.rows.find((r) => r.service === "s3_fixtures")!).perTb!.unit).toBe("/TB EC2");
+	});
+});

@@ -4,7 +4,7 @@ import { metricOf, opData } from "../data/ops";
 import { historyOf, tallyOf } from "./files";
 import { readTree, type SeriesRow } from "../data/tree";
 import { grouped, isMissing, runsSortValue, sortRows } from "../tables/sort";
-import { badgeDims, differing, FIGURE_FIRST, figureSortValue, groupName, historyTitle, isFig, MAX_CURVES, OP_FIRST, omittedNote, opSortValue, perLabel, rowBadges, rowCells, seriesLabel, spreadTitle, sweepCurves, tailCell, valueLabel } from "./said";
+import { badgeDims, differing, FIGURE_FIRST, figureSortValue, groupName, historyTitle, isFig, MAX_CURVES, OP_FIRST, omittedNote, opSortValue, perLabel, rowBadges, rowCells, seriesLabel, spreadSubtitle, spreadTitle, sweepCurves, tailCell, valueLabel } from "./said";
 
 const tree = readTree(join(import.meta.dir, "..", "..", "fixtures", "tree"));
 const series = tree.seriesList.series;
@@ -269,5 +269,49 @@ describe("a mixed 70/30 disk write row's histogram and history", () => {
 
 	test("a row with no metric of its own falls back to the page's", () => {
 		expect(metricOf(op, { metric: null })).toBe("io_uring_write_latency");
+	});
+});
+
+describe("a loop's repetition, from each Series' own params", () => {
+	const memory = series.find((r) => r.benchmark === "memory_read")!;
+	const sized = (size: number, i: number): SeriesRow => {
+		const out = copy(memory);
+		out.id = `${out.id.slice(0, -1)}${i}`;
+		out.params = { ...out.params, size_bytes: size };
+		return out;
+	};
+
+	test("a 16 GiB pass is never said as a 1 GiB pass", () => {
+		const op = opData("memory_read", [sized(1073741824, 1), sized(17179869184, 2)], "us-east-2");
+		const big = op.rows.find((r) => r.p.size_bytes === 17179869184)!;
+		const small = op.rows.find((r) => r.p.size_bytes === 1073741824)!;
+		expect(perLabel(op, big)).toBe("16 GiB pass");
+		expect(perLabel(op, small)).toBe("1 GiB pass");
+		const p50 = rowCells(op, big).p50;
+		expect(isFig(p50) && p50.title).toContain("/ 16 GiB pass");
+		expect(spreadTitle(op, "x", "P50", big.runs![1]!, big)).toEndWith(" per 16 GiB pass");
+		// Two sizes on one page: the page's own word is the size-free one.
+		expect(op.per).toBe("pass");
+		expect(spreadSubtitle(op, [big, small])).toBe("time per pass across counted Runs");
+		expect(spreadSubtitle(op, [big])).toBe("time per 16 GiB pass across counted Runs");
+	});
+
+	test("a timed net_throughput Series is timed per byte, never per sample", () => {
+		const timed = copy(memory);
+		timed.benchmark = "net_throughput";
+		timed.params = { scope: "same_az", streams: 4, duration_ms: 5000 };
+		const op = opData("net_throughput", [timed], "us-east-2");
+		const row = op.rows[0]!;
+		expect(op.per).toBe("byte");
+		expect(perLabel(op, row)).toBe("byte");
+		const p50 = rowCells(op, row).p50;
+		expect(isFig(p50) && p50.title).toContain("/ byte");
+		expect(isFig(p50) && p50.title).not.toContain("sample");
+	});
+
+	test("the pages' titles name no one size, and the EC2 probe says what it reads", () => {
+		expect(opData("sort", series, "us-east-2").title).toBe("Sort");
+		expect(opData("hash", series, "us-east-2").title).toBe("Hash");
+		expect(opData("ec2_launch_probe", [], "us-east-2").title).toBe("EC2 Spot price API");
 	});
 });

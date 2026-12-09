@@ -306,7 +306,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 		headlines: [
 			{ section: "small", entry: "Standard HEAD", column: "p50" },
 			{ section: "small", entry: "Standard repeated-key GET", column: "p50" },
-			{ section: "small", entry: "Standard GET, 48h aged, read once", column: "p50" },
+			{ section: "small", entry: "Standard GET, 2-day aged, read once", column: "p50" },
 			{ section: "small", entry: "Express GET", column: "p50" },
 		],
 		sections: [
@@ -318,7 +318,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 				entries: [
 					{ label: "Standard HEAD", badges: ["Standard", "reused"], select: { row: "s3-head" }, machines: S3 },
 					{ label: "Standard repeated-key GET", badges: ["Standard", "reused", "same key every request"], select: { row: "s3-get" }, machines: S3 },
-					{ label: "Standard GET, 48h aged, read once", badges: ["Standard", "reused", "48h aged", "read once"], select: { row: "s3-get-aged" }, machines: S3, pending: AGED_PENDING },
+					{ label: "Standard GET, 2-day aged, read once", badges: ["Standard", "reused", "2-day aged", "read once"], select: { row: "s3-get-aged" }, machines: S3, pending: AGED_PENDING },
 					{ label: "Standard PUT", badges: ["Standard", "unconditional"], select: { benchmark: "http_put", service: "s3_scratch", params: { auth: "sigv4", condition: "none", object_bytes: 4096 } }, machines: S3 },
 					{ label: "Standard PUT, If-None-Match", badges: ["Standard", "create only"], select: { row: "s3-put-cas" }, machines: S3 },
 					{ label: "Standard PUT, If-Match", badges: ["Standard", "compare and swap"], select: { benchmark: "http_put", service: "s3_scratch", params: { auth: "sigv4", condition: "if_match", object_bytes: 4096 } }, machines: S3 },
@@ -347,7 +347,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 			{
 				key: "throughput",
 				title: "GET throughput, 16 MiB objects",
-				note: "Parallel GETs of one 16 MiB object, from one machine type where both buckets were measured on it; each bucket's sample window is shown on its row",
+				note: "Parallel GETs of one 16 MiB object, from one machine type where both buckets were measured on it; each bucket's sample window is shown on its row. On a 2xlarge machine, a window of a few seconds shows burst bandwidth, not baseline. Unit cost is EC2 machine time; the line beneath adds the S3 Express fee per TB",
 				columns: ["p50", "p99", "rate", "cost"],
 				sameMachine: true,
 				entries: [
@@ -515,7 +515,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 			{
 				key: "throughput",
 				title: "Throughput",
-				note: "One stream against four; the cost is what AWS charges per GB moved",
+				note: "One stream against four, each sample a 3 to 5 s window: on these 2xlarge machines that is burst bandwidth, not their baseline. The cost is what AWS charges per GB moved",
 				columns: ["rate", "cost"],
 				entries: [
 					{ label: "Loopback", badges: ["127.0.0.1", "32 KiB"], select: { row: "tcp-echo" }, machines: PEER },
@@ -550,7 +550,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 			{ key: "nvme-read", title: "Local NVMe: random read, idle", note: "8 KiB, O_DIRECT, queue depth 1", columns: ["p50", "p99", "cost"], entries: perCpu("nvme-read", ["i4i.2xlarge", "i4g.2xlarge"]) },
 			{ key: "nvme-read-qd64", title: "Local NVMe: random read, saturated", note: "4 KiB, io_uring, queue depth 64", columns: ["p50", "p99", "rate", "cost"], entries: perCpu("nvme-read-qd64", ["i4i.2xlarge", "i4g.2xlarge"]) },
 			{ key: "s3-get", title: "S3 Standard GET 4 KiB", note: "Reused connection, same Region", columns: ["p50", "p99", "cost"], entries: perCpu("s3-get") },
-			{ key: "s3-throughput", title: "S3 Standard GET throughput", note: "16 MiB objects, 64 connections", columns: ["p50", "rate", "cost"], entries: perCpu("s3-throughput-64", ["c8i.2xlarge", "i4i.2xlarge", "c8g.2xlarge", "i4g.2xlarge"]) },
+			{ key: "s3-throughput", title: "S3 Standard GET throughput", note: "16 MiB objects, 64 connections, a 3 s window: burst bandwidth on these 2xlarge machines, not their baseline", columns: ["p50", "rate", "cost"], entries: perCpu("s3-throughput-64", ["c8i.2xlarge", "i4i.2xlarge", "c8g.2xlarge", "i4g.2xlarge"]) },
 		],
 		more: [{ href: comparePath("flagship-96-vcpu"), text: "The same question at 96 vCPU: c8i, c8a and c8gn 24xlarge →" }],
 	},
@@ -693,9 +693,9 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 					peerThroughput("c8gn.16xlarge, same AZ, 32 streams", "same_az", 32, C8GN_16, ["200 Gigabit"]),
 					peerThroughput("c8gn.16xlarge, cross AZ, 4 streams", "cross_az", 4, C8GN_16, ["200 Gigabit"]),
 					peerThroughput("c8gn.16xlarge, cross AZ, 16 streams", "cross_az", 16, C8GN_16, ["200 Gigabit"]),
-					peerThroughput("c8g.2xlarge, same AZ, 1 stream", "same_az", 1, C8G_2, ["up to 15 Gigabit"]),
-					peerThroughput("c8g.2xlarge, same AZ, 4 streams", "same_az", 4, C8G_2, ["up to 15 Gigabit"]),
-					peerThroughput("c8g.2xlarge, cross AZ, 4 streams", "cross_az", 4, C8G_2, ["up to 15 Gigabit"]),
+					peerThroughput("c8g.2xlarge, same AZ, 1 stream", "same_az", 1, C8G_2, ["burst, up to 15 Gigabit"]),
+					peerThroughput("c8g.2xlarge, same AZ, 4 streams", "same_az", 4, C8G_2, ["burst, up to 15 Gigabit"]),
+					peerThroughput("c8g.2xlarge, cross AZ, 4 streams", "cross_az", 4, C8G_2, ["burst, up to 15 Gigabit"]),
 				],
 				race: "throughput",
 			},
@@ -707,8 +707,8 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 				entries: [
 					{ label: "c8gn.16xlarge, same AZ", badges: ["same AZ", "64 B", "200 Gigabit"], select: { row: "net-rtt-same-az" }, machines: C8GN_16 },
 					{ label: "c8gn.16xlarge, cross AZ", badges: ["cross AZ", "64 B", "200 Gigabit"], select: { row: "net-rtt-cross-az" }, machines: C8GN_16 },
-					{ label: "c8g.2xlarge, same AZ", badges: ["same AZ", "64 B", "up to 15 Gigabit"], select: { row: "net-rtt-same-az" }, machines: C8G_2 },
-					{ label: "c8g.2xlarge, cross AZ", badges: ["cross AZ", "64 B", "up to 15 Gigabit"], select: { row: "net-rtt-cross-az" }, machines: C8G_2 },
+					{ label: "c8g.2xlarge, same AZ", badges: ["same AZ", "64 B", "burst, up to 15 Gigabit"], select: { row: "net-rtt-same-az" }, machines: C8G_2 },
+					{ label: "c8g.2xlarge, cross AZ", badges: ["cross AZ", "64 B", "burst, up to 15 Gigabit"], select: { row: "net-rtt-cross-az" }, machines: C8G_2 },
 				],
 				charts: ["tail", "histogram"],
 				race: "latency",
@@ -725,7 +725,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 					s3Throughput("c8gn.24xlarge, 128 connections", "s3_fixtures", 128, C8GN_24, ["Standard", "300 Gigabit"]),
 					s3Throughput("c8gn.24xlarge, 256 connections", "s3_fixtures", 256, C8GN_24, ["Standard", "300 Gigabit"]),
 					s3Throughput("c8i.24xlarge, 64 connections", "s3_fixtures", 64, C8I_24, ["Standard", "40000 Megabit"]),
-					s3Throughput("c8g.2xlarge, 64 connections", "s3_fixtures", 64, C8G_2, ["Standard", "up to 15 Gigabit"]),
+					s3Throughput("c8g.2xlarge, 64 connections", "s3_fixtures", 64, C8G_2, ["Standard", "burst, up to 15 Gigabit"]),
 				],
 				charts: ["histogram"],
 				sweep: { benchmark: "s3_throughput", params: { object_bytes: 16 * MIB }, without: S3_THROUGHPUT_VARIANTS, services: ["s3_fixtures"], title: "16 MiB GETs from S3 Standard, 1 to 256 connections" },
@@ -742,7 +742,7 @@ export const SHOWDOWNS: readonly ShowdownDef[] = [
 					s3Throughput("c8gn.24xlarge, 128 connections", "s3_express", 128, C8GN_24, ["One Zone", "300 Gigabit"]),
 					{ ...s3Get("c8gn.24xlarge, 256 connections", "s3_express", { concurrency: 256, object_bytes: 16 * MIB, key_mode: "spread_prefix", key_pool_size: 256 }, C8GN_24, ["One Zone", "300 Gigabit", "256 conns", "spread prefixes"]), show: ["duration_ms"] },
 					s3Throughput("c8i.24xlarge, 64 connections", "s3_express", 64, C8I_24, ["One Zone", "40000 Megabit"]),
-					s3Throughput("c8g.2xlarge, 64 connections", "s3_express", 64, C8G_2, ["One Zone", "up to 15 Gigabit"]),
+					s3Throughput("c8g.2xlarge, 64 connections", "s3_express", 64, C8G_2, ["One Zone", "burst, up to 15 Gigabit"]),
 				],
 				charts: ["histogram"],
 			},

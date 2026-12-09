@@ -47,7 +47,7 @@ export function mathCatalog(data: Pick<SiteData, "timetable" | "machines">): Mat
 		const at = row.refIndex;
 		const cell = at === null ? undefined : row.cells[at];
 		const machine = at === null ? null : (data.machines[at]?.instanceType ?? null);
-		const base = { key, label, group, benchmark: row.benchmark, per: row.metric ? null : (row.per ?? null), machine, costKey: row.cost, costUnit: row.cost ? COST_UNITS[row.cost] : null, costExcludes: costExcludes ?? null };
+		const base = { key, label, group, benchmark: row.benchmark, per: row.metric ? null : ((isCell(cell) ? cell.per : undefined) ?? row.per ?? null), machine, costKey: row.cost, costUnit: row.cost ? COST_UNITS[row.cost] : null, costExcludes: costExcludes ?? null };
 		if (!isCell(cell)) {
 			return { ...base, seriesId: null, url: null, method: null, p50: null, p99: null, rate: null, cost: null, usdPerHour: null, tally: null, absent: cell?.absent ?? "no machine of its Reference stack has a Series" };
 		}
