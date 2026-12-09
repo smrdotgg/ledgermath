@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { ofGroup, type RunPoint } from "./runpoints";
-import { machineLines, pathOf, plotOf } from "./trend";
+import { machineLines, pathOf, plotOf, steadySpread } from "./trend";
 
 const DAY = 86_400_000;
 const T0 = Date.parse("2026-01-01T00:00:00Z");
@@ -90,5 +90,52 @@ describe("a year of Runs", () => {
 		}
 		const took = performance.now() - started;
 		expect(took).toBeLessThan(100);
+	});
+});
+
+describe("steadySpread", () => {
+	test("returns null for 0 or 1 runs", () => {
+		expect(steadySpread([])).toBeNull();
+		expect(steadySpread([{ v: 100 }])).toBeNull();
+	});
+
+	test("identical runs are steady with pct 0", () => {
+		expect(steadySpread([{ v: 100 }, { v: 100 }, { v: 100 }])).toEqual({ steady: true, mid: 100, pct: 0 });
+		expect(steadySpread([{ v: 0 }, { v: 0 }])).toEqual({ steady: true, mid: 0, pct: 0 });
+	});
+
+	test("±0.4% one-bin jitter is steady", () => {
+		const sym = steadySpread([{ v: 99.6 }, { v: 100 }, { v: 100.4 }])!;
+		expect(sym.steady).toBe(true);
+		expect(sym.mid).toBe(100);
+		expect(sym.pct).toBeCloseTo(0.4, 6);
+
+		const oneBin = steadySpread([{ v: 100 }, { v: 100 }, { v: 100.8 }])!;
+		expect(oneBin.steady).toBe(true);
+		expect(oneBin.mid).toBe(100);
+		expect(oneBin.pct).toBeCloseTo(0.4, 6);
+	});
+
+	test("exact 1% spread (±0.5%) is steady; >1% spread is not steady", () => {
+		const edge = steadySpread([{ v: 99.5 }, { v: 100 }, { v: 100.5 }])!;
+		expect(edge.steady).toBe(true);
+		expect(edge.pct).toBeCloseTo(0.5, 6);
+
+		const over = steadySpread([{ v: 99.4 }, { v: 100 }, { v: 100.6 }])!;
+		expect(over.steady).toBe(false);
+		expect(over.mid).toBe(100);
+		expect(over.pct).toBeCloseTo(0.6, 6);
+
+		const big = steadySpread(ABA)!;
+		expect(big.steady).toBe(false);
+		expect(big.mid).toBe(100);
+		expect(big.pct).toBeCloseTo(50, 6);
+	});
+
+	test("zero midpoint with non-zero spread is not steady and never NaN", () => {
+		const z = steadySpread([{ v: 0 }, { v: 0 }, { v: 1 }])!;
+		expect(z.steady).toBe(false);
+		expect(z.mid).toBe(0);
+		expect(Number.isNaN(z.pct)).toBe(false);
 	});
 });

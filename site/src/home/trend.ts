@@ -93,3 +93,22 @@ export function plotOf(lines: readonly (readonly RunPoint[])[], options: { all: 
 
 /** The SVG path of PTS on PLOT, in a W × H view box. */
 export const pathOf = (pts: readonly RunPoint[], plot: Plot, w: number, h: number): string => pts.map((p, i) => `${i ? "L" : "M"}${(plot.x(p.at) * w).toFixed(1)} ${(plot.y(p.v) * h).toFixed(1)}`).join("");
+
+/**
+ * Whether POINTS (2 or more Runs) read the same, within 1% of their middle value (half-spread
+ * ≤ 0.5%, so a histogram's bin quantisation — a steady disk reading one bin or its neighbour —
+ * still counts as steady). Returns null for fewer than 2 points; otherwise the middle value MID,
+ * the half-spread PCT in percent (0 when every Run reads the same, for "steady ±X.X%"), and
+ * whether they are STEADY.
+ */
+export function steadySpread(points: readonly { v: number }[]): { steady: boolean; mid: number; pct: number } | null {
+	if (points.length < 2) return null;
+	const vs = points.map((p) => p.v).sort((a, b) => a - b);
+	const lo = vs[0]!;
+	const hi = vs.at(-1)!;
+	const mid = vs[Math.floor(vs.length / 2)]!;
+	if (lo === hi) return { steady: true, mid, pct: 0 };
+	if (!(mid > 0)) return { steady: false, mid, pct: Number.POSITIVE_INFINITY };
+	const half = (hi - lo) / 2 / mid;
+	return { steady: half <= 0.005, mid, pct: half * 100 };
+}

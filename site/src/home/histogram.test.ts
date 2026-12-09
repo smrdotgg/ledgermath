@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { formatDuration } from "../data";
-import { axisTicks, type Bar, barsOf, clip, cutOf, decadeTicks, domainOf, labelShare, linearTicks, logTicks, type Mark, range, rangesOf, setRange, shareOf, type Tick, viewOf } from "./histogram";
+import { axisTicks, BODY, type Bar, barsOf, bodyOf, clip, cutOf, decadeTicks, domainOf, labelShare, linearTicks, logTicks, type Mark, placeMarks, quantileBar, range, rangesOf, setRange, shareOf, type Tick, viewOf } from "./histogram";
 
 const ms = 1e6;
 // The us-east-2 → us-east-2 S3 throughput cell the request came from: P50 168.8 ms … max 340.4 ms.
@@ -139,11 +139,231 @@ describe("ticks", () => {
 });
 
 describe("the tab's range", () => {
-	test("Max until chosen; a choice holds for every reader of it", () => {
-		expect(range()).toBe("max");
+	test("P0.1–P99.9 (p99_9) until chosen; a choice holds for every reader of it", () => {
+		expect(range()).toBe("p99_9");
 		setRange("p99");
 		expect(range()).toBe("p99");
 		setRange("max");
+		expect(range()).toBe("max");
+		setRange("p99_9");
+	});
+});
+
+describe("quantileBar", () => {
+	const tailed: Bar[] = [
+		{ lo: 100 * ms, hi: 110 * ms, count: 5 },
+		{ lo: 110 * ms, hi: 120 * ms, count: 10 },
+		{ lo: 120 * ms, hi: 168 * ms, count: 85 },
+		{ lo: 168 * ms, hi: 172 * ms, count: 9800 },
+		{ lo: 172 * ms, hi: 184 * ms, count: 80 },
+		{ lo: 184 * ms, hi: 192 * ms, count: 15 },
+		{ lo: 192 * ms, hi: 320 * ms, count: 4 },
+		{ lo: 320 * ms, hi: 352 * ms, count: 1 },
+	];
+	test("finds the bar holding the P0.1 and P1 quantiles (10,000 observations)", () => {
+		// 0.1% of 10,000 = 10: bar 0 has 5 (cum 5), bar 1 has 10 (cum 15 > 10) -> index 1.
+		expect(quantileBar(tailed, 0.001)).toBe(1);
+		// 1% of 10,000 = 100: bars 0..2 sum to exactly 100 (cum 100, not > 100), bar 3 holds the 101st -> index 3.
+		expect(quantileBar(tailed, 0.01)).toBe(3);
+	});
+	test("empty, zero-count, single-bar, and share=1 edge cases", () => {
+		expect(quantileBar([], 0.01)).toBe(0);
+		expect(quantileBar([{ lo: 1, hi: 2, count: 0 }], 0.01)).toBe(0);
+		expect(quantileBar([{ lo: 1, hi: 2, count: 5 }], 0.01)).toBe(0);
+		expect(quantileBar(tailed, 1)).toBe(tailed.length - 1);
+	});
+});
+
+describe("bodyOf", () => {
+	// 10,000 observations with both a fast left tail (5 + 10 + 85 = 100 below 168 ms) and a slow right tail.
+	const tailed: Bar[] = [
+		{ lo: 100 * ms, hi: 110 * ms, count: 5 },
+		{ lo: 110 * ms, hi: 120 * ms, count: 10 },
+		{ lo: 120 * ms, hi: 168 * ms, count: 85 },
+		{ lo: 168 * ms, hi: 172 * ms, count: 9800 },
+		{ lo: 172 * ms, hi: 184 * ms, count: 80 },
+		{ lo: 184 * ms, hi: 192 * ms, count: 15 },
+		{ lo: 192 * ms, hi: 320 * ms, count: 4 },
+		{ lo: 320 * ms, hi: 352 * ms, count: 1 },
+	];
+	const total = tailed.reduce((n, b) => n + b.count, 0);
+
+	test("BODY defines labels and low quantiles for each range", () => {
+		expect(BODY.p99.label).toBe("P1–P99");
+		expect(BODY.p99.low).toEqual(["P1", 0.01]);
+		expect(BODY.p99_9.label).toBe("P0.1–P99.9");
+		expect(BODY.p99_9.low).toEqual(["P0.1", 0.001]);
+		expect(BODY.max.label).toBe("Max");
+		expect(BODY.max.low).toBeNull();
+	});
+
+	test("Max keeps every bar and mark with nothing hidden", () => {
+		const v = bodyOf(tailed, MARKS, "max");
+		expect(v.range).toBe("max");
+		expect(v.bars).toEqual(tailed);
+		expect(v.marks).toEqual(MARKS);
+		expect(v.below).toBe(0);
+		expect(v.above).toBe(0);
+		expect(v.lowName).toBeNull();
+		expect(v.highName).toBeNull();
+		expect(v.lowNs).toBeNull();
+	});
+
+	test("P1–P99 trims both tails, reports hidden counts, and drops P99.9's mark", () => {
+		const v = bodyOf(tailed, MARKS, "p99");
+		expect(v.range).toBe("p99");
+		expect(v.bars[0]).toEqual(tailed[3]);
+		expect(v.bars.at(-1)).toEqual(tailed[5]);
+		expect(v.below).toBe(5 + 10 + 85);
+		expect(v.above).toBe(4 + 1);
+		expect(v.below + v.bars.reduce((n, b) => n + b.count, 0) + v.above).toBe(total);
+		expect(v.lowName).toBe("P1");
+		expect(v.highName).toBe("P99");
+		expect(v.lowNs).toBe(168 * ms);
+		expect(v.marks.map((m) => m.name)).toEqual(["P50", "P90", "P95", "P99"]);
+	});
+
+	test("P0.1–P99.9 trims both tails, keeps P99.9's mark, and conserves total observations", () => {
+		const v = bodyOf(tailed, MARKS, "p99_9");
+		expect(v.range).toBe("p99_9");
+		expect(v.bars[0]).toEqual(tailed[1]);
+		expect(v.bars.at(-1)).toEqual(tailed[6]);
+		expect(v.below).toBe(5);
+		expect(v.above).toBe(1);
+		expect(v.below + v.bars.reduce((n, b) => n + b.count, 0) + v.above).toBe(total);
+		expect(v.lowName).toBe("P0.1");
+		expect(v.highName).toBe("P99.9");
+		expect(v.lowNs).toBe(110 * ms);
+		expect(v.marks.map((m) => m.name)).toEqual(["P50", "P90", "P95", "P99", "P99.9"]);
+	});
+
+	test("P0.1–P99.9 on a tally without P99.9 falls back cleanly to Max (matching viewOf)", () => {
+		const v = bodyOf(tailed, withoutP999, "p99_9");
+		expect(v.range).toBe("max");
+		expect(v.bars).toEqual(tailed);
+		expect(v.marks).toEqual(withoutP999);
+		expect(v.below).toBe(0);
+		expect(v.above).toBe(0);
+		expect(v.lowName).toBeNull();
+		expect(v.highName).toBeNull();
+		expect(v.lowNs).toBeNull();
+	});
+
+	test("empty bars return Max with nothing hidden at any range", () => {
+		for (const r of ["p99", "p99_9", "max"] as const) {
+			const v = bodyOf([], MARKS, r);
+			expect(v.range).toBe("max");
+			expect(v.bars).toEqual([]);
+			expect(v.below).toBe(0);
+			expect(v.above).toBe(0);
+		}
+	});
+
+	test("one bin and tied P99/P99.9: keeps the bin and hides P99.9 at P1–P99", () => {
+		const one: Bar[] = [{ lo: 100, hi: 110, count: 7 }];
+		const marks: Mark[] = [
+			{ name: "P50", ns: 105 },
+			{ name: "P99", ns: 108 },
+			{ name: "P99.9", ns: 108 },
+		];
+		const v = bodyOf(one, marks, "p99");
+		expect(v.range).toBe("p99");
+		expect(v.bars).toEqual(one);
+		expect(v.below).toBe(0);
+		expect(v.above).toBe(0);
+		expect(v.marks.map((m) => m.name)).toEqual(["P50", "P99"]);
+	});
+});
+
+describe("placeMarks", () => {
+	const CHAR = 6.7;
+	const GAP = 8;
+	/** Verifies that no two labels on the same row come within GAP px of each other. */
+	const overlapsOnRow = (placed: ReturnType<typeof placeMarks>["placed"], width: number) => {
+		const byRow = new Map<number, [number, number][]>();
+		for (const m of placed) {
+			const x = m.at * width;
+			const w = m.name.length * CHAR;
+			const span: [number, number] = m.flip ? [x - 4 - w, x] : [x, x + 4 + w];
+			const list = byRow.get(m.row) ?? [];
+			for (const [a, b] of list) if (!(span[1] + GAP <= a || span[0] >= b + GAP)) return true;
+			list.push(span);
+			byRow.set(m.row, list);
+		}
+		return false;
+	};
+
+	test("empty marks return no placed marks and 1 row", () => {
+		expect(placeMarks([], 800)).toEqual({ placed: [], rows: 1 });
+	});
+
+	test("well-spaced marks sit on row 0 without flipping", () => {
+		const { placed, rows } = placeMarks(
+			[
+				{ name: "P50", ns: 1, at: 0.1 },
+				{ name: "P90", ns: 2, at: 0.35 },
+				{ name: "P99", ns: 3, at: 0.65 },
+			],
+			800,
+		);
+		expect(rows).toBe(1);
+		expect(placed.every((m) => m.row === 0 && !m.flip)).toBe(true);
+		expect(overlapsOnRow(placed, 800)).toBe(false);
+	});
+
+	test("clustered marks (as in Max view) stack onto non-overlapping rows", () => {
+		const d = domainOf(BARS, MARKS, false);
+		const marks = MARKS.map((m) => ({ ...m, at: shareOf(m.ns, d, false) }));
+		const { placed, rows } = placeMarks(marks, 400);
+		expect(rows).toBeGreaterThan(1);
+		expect(placed).toHaveLength(MARKS.length);
+		expect(overlapsOnRow(placed, 400)).toBe(false);
+	});
+
+	test("co-located marks with identical at values take distinct rows", () => {
+		const { placed, rows } = placeMarks(
+			[
+				{ name: "P90", ns: 100, at: 0.4 },
+				{ name: "P95", ns: 100, at: 0.4 },
+				{ name: "P99", ns: 100, at: 0.4 },
+			],
+			800,
+		);
+		expect(rows).toBe(3);
+		expect(placed.map((m) => m.row)).toEqual([0, 1, 2]);
+		expect(overlapsOnRow(placed, 800)).toBe(false);
+	});
+
+	test("mark near the right edge flips left and stays clear of neighbours", () => {
+		const { placed } = placeMarks(
+			[
+				{ name: "P99", ns: 1, at: 0.92 },
+				{ name: "P99.9", ns: 2, at: 0.99 },
+			],
+			400,
+		);
+		const p999 = placed.find((m) => m.name === "P99.9")!;
+		expect(p999.flip).toBe(true);
+		expect(overlapsOnRow(placed, 400)).toBe(false);
+	});
+
+	test("mark near 0 or on a very narrow width never flips past x < 0", () => {
+		const narrow = placeMarks([{ name: "P99.9", ns: 1, at: 0.5 }], 40);
+		expect(narrow.placed[0]!.flip).toBe(false);
+		const atZero = placeMarks([{ name: "P50", ns: 1, at: 0 }], 800);
+		expect(atZero.placed[0]!.flip).toBe(false);
+		for (const width of [20, 40, 100, 300, 800]) {
+			const { placed } = placeMarks(
+				[
+					{ name: "P50", ns: 1, at: 0.01 },
+					{ name: "P90", ns: 2, at: 0.5 },
+					{ name: "P99.9", ns: 3, at: 0.99 },
+				],
+				width,
+			);
+			for (const m of placed) if (m.flip) expect(m.at * width - 4 - m.name.length * CHAR).toBeGreaterThanOrEqual(0);
+			expect(overlapsOnRow(placed, width)).toBe(false);
+		}
 	});
 });
 

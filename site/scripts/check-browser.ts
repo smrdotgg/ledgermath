@@ -116,14 +116,14 @@
  *     stream is still loading gives the request up.
  * 13. With a drawers pack, at desktop size, on /regions: the first drawer whose histogram (from its
  *     Series' own file, played as in 1) has a
- *     tail past P99 (its Range control offering P99, P99.9 and Max): in Log and in Linear, Max →
- *     P99 → P99.9 → Max, each pressed when chosen, P99.9's mark on the plot but at P99, the legend
- *     saying P99.9 throughout, a note of the ops left off at P99 and P99.9 when bins are and none
- *     at Max, at least two tick labels, every tick and mark inside the axis; then P99 chosen
- *     holds for the next cell's drawer, and P99.9 chosen shows Max on a cell without P99.9 and
- *     P99.9 again back on the first. Then at 390 px wide, in Log and Linear at each range: at least
+ *     tail past P99 (its Range control offering P1–P99, P0.1–P99.9 and Max): in Log and in Linear, Max →
+ *     P1–P99 → P0.1–P99.9 → Max, each pressed when chosen, P99.9's mark on the plot but at P1–P99, the legend
+ *     saying P99.9 throughout, a note of the ops left off at P1–P99 and P0.1–P99.9 when bins are and none
+ *     at Max, at least two tick labels, every tick and mark inside the axis; then P1–P99 chosen
+ *     holds for the next cell's drawer, and P0.1–P99.9 chosen shows Max on a cell without P99.9 and
+ *     P0.1–P99.9 again back on the first. Then at 390 px wide, in Log and Linear at each range: at least
  *     two tick labels, none clipped by the axis's edges and no two overlapping.
- * 14. With a drawers pack, at desktop size: P99 chosen in a drawer on /regions holds on its
+ * 14. With a drawers pack, at desktop size: P1–P99 chosen in a drawer on /regions holds on its
  *     operation page, reached in place by "Explore all variants →": the overlay of the checked
  *     rows' histograms (their Series' own files, played as in 1) shows P99 pressed.
  * 15. At both sizes, on /machines (when DIR has it): it loads sorted by $/hr, ascending, and only
@@ -1794,22 +1794,22 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 					return -1;
 				};
 				const at = await openWith(0, 3);
-				if (at < 0) throw new Error("no drawer on /regions offers P99, P99.9 and Max");
+				if (at < 0) throw new Error("no drawer on /regions offers P1–P99, P0.1–P99.9 and Max");
 				const shares = async (selector: string) => drawer.locator(selector).evaluateAll((els) => els.map((e) => parseFloat((e as HTMLElement).style.left)));
 				for (const scale of ["Log", "Linear"]) {
 					await drawer.locator('.seg[aria-label="Scale"]').getByRole("button", { name: scale, exact: true }).click();
-					for (const r of ["Max", "P99", "P99.9", "Max"]) {
+					for (const r of ["Max", "P1–P99", "P0.1–P99.9", "Max"]) {
 						const where = `/regions, cell ${at + 1}, ${scale}, ${r}`;
 						await range.getByRole("button", { name: r, exact: true }).click();
 						const pressed = await range.locator('button[aria-pressed="true"]').allTextContents();
 						if (pressed.join() !== r) seen.problems.push(`${where}: ${JSON.stringify(pressed)} pressed, not ${r}`);
 						const marks = (await drawer.locator(".hist-mark > span").allTextContents()).map((t) => t.trim());
 						if (!marks.includes("P99")) seen.problems.push(`${where}: no P99 mark on the plot`);
-						if (marks.includes("P99.9") === (r === "P99")) seen.problems.push(`${where}: P99.9's mark ${r === "P99" ? "on" : "off"} the plot`);
+						if (marks.includes("P99.9") === (r === "P1–P99")) seen.problems.push(`${where}: P99.9's mark ${r === "P1–P99" ? "on" : "off"} the plot`);
 						if (!(await drawer.locator(".hist-legend").textContent())?.includes("P99.9")) seen.problems.push(`${where}: the legend does not say P99.9`);
 						const note = drawer.locator(".hist-hidden");
 						if (r === "Max" && (await note.count()) > 0) seen.problems.push(`${where}: a note of hidden ops at Max`);
-						if (r === "P99" && !/above P99 hidden$/.test(((await note.textContent({ timeout: 2000 }).catch(() => "")) ?? "").trim())) seen.problems.push(`${where}: no note of the ops above P99 hidden`);
+						if (r === "P1–P99" && !/(below P1|above P99).*hidden$/.test(((await note.textContent({ timeout: 2000 }).catch(() => "")) ?? "").trim())) seen.problems.push(`${where}: no note of the ops outside P1–P99 hidden`);
 						const ticks = await shares(".hist-axis > span");
 						if (ticks.length < 2) seen.problems.push(`${where}: ${ticks.length} tick labels`);
 						for (const v of [...ticks, ...(await shares(".hist-mark"))]) if (!(v >= 0 && v <= 100)) seen.problems.push(`${where}: a tick or mark at ${v}%, outside the axis`);
@@ -1819,7 +1819,7 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 					const pressed = await range.locator('button[aria-pressed="true"]').allTextContents();
 					if (pressed.join() !== want) seen.problems.push(`${where}: ${JSON.stringify(pressed)} pressed, not ${want}`);
 				};
-				await range.getByRole("button", { name: "P99", exact: true }).click();
+				await range.getByRole("button", { name: "P1–P99", exact: true }).click();
 				let next = -1;
 				let fallback = -1;
 				let lastClicked = at;
@@ -1844,20 +1844,20 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 						await histogramSettled(drawer);
 					}
 				}
-				if (next < 0) throw new Error("no second drawer on /regions offers P99 and Max");
-				await pressedIs("P99", `/regions, cell ${next + 1}, after P99 was chosen in cell ${at + 1}`);
+				if (next < 0) throw new Error("no second drawer on /regions offers P1–P99 and Max");
+				await pressedIs("P1–P99", `/regions, cell ${next + 1}, after P1–P99 was chosen in cell ${at + 1}`);
 				await cells.nth(at).click();
-				await range.getByRole("button", { name: "P99.9", exact: true }).click();
+				await range.getByRole("button", { name: "P0.1–P99.9", exact: true }).click();
 				await cells.nth(next).click();
 				const lacks = (await range.locator("button").count()) === 2;
-				await pressedIs(lacks ? "Max" : "P99.9", `/regions, cell ${next + 1}, after P99.9 was chosen in cell ${at + 1}`);
+				await pressedIs(lacks ? "Max" : "P0.1–P99.9", `/regions, cell ${next + 1}, after P0.1–P99.9 was chosen in cell ${at + 1}`);
 				await cells.nth(at).click();
-				await pressedIs("P99.9", `/regions, cell ${at + 1}, chosen at P99.9 and opened again`);
+				await pressedIs("P0.1–P99.9", `/regions, cell ${at + 1}, chosen at P0.1–P99.9 and opened again`);
 				// At 390 px wide: every tick label inside the axis, none overlapping another.
 				await page.setViewportSize(SIZES[1]!.viewport);
 				for (const scale of ["Log", "Linear"]) {
 					await drawer.locator('.seg[aria-label="Scale"]').getByRole("button", { name: scale, exact: true }).click();
-					for (const r of ["Max", "P99", "P99.9"]) {
+					for (const r of ["Max", "P1–P99", "P0.1–P99.9"]) {
 						const where = `/regions at 390 px, cell ${at + 1}, ${scale}, ${r}`;
 						await range.getByRole("button", { name: r, exact: true }).click();
 						const found = await drawer.locator(".hist-axis").evaluate((axis) => {
@@ -1875,11 +1875,11 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 			} catch (error) {
 				seen.problems.push(`the histogram's range failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
-			results.push({ name: "/regions: a drawer's histogram at P99, P99.9 and Max, in Log and Linear, the choice kept; its ticks clear at 390 px", problems: seen.problems });
+			results.push({ name: "/regions: a drawer's histogram at P1–P99, P0.1–P99.9 and Max, in Log and Linear, the choice kept; its ticks clear at 390 px", problems: seen.problems });
 			await context.close();
 		});
 
-		// The range is the tab's: P99 chosen in a drawer on /regions holds on the operation page's overlay.
+		// The range is the tab's: P1–P99 chosen in a drawer on /regions holds on the operation page's overlay.
 		if (pack) add(async (results) => {
 			const context = await browser.newContext({ viewport: SIZES[0]!.viewport, reducedMotion: "reduce" });
 			const page = await context.newPage();
@@ -1895,12 +1895,12 @@ export async function checkBrowser(dir: string): Promise<{ name: string; problem
 				for (let i = 0; i < (await cells.count()) && !chosen; i++) {
 					await cells.nth(i).click();
 					await histogramSettled(drawer);
-					const p99 = drawer.locator('.seg[aria-label="Range"]').getByRole("button", { name: "P99", exact: true });
+					const p99 = drawer.locator('.seg[aria-label="Range"]').getByRole("button", { name: "P1–P99", exact: true });
 					if ((await p99.count()) === 0) continue;
 					await p99.click();
 					chosen = true;
 				}
-				if (!chosen) throw new Error("no drawer on /regions offers P99");
+				if (!chosen) throw new Error("no drawer on /regions offers P1–P99");
 				await page.evaluate(() => ((window as unknown as { __smoke: number }).__smoke = 1));
 				const explore = drawer.getByRole("link", { name: "Explore all variants →" }).first();
 				const href = await explore.getAttribute("href", { timeout: 10000 });
