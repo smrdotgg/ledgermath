@@ -9,6 +9,7 @@ import { exactly } from "../home/format";
 import { colorOf, latencyLane, type Race, raceTexts, rateLane } from "../race/lanes";
 import type { Direction, SortValue } from "../tables/sort";
 import { type Cell, type Fig, FIGURE_FIRST, figureSortValue, groupName, hostTitle, isFig, leadLabel, PERCENTILES, phaseTitle, rowCells, SPREAD, spreadTitle, sweepCurves, noP99Note, omittedNote, sweepTitle, tailTitle, time, valueLabel, configLines, spreadSubtitle } from "../op/said";
+import { buildSaturationModel, SATURATION_HEADING, saturationKnownTexts, saturationKnownTitles } from "../op/saturation";
 
 export type Units = Pick<OpData, "cost" | "per" | "perCount">;
 
@@ -156,7 +157,7 @@ export const opLinkText = (benchmark: string) => `${opMeta(benchmark).title} (${
  */
 export function knownWords(show: ShowdownData, machines: readonly Parameters<typeof hostTitle>[0][]): { texts: Set<string>; titles: Set<string> } {
 	const def = SHOWDOWNS.find((s) => s.slug === show.slug)!;
-	const texts = new Set<string>([show.title, show.lede, ...Object.values(COLUMN_HEAD), ...PERCENTILES, ...SPREAD, "Tail: P50 → P99.9", "Saturation: throughput against P99", "each phase's own P50, one scale", "No Series in this filter has both a rate and a P99.", LADDER_SUBTITLE]);
+	const texts = new Set<string>([show.title, show.lede, ...Object.values(COLUMN_HEAD), ...PERCENTILES, ...SPREAD, "Tail: P50 → P99.9", "Saturation: throughput against P99", SATURATION_HEADING, "each phase's own P50, one scale", "No Series in this filter has both a rate and a P99.", LADDER_SUBTITLE]);
 	const titles = new Set<string>(["Each phase's own P50 median"]);
 	const words = statusWords(statusOf(show));
 	texts.add(words.line);
@@ -204,10 +205,14 @@ export function knownWords(show: ShowdownData, machines: readonly Parameters<typ
 		if (section.sweep) {
 			const op = section.sweep.op;
 			const filter = sweepFilter(op);
-			const { curves, total } = sweepCurves(op, op.rows, sweepChecked(show, section));
+			const checked = sweepChecked(show, section);
+			const { curves, total } = sweepCurves(op, op.rows, checked);
 			if (total > curves.length) texts.add(omittedNote(curves.length, total));
 			const missing = noP99Note(op, op.rows, filter);
 			if (missing) texts.add(missing);
+			const model = buildSaturationModel(op, op.rows, filter, checked);
+			for (const t of saturationKnownTexts(model, op)) texts.add(t);
+			for (const t of saturationKnownTitles(model, op)) titles.add(t);
 			for (const row of op.rows) {
 				titles.add(sweepTitle(op, row, filter));
 				texts.add(groupName(op, row, filter));
