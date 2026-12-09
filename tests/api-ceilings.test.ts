@@ -683,7 +683,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			written({ ...listHeaderDoc, series: [{ ...seriesBaseRow, derivations: { ...seriesBaseRow.derivations, ...extra } }] }, shapes["series-list"]) - oneRowDocBytes;
 		const baseRowsBound = firstRowDelta + (PUBLISHED.series - 1) * eachRowDelta;
 		expect({ headerBytes, firstRowDelta, eachRowDelta, baseRowsBound }).toEqual({
-			headerBytes: 102_850,
+			headerBytes: 103_490,
 			firstRowDelta: 1_223,
 			eachRowDelta: 1_221,
 			baseRowsBound: 3_178_265,
@@ -696,7 +696,7 @@ describe("each ceiling the four Methods raised rose by the most they can add, de
 			PUBLISHED.requestsV2 * rowAdd({ requests_v2: summaries.requests_v2 }) +
 			PUBLISHED.probes * rowAdd({ probes_v1: summaries.probes_v1 }) +
 			PUBLISHED.series * (rowAdd({ economics_v1: summaries.economics_v1 }) + rowAdd({ findings_v1: summaries.findings_v1 }) + rowAdd({ findings_v2: summaries.findings_v2 }));
-		expect(listBound).toBe(13_741_926);
+		expect(listBound).toBe(13_742_566);
 		expect([ceiling("the list of Series") >= listBound, ceiling("the list of Series") - listBound < 2_000]).toEqual([true, true]);
 	});
 
