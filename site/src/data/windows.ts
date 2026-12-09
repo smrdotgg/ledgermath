@@ -1,7 +1,6 @@
 /**
  * Sliding windows on the site: which windows a tree gives, the tree as one window sees it, and the
- * flags a figure's P50 carries in a window (an anomaly Method findings v2 found in it, or more than
- * one Group of Runs).
+ * flags a figure's P50 carries in a window (an anomaly Method findings v2 found in it).
  *
  * The API's layout 4 publishes four fixed sliding windows (1d, 7d, 30d, 365d) anchored to the
  * newest Run (scripts/lib/api-windows.ts): v1/windows/<window>.json gives, for every Series, each
@@ -109,9 +108,10 @@ export function overlaps(span: { started_at?: string | null; ended_at?: string |
 
 /**
  * A flag beside a figure's P50: an escalated anomaly (a cloud step, a transient spike, a code or
- * kernel shift, a cloud drift), levels no recorded fact tells apart (multimodal), or quietly, more
- * than one Group of Runs. `t` is its words, `h` its title (its figures, rounded: /findings gives every digit), `f`
- * the finding it is of, `g` the Group it is of, `n` its Groups (a "groups" flag).
+ * kernel shift, a cloud drift) or levels no recorded fact tells apart (multimodal). `"groups"` is
+ * kept on `FlagKind` for neutral `.flag-groups` badges (e.g. `best_value` in the drawer). `t` is
+ * its words, `h` its title (its figures, rounded: /findings gives every digit), `f` the finding
+ * it is of, `g` the Group it is of.
  */
 export type FlagKind = "step" | "spike" | "shift" | "drift" | "modes" | "groups";
 export type Flag = { k: FlagKind; t: string; h: string; f?: string; g?: string; n?: string[] };
@@ -184,12 +184,11 @@ function modesFlag(f: Loose): Flag {
 
 /**
  * A Series' flags in a window: its findings v2 that overlap the window (FINDINGS, already
- * filtered), and its Groups in the window (GROUPS: their IDs when the window gives them, else
- * their count). At most one escalated flag (ESCALATED's order, then the newest), naming the others
- * in its title; a multimodal one; and, when neither escalated flag explains it, more than one
- * Group as a quiet "N groups".
+ * filtered). At most one escalated flag (ESCALATED's order, then the newest), naming the others
+ * in its title, plus a multimodal flag when present. Multiple Groups without a finding emit no
+ * flag; Group counts stay visible inside the drawer's GroupStrip.
  */
-export function flagsOf(findings: readonly Loose[], groups: readonly string[] | number, where: string): Flag[] {
+export function flagsOf(findings: readonly Loose[], _groups: readonly string[] | number, where: string): Flag[] {
 	const out: Flag[] = [];
 	const escalated = ESCALATED.flatMap((e) =>
 		findings
@@ -206,12 +205,6 @@ export function flagsOf(findings: readonly Loose[], groups: readonly string[] | 
 	}
 	const modes = findings.find((f) => f.kind === "multimodal_levels");
 	if (modes) out.push(modesFlag(modes));
-	const n = typeof groups === "number" ? groups : groups.length;
-	if (!lead && n > 1) {
-		const ids = typeof groups === "number" ? [] : [...groups];
-		const named = ids.length > 0 ? ` (${ids.join(", ")})` : "";
-		out.push({ k: "groups", t: `${formatCount(n).full} groups`, h: `${formatCount(n).full} groups of Runs in ${where}${named}: a split fact (the binary, the kernel, the image, the CPU, the runner, …) changed between them, so this P50 pools Runs of different setups.`, ...(ids.length > 0 ? { n: ids } : {}) });
-	}
 	return out;
 }
 

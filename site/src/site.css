@@ -183,7 +183,7 @@ h1 .line { display: flex; align-items: baseline; white-space: nowrap; }
 /* A switch with nothing to switch (/regions' race controls, held in place with no race): muted, whatever it was pressed to or pointed at. */
 .seg button:disabled, .seg button:disabled:is(:hover, :focus-visible, [aria-pressed="true"]) { color: var(--muted); background: none; border-color: var(--off); cursor: default; }
 
-/* The table: single-line rows for fast scanning; sticky header on desktop; a row's drawer opens beneath it. */
+/* The table: rows for fast scanning (the timetable's badges sit on a sub-line under the name); sticky header on desktop; a row's drawer opens beneath it. */
 .scroll { margin-top: 1.5rem; }
 @media (max-width: 60rem) { .scroll { overflow-x: auto; } }
 .scroll:focus-visible { outline: 1px solid var(--rule); outline-offset: .5rem; }
@@ -196,19 +196,19 @@ th:first-child, td:first-child { padding-left: 0; text-align: left; }
 .tt .c-rate { width: 6.75rem; }
 .tt .c-cost { width: 11.5rem; }
 .tt .c-host { width: 7.5rem; }
-.tt th, .tt td { padding: .48rem 0 .48rem .85rem; vertical-align: middle; }
+.tt th, .tt td { padding: .52rem 0 .52rem .85rem; vertical-align: top; }
 .tt th:first-child, .tt td:first-child { padding-left: 0; }
-.tt thead th { position: sticky; top: 0; z-index: 3; background: var(--bg); padding-top: .55rem; padding-bottom: .55rem; color: var(--muted); font-size: .8125rem; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--rule); }
+.tt thead th { position: sticky; top: 0; z-index: 3; background: var(--bg); padding-top: .55rem; padding-bottom: .55rem; color: var(--muted); font-size: .8125rem; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--rule); vertical-align: middle; }
 .tt thead th:first-child { text-align: left; }
 .section th { padding-top: 1.75rem; padding-bottom: .4rem; color: var(--muted); font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; border-bottom: 1px solid var(--rule); }
-.tt .section th { padding-top: 1.5rem; }
+.tt .section th { padding-top: 1.5rem; vertical-align: middle; }
 .section span { position: sticky; left: 0; }
 tbody:first-of-type .section th { padding-top: 0; }
 .tt tbody:first-of-type .section th { padding-top: 1rem; }
-.tt .row > * { border-bottom: 1px solid var(--off); }
+.tt .row > * { border-bottom: 1px solid var(--off); line-height: 1.35; }
 .tt .row.can { cursor: pointer; }
 .tt .row.can:hover > *, .tt .row.open > * { background: color-mix(in srgb, var(--fg) 5%, transparent); }
-.tt .row th { text-align: left; overflow: hidden; }
+.tt .row th { text-align: left; overflow: visible; }
 .op-cell { display: flex; align-items: baseline; gap: .5rem; min-width: 0; }
 .chev { flex: none; width: .75rem; color: var(--muted); font-size: .75rem; line-height: 1; display: inline-block; transition: transform .15s, color .15s; }
 .row.can:hover .chev { color: var(--fg); }
@@ -220,6 +220,14 @@ tbody:first-of-type .section th { padding-top: 0; }
 .tt .row.dim > * { color: var(--muted); }
 .badges { display: inline-flex; align-items: center; gap: .3rem; min-width: 0; overflow: hidden; }
 .badge { flex: none; font-size: .6875rem; line-height: 1.35; color: var(--muted); background: color-mix(in srgb, var(--fg) 4%, transparent); border: 1px solid var(--off); padding: .05rem .35rem; white-space: nowrap; }
+/* The timetable's operation cell: the name on line 1, its badges as a quiet sub-line beneath that wraps rather than clips.
+   The figures in the other cells sit level with line 1. Scoped to .tt: /op, /compare and /machines keep their pills. */
+.tt .op-cell { display: flex; flex-wrap: nowrap; align-items: baseline; gap: .5rem; min-width: 0; }
+.tt .op-stack { flex: 1 1 auto; display: flex; flex-direction: column; align-items: flex-start; gap: .12rem; min-width: 0; }
+.tt .op { max-width: 100%; white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
+.tt .badges { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0; max-width: 100%; overflow: visible; line-height: 1.35; }
+.tt .badge { flex: none; font-size: .72rem; line-height: 1.35; color: var(--muted); background: none; border: 0; padding: 0; white-space: nowrap; }
+.tt .badge + .badge::before { content: "·"; margin: 0 .35rem; color: var(--rule); }
 .num .u { color: var(--muted); font-size: .8125rem; }
 .mult { margin-left: .4rem; font-size: .6875rem; padding: .05rem .28rem; border: 1px solid var(--rule); color: var(--muted); }
 .wide .mult { color: var(--bg); background: var(--fg); border-color: var(--fg); }

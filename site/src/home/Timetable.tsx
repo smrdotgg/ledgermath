@@ -231,12 +231,16 @@ export function Timetable(props: { data: PageData; timetable: readonly Timetable
 							<span class="chev" aria-hidden="true">
 								{cell() ? "▸" : ""}
 							</span>
-							<button type="button" class="op" aria-expanded={isOpen() ? "true" : "false"} aria-controls={`drawer-${row.key}`} disabled={!cell()}>
-								{row.label}
-							</button>
-							<span class="badges">
-								<For each={row.badges}>{(b) => <StateBadge text={b} />}</For>
-							</span>
+							<div class="op-stack">
+								<button type="button" class="op" aria-expanded={isOpen() ? "true" : "false"} aria-controls={`drawer-${row.key}`} disabled={!cell()}>
+									{row.label}
+								</button>
+								<Show when={row.badges.length > 0}>
+									<span class="badges">
+										<For each={row.badges}>{(b) => <StateBadge text={b} />}</For>
+									</span>
+								</Show>
+							</div>
 						</div>
 					</th>
 					<td class="num">
