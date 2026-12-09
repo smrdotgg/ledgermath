@@ -267,7 +267,7 @@ Each finding includes an `id`, `severity` (`high`, `medium`, or `info`), `summar
 Method `findings` v2 emits six deterministic, dated full-timeline finding kinds. Every finding carries UTC `started_at` and `ended_at` timestamps from its underlying Runs, allowing exact overlap filtering against sliding windows.
 
 - `code_or_kernel_shift`: Median shifted across a binary or kernel change between groups, dated to the after group's counted Runs.
-- `cloud_step`: Permanent contiguous mid-group step-change with unchanged split facts that stays detected as newer Runs arrive, dated to the post-step regime's counted Runs.
+- `cloud_step`: Sustained contiguous mid-group step change with unchanged split facts that stays detected as newer Runs arrive, dated to the post-step regime's counted Runs.
 - `cloud_drift`: Recent tail or newest Run moved away from baseline inside a group not explained by `cloud_step` or interleaved `multimodal_levels`, dated to the tail Runs.
 - `transient_spike`: Isolated anomalous burst of 1 to 8 Runs inside a group that later recovered to normal baseline, dated to the burst's first and last Runs.
 - `multimodal_levels`: Two or three truly interleaved performance levels inside one group with no recorded difference, dated to the group's counted Runs.

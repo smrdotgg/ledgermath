@@ -32,7 +32,7 @@
       "required": ["code_or_kernel_shift", "cloud_step", "cloud_drift", "transient_spike", "multimodal_levels", "best_value"],
       "properties": {
         "code_or_kernel_shift": { "description": "Shifts across a change of binary or kernel listed.", "type": "integer", "minimum": 0 },
-        "cloud_step": { "description": "Permanent contiguous mid-group step-changes listed.", "type": "integer", "minimum": 0 },
+        "cloud_step": { "description": "Sustained contiguous mid-group step changes listed.", "type": "integer", "minimum": 0 },
         "cloud_drift": { "description": "Recent tail drifts within one group listed.", "type": "integer", "minimum": 0 },
         "transient_spike": { "description": "Recovered transient bursts within one group listed.", "type": "integer", "minimum": 0 },
         "multimodal_levels": { "description": "Interleaved multi-level groups listed.", "type": "integer", "minimum": 0 },
@@ -132,7 +132,7 @@
         {
           "if": { "properties": { "kind": { "const": "cloud_step" } }, "required": ["kind"] },
           "then": {
-            "description": "A permanent contiguous mid-group step-change.",
+            "description": "A sustained contiguous mid-group step change.",
             "required": ["group", "direction", "pct_change", "variance_explained", "before", "after"],
             "properties": {
               "id": true, "kind": true, "severity": true, "started_at": true, "ended_at": true, "series_id": true, "url": true, "benchmark": true, "params": true, "build": true, "service": true, "target": true, "summary": true,
