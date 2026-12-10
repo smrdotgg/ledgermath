@@ -24,19 +24,28 @@
  *     meanwhile; that stops the job too (addFile, scripts/lib/runs-repository.ts).
  *
  * Run twice, the second run adds nothing. It does not commit: the workflow does.
- * Credentials for --bucket come from the environment (scripts/lib/bucket.ts).
+ * Credentials for --bucket come from the environment (scripts/lib/bucket.ts),
+ * and --bucket wraps S3Bucket in retryingBucket so transient S3/connection
+ * failures are retried cleanly per listing page and per GET.
  */
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { type Bucket, type BucketObject, DirectoryBucket, md5Of, S3Bucket } from "./lib/bucket";
+import { type Bucket, type BucketObject, DirectoryBucket, md5Of, retryingBucket, S3Bucket } from "./lib/bucket";
 import { addFile, lstatOrNull, RUNS_BUCKET_REGION, symlinkOnPath } from "./lib/runs-repository";
 
 /** What is copied, and the only shape a key under those prefixes may have. */
 export const COPIED_PREFIXES = ["runs/", "boots/"] as const;
+/** Bucket GETs in flight at once, by default. */
+export const READS_IN_FLIGHT = 16;
 const KEY = /^(runs|boots)\/[0-9]{4}\/[0-9]{2}\/[0-9]{2}\/[0-9A-Za-z][0-9A-Za-z_.-]*\.json$/;
+
+export interface CopyRunsOptions {
+	/** Bucket GETs in flight at once, at most (default READS_IN_FLIGHT). */
+	concurrency?: number;
+}
 
 export interface CopyResult {
 	/** Keys written, in key order. */
@@ -65,19 +74,34 @@ export class CopyRefused extends Error {
 	}
 }
 
-type Comparison = "same" | "differs" | "gone";
-
-async function compareWithBucket(bucket: Bucket, object: BucketObject, path: string): Promise<Comparison> {
-	const local = readFileSync(path);
-	if (local.length !== object.size) return "differs";
-	// A matching ETag shows the bytes are the object's; a different one shows nothing.
-	if (object.etag !== null && md5Of(local) === object.etag) return "same";
-	const remote = await bucket.get(object.key);
-	if (remote === null) return "gone";
-	return Buffer.from(remote).equals(local) ? "same" : "differs";
+/**
+ * Runs `each` for every index in [0, count), at most `concurrency` at a time.
+ * On the first thrown error no further item is started, those already in flight
+ * finish cleanly, and that first failure is thrown.
+ */
+async function eachAtMost(count: number, concurrency: number, each: (index: number) => Promise<void>): Promise<void> {
+	let next = 0;
+	const failures: unknown[] = [];
+	const worker = async (): Promise<void> => {
+		while (failures.length === 0 && next < count) {
+			const index = next++;
+			try {
+				await each(index);
+			} catch (error) {
+				failures.push(error);
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(concurrency, count) }, worker));
+	if (failures.length > 0) throw failures[0];
 }
 
-export async function copyRuns(bucket: Bucket, repository: string): Promise<CopyResult> {
+export async function copyRuns(bucket: Bucket, repository: string, options: CopyRunsOptions = {}): Promise<CopyResult> {
+	const concurrency = options.concurrency ?? READS_IN_FLIGHT;
+	if (!(Number.isInteger(concurrency) && concurrency >= 1)) {
+		throw new Error(`concurrency must be a whole number of at least 1, not ${concurrency}`);
+	}
+
 	const objects: BucketObject[] = [];
 	for (const prefix of COPIED_PREFIXES) objects.push(...(await bucket.list(prefix)));
 	objects.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -95,32 +119,59 @@ export async function copyRuns(bucket: Bucket, repository: string): Promise<Copy
 	if (problems.length > 0) throw new CopyRefused(problems);
 
 	const toAdd: BucketObject[] = [];
+	const toCompare: Array<{ index: number; object: BucketObject; local: Buffer }> = [];
+	const existingProblems = new Array<string | undefined>(shaped.length);
 	let same = 0;
-	for (const object of shaped) {
+	for (let i = 0; i < shaped.length; i++) {
+		const object = shaped[i] as BucketObject;
 		const path = join(repository, object.key);
 		if (lstatOrNull(path) === null) {
 			toAdd.push(object);
 			continue;
 		}
-		const comparison = await compareWithBucket(bucket, object, path);
-		if (comparison === "same") same++;
-		else if (comparison === "gone") problems.push(`${object.key}: listed, but gone when fetched to compare`);
-		else problems.push(`${object.key}: the repository's file differs from the bucket's`);
+		const local = readFileSync(path);
+		if (local.length !== object.size) {
+			existingProblems[i] = `${object.key}: the repository's file differs from the bucket's`;
+			continue;
+		}
+		// A matching ETag shows the bytes are the object's; a different one shows nothing.
+		if (object.etag !== null && md5Of(local) === object.etag) {
+			same++;
+			continue;
+		}
+		toCompare.push({ index: i, object, local });
+	}
+	await eachAtMost(toCompare.length, concurrency, async (pos) => {
+		const { index, object, local } = toCompare[pos] as { index: number; object: BucketObject; local: Buffer };
+		const remote = await bucket.get(object.key);
+		if (remote === null) existingProblems[index] = `${object.key}: listed, but gone when fetched to compare`;
+		else if (Buffer.from(remote).equals(local)) same++;
+		else existingProblems[index] = `${object.key}: the repository's file differs from the bucket's`;
+	});
+	for (const problem of existingProblems) {
+		if (problem !== undefined) problems.push(problem);
 	}
 	if (problems.length > 0) throw new CopyRefused(problems);
 
 	// Everything is fetched and checked before anything is written.
-	const fetched: Array<{ key: string; bytes: Uint8Array }> = [];
-	for (const object of toAdd) {
+	const fetchedBytes = new Array<Uint8Array | undefined>(toAdd.length);
+	const fetchProblems = new Array<string | undefined>(toAdd.length);
+	await eachAtMost(toAdd.length, concurrency, async (i) => {
+		const object = toAdd[i] as BucketObject;
 		const bytes = await bucket.get(object.key);
-		if (bytes === null) problems.push(`${object.key}: listed, but gone when fetched`);
-		else if (bytes.length !== object.size) problems.push(`${object.key}: fetched ${bytes.length} bytes, but the listing says ${object.size}`);
-		else fetched.push({ key: object.key, bytes });
+		if (bytes === null) fetchProblems[i] = `${object.key}: listed, but gone when fetched`;
+		else if (bytes.length !== object.size) fetchProblems[i] = `${object.key}: fetched ${bytes.length} bytes, but the listing says ${object.size}`;
+		else fetchedBytes[i] = bytes;
+	});
+	for (const problem of fetchProblems) {
+		if (problem !== undefined) problems.push(problem);
 	}
 	if (problems.length > 0) throw new CopyRefused(problems);
 
 	const added: string[] = [];
-	for (const { key, bytes } of fetched) {
+	for (let i = 0; i < toAdd.length; i++) {
+		const { key } = toAdd[i] as BucketObject;
+		const bytes = fetchedBytes[i] as Uint8Array;
 		let outcome: "added" | "appeared";
 		try {
 			outcome = addFile(repository, key, bytes);
@@ -145,11 +196,13 @@ async function main(): Promise<void> {
 		console.error("usage: bun scripts/copy-runs.ts (--bucket NAME [--region R] | --from-directory DIR) REPOSITORY");
 		process.exit(2);
 	}
-	const bucket: Bucket = values.bucket
-		? new S3Bucket(values.bucket, values.region ?? RUNS_BUCKET_REGION)
-		: new DirectoryBucket(values["from-directory"] as string);
-	const result = await copyRuns(bucket, repository);
+	const retrying = values.bucket ? retryingBucket(new S3Bucket(values.bucket, values.region ?? RUNS_BUCKET_REGION), { inFlight: READS_IN_FLIGHT }) : null;
+	const bucket: Bucket = retrying ?? new DirectoryBucket(values["from-directory"] as string);
+	const result = await copyRuns(bucket, repository, { concurrency: READS_IN_FLIGHT });
 	for (const key of result.added) console.log(`added ${key}`);
+	if (retrying !== null && retrying.retried() > 0) {
+		console.log(`requests to ${bucket.name} made again after a failure that may pass: ${retrying.retried()} (each is logged above, with why)`);
+	}
 	console.log(`${result.added.length} added, ${result.same} already held and the same, from ${bucket.name}`);
 }
 
