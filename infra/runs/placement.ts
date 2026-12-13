@@ -13,7 +13,7 @@
 import scheduleFile from "../../schedule.json";
 
 import { type ScheduledEvent, scheduledEvent } from "./launch-event";
-import { type Arch, type AzTarget, DEFAULT_RUN_MINUTES, parseSchedule, type PeerScope, peerScopes, type RemoteTarget, type Schedule, type Target, targetArch, targetRunMinutes, type TargetVolume } from "./schedule";
+import { type Arch, type AzTarget, DAYS_OF_WEEK, type DayOfWeek, DEFAULT_RUN_MINUTES, parseSchedule, type PeerScope, peerScopes, type RemoteTarget, type Schedule, type Target, targetArch, targetRunMinutes, type TargetVolume } from "./schedule";
 import { isScheduledStage } from "./stages";
 
 /** schedule.json, checked. */
@@ -83,6 +83,15 @@ function pascal(instanceType: string): string {
 		.join("");
 }
 
+/** Build an EventBridge Scheduler UTC cron expression for a target's boot minute, hours, and optional days of week. */
+function launchCron(minute: string, hours: number[], daysOfWeek?: readonly DayOfWeek[]): `cron(${string})` {
+	if (daysOfWeek === undefined || daysOfWeek.length === DAYS_OF_WEEK.length) {
+		return `cron(${Number(minute)} ${hours.join(",")} * * ? *)`;
+	}
+	const sortedDays = DAYS_OF_WEEK.filter((day) => daysOfWeek.includes(day));
+	return `cron(${Number(minute)} ${hours.join(",")} ? * ${sortedDays.join(",")} *)`;
+}
+
 /**
  * The launch schedules of some targets. A cron expression has one list of
  * minutes and one list of hours and fires at every pair, so a target's boots
@@ -109,7 +118,7 @@ export function launchSchedules(
 				instanceType: target.instance_type,
 				zone: target.zone,
 				boots,
-				expression: `cron(${Number(minute)} ${hours.join(",")} * * ? *)`,
+				expression: launchCron(minute, hours, target.days_of_week_utc),
 				event: scheduledEvent(target.instance_type),
 			});
 		}
@@ -127,7 +136,7 @@ export function launchSchedules(
 				instanceType: target.instance_type,
 				zone: target.zone,
 				boots,
-				expression: `cron(${Number(minute)} ${hours.join(",")} * * ? *)`,
+				expression: launchCron(minute, hours, target.days_of_week_utc),
 				event: scheduledEvent(target.instance_type, target.zone),
 			});
 		}
@@ -145,7 +154,7 @@ export function launchSchedules(
 				instanceType: target.instance_type,
 				zone: target.zone,
 				boots,
-				expression: `cron(${Number(minute)} ${hours.join(",")} * * ? *)`,
+				expression: launchCron(minute, hours, target.days_of_week_utc),
 				event: scheduledEvent(target.instance_type, target.zone),
 			});
 		}

@@ -25,8 +25,8 @@
 
 import { S3Refused, STAMP_KEY, type WrittenAt } from "./api-upload";
 
-/** The age of v1/index.json past which a check raises the alarm: 14 hours. */
-export const MAX_PUBLISH_AGE_MS = 14 * 3_600_000;
+/** The age of v1/index.json past which a check raises the alarm: 50 hours (2 * 24h + 2h). */
+export const MAX_PUBLISH_AGE_MS = 50 * 3_600_000;
 
 /** One try of the read; the whole check, in its child, is killed after CHECK_BUDGET_MS (scripts/alarm.ts). */
 export const ATTEMPT_MS = 4_000;

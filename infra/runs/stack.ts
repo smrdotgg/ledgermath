@@ -773,7 +773,9 @@ export async function runsStack() {
 		},
 	});
 
-	// Daily seeder for aged read-once S3 objects across all 7 fixture buckets.
+	// Weekly seeder for aged read-once S3 objects across all 7 fixture buckets
+	// (Fridays at 00:05 UTC, 2 days before Sunday's c8gn.8xlarge aged runs; SST
+	// logical name kept as SeedAgedS3Daily so the schedule updates in place).
 	const allAgedBucketEntries = [
 		$resolve({ region: RUNS_REGION, bucket: fixturesBucket.name }),
 		...[...remoteFixturesBuckets.entries()].map(([region, b]) => $resolve({ region, bucket: b.bucket })),

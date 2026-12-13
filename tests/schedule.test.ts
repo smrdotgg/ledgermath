@@ -22,6 +22,7 @@ import {
 	appliesToAzTarget,
 	BOX_WINDOW_MINUTES,
 	bootVcpus,
+	DAYS_OF_WEEK,
 	DEFAULT_RUN_MINUTES,
 	MAX_BOX_AGE_MINUTES,
 	MAX_EXTENDED_BOX_AGE_MINUTES,
@@ -84,33 +85,33 @@ describe("schedule.json", () => {
 		expect(scheduleProblems(FILE)).toEqual([]);
 	});
 
-	test("launches the five v1 targets in us-east-2c four times a day each, with c6i.8xlarge staggered into wave 3 away from c8gn.24xlarge", () => {
+	test("launches the five v1 targets in us-east-2c on their assigned weekly days, with c6i.8xlarge staggered into wave 3 away from c8gn.24xlarge", () => {
 		expect(FILE.targets.slice(0, 5)).toEqual([
-			{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["04:30", "10:30", "16:30", "22:30"] },
-			{ instance_type: "m5.large", vcpus: 2, zone: "us-east-2c", boots_utc: ["00:35", "06:35", "12:35", "18:35"] },
-			{ instance_type: "c8i.2xlarge", vcpus: 8, zone: "us-east-2c", boots_utc: ["00:40", "06:40", "12:40", "18:40"] },
-			{ instance_type: "c8a.2xlarge", vcpus: 8, zone: "us-east-2c", boots_utc: ["00:45", "06:45", "12:45", "18:45"] },
-			{ instance_type: "i4i.2xlarge", vcpus: 8, zone: "us-east-2c", boots_utc: ["00:50", "06:50", "12:50", "18:50"] },
+			{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["04:30", "10:30", "16:30", "22:30"], days_of_week_utc: ["FRI"] },
+			{ instance_type: "m5.large", vcpus: 2, zone: "us-east-2c", boots_utc: ["00:35", "06:35", "12:35", "18:35"], days_of_week_utc: ["SUN"] },
+			{ instance_type: "c8i.2xlarge", vcpus: 8, zone: "us-east-2c", boots_utc: ["00:40", "06:40", "12:40", "18:40"], days_of_week_utc: ["SAT"] },
+			{ instance_type: "c8a.2xlarge", vcpus: 8, zone: "us-east-2c", boots_utc: ["00:45", "06:45", "12:45", "18:45"], days_of_week_utc: ["WED"] },
+			{ instance_type: "i4i.2xlarge", vcpus: 8, zone: "us-east-2c", boots_utc: ["00:50", "06:50", "12:50", "18:50"], days_of_week_utc: ["MON"] },
 		]);
 	});
 
-	test("launches the remaining v1 wave-2 types and all six v2 flagship types across four non-overlapping waves, with 85m budgets on c8gn.24xlarge and c8i.24xlarge", () => {
+	test("launches the remaining v1 wave-2 types and all six v2 flagship types spread evenly across SUN-SAT, with 85m budgets on c8gn.24xlarge and c8i.24xlarge", () => {
 		const volumes: TargetVolume[] = [
 			{ name: "gp3_16k", device: "/dev/sdf", type: "gp3", size_gib: 32, iops: 16000, throughput_mib_s: 1000 },
 			{ name: "io2_16k", device: "/dev/sdg", type: "io2", size_gib: 32, iops: 16000 },
 			{ name: "io2_32k", device: "/dev/sdh", type: "io2", size_gib: 64, iops: 32000 },
 		];
 		expect(FILE.targets.slice(5)).toEqual([
-			{ instance_type: "c8g.2xlarge", vcpus: 8, zone: "us-east-2c", arch: "arm64", boots_utc: ["02:40", "08:40", "14:40", "20:40"] },
-			{ instance_type: "i4g.2xlarge", vcpus: 8, zone: "us-east-2c", arch: "arm64", boots_utc: ["02:45", "08:45", "14:45", "20:45"] },
-			{ instance_type: "m6id.2xlarge", vcpus: 8, zone: "us-east-2c", arch: "x86_64", boots_utc: ["02:50"], volumes },
-			{ instance_type: "c8gn.24xlarge", vcpus: 96, zone: "us-east-2c", arch: "arm64", boots_utc: ["00:15", "06:15", "12:15", "18:15"], run_minutes: 85, volumes },
-			{ instance_type: "i8g.4xlarge", vcpus: 16, zone: "us-east-2c", arch: "arm64", boots_utc: ["00:20", "06:20", "12:20", "18:20"] },
-			{ instance_type: "i7i.4xlarge", vcpus: 16, zone: "us-east-2c", boots_utc: ["00:25", "06:25", "12:25", "18:25"] },
-			{ instance_type: "c8i.24xlarge", vcpus: 96, zone: "us-east-2c", boots_utc: ["02:30", "08:30", "14:30", "20:30"], run_minutes: 85 },
-			{ instance_type: "c8a.24xlarge", vcpus: 96, zone: "us-east-2c", boots_utc: ["02:35", "08:35", "14:35", "20:35"] },
-			{ instance_type: "c8gn.16xlarge", vcpus: 64, zone: "us-east-2c", arch: "arm64", boots_utc: ["04:30", "10:30", "16:30", "22:30"] },
-			{ instance_type: "c8gn.8xlarge", vcpus: 32, zone: "us-east-2c", arch: "arm64", boots_utc: ["00:55", "12:55"] },
+			{ instance_type: "c8g.2xlarge", vcpus: 8, zone: "us-east-2c", arch: "arm64", boots_utc: ["02:40", "08:40", "14:40", "20:40"], days_of_week_utc: ["FRI"] },
+			{ instance_type: "i4g.2xlarge", vcpus: 8, zone: "us-east-2c", arch: "arm64", boots_utc: ["02:45", "08:45", "14:45", "20:45"], days_of_week_utc: ["TUE"] },
+			{ instance_type: "m6id.2xlarge", vcpus: 8, zone: "us-east-2c", arch: "x86_64", boots_utc: ["02:50"], days_of_week_utc: ["THU"], volumes },
+			{ instance_type: "c8gn.24xlarge", vcpus: 96, zone: "us-east-2c", arch: "arm64", boots_utc: ["00:15", "06:15", "12:15", "18:15"], days_of_week_utc: ["MON"], run_minutes: 85, volumes },
+			{ instance_type: "i8g.4xlarge", vcpus: 16, zone: "us-east-2c", arch: "arm64", boots_utc: ["00:20", "06:20", "12:20", "18:20"], days_of_week_utc: ["FRI"] },
+			{ instance_type: "i7i.4xlarge", vcpus: 16, zone: "us-east-2c", boots_utc: ["00:25", "06:25", "12:25", "18:25"], days_of_week_utc: ["SAT"] },
+			{ instance_type: "c8i.24xlarge", vcpus: 96, zone: "us-east-2c", boots_utc: ["02:30", "08:30", "14:30", "20:30"], days_of_week_utc: ["TUE"], run_minutes: 85 },
+			{ instance_type: "c8a.24xlarge", vcpus: 96, zone: "us-east-2c", boots_utc: ["02:35", "08:35", "14:35", "20:35"], days_of_week_utc: ["WED"] },
+			{ instance_type: "c8gn.16xlarge", vcpus: 64, zone: "us-east-2c", arch: "arm64", boots_utc: ["04:30", "10:30", "16:30", "22:30"], days_of_week_utc: ["THU"] },
+			{ instance_type: "c8gn.8xlarge", vcpus: 32, zone: "us-east-2c", arch: "arm64", boots_utc: ["00:55", "12:55"], days_of_week_utc: ["SUN"] },
 		]);
 		expect(FILE.peer_zone).toBe("us-east-2b");
 		// S3 Express One Zone is in use2-az1 and use2-az2 of us-east-2; us-east-2c is use2-az3 in both of the project's accounts.
@@ -120,17 +121,27 @@ describe("schedule.json", () => {
 				instance_type: "c8i.2xlarge",
 				vcpus: 8,
 				zone: "us-east-2a",
-				boots_utc: ["04:35", "10:35", "16:35", "22:35"],
+				boots_utc: ["04:25", "10:25", "16:25", "22:25"],
+				days_of_week_utc: ["SAT"],
 				benchmarks: ["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"],
 			},
 			{
 				instance_type: "c8i.2xlarge",
 				vcpus: 8,
 				zone: "us-east-2b",
-				boots_utc: ["04:40", "10:40", "16:40", "22:40"],
+				boots_utc: ["04:30", "10:30", "16:30", "22:30"],
+				days_of_week_utc: ["SAT"],
 				benchmarks: ["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"],
 			},
 		]);
+		// Every target (primary, AZ, remote) runs on exactly 1 day per week, covering all 7 days SUN-SAT.
+		for (const t of [...FILE.targets, ...(FILE.az_targets ?? []), ...(FILE.remote_targets ?? [])]) {
+			expect(t.days_of_week_utc).toHaveLength(1);
+		}
+		expect(new Set(FILE.targets.flatMap((t) => t.days_of_week_utc ?? []))).toEqual(new Set(DAYS_OF_WEEK));
+		for (const remote of FILE.remote_targets ?? []) {
+			expect(remote.days_of_week_utc).toEqual(["SUN"]);
+		}
 		for (const azTarget of FILE.az_targets ?? []) {
 			const matching = FILE.benchmarks.filter((b) => appliesToAzTarget(b, azTarget));
 			expect(matching).toHaveLength(11);
@@ -150,13 +161,15 @@ describe("schedule.json", () => {
 		}
 	});
 
-	test("declares the account's 256-vCPU quota with 0 reserved; at most 240 vCPUs are up at once (wave 3 with c8gn.16xlarge, c6i.8xlarge, and AZ probes), 232 in wave 2, and 186 across waves 1 and 4", () => {
+	test("declares the account's 256-vCPU quota with 0 reserved; at most 192 vCPUs are up at once (THU 04:30 UTC with c8gn.16xlarge and its two peers)", () => {
 		expect(FILE.vcpu_quota).toEqual({ limit: 256, reserved_outside_schedule: 0 });
 		const peak = peakVcpus(FILE);
-		expect(peak.vcpus).toBe(240);
-		expect(peak.vcpus + FILE.vcpu_quota.reserved_outside_schedule).toBe(240);
-		// Waves 1 (00:15 to 00:25, 128 vCPUs) and 4 (00:35 to 00:55, 58 vCPUs) share the hour: 186 vCPUs.
-		// Wave 3 holds c8gn.16xlarge + 2 peers (192) + c6i.8xlarge (32) = 224 primary vCPUs (+ 16 AZ probes = 240).
+		expect(peak.vcpus).toBe(192);
+		expect(peak.day).toBe("THU");
+		expect(peak.minute).toBe(4 * 60 + 30);
+		expect(peak.boots).toEqual(["c8gn.16xlarge at THU 04:30"]);
+		expect(peak.vcpus + FILE.vcpu_quota.reserved_outside_schedule).toBe(192);
+		// Wave totals across the week (ignoring day-of-week spread) still hold every target cleanly partitioned.
 		const inWave = (from: string, to: string) => FILE.targets.filter((target) => target.boots_utc.some((t) => t >= from && t < to));
 		const [wave1, wave4, wave2, wave3] = [inWave("00:00", "00:30"), inWave("00:30", "01:00"), inWave("02:00", "03:00"), inWave("04:00", "05:00")];
 		expect(wave1.reduce((sum, t) => sum + bootVcpus(FILE, t), 0)).toBe(128);
@@ -164,7 +177,7 @@ describe("schedule.json", () => {
 		expect(wave3.reduce((sum, t) => sum + bootVcpus(FILE, t), 0)).toBe(224);
 		expect(wave4.reduce((sum, t) => sum + bootVcpus(FILE, t), 0)).toBe(58);
 		expect(new Set([...wave1, ...wave2, ...wave3, ...wave4]).size).toBe(FILE.targets.length);
-		// c8gn.24xlarge (Wave 1) and c6i.8xlarge (Wave 3) never share a wave, preventing S3 key contention.
+		// c8gn.24xlarge (Wave 1, MON) and c6i.8xlarge (Wave 3, FRI) never share a wave or a day.
 		expect(wave1.some((t) => t.instance_type === "c8gn.24xlarge")).toBe(true);
 		expect(wave3.some((t) => t.instance_type === "c6i.8xlarge")).toBe(true);
 		for (const peerHost of ["c8g.2xlarge", "c8gn.16xlarge"]) {
@@ -1025,6 +1038,116 @@ describe("the schedule's check", () => {
 			const wantService = region === primaryRegion ? "ec2_api" : `ec2_api_${region.replace(/-/g, "_")}`;
 			expect({ key, service: probed.get(key) }).toEqual({ key, service: wantService });
 		}
+	});
+});
+
+describe("days_of_week_utc validation and week-aware quota rules", () => {
+	test("accepts valid days_of_week_utc on targets, az_targets, and remote_targets", () => {
+		expect(
+			problemsAfter((s) => {
+				target(s, 0).days_of_week_utc = ["MON", "THU"];
+				target(s, 1).days_of_week_utc = ["SUN"];
+				entry(s, 0).az_probe = true;
+				s.az_targets = [{ instance_type: "m5.large", vcpus: 2, zone: "us-east-2a", boots_utc: ["08:00"], days_of_week_utc: ["SAT"], benchmarks: ["syscall"] }];
+				s.remote_targets = [{ instance_type: "m5.large", zone: "eu-west-1a", boots_utc: ["08:00"], days_of_week_utc: ["SUN"], benchmarks: ["syscall"] }];
+			}),
+		).toEqual([]);
+	});
+
+	test("refuses empty, non-array, unknown, or duplicate days_of_week_utc on targets, az_targets, and remote_targets", () => {
+		expect(
+			problemsAfter((s) => {
+				target(s, 0).days_of_week_utc = [];
+			}),
+		).toEqual(["targets[0]: days_of_week_utc, when given, must be a non-empty list of days (SUN, MON, TUE, WED, THU, FRI, SAT)"]);
+		expect(
+			problemsAfter((s) => {
+				target(s, 0).days_of_week_utc = "MON";
+			}),
+		).toEqual(["targets[0]: days_of_week_utc, when given, must be a non-empty list of days (SUN, MON, TUE, WED, THU, FRI, SAT)"]);
+		expect(
+			problemsAfter((s) => {
+				target(s, 0).days_of_week_utc = ["Monday"];
+			}),
+		).toEqual(['targets[0]: days_of_week_utc holds "Monday", which is not a day of the week (SUN, MON, TUE, WED, THU, FRI, SAT)']);
+		expect(
+			problemsAfter((s) => {
+				target(s, 0).days_of_week_utc = ["MON", "MON"];
+			}),
+		).toEqual(["targets[0]: days_of_week_utc lists MON twice"]);
+		expect(
+			problemsAfter((s) => {
+				entry(s, 0).az_probe = true;
+				s.az_targets = [{ instance_type: "m5.large", vcpus: 2, zone: "us-east-2a", boots_utc: ["08:00"], days_of_week_utc: ["BAD" as never], benchmarks: ["syscall"] }];
+			}),
+		).toEqual(['az_targets[0]: days_of_week_utc holds "BAD", which is not a day of the week (SUN, MON, TUE, WED, THU, FRI, SAT)']);
+		expect(
+			problemsAfter((s) => {
+				s.remote_targets = [{ instance_type: "m5.large", zone: "eu-west-1a", boots_utc: ["08:00"], days_of_week_utc: ["SUN", "SUN"], benchmarks: ["syscall"] }];
+			}),
+		).toEqual(["remote_targets[0]: days_of_week_utc lists SUN twice"]);
+	});
+
+	test("Rule A is week-aware: targets on different days do not stack, while Saturday night wraps into Sunday morning", () => {
+		// Different days at the same clock time do not stack.
+		const spread = valid();
+		spread.vcpu_quota = { limit: 32, reserved_outside_schedule: 0 };
+		spread.targets = [
+			{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["04:10"], days_of_week_utc: ["MON"] },
+			{ instance_type: "m5.large", vcpus: 2, zone: "us-east-2c", boots_utc: ["04:10"], days_of_week_utc: ["TUE"] },
+		];
+		expect(scheduleProblems(spread)).toEqual([]);
+		expect(peakVcpus(spread)).toEqual({ vcpus: 32, day: "MON", minute: 4 * 60 + 10, boots: ["c6i.8xlarge at MON 04:10"] });
+
+		// Saturday 23:30 wraps 90m window into Sunday 00:00..00:59 and stacks with Sunday 00:30.
+		const wrap = valid();
+		wrap.vcpu_quota = { limit: 32, reserved_outside_schedule: 0 };
+		wrap.targets = [
+			{ instance_type: "c6i.8xlarge", vcpus: 32, zone: "us-east-2c", boots_utc: ["23:30"], days_of_week_utc: ["SAT"] },
+			{ instance_type: "m5.large", vcpus: 2, zone: "us-east-2c", boots_utc: ["00:30"], days_of_week_utc: ["SUN"] },
+		];
+		expect(peakVcpus(wrap)).toEqual({
+			vcpus: 34,
+			day: "SUN",
+			minute: 30,
+			boots: ["c6i.8xlarge at SAT 23:30", "m5.large at SUN 00:30"],
+		});
+		const problems = scheduleProblems(wrap);
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain("targets: at SUN 00:30 UTC the boxes up (c6i.8xlarge at SAT 23:30, m5.large at SUN 00:30");
+		expect(problems[0]).toContain("hold 34 vCPUs");
+	});
+
+	test("Rule B is week-aware: catches Saturday->Sunday self-overlap and allows 00:15 + 23:30 on a single day per week", () => {
+		// Once a week on SUN at 00:15 and 23:30 is 23h15m apart and wraps 6 days later — valid!
+		expect(
+			problemsAfter((s) => {
+				target(s, 0).boots_utc = ["00:15", "23:30"];
+				target(s, 0).days_of_week_utc = ["SUN"];
+			}),
+		).toEqual([]);
+
+		// On SAT and SUN at 00:15 and 23:30: SAT 23:30 -> SUN 00:15 is only 45 minutes apart — refused!
+		const problems = problemsAfter((s) => {
+			target(s, 0).boots_utc = ["00:15", "23:30"];
+			target(s, 0).days_of_week_utc = ["SAT", "SUN"];
+		});
+		expect(problems).toEqual([
+			"targets: c6i.8xlarge boots at SAT 23:30 and SUN 00:15, 45 minutes apart; a target's boots must be at least 90 minutes apart, across midnight too, so one box has ended before the next starts",
+		]);
+
+		// Weekly az_targets and remote_targets also catch Sat->Sun wraparound self-overlap.
+		expect(
+			problemsAfter((s) => {
+				entry(s, 0).az_probe = true;
+				s.az_targets = [{ instance_type: "m5.large", vcpus: 2, zone: "us-east-2a", boots_utc: ["00:15", "23:30"], days_of_week_utc: ["SAT", "SUN"], benchmarks: ["syscall"] }];
+			}),
+		).toEqual(["az_targets[0]: boots must be at least 90 minutes apart"]);
+		expect(
+			problemsAfter((s) => {
+				s.remote_targets = [{ instance_type: "m5.large", zone: "eu-west-1a", boots_utc: ["00:15", "23:30"], days_of_week_utc: ["SAT", "SUN"], benchmarks: ["syscall"] }];
+			}),
+		).toEqual(["remote_targets[0]: boots must be at least 90 minutes apart"]);
 	});
 });
 

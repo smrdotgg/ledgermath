@@ -1,8 +1,8 @@
-# Step 6 of the plan (#36, brief #45). Makes the day's price file,
+# Step 6 of the plan (#36, brief #45). Makes the week's price file,
 # prices/<yyyy>/<mm>/<dd>/aws.json, from AWS's public Price List files
 # (scripts/fetch-prices.ts) and pushes it to smrdotgg/ledgermath-runs. If the
 # day's file is already there, it adds nothing. The alarm, in runs.yml, says
-# when the newest price file is more than 48 hours old.
+# when the newest price file is more than 14 days old.
 #
 # It needs, in this repository's settings (README, "Prices"):
 #   secret   RUNS_REPO_DEPLOY_KEY  the private half of a deploy key of
@@ -13,12 +13,12 @@ name: prices
 
 on:
   schedule:
-    # Hours away from runs.yml's times (00:05, 06:05, 12:05 and 18:05; a test
+    # Weekly on Sunday, hours away from runs.yml's time (00:05 UTC; a test
     # holds them at least two hours apart).
-    - cron: "17 3 * * *"
-    # A second chance the same day, should GitHub drop or delay the first; it
-    # adds nothing when the first worked.
-    - cron: "17 15 * * *"
+    - cron: "17 3 * * 0"
+    # A second chance the same Sunday, should GitHub drop or delay the first;
+    # it adds nothing when the first worked.
+    - cron: "17 15 * * 0"
   workflow_dispatch:
 
 permissions:

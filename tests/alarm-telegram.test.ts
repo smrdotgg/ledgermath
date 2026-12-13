@@ -313,7 +313,7 @@ describe("the message's words: fixed, from the verdict, at most a few hundred ch
 		expect(pingText(facts({ verdict: { kind: "opened", issue: 41 } }))).toBe(
 			[
 				"LedgerMath alarm: opened issue #41 on GitHub.",
-				"Now: 3 of 187 watched Series stale (no Run for 48 hours).",
+				"Now: 3 of 187 watched Series stale (no Run for 14 days).",
 				`Issue: ${ALARM_ISSUE_URL}41`,
 				`Run: ${RUN_URL}`,
 			].join("\n"),
@@ -321,7 +321,7 @@ describe("the message's words: fixed, from the verdict, at most a few hundred ch
 		expect(pingText(facts({ verdict: { kind: "commented", issue: 41 }, pricesStale: true, apiRaised: true, copyFailed: true }))).toBe(
 			[
 				"LedgerMath alarm: commented on issue #41, because what it reports has changed.",
-				"Now: 3 of 187 watched Series stale (no Run for 48 hours); the price files stale (none new for 48 hours); the data API not published for 14 hours, or its publishing could not be checked; the copy job failed on this pass.",
+				"Now: 3 of 187 watched Series stale (no Run for 14 days); the price files stale (none new for 14 days); the data API not published for 50 hours, or its publishing could not be checked; the copy job failed on this pass.",
 				`Issue: ${ALARM_ISSUE_URL}41`,
 				`Run: ${RUN_URL}`,
 			].join("\n"),
@@ -329,7 +329,7 @@ describe("the message's words: fixed, from the verdict, at most a few hundred ch
 		expect(pingText(facts({ verdict: { kind: "all-clear", issue: 41 }, stale: 0 }))).toBe(
 			[
 				"LedgerMath alarm: all clear, said on issue #41. Nothing it watches is stale now.",
-				"Now: 0 of 187 watched Series stale (no Run for 48 hours).",
+				"Now: 0 of 187 watched Series stale (no Run for 14 days).",
 				`Issue: ${ALARM_ISSUE_URL}41`,
 				`Run: ${RUN_URL}`,
 			].join("\n"),
@@ -340,14 +340,14 @@ describe("the message's words: fixed, from the verdict, at most a few hundred ch
 		expect(pingText(facts({ verdict: { kind: "not-posted", issue: null } }))).toBe(
 			[
 				"LedgerMath alarm: COULD NOT POST ON GITHUB. This run could not post an update on the alarm issue. The run's log says why.",
-				"Now: 3 of 187 watched Series stale (no Run for 48 hours).",
+				"Now: 3 of 187 watched Series stale (no Run for 14 days).",
 				`Run: ${RUN_URL}`,
 			].join("\n"),
 		);
 		expect(pingText(facts({ verdict: { kind: "not-posted", issue: 7 } }))).toBe(
 			[
 				"LedgerMath alarm: COULD NOT POST ON GITHUB. This run could not post an update on issue #7. The run's log says why.",
-				"Now: 3 of 187 watched Series stale (no Run for 48 hours).",
+				"Now: 3 of 187 watched Series stale (no Run for 14 days).",
 				`Issue: ${ALARM_ISSUE_URL}7`,
 				`Run: ${RUN_URL}`,
 			].join("\n"),
@@ -356,7 +356,7 @@ describe("the message's words: fixed, from the verdict, at most a few hundred ch
 		expect(unconfirmed).toBe(
 			[
 				"LedgerMath alarm: ITS POST ON GITHUB COULD NOT BE CONFIRMED. GitHub did not confirm the write to issue #7, so the update may or may not be there. The run's log says why.",
-				"Now: 3 of 187 watched Series stale (no Run for 48 hours).",
+				"Now: 3 of 187 watched Series stale (no Run for 14 days).",
 				`Issue: ${ALARM_ISSUE_URL}7`,
 				`Run: ${RUN_URL}`,
 			].join("\n"),
@@ -391,7 +391,7 @@ describe("the message's words: fixed, from the verdict, at most a few hundred ch
 		expect(pingText(facts({ verdict: { kind: "opened", issue: 41 }, drill: { kind: "posted", issue: 41 } }))).toBe(
 			[
 				"LedgerMath alarm: opened issue #41 on GitHub.",
-				"Now: 3 of 187 watched Series stale (no Run for 48 hours).",
+				"Now: 3 of 187 watched Series stale (no Run for 14 days).",
 				"And a drill: posted on issue #41, started by hand with alarm_drill. Nothing is wrong because of the drill. This is its Telegram message.",
 				`Issue: ${ALARM_ISSUE_URL}41`,
 				`Run: ${RUN_URL}`,
@@ -442,7 +442,7 @@ describe("the message's words: fixed, from the verdict, at most a few hundred ch
 
 	test("each kind of post, from the real alarm's outcomes: opened, nothing changed, commented, all clear, nothing to say", async () => {
 		const tracker = new FakeIssues();
-		const prices = { path: "prices/2026/11/13/aws.json", fetchedAt: "2026-11-13T03:17:42.123Z" };
+		const prices = { path: "prices/2026/11/01/aws.json", fetchedAt: "2026-11-01T03:17:42.123Z" };
 		const pass = (changedAt: Date, newestPrices: typeof prices | null = null): Promise<AlarmOutcome> =>
 			runAlarm({ schedule: ONE_SERIES, runs: [], now: new Date(NOW), scheduleChangedAt: changedAt, copyFailed: false, tracker, newestPrices });
 		const kinds: Array<string | null> = [];
@@ -849,7 +849,7 @@ describe("the script, as the workflow's alarm step runs it: one message for each
 			expect(lines[0]).toBe("LedgerMath alarm: opened issue #1 on GitHub.");
 			const stale = stateOf(github.posts[0]?.body ?? "")?.stale_count as number;
 			expect(stale).toBeGreaterThan(100);
-			expect(lines[1]).toBe(`Now: ${stale} of ${stale} watched Series stale (no Run for 48 hours).`);
+			expect(lines[1]).toBe(`Now: ${stale} of ${stale} watched Series stale (no Run for 14 days).`);
 			expect(lines.slice(2)).toEqual([`Issue: ${ALARM_ISSUE_URL}1`, `Run: ${RUN_URL}`]);
 			expect(done.stdout).toContain("telegram: one message sent");
 			expect(done.summary).toContain("Sent: one message");
@@ -883,7 +883,7 @@ describe("the script, as the workflow's alarm step runs it: one message for each
 			const done = await alarmScript({ stale: false, github: github.url, telegram: telegram.url });
 			expect(done.exitCode).toBe(0);
 			expect(github.posts).toHaveLength(1);
-			expect(github.posts[0]?.body).toContain("every watched Series has had a Run in the last 48 hours again");
+			expect(github.posts[0]?.body).toContain("every watched Series has had a Run in the last 14 days again");
 			const text = theMessage(telegram);
 			expect(text.split("\n")[0]).toBe("LedgerMath alarm: all clear, said on issue #7. Nothing it watches is stale now.");
 		} finally {
@@ -1233,7 +1233,7 @@ describe("the script, as the workflow's alarm step runs it: one message for each
 			expect(done.exitCode).toBe(0);
 			expect(github.posts[0]?.body).toContain("**The API bucket could not be read**");
 			const text = theMessage(telegram);
-			expect(text).toContain("the data API not published for 14 hours, or its publishing could not be checked");
+			expect(text).toContain("the data API not published for 50 hours, or its publishing could not be checked");
 			for (const word of [...HOSTILE, BUCKET, "403", "AccessDenied", "s3://"]) expect({ word, inMessage: text.includes(word) }).toEqual({ word, inMessage: false });
 		} finally {
 			s3.stop();

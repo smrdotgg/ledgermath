@@ -194,7 +194,7 @@ const authOf = (service: string) => (service === "s3_express" ? "s3express" : "s
 /** Why an S3 throughput entry of the 2026-12 schedule may have no Series yet. */
 const S3_GET_PENDING = "scheduled, awaiting its first Run";
 const S3_PUT_PENDING = "s3_put_throughput is scheduled here, awaiting its first Run";
-const S3_SOAK_PENDING = "a daily 6-minute soak on m6id.2xlarge, awaiting its first Run";
+const S3_SOAK_PENDING = "a weekly 6-minute soak on m6id.2xlarge, awaiting its first Run";
 
 /**
  * An s3_throughput entry against SERVICE's bucket: PARAMS as scheduled, naming none of WITHOUT

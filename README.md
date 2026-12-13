@@ -2,7 +2,7 @@
 
 Continuous cloud benchmarks inspired by [Napkin Math](https://github.com/sirupsen/napkin-math).
 
-LedgerMath runs small native benchmarks on real AWS instances every day. It records each execution as an immutable **Run** alongside the binary, hardware dump, and raw event stream. Deterministic, versioned **Methods** turn those Runs into the numbers on the website and in the static JSON API. You can trace every published figure back to the exact machine and measurement that produced it.
+LedgerMath runs small native benchmarks on real AWS instances every day, spreading instance types across the week. It records each execution as an immutable **Run** alongside the binary, hardware dump, and raw event stream. Deterministic, versioned **Methods** turn those Runs into the numbers on the website and in the static JSON API. You can trace every published figure back to the exact machine and measurement that produced it.
 
 ## Quick links
 
@@ -14,7 +14,7 @@ LedgerMath runs small native benchmarks on real AWS instances every day. It reco
 
 ## How it works
 
-1. **Daily AWS runners.** Scheduled EC2 instances boot from a pinned Amazon Linux image and compile each benchmark from source. They execute [`schedule.json`](schedule.json) and capture a full environment dump around every Run.
+1. **Scheduled AWS runners.** Scheduled EC2 instances boot from a pinned Amazon Linux image and compile each benchmark from source. They execute [`schedule.json`](schedule.json) and capture a full environment dump around every Run.
 2. **Immutable Runs and blobs.** LedgerMath stores each execution as a self-describing Run record that links content-addressed blobs (binary, source archive, stdout event stream, stderr, and hardware/OS dumps). It mirrors those records into the public [Runs repository](https://github.com/smrdotgg/ledgermath-runs).
 3. **Deterministic Methods to Data API.** Eight versioned [Methods](methods/README.md) read the Runs and compute summary statistics, per-operation histograms, per-request breakdowns, Spot probes, unit economics, and dated findings. The pipeline publishes them with Layout 4 sliding-window catalogs as a static JSON tree at `api.ledgermath.com`.
 4. **Static website.** The site in [`site/`](site/) reads the API tree at build time to render the live benchmark tables, charts, and documentation pages.
@@ -26,7 +26,7 @@ LedgerMath runs small native benchmarks on real AWS instances every day. It reco
 | [`benchmarks/`](benchmarks/) | Native benchmarks (C harness plus per-benchmark source, `Makefile`, and `README.md`) |
 | [`runner/`](runner/) | Box bootstrap, disk provisioning, and execution harness (`run.py`, `box.sh`) |
 | [`methods/`](methods/) | Versioned derivation Methods that turn raw Runs into Series statistics |
-| [`infra/`](infra/) | SST infrastructure stacks for the daily EC2 runners, API edge, and site hosting |
+| [`infra/`](infra/) | SST infrastructure stacks for the scheduled EC2 runners, API edge, and site hosting |
 | [`site/`](site/) | Static website and documentation built with SolidJS and Vite |
 | [`scripts/`](scripts/) | CLI tools for building and checking the API, fetching AWS prices, and verifying Runs |
 | [`schemas/`](schemas/) | JSON Schemas for Runs, event streams, price files, and Data API v1 responses |

@@ -94,7 +94,8 @@ export function compareWithAws(schedule: Schedule, facts: AwsFacts): { lines: st
 		if (facts.quota !== limit) problems.push(`vcpu_quota.limit is ${limit}; the applied quota ${QUOTA_CODE} is ${facts.quota}`);
 	}
 	const peak = peakVcpus(schedule);
-	const at = `${String(Math.floor(peak.minute / 60)).padStart(2, "0")}:${String(peak.minute % 60).padStart(2, "0")}`;
+	const clockTime = `${String(Math.floor(peak.minute / 60)).padStart(2, "0")}:${String(peak.minute % 60).padStart(2, "0")}`;
+	const at = peak.day !== undefined ? `${peak.day} ${clockTime}` : clockTime;
 	lines.push(`at most ${peak.vcpus} up at once (from ${at} UTC) + reserved ${schedule.vcpu_quota.reserved_outside_schedule} = ${peak.vcpus + schedule.vcpu_quota.reserved_outside_schedule} of ${limit}`);
 	if (facts.vcpus === undefined) problems.push("could not read the instance types' vCPUs");
 	if (facts.arches === undefined) problems.push("could not read the instance types' architectures");

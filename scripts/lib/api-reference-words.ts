@@ -183,7 +183,7 @@ export const OVERVIEW = {
 	address: "/docs/api/",
 	title: "The data API",
 	intro:
-		"LedgerMath's data API at `https://api.ledgermath.com` is a tree of static JSON files linked from `v1/index.json`. It serves Series lists, Series and month files, daily price files, JSON Schemas, and raw Run evidence.",
+		"LedgerMath's data API at `https://api.ledgermath.com` is a tree of static JSON files linked from `v1/index.json`. It serves Series lists, Series and month files, weekly price files, JSON Schemas, and raw Run evidence.",
 } as const;
 
 /** The boot, in the words agreed for it: what it is and what an execution leaves, and no account of how a boot can fail. */
@@ -222,7 +222,7 @@ export function overviewBody(parts: {
 		"## What it is",
 		"The table of contents describes LedgerMath and the API in its own words:",
 		quote(quotes.about, "`about`, in the table of contents"),
-		"There is no server: every file is static JSON updated several times a day. " +
+		"There is no server: every file is static JSON updated daily. " +
 			"Run files, boot summaries, blobs, and price files are written once and never changed. " +
 			"A month file changes only for the four causes in the `months` field of the table of contents (quoted below). " +
 			"Files include every link a reader needs, except for three templates in `v1/index.json`: blob hashes, Series IDs, and benchmark names.",
@@ -234,7 +234,7 @@ export function overviewBody(parts: {
 			"4. **A month file**, `https://api.ledgermath.com/v1/series/<id>/<yyyy-mm>.json` ([the page](/docs/api/series-month)), at `months[].url`. It holds every Run point started in that month. Verify its sha256 against `months` before use.",
 			"5. **The evidence.** Each point links its Run file (`evidence`) at `https://api.ledgermath.com/runs/<yyyy>/<mm>/<dd>/<id>.json` ([the page](/docs/api/run)) and its `boot_summary` (or null). A Run file names blobs by `sha256:<hex>` at `https://api.ledgermath.com/blobs/sha256/<hex>` (via `evidence.blob_url_template`), including the JSONL event stream in stdout ([the page](/docs/api/events)).",
 		].join("\n"),
-		"Daily prices live at `https://api.ledgermath.com/v1/prices/<yyyy-mm-dd>.json` ([the page](/docs/api/prices)), listed under `prices.files` and `prices.newest` in `v1/index.json`. " +
+		"Weekly price files live at `https://api.ledgermath.com/v1/prices/<yyyy-mm-dd>.json` ([the page](/docs/api/prices)), listed under `prices.files` and `prices.newest` in `v1/index.json`. " +
 			"Cite each price by file path, SKU, and rate code ([Prices](/docs/prices)). " +
 			"See [Machines](/docs/machines) for target hosts, the [glossary](/docs/glossary) for terms, and [Methods](/docs/methods) for computation rules.",
 		"## When a month file does not match its Series file",

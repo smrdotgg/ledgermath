@@ -2,15 +2,17 @@ import { amzDate, encodeUriPath, sha256Hex, signV4 } from "../../scripts/lib/sig
 import { AGED_POOL_SIZE, AGED_PREFIX, AGED_SLOTS, fixturesEndpoint, HTTP_GET_FIXTURES } from "./fixtures";
 
 /**
- * Daily seeder for aged read-once S3 objects (infra/runs/stack.ts).
+ * Weekly seeder for aged read-once S3 objects (infra/runs/stack.ts).
  *
- * Copies each fixtures bucket's 4 KiB Fixture (http_get/v1/4096) into
+ * Runs every Friday at 00:05 UTC, 2 days before Sunday's c8gn.8xlarge aged
+ * http_get runs across all 7 fixture buckets. Copies each fixtures bucket's
+ * 4 KiB Fixture (http_get/v1/4096) into
  * http_get/v1/aged/4096/<YYYY-MM-DD>/<slot>/<0000..0050> within that same
  * bucket (server-side CopyObject signed with scripts/lib/sigv4.ts, zero
  * cross-region transfer, full-object SHA-256 checksum). Each object then sits
  * untouched for `aged_days` (2) days in a private bucket only the LedgerMath
- * box role can read, is fetched once by http_get, and expires via S3 Lifecycle
- * after 5 days.
+ * box role can read, is fetched once by http_get on Sunday, and expires via S3
+ * Lifecycle after 5 days.
  */
 
 export interface AgedBucketTarget {
@@ -41,8 +43,8 @@ const EMPTY_SHA256 = sha256Hex("");
 const CONCURRENCY = 32;
 const MAX_ATTEMPTS = 3;
 
-/** Daily UTC schedule for seeding aged read-once S3 objects (00:05 UTC). */
-export const SEED_AGED_SCHEDULE = "cron(5 0 * * ? *)";
+/** Weekly UTC schedule for seeding aged read-once S3 objects (Fridays at 00:05 UTC, 2 days before Sunday aged runs). */
+export const SEED_AGED_SCHEDULE = "cron(5 0 ? * FRI *)";
 
 /** Today's UTC date as YYYY-MM-DD. */
 export function utcDate(now: Date = new Date()): string {

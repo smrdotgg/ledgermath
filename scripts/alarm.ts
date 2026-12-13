@@ -1,6 +1,6 @@
 /**
- * The alarm: lists every watched Series whose newest Run started more than 48
- * hours before "now", and opens one GitHub issue listing them, or comments on
+ * The alarm: lists every watched Series whose newest Run started more than 14
+ * days before "now", and opens one GitHub issue listing them, or comments on
  * the alarm issue already open instead of opening a second.
  *
  *     bun scripts/alarm.ts --runs DIR --copy succeeded|failed --schedule-changed-at ISO-8601
@@ -16,7 +16,7 @@
  * Run, failed or not.
  *
  * A watched Series that has never had a Run is stale only once the schedule
- * has been unchanged for 48 hours, so a Series is not reported the moment it
+ * has been unchanged for 14 days, so a Series is not reported the moment it
  * is added. --schedule-changed-at is when schedule.json last changed, which
  * the workflow takes from git: the commit time of the last commit on main's
  * first-parent line that changed it.
@@ -29,10 +29,10 @@
  * Series has a Run again, it says so once on the open issue.
  *
  * It also watches the price files (issue #45): when the newest one in the
- * Runs repository, prices/<yyyy>/<mm>/<dd>/aws.json, was fetched more than 48
- * hours before "now", it says so in the same issue, by the same rule of
+ * Runs repository, prices/<yyyy>/<mm>/<dd>/aws.json, was fetched more than 14
+ * days before "now", it says so in the same issue, by the same rule of
  * writing only when something changed. With no price file at all, it stays
- * quiet until 48 hours after the prices workflow first existed, the same idea
+ * quiet until 14 days after the prices workflow first existed, the same idea
  * as for a Series that has never had a Run: --prices-since is when that was,
  * which the workflow takes from git (the commit time of the first commit on
  * main's first-parent line that touched .github/workflows/prices.yml). Without
@@ -42,7 +42,7 @@
  * scripts/lib/api-freshness.ts): with --api-bucket naming the API bucket (the
  * workflow passes API_BUCKET), it says in the same issue, by the same rule,
  * when the bucket's table of contents, v1/index.json, was last written more
- * than 14 hours before now, by S3's own clock; also when the bucket holds no
+ * than 50 hours before now, by S3's own clock; also when the bucket holds no
  * table of contents, or cannot be read. With --api-bucket empty or absent
  * (API_BUCKET unset) the bucket is not read, and nothing is raised for it
  * while PUBLIC_API is "off"; in any other state the alarm is raised, since
@@ -113,12 +113,12 @@ import { readRunFiles } from "./lib/run-files";
 import { RUNS_REPOSITORY_BLOB_URL } from "./lib/runs-repository";
 import { MAX_MESSAGE_CHARS, outcomeWords, SEND_BUDGET_MS, type SendOutcome, TelegramBot, type TelegramSetup, telegramFromEnvironment } from "./lib/telegram";
 
-export const MAX_AGE_MS = 48 * 3_600_000;
+export const MAX_AGE_MS = 14 * 24 * 3_600_000;
 /** Marks the alarm issue's body, so a later pass finds it without a label. */
 export const ALARM_MARKER = "<!-- ledgermath-alarm: stale-series -->";
 /** Begins the hidden marker each alarm post ends with: the state it reported. */
 export const STATE_MARKER = "<!-- ledgermath-alarm-state: ";
-export const ALARM_TITLE = "Stale: no Run or price file for 48 hours, or the data API not published";
+export const ALARM_TITLE = "Stale: no Run or price file for 14 days, or the data API not published";
 
 export interface WatchedSeries {
 	benchmark: string;
@@ -575,28 +575,28 @@ export function alarmText(options: AlarmTextOptions): string {
 				? `- \`${describeSeries(series)}\`: no Run at all`
 				: `- \`${describeSeries(series)}\`: newest Run [${series.newest.id}](${runUrlBase}${series.newest.path}) started ${series.newest.startedAt}, ${hours(series.newest.startedAt)} hours ago`,
 		);
-	const well = ["every watched Series has had a Run in the last 48 hours again"];
-	if (pricesWatched) well.push("the newest price file is no more than 48 hours old");
+	const well = ["every watched Series has had a Run in the last 14 days again"];
+	if (pricesWatched) well.push("the newest price file is no more than 14 days old");
 	if (apiWatched && api !== null) well.push(api.well);
 	const summary =
 		stale.length > 0
-			? `Checked at ${now.toISOString()}: ${stale.length} watched Series ${stale.length === 1 ? "has" : "have"} had no Run for more than 48 hours.`
+			? `Checked at ${now.toISOString()}: ${stale.length} watched Series ${stale.length === 1 ? "has" : "have"} had no Run for more than 14 days.`
 			: prices !== null || apiState !== null
-				? `Checked at ${now.toISOString()}: every watched Series has had a Run in the last 48 hours.`
+				? `Checked at ${now.toISOString()}: every watched Series has had a Run in the last 14 days.`
 				: `Checked at ${now.toISOString()}: ${well.length === 1 ? well[0] : `${well.slice(0, -1).join(", ")}, and ${well.at(-1)}`}.`;
 	const pricesLine =
 		prices === null
 			? pricesWereStale && (stale.length > 0 || apiState !== null)
-				? ["", "The newest price file is no more than 48 hours old again."]
+				? ["", "The newest price file is no more than 14 days old again."]
 				: []
 			: prices.newest === null
 				? [
 						"",
-						`**No price file.** The Runs repository holds no price file at all, and the prices workflow has existed since ${prices.since}, more than 48 hours. Look at the prices workflow.`,
+						`**No price file.** The Runs repository holds no price file at all, and the prices workflow has existed since ${prices.since}, more than 14 days. Look at the prices workflow.`,
 					]
 				: [
 						"",
-						`**No new price file for more than 48 hours.** The newest, [${prices.newest.path}](${runUrlBase}${prices.newest.path}), was fetched at ${prices.newest.fetchedAt}, ${hours(prices.newest.fetchedAt)} hours ago. Look at the prices workflow.`,
+						`**No new price file for more than 14 days.** The newest, [${prices.newest.path}](${runUrlBase}${prices.newest.path}), was fetched at ${prices.newest.fetchedAt}, ${hours(prices.newest.fetchedAt)} hours ago. Look at the prices workflow.`,
 					];
 	const apiLine = api !== null && apiState !== null ? ["", api.raised] : apiWasRaised && api !== null && (stale.length > 0 || prices !== null) ? ["", api.again] : [];
 	const head = [...(copyFailed ? [COPY_FAILED, ""] : []), summary];
@@ -666,11 +666,11 @@ export interface JudgeInputs {
 	schedule: Schedule;
 	runs: readonly RunFile[];
 	now: Date;
-	/** When the schedule last changed: a Series that has never had a Run is not stale until 48 hours after. */
+	/** When the schedule last changed: a Series that has never had a Run is not stale until 14 days after. */
 	scheduleChangedAt: Date;
 	/** The newest price file of the Runs repository, or null when it has none. */
 	newestPrices?: NewestPriceFile | null;
-	/** When the prices workflow first existed: no price file is not stale until 48 hours after. Null or absent: not known to exist. */
+	/** When the prices workflow first existed: no price file is not stale until 14 days after. Null or absent: not known to exist. */
 	pricesSince?: Date | null;
 	/** What the check of the API bucket reported (checkInChild): strings only. Null or absent when it was not asked, and then nothing is said of it. */
 	api?: ApiReport | null;
@@ -891,9 +891,9 @@ export function pingText(facts: PingFacts): string | null {
 							? `LedgerMath alarm: COULD NOT POST ON GITHUB. This run could not post an update on ${issue(verdict.issue)}. The run's log says why.`
 							: `LedgerMath alarm: ITS POST ON GITHUB COULD NOT BE CONFIRMED. GitHub did not confirm the write to ${issue(verdict.issue)}, so the update may or may not be there. The run's log says why.`,
 		);
-		const now = [`${counted(facts.stale)} of ${counted(facts.watched)} watched Series stale (no Run for 48 hours)`];
-		if (facts.pricesStale) now.push("the price files stale (none new for 48 hours)");
-		if (facts.apiRaised) now.push("the data API not published for 14 hours, or its publishing could not be checked");
+		const now = [`${counted(facts.stale)} of ${counted(facts.watched)} watched Series stale (no Run for 14 days)`];
+		if (facts.pricesStale) now.push("the price files stale (none new for 14 days)");
+		if (facts.apiRaised) now.push("the data API not published for 50 hours, or its publishing could not be checked");
 		if (facts.copyFailed) now.push("the copy job failed on this pass");
 		lines.push(`Now: ${now.join("; ")}.`);
 	}

@@ -49,6 +49,10 @@ export type ParamValue = string | number | boolean;
 export const ARCHES = ["x86_64", "arm64"] as const;
 export type Arch = (typeof ARCHES)[number];
 
+/** The days of the week (UTC) a target may boot on, in EventBridge Scheduler order. */
+export const DAYS_OF_WEEK = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"] as const;
+export type DayOfWeek = (typeof DAYS_OF_WEEK)[number];
+
 /** An EBS volume a box of a target is launched with, beside its root volume, and deleted with it. */
 export interface TargetVolume {
 	/** The disk's name: the `disk` of the parameter sets that use it, and its mount point /mnt/lm/<name>. */
@@ -72,6 +76,8 @@ export interface Target {
 	zone: string;
 	/** The times of day, UTC, as HH:MM, at which the stage launches a box of this type. */
 	boots_utc: string[];
+	/** Optional UTC days of the week on which the stage launches a box of this type; every day when omitted. */
+	days_of_week_utc?: DayOfWeek[];
 	/** The type's architecture, which picks the image; x86_64 when absent. */
 	arch?: Arch;
 	/** EBS volumes attached at launch, beside the root volume. */
@@ -177,6 +183,8 @@ export interface AzTarget {
 	/** An Availability Zone in the primary Region, other than the primary targets' zone. */
 	zone: string;
 	boots_utc: string[];
+	/** Optional UTC days of the week on which this AZ probe launches; every day when omitted. */
+	days_of_week_utc?: DayOfWeek[];
 	arch?: Arch;
 	/** Benchmark names from schedule.benchmarks (marked az_probe: true) this AZ probe runs. */
 	benchmarks: string[];
@@ -187,6 +195,8 @@ export interface RemoteTarget {
 	instance_type: string;
 	zone: string;
 	boots_utc: string[];
+	/** Optional UTC days of the week on which this remote probe launches; every day when omitted. */
+	days_of_week_utc?: DayOfWeek[];
 	arch?: Arch;
 	/** Benchmark names from schedule.benchmarks this remote box runs. */
 	benchmarks: string[];
@@ -220,9 +230,9 @@ const TIME = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 const WORD = /^[a-z][a-z0-9_]*$/;
 const DEVICE = /^\/dev\/sd[f-p]$/;
 
-const TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc", "arch", "volumes", "run_minutes"]);
-const AZ_TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc", "arch", "benchmarks"]);
-const REMOTE_TARGET_KEYS = new Set(["instance_type", "zone", "boots_utc", "arch", "benchmarks"]);
+const TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc", "days_of_week_utc", "arch", "volumes", "run_minutes"]);
+const AZ_TARGET_KEYS = new Set(["instance_type", "vcpus", "zone", "boots_utc", "days_of_week_utc", "arch", "benchmarks"]);
+const REMOTE_TARGET_KEYS = new Set(["instance_type", "zone", "boots_utc", "days_of_week_utc", "arch", "benchmarks"]);
 const VOLUME_KEYS = new Set(["name", "device", "type", "size_gib", "iops", "throughput_mib_s"]);
 const ENTRY_KEYS = new Set(["name", "builds", "samples", "timeout_seconds", "params", "instance_types", "service", "scope", "az_probe", "utc_hours"]);
 const SCHEDULE_KEYS = new Set(["vcpu_quota", "peer_zone", "s3_express_zone", "targets", "az_targets", "remote_targets", "benchmarks"]);
@@ -268,6 +278,7 @@ export const BOX_WINDOW_MINUTES = MAX_LATENESS_MINUTES + MAX_BOX_AGE_MINUTES + R
  */
 export const MIN_BOOT_GAP_MINUTES = BOX_WINDOW_MINUTES;
 const MINUTES_PER_DAY = 24 * 60;
+const MINUTES_PER_WEEK = 7 * MINUTES_PER_DAY;
 
 /** Work budget for a target in minutes: DEFAULT_RUN_MINUTES (55) when run_minutes is omitted. */
 export function targetRunMinutes(target: Pick<Target, "run_minutes">): number {
@@ -323,38 +334,88 @@ export function bootVcpus(schedule: Pick<Schedule, "benchmarks">, target: Pick<T
 
 /**
  * The most vCPUs the schedule's primary-Region boxes hold at once, and the
- * first minute of the day (UTC) it happens: each primary target boot holds its
- * box's and its peers' vCPUs, and each az_target boot holds its own vCPUs, from
- * its minute for BOX_WINDOW_MINUTES, across midnight too.
+ * first minute (UTC) it happens: each primary target boot holds its box's and
+ * its peers' vCPUs, and each az_target boot holds its own vCPUs, from its
+ * minute for targetBoxWindowMinutes (BOX_WINDOW_MINUTES for az_targets),
+ * wrapping across midnight and Saturday-to-Sunday. When any target names
+ * days_of_week_utc, the peak is computed across the full 10,080-minute week
+ * and includes `day`; otherwise it stays day-only for backwards compatibility.
  */
-export function peakVcpus(schedule: Pick<Schedule, "benchmarks" | "targets" | "az_targets">): { vcpus: number; minute: number; boots: string[] } {
-	const held = new Array<number>(MINUTES_PER_DAY).fill(0);
-	const who: string[][] = Array.from({ length: MINUTES_PER_DAY }, () => []);
+export function peakVcpus(schedule: Pick<Schedule, "benchmarks" | "targets" | "az_targets">): {
+	vcpus: number;
+	day?: DayOfWeek;
+	minute: number;
+	boots: string[];
+} {
+	const weekAware =
+		schedule.targets.some((target) => target.days_of_week_utc !== undefined) ||
+		(schedule.az_targets ?? []).some((target) => target.days_of_week_utc !== undefined);
+	if (!weekAware) {
+		const held = new Array<number>(MINUTES_PER_DAY).fill(0);
+		const who: string[][] = Array.from({ length: MINUTES_PER_DAY }, () => []);
+		for (const target of schedule.targets) {
+			const vcpus = bootVcpus(schedule, target);
+			const window = targetBoxWindowMinutes(target);
+			for (const time of target.boots_utc) {
+				const start = minuteOfDay(time);
+				for (let offset = 0; offset < window; offset++) {
+					const minute = (start + offset) % MINUTES_PER_DAY;
+					held[minute] = (held[minute] as number) + vcpus;
+					(who[minute] as string[]).push(`${target.instance_type} at ${time}`);
+				}
+			}
+		}
+		for (const target of schedule.az_targets ?? []) {
+			for (const time of target.boots_utc) {
+				const start = minuteOfDay(time);
+				for (let offset = 0; offset < BOX_WINDOW_MINUTES; offset++) {
+					const minute = (start + offset) % MINUTES_PER_DAY;
+					held[minute] = (held[minute] as number) + target.vcpus;
+					(who[minute] as string[]).push(`${target.instance_type}@${target.zone} at ${time}`);
+				}
+			}
+		}
+		let minute = 0;
+		for (let m = 1; m < MINUTES_PER_DAY; m++) if ((held[m] as number) > (held[minute] as number)) minute = m;
+		return { vcpus: held[minute] as number, minute, boots: who[minute] as string[] };
+	}
+
+	const held = new Array<number>(MINUTES_PER_WEEK).fill(0);
+	const who: string[][] = Array.from({ length: MINUTES_PER_WEEK }, () => []);
 	for (const target of schedule.targets) {
 		const vcpus = bootVcpus(schedule, target);
 		const window = targetBoxWindowMinutes(target);
-		for (const time of target.boots_utc) {
-			const start = minuteOfDay(time);
-			for (let offset = 0; offset < window; offset++) {
-				const minute = (start + offset) % MINUTES_PER_DAY;
-				held[minute] = (held[minute] as number) + vcpus;
-				(who[minute] as string[]).push(`${target.instance_type} at ${time}`);
+		const days = DAYS_OF_WEEK.filter((day) => target.days_of_week_utc === undefined || target.days_of_week_utc.includes(day));
+		for (const day of days) {
+			const dayOffset = DAYS_OF_WEEK.indexOf(day) * MINUTES_PER_DAY;
+			for (const time of target.boots_utc) {
+				const start = dayOffset + minuteOfDay(time);
+				for (let offset = 0; offset < window; offset++) {
+					const minute = (start + offset) % MINUTES_PER_WEEK;
+					held[minute] = (held[minute] as number) + vcpus;
+					(who[minute] as string[]).push(`${target.instance_type} at ${day} ${time}`);
+				}
 			}
 		}
 	}
 	for (const target of schedule.az_targets ?? []) {
-		for (const time of target.boots_utc) {
-			const start = minuteOfDay(time);
-			for (let offset = 0; offset < BOX_WINDOW_MINUTES; offset++) {
-				const minute = (start + offset) % MINUTES_PER_DAY;
-				held[minute] = (held[minute] as number) + target.vcpus;
-				(who[minute] as string[]).push(`${target.instance_type}@${target.zone} at ${time}`);
+		const days = DAYS_OF_WEEK.filter((day) => target.days_of_week_utc === undefined || target.days_of_week_utc.includes(day));
+		for (const day of days) {
+			const dayOffset = DAYS_OF_WEEK.indexOf(day) * MINUTES_PER_DAY;
+			for (const time of target.boots_utc) {
+				const start = dayOffset + minuteOfDay(time);
+				for (let offset = 0; offset < BOX_WINDOW_MINUTES; offset++) {
+					const minute = (start + offset) % MINUTES_PER_WEEK;
+					held[minute] = (held[minute] as number) + target.vcpus;
+					(who[minute] as string[]).push(`${target.instance_type}@${target.zone} at ${day} ${time}`);
+				}
 			}
 		}
 	}
-	let minute = 0;
-	for (let m = 1; m < MINUTES_PER_DAY; m++) if ((held[m] as number) > (held[minute] as number)) minute = m;
-	return { vcpus: held[minute] as number, minute, boots: who[minute] as string[] };
+	let best = 0;
+	for (let m = 1; m < MINUTES_PER_WEEK; m++) if ((held[m] as number) > (held[best] as number)) best = m;
+	const day = DAYS_OF_WEEK[Math.floor(best / MINUTES_PER_DAY)] as DayOfWeek;
+	return { vcpus: held[best] as number, day, minute: best % MINUTES_PER_DAY, boots: who[best] as string[] };
 }
 
 function clock(minute: number): string {
@@ -459,6 +520,41 @@ function checkVolumes(where: string, volumes: unknown, problems: string[]): void
 	});
 }
 
+function checkDaysOfWeek(where: string, days: unknown, problems: string[]): days is DayOfWeek[] {
+	if (!Array.isArray(days) || days.length === 0) {
+		problems.push(`${where}: days_of_week_utc, when given, must be a non-empty list of days (${DAYS_OF_WEEK.join(", ")})`);
+		return false;
+	}
+	const before = problems.length;
+	const seen = new Set<string>();
+	for (const day of days) {
+		if (typeof day !== "string" || !(DAYS_OF_WEEK as readonly string[]).includes(day)) {
+			problems.push(`${where}: days_of_week_utc holds ${show(day)}, which is not a day of the week (${DAYS_OF_WEEK.join(", ")})`);
+		} else if (seen.has(day)) {
+			problems.push(`${where}: days_of_week_utc lists ${day} twice`);
+		} else {
+			seen.add(day);
+		}
+	}
+	return problems.length === before;
+}
+
+function weeklyBootMinutes(days: readonly DayOfWeek[], sortedDayMinutes: readonly number[]): number[] {
+	const result: number[] = [];
+	for (const day of DAYS_OF_WEEK) {
+		if (!days.includes(day)) continue;
+		const offset = DAYS_OF_WEEK.indexOf(day) * MINUTES_PER_DAY;
+		for (const minute of sortedDayMinutes) result.push(offset + minute);
+	}
+	return result;
+}
+
+function weekClock(minute: number): string {
+	const wrapped = ((minute % MINUTES_PER_WEEK) + MINUTES_PER_WEEK) % MINUTES_PER_WEEK;
+	const day = DAYS_OF_WEEK[Math.floor(wrapped / MINUTES_PER_DAY)] as DayOfWeek;
+	return `${day} ${clock(wrapped % MINUTES_PER_DAY)}`;
+}
+
 function checkTarget(where: string, target: unknown, problems: string[]): target is Target {
 	if (!isObject(target)) {
 		problems.push(`${where}: must be an object`);
@@ -475,6 +571,7 @@ function checkTarget(where: string, target: unknown, problems: string[]): target
 	if (typeof target.zone !== "string" || !ZONE.test(target.zone)) {
 		problems.push(`${where}: zone must be an availability zone such as "us-east-2c", got ${show(target.zone)}`);
 	}
+	if (target.days_of_week_utc !== undefined) checkDaysOfWeek(where, target.days_of_week_utc, problems);
 	if (target.arch !== undefined && !(ARCHES as readonly unknown[]).includes(target.arch)) {
 		problems.push(`${where}: arch must be one of ${ARCHES.join(", ")} (x86_64 when absent), got ${show(target.arch)}`);
 	}
@@ -655,16 +752,28 @@ export function scheduleProblems(value: unknown): string[] {
 	for (const target of targets) {
 		const minGap = targetBoxWindowMinutes(target);
 		const minutes = target.boots_utc.map(minuteOfDay).sort((a, b) => a - b);
-		if (minutes.length < 2) continue;
-		minutes.forEach((minute, index) => {
-			const next = index + 1 < minutes.length ? (minutes[index + 1] as number) : (minutes[0] as number) + MINUTES_PER_DAY;
-			if (next - minute >= minGap) return;
-			overlapsItself = true;
-			const time = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-			problems.push(
-				`targets: ${target.instance_type} boots at ${time(minute)} and ${time(next)}, ${next - minute} minute${next - minute === 1 ? "" : "s"} apart; a target's boots must be at least ${minGap} minutes apart, across midnight too, so one box has ended before the next starts`,
-			);
-		});
+		if (target.days_of_week_utc === undefined) {
+			if (minutes.length < 2) continue;
+			minutes.forEach((minute, index) => {
+				const next = index + 1 < minutes.length ? (minutes[index + 1] as number) : (minutes[0] as number) + MINUTES_PER_DAY;
+				if (next - minute >= minGap) return;
+				overlapsItself = true;
+				problems.push(
+					`targets: ${target.instance_type} boots at ${clock(minute)} and ${clock(next)}, ${next - minute} minute${next - minute === 1 ? "" : "s"} apart; a target's boots must be at least ${minGap} minutes apart, across midnight too, so one box has ended before the next starts`,
+				);
+			});
+		} else {
+			const weekMinutes = weeklyBootMinutes(target.days_of_week_utc, minutes);
+			if (weekMinutes.length < 2) continue;
+			weekMinutes.forEach((minute, index) => {
+				const next = index + 1 < weekMinutes.length ? (weekMinutes[index + 1] as number) : (weekMinutes[0] as number) + MINUTES_PER_WEEK;
+				if (next - minute >= minGap) return;
+				overlapsItself = true;
+				problems.push(
+					`targets: ${target.instance_type} boots at ${weekClock(minute)} and ${weekClock(next)}, ${next - minute} minute${next - minute === 1 ? "" : "s"} apart; a target's boots must be at least ${minGap} minutes apart, across midnight too, so one box has ended before the next starts`,
+				);
+			});
+		}
 	}
 
 	if (!Array.isArray(value.benchmarks)) {
@@ -715,6 +824,7 @@ export function scheduleProblems(value: unknown): string[] {
 				if (candidate.arch !== undefined && !(ARCHES as readonly unknown[]).includes(candidate.arch)) {
 					problems.push(`${where}: arch must be one of ${ARCHES.join(", ")} (x86_64 when absent), got ${show(candidate.arch)}`);
 				}
+				const azDaysValid = candidate.days_of_week_utc === undefined || checkDaysOfWeek(where, candidate.days_of_week_utc, problems);
 				const boots = candidate.boots_utc;
 				if (!Array.isArray(boots) || boots.length === 0) {
 					problems.push(`${where}: boots_utc must be a non-empty list of times such as "04:35"`);
@@ -732,14 +842,31 @@ export function scheduleProblems(value: unknown): string[] {
 						}
 					}
 					minutes.sort((a, b) => a - b);
-					if (minutes.length >= 2) {
-						minutes.forEach((minute, idx) => {
-							const next = idx + 1 < minutes.length ? (minutes[idx + 1] as number) : (minutes[0] as number) + MINUTES_PER_DAY;
-							if (next - minute < MIN_BOOT_GAP_MINUTES) {
-								overlapsItself = true;
-								problems.push(`${where}: boots must be at least ${MIN_BOOT_GAP_MINUTES} minutes apart`);
-							}
-						});
+					if (candidate.days_of_week_utc === undefined) {
+						if (minutes.length >= 2) {
+							minutes.forEach((minute, idx) => {
+								const next = idx + 1 < minutes.length ? (minutes[idx + 1] as number) : (minutes[0] as number) + MINUTES_PER_DAY;
+								if (next - minute < MIN_BOOT_GAP_MINUTES) {
+									overlapsItself = true;
+									problems.push(`${where}: boots must be at least ${MIN_BOOT_GAP_MINUTES} minutes apart`);
+								}
+							});
+						}
+					} else if (azDaysValid) {
+						const weekMinutes = weeklyBootMinutes(candidate.days_of_week_utc as DayOfWeek[], minutes);
+						if (weekMinutes.length >= 2) {
+							let reported = false;
+							weekMinutes.forEach((minute, idx) => {
+								const next = idx + 1 < weekMinutes.length ? (weekMinutes[idx + 1] as number) : (weekMinutes[0] as number) + MINUTES_PER_WEEK;
+								if (next - minute < MIN_BOOT_GAP_MINUTES) {
+									overlapsItself = true;
+									if (!reported) {
+										reported = true;
+										problems.push(`${where}: boots must be at least ${MIN_BOOT_GAP_MINUTES} minutes apart`);
+									}
+								}
+							});
+						}
 					}
 				}
 				if (!Array.isArray(candidate.benchmarks) || candidate.benchmarks.length === 0) {
@@ -797,8 +924,9 @@ export function scheduleProblems(value: unknown): string[] {
 			const maxWindow = Math.max(BOX_WINDOW_MINUTES, ...targets.map((target) => targetBoxWindowMinutes(target)));
 			const windowDesc =
 				maxWindow === BOX_WINDOW_MINUTES ? `${BOX_WINDOW_MINUTES} minutes` : `up to ${maxWindow} minutes`;
+			const peakAt = peak.day !== undefined ? `${peak.day} ${clock(peak.minute)}` : clock(peak.minute);
 			problems.push(
-				`targets: at ${clock(peak.minute)} UTC the boxes up (${peak.boots.join(", ")}, each with its peers, each counted for ${windowDesc} from its boot) hold ${peak.vcpus} vCPUs; with the ${reserved} reserved outside the schedule that makes ${peak.vcpus + reserved}, over the quota of ${limit}, so a launch would be refused`,
+				`targets: at ${peakAt} UTC the boxes up (${peak.boots.join(", ")}, each with its peers, each counted for ${windowDesc} from its boot) hold ${peak.vcpus} vCPUs; with the ${reserved} reserved outside the schedule that makes ${peak.vcpus + reserved}, over the quota of ${limit}, so a launch would be refused`,
 			);
 		}
 	}
@@ -940,6 +1068,7 @@ export function scheduleProblems(value: unknown): string[] {
 				if (candidate.arch !== undefined && !(ARCHES as readonly unknown[]).includes(candidate.arch)) {
 					problems.push(`${where}: arch must be one of ${ARCHES.join(", ")} (x86_64 when absent), got ${show(candidate.arch)}`);
 				}
+				const remoteDaysValid = candidate.days_of_week_utc === undefined || checkDaysOfWeek(where, candidate.days_of_week_utc, problems);
 				const boots = candidate.boots_utc;
 				if (!Array.isArray(boots) || boots.length === 0) {
 					problems.push(`${where}: boots_utc must be a non-empty list of times such as "01:40"`);
@@ -957,13 +1086,27 @@ export function scheduleProblems(value: unknown): string[] {
 						}
 					}
 					minutes.sort((a, b) => a - b);
-					if (minutes.length >= 2) {
-						minutes.forEach((minute, idx) => {
-							const next = idx + 1 < minutes.length ? (minutes[idx + 1] as number) : (minutes[0] as number) + MINUTES_PER_DAY;
-							if (next - minute < MIN_BOOT_GAP_MINUTES) {
-								problems.push(`${where}: boots must be at least ${MIN_BOOT_GAP_MINUTES} minutes apart`);
-							}
-						});
+					if (candidate.days_of_week_utc === undefined) {
+						if (minutes.length >= 2) {
+							minutes.forEach((minute, idx) => {
+								const next = idx + 1 < minutes.length ? (minutes[idx + 1] as number) : (minutes[0] as number) + MINUTES_PER_DAY;
+								if (next - minute < MIN_BOOT_GAP_MINUTES) {
+									problems.push(`${where}: boots must be at least ${MIN_BOOT_GAP_MINUTES} minutes apart`);
+								}
+							});
+						}
+					} else if (remoteDaysValid) {
+						const weekMinutes = weeklyBootMinutes(candidate.days_of_week_utc as DayOfWeek[], minutes);
+						if (weekMinutes.length >= 2) {
+							let reported = false;
+							weekMinutes.forEach((minute, idx) => {
+								const next = idx + 1 < weekMinutes.length ? (weekMinutes[idx + 1] as number) : (weekMinutes[0] as number) + MINUTES_PER_WEEK;
+								if (next - minute < MIN_BOOT_GAP_MINUTES && !reported) {
+									reported = true;
+									problems.push(`${where}: boots must be at least ${MIN_BOOT_GAP_MINUTES} minutes apart`);
+								}
+							});
+						}
 					}
 				}
 				if (!Array.isArray(candidate.benchmarks) || candidate.benchmarks.length === 0) {
