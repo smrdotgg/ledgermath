@@ -341,16 +341,20 @@ describe("the runs workflow", () => {
 		// 10 minutes late, 70 to the reaper, 5 between its runs: the last round of a cycle has ended by 05:55, ten minutes before the cut.
 		expect(latestEnd(4 * 60 + 30)).toBe(5 * 60 + 55);
 		expect(latestEnd(2 * 60 + 50)).toBe(4 * 60 + 15);
-		// Every individual primary target boot (including extended 100m reaper on 85m targets) also ends before every scheduled cut.
-		for (const target of SCHEDULE.targets) {
-			const maxAgeMinutes = targetMaxBoxAgeMinutes(target);
+		// Every individual boot across primary, AZ probe, and remote targets (including extended 100m reaper on 85m targets) also ends before every scheduled cut.
+		const allTargets = [
+			...SCHEDULE.targets.map((target) => ({ label: target.instance_type, boots_utc: target.boots_utc, maxAgeMinutes: targetMaxBoxAgeMinutes(target) })),
+			...(SCHEDULE.az_targets ?? []).map((target) => ({ label: `${target.instance_type}@${target.zone}`, boots_utc: target.boots_utc, maxAgeMinutes: MAX_AGE_MS / 60_000 })),
+			...(SCHEDULE.remote_targets ?? []).map((target) => ({ label: `${target.instance_type}@${target.zone}`, boots_utc: target.boots_utc, maxAgeMinutes: MAX_AGE_MS / 60_000 })),
+		];
+		for (const target of allTargets) {
 			for (const time of target.boots_utc) {
 				const boot = minuteOfDay(time);
-				const end = boot + LATEST_START_MS / 60_000 + maxAgeMinutes + reaper;
+				const end = boot + LATEST_START_MS / 60_000 + target.maxAgeMinutes + reaper;
 				for (const start of starts) {
 					const during = [start, start + 1_440].some((at) => at >= boot && at <= end);
-					expect({ instanceType: target.instance_type, time, start, during }).toEqual({
-						instanceType: target.instance_type,
+					expect({ target: target.label, time, start, during }).toEqual({
+						target: target.label,
 						time,
 						start,
 						during: false,

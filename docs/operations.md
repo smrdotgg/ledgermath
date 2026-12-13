@@ -1814,7 +1814,7 @@ target in `schedule.json` runs on one day of the week (`SUN`–`SAT`), with up t
 six-hour cycles that day: waves 1 and 4 at HH:15 (to :50), wave 2 at HH+2:30 (to :50), and
 wave 3 at HH+4:30. A launch more than ten minutes late is refused, and the reaper, every
 five minutes, asks EC2 to end any box older than 70 minutes, so by those limits the day's
-last box (22:30–22:40) has ended by 23:55 UTC; the daily run at 00:05 UTC is ten minutes
+last box (22:30) has ended by 23:55 UTC; the daily run at 00:05 UTC is ten minutes
 after that, and ten minutes before the next day's first boot.
 `tests/runs-workflow.test.ts` holds the cron to `schedule.json` and those limits (ADR-0035).
 (Until 2026-11-25 a run at 22:40 also cut the 22:10 round while its last boxes were still
@@ -3289,9 +3289,9 @@ The commands below that upload from a laptop are for a bucket no `publish` job w
   link a table of contents that may not list them yet; a new benchmark's list (phase 4)
   may stand before the list of every Series names it. A reader who asks for such a file by
   its address, without following links from the table of contents, can find it, and its
-  link up to a file not written yet. They stay so until an upload succeeds: the next run,
-  six hours on, or longer while publishing stays stopped (the alarm raises it after 14
-  hours). No link reachable from the table of contents names a missing file; but the files
+  link up to a file not written yet. They stay so until an upload succeeds: the next day's
+  run, or longer while publishing stays stopped (the alarm raises it after 50 hours). No
+  link reachable from the table of contents names a missing file; but the files
   a reader reaches can be of different updates, their counts and rows differing (a list
   written, `v1/series.json` and the table of contents not), as `benchmarks.about` tells a
   reader ("The data API", above).

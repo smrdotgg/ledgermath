@@ -198,7 +198,7 @@ In Method `requests` v1, the combined succeeded requests across a set of counted
 
 ## price file
 
-A daily snapshot of AWS public On-Demand prices selected by LedgerMath rules, preserving AWS records verbatim. Under rule set version 3, each file captures primary-Region (`us-east-2`) compute, EBS, S3, and transfer prices. It also captures Linux On-Demand EC2 hourly prices across all six remote Regions in `measured.remote_regions`. LedgerMath writes at most one file per UTC day (named by fetch start date), never edits it, and serves it at `v1/prices/<yyyy-mm-dd>.json`. Found in: [Prices](/docs/prices) and `prices` in the [table of contents](/docs/api/table-of-contents).
+A weekly snapshot of AWS public On-Demand prices selected by LedgerMath rules, preserving AWS records verbatim. Under rule set version 3, each file captures primary-Region (`us-east-2`) compute, EBS, S3, and transfer prices. It also captures Linux On-Demand EC2 hourly prices across all six remote Regions in `measured.remote_regions`. LedgerMath writes at most one file per UTC day (named by fetch start date), never edits it, and serves it at `v1/prices/<yyyy-mm-dd>.json`. Found in: [Prices](/docs/prices) and `prices` in the [table of contents](/docs/api/table-of-contents).
 
 ## provider
 

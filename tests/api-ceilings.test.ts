@@ -262,7 +262,7 @@ describe("each ceiling layout 3 raised rose by the most layout 3 can add, derive
 		const before = { about: LAYOUT_2_ABOUT, series: { about: LAYOUT_2_SERIES_FILES } };
 		const after = { about: ABOUT, series: { about: SERIES_FILES, definition: SERIES_DEFINITION } };
 		const added = written(after, shapes.index) - written(before, shapes.index);
-		expect(added).toBe(1_875);
+		expect(added).toBe(1_876);
 		const bound = LAYOUT_2.index + added;
 		expect([LAYOUT_3.index >= bound, LAYOUT_3.index - bound < 2_000]).toEqual([true, true]);
 	});

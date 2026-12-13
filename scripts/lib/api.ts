@@ -382,7 +382,7 @@ export const ABOUT =
 	"A Series groups the Runs of one benchmark, parameter set, build, target, and Service (see series.definition). " +
 	"For AWS, the target is the instance type and Availability Zone ID. " +
 	"A versioned Method turns a Series' Runs into a Derivation. " +
-	"This is version 1 of the data API: static JSON files cut from the Derivations and daily price files, each with a JSON schema. " +
+	"This is version 1 of the data API: static JSON files cut from the Derivations and weekly price files, each with a JSON schema. " +
 	"A Series file holds each Method's summary and newest Runs. " +
 	"Every Run's point lives in the file for the month it started in, and the months field explains when a month file changes.";
 /**
@@ -431,7 +431,7 @@ export const ROUND_RULE =
 /** What a round of boots is, what each of its figures counts, and when a round shown changes, in the API's own words: v1/index.json's recent_rounds.about. */
 export const ROUNDS =
 	`${ROUND_RULE} ` +
-	"LedgerMath boots each machine type a few minutes apart several times a day. " +
+	"LedgerMath boots scheduled machine types a few minutes apart in waves. " +
 	"Each boot is a fresh machine that writes a Run for each benchmark execution. " +
 	"A round usually corresponds to one scheduled wave of boots, while a manual boot started outside a wave forms a separate round. " +
 	"Each round reports its earliest boot start time, boot count, instance types, and total Runs listed by those boot summaries. " +

@@ -34,8 +34,8 @@
     { "instance_type": "c8gn.8xlarge", "vcpus": 32, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["00:55", "12:55"], "days_of_week_utc": ["SUN"] }
   ],
   "az_targets": [
-    { "instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2a", "boots_utc": ["04:35", "10:35", "16:35", "22:35"], "days_of_week_utc": ["SAT"], "benchmarks": ["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"] },
-    { "instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2b", "boots_utc": ["04:40", "10:40", "16:40", "22:40"], "days_of_week_utc": ["SAT"], "benchmarks": ["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"] }
+    { "instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2a", "boots_utc": ["04:25", "10:25", "16:25", "22:25"], "days_of_week_utc": ["SAT"], "benchmarks": ["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"] },
+    { "instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2b", "boots_utc": ["04:30", "10:30", "16:30", "22:30"], "days_of_week_utc": ["SAT"], "benchmarks": ["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"] }
   ],
   "remote_targets": [
     { "instance_type": "c8gn.8xlarge", "zone": "us-east-1a", "arch": "arm64", "boots_utc": ["01:40", "13:40"], "days_of_week_utc": ["SUN"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] },
