@@ -1006,21 +1006,40 @@ export function overviewPage(): string {
 }
 
 interface Schedule {
-	targets: Array<{ instance_type: string; vcpus: number; zone: string; boots_utc: string[] }>;
-	az_targets?: Array<{ instance_type: string; vcpus: number; zone: string; boots_utc: string[]; benchmarks: string[] }>;
-	remote_targets?: Array<{ instance_type: string; zone: string; boots_utc: string[]; benchmarks: string[] }>;
+	targets: Array<{ instance_type: string; vcpus: number; zone: string; boots_utc: string[]; days_of_week_utc?: string[] }>;
+	az_targets?: Array<{ instance_type: string; vcpus: number; zone: string; boots_utc: string[]; days_of_week_utc?: string[]; benchmarks: string[] }>;
+	remote_targets?: Array<{ instance_type: string; zone: string; boots_utc: string[]; days_of_week_utc?: string[]; benchmarks: string[] }>;
 	benchmarks: Array<{ name: string; params: unknown[]; instance_types?: string[]; service?: string; scope?: string; az_probe?: boolean }>;
+}
+
+const DAY_ORDER = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"] as const;
+const DAY_LABELS: Record<string, string> = {
+	SUN: "Sun",
+	MON: "Mon",
+	TUE: "Tue",
+	WED: "Wed",
+	THU: "Thu",
+	FRI: "Fri",
+	SAT: "Sat",
+};
+
+function formatScheduledBoots(target: { boots_utc: string[]; days_of_week_utc?: string[] }): string {
+	const times = target.boots_utc.join(", ");
+	const days = target.days_of_week_utc;
+	if (!days || days.length === 0 || days.length === DAY_ORDER.length) return times;
+	const labels = DAY_ORDER.filter((day) => days.includes(day)).map((day) => DAY_LABELS[day] ?? day);
+	return `${labels.join(", ")}: ${times}`;
 }
 
 /** The machines page, /docs/machines, from schedule.json. */
 export function machinesPage(schedule: Schedule): string {
-	const rows = schedule.targets.map((target) => `| ${markdownText(target.instance_type)} | ${target.vcpus} | ${markdownText(target.zone)} | ${target.boots_utc.join(", ")} |`);
+	const rows = schedule.targets.map((target) => `| ${markdownText(target.instance_type)} | ${target.vcpus} | ${markdownText(target.zone)} | ${formatScheduledBoots(target)} |`);
 	const blocks = [`# ${MACHINES.title}`, MACHINES.intro(schedule.targets.length), MACHINES.boot, [MACHINES.columns, "|---|---:|---|---|", ...rows].join("\n"), MACHINES.after];
 	const azTargets = schedule.az_targets ?? [];
 	if (azTargets.length > 0) {
 		const azRows = azTargets.map((target) => {
 			const benches = target.benchmarks.map((name) => `[${markdownText(name)}](/docs/benchmarks/${name})`).join(", ");
-			return `| ${markdownText(target.instance_type)} | ${target.vcpus} | ${markdownText(target.zone)} | ${target.boots_utc.join(", ")} | ${benches} |`;
+			return `| ${markdownText(target.instance_type)} | ${target.vcpus} | ${markdownText(target.zone)} | ${formatScheduledBoots(target)} | ${benches} |`;
 		});
 		blocks.push(MACHINES.azHeading, MACHINES.azIntro, [MACHINES.azColumns, "|---|---:|---|---|---|", ...azRows].join("\n"));
 	}
@@ -1028,7 +1047,7 @@ export function machinesPage(schedule: Schedule): string {
 	if (remoteTargets.length > 0) {
 		const remoteRows = remoteTargets.map((target) => {
 			const benches = target.benchmarks.map((name) => `[${markdownText(name)}](/docs/benchmarks/${name})`).join(", ");
-			return `| ${markdownText(target.instance_type)} | ${markdownText(target.zone)} | ${target.boots_utc.join(", ")} | ${benches} |`;
+			return `| ${markdownText(target.instance_type)} | ${markdownText(target.zone)} | ${formatScheduledBoots(target)} | ${benches} |`;
 		});
 		blocks.push(MACHINES.remoteHeading, MACHINES.remoteIntro, [MACHINES.remoteColumns, "|---|---|---|---|", ...remoteRows].join("\n"));
 	}

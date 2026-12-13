@@ -31,7 +31,7 @@ In `us-east-2c`, `schedule.json` covers:
 - Parallel full-object `Range:` GET sweeps (`1 GiB` and `10 GiB`, `range_bytes` `8 MiB`, `16 MiB`, `64 MiB`, with `concurrency` never exceeding the object's slice count) on `c8gn.24xlarge`, `c8i.24xlarge`, and `c6i.8xlarge` against `s3_fixtures` and `s3_express`.
 - Key-topology comparisons (`single` hot key vs `single_prefix` vs `spread_prefix`, 256-key `64 MiB` pools) and small-object RPS (`4 KiB`, `single_prefix` vs `spread_prefix`, `c = 64, 128, 256`).
 - Protocol and checksum factorials (`https` vs `http`, `crc32c` vs `sha256`) on `c8gn.24xlarge`, `c8i.24xlarge`, and `c8i.2xlarge`.
-- Sustained 10-second windows on flagship instances and a daily 6-minute (`360000 ms`, `warmup_ms: 3000`, 1 counted sample) burst-cliff soak on `m6id.2xlarge`.
+- Sustained 10-second windows on flagship instances and a weekly 6-minute (`360000 ms`, `warmup_ms: 3000`, 1 counted sample) burst-cliff soak on `m6id.2xlarge`.
 - A **7 x 7 cross-region S3 mesh** (`16 MiB`, `duration_ms: 2000`, `c = 1, 4, 16, 64`) across all seven AWS Regions.
 
 | Variable | Default | Meaning |

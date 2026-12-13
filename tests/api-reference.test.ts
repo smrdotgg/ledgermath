@@ -518,19 +518,27 @@ describe("the API reference", () => {
 
 	test("the machines page gives every target, AZ probe target and remote target of schedule.json: its vCPUs, its zone and the times it boots", () => {
 		const schedule = readJson(join(ROOT, "schedule.json")) as {
-			targets: Array<{ instance_type: string; vcpus: number; zone: string; boots_utc: string[] }>;
-			az_targets?: Array<{ instance_type: string; vcpus: number; zone: string; boots_utc: string[]; benchmarks: string[] }>;
-			remote_targets?: Array<{ instance_type: string; zone: string; boots_utc: string[]; benchmarks: string[] }>;
+			targets: Array<{ instance_type: string; vcpus: number; zone: string; boots_utc: string[]; days_of_week_utc?: string[] }>;
+			az_targets?: Array<{ instance_type: string; vcpus: number; zone: string; boots_utc: string[]; days_of_week_utc?: string[]; benchmarks: string[] }>;
+			remote_targets?: Array<{ instance_type: string; zone: string; boots_utc: string[]; days_of_week_utc?: string[]; benchmarks: string[] }>;
+		};
+		const dayLabel: Record<string, string> = { SUN: "Sun", MON: "Mon", TUE: "Tue", WED: "Wed", THU: "Thu", FRI: "Fri", SAT: "Sat" };
+		const dayOrder = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+		const formatBoots = (t: { boots_utc: string[]; days_of_week_utc?: string[] }) => {
+			const times = t.boots_utc.join(", ");
+			if (!t.days_of_week_utc || t.days_of_week_utc.length === 0 || t.days_of_week_utc.length === 7) return times;
+			const days = dayOrder.filter((d) => t.days_of_week_utc!.includes(d)).map((d) => dayLabel[d]);
+			return `${days.join(", ")}: ${times}`;
 		};
 		const text = page(MACHINES.file);
-		for (const target of schedule.targets) expect(text).toContain(`| ${target.instance_type} | ${target.vcpus} | ${target.zone} | ${target.boots_utc.join(", ")} |`);
+		for (const target of schedule.targets) expect(text).toContain(`| ${target.instance_type} | ${target.vcpus} | ${target.zone} | ${formatBoots(target)} |`);
 		for (const az of schedule.az_targets ?? []) {
 			const benches = az.benchmarks.map((name) => `[${name}](/docs/benchmarks/${name})`).join(", ");
-			expect(text).toContain(`| ${az.instance_type} | ${az.vcpus} | ${az.zone} | ${az.boots_utc.join(", ")} | ${benches} |`);
+			expect(text).toContain(`| ${az.instance_type} | ${az.vcpus} | ${az.zone} | ${formatBoots(az)} | ${benches} |`);
 		}
 		for (const remote of schedule.remote_targets ?? []) {
 			const benches = remote.benchmarks.map((name) => `[${name}](/docs/benchmarks/${name})`).join(", ");
-			expect(text).toContain(`| ${remote.instance_type} | ${remote.zone} | ${remote.boots_utc.join(", ")} | ${benches} |`);
+			expect(text).toContain(`| ${remote.instance_type} | ${remote.zone} | ${formatBoots(remote)} | ${benches} |`);
 		}
 		expect(text.split("\n").filter((line) => /^\| [a-z0-9]+\.[a-z0-9]+ \|/.test(line))).toHaveLength(
 			schedule.targets.length + (schedule.az_targets?.length ?? 0) + (schedule.remote_targets?.length ?? 0),

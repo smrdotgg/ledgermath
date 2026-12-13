@@ -8,9 +8,9 @@
 # Derivations and against the files the last run that checked its tree kept
 # (fetched with this run's token, which may therefore read Actions), keeps
 # them as a second artifact, api, for a week, and opens (or comments on) one
-# issue when a watched Series has had no Run for 48 hours, the newest price
-# file (prices.yml) is more than 48 hours old, or the API bucket's table of
-# contents is more than 14 hours old, and sends the maintainer one Telegram
+# issue when a watched Series has had no Run for 14 days, the newest price
+# file (prices.yml) is more than 14 days old, or the API bucket's table of
+# contents is more than 50 hours old, and sends the maintainer one Telegram
 # message each time it writes there. It writes nothing to the API bucket and
 # does not publish: its alarm only reads, in a child process killed after 20
 # seconds, when that table of contents was last written, and whatever S3
@@ -61,15 +61,16 @@ name: runs
 
 on:
   schedule:
-    # Between rounds of boots, never during one. Every six hours from 00:00 UTC
-    # three rounds start (schedule.json): waves 1 and 4 at HH:15, a box every
-    # five minutes to :50; wave 2 at HH+2:30 (to :45, :50 at 02 UTC); wave 3 at
+    # Once daily, between rounds of boots, never during one. Every target in
+    # schedule.json runs on one day of the week (SUN-SAT), with up to four
+    # six-hour cycles that day: waves 1 and 4 at HH:15, a box every five
+    # minutes to :50; wave 2 at HH+2:30 (to :45, :50 at 02 UTC); wave 3 at
     # HH+4:30. A launch more than ten minutes late is refused
     # (infra/runs/launch-event.ts), and the reaper, every five minutes, asks EC2
     # to end any box older than 70 minutes (infra/runs/reap-boxes.ts), so by
-    # those limits the cycle's last box has ended by HH+5:55; the run is
-    # scheduled ten minutes after, and ten minutes before the next cycle's first
-    # boot. A test holds the times to schedule.json and those limits
+    # those limits the last cycle of the day has ended by 23:55 UTC; the daily
+    # run at 00:05 UTC is ten minutes after, and ten minutes before the next
+    # day's first boot. A test holds the time to schedule.json and those limits
     # (tests/runs-workflow.test.ts). What that does not promise: a tree can
     # still hold part of a round when a run starts during one (started by hand,
     # or a scheduled run started, or left waiting for its runner, more than ten
@@ -79,7 +80,7 @@ on:
     # arrives late. GitHub often starts a scheduled run late (7 to 15 minutes at
     # the top of the hour on 2026-11-24); a box uploads only as its boot ends,
     # so such a start still finds none of the next round's Runs.
-    - cron: "5 0,6,12,18 * * *"
+    - cron: "5 0 * * *"
   # new_baseline is a human's declaration, by hand, that this run's data API
   # tree is a new baseline: there is no earlier tree of its layout to compare
   # it with (the first build after LAYOUT was raised, or the last tree kept
@@ -345,15 +346,15 @@ jobs:
       # its push failed, the Runs repository may be behind the bucket, and the
       # alarm says so at the top of anything it writes. A Series that has
       # never had a Run counts only once schedule.json has been unchanged for
-      # 48 hours: the alarm is told when main last changed it, the commit time
+      # 14 days: the alarm is told when main last changed it, the commit time
       # of the last commit on main's first-parent line that touched it (a
       # merge commit, not the branch commit it brought in). It also reports a
-      # newest price file more than 48 hours old; with no price file at all,
-      # only once the prices workflow has existed for 48 hours: it is told when
+      # newest price file more than 14 days old; with no price file at all,
+      # only once the prices workflow has existed for 14 days: it is told when
       # that was, the commit time of the first commit on main's first-parent
       # line that touched .github/workflows/prices.yml. And, with API_BUCKET
       # set, it reads when the API bucket's v1/index.json was last written, by
-      # S3's clock, and reports it more than 14 hours old, a bucket with no
+      # S3's clock, and reports it more than 50 hours old, a bucket with no
       # table of contents, or one it cannot read (ADR-0032). That check runs
       # in a child process the alarm kills after 20 seconds, with the role's
       # existing read of the bucket; nothing it does or meets fails this step
@@ -373,7 +374,7 @@ jobs:
       # child never sees them. The message is given up after 16 seconds; one
       # not sent is a warning, never a failure of this step, so the publish
       # job is never skipped for it; with the secrets unset (a fork), a notice.
-      - name: Check for watched Series with no Run, and price files, for 48 hours
+      - name: Check for watched Series with no Run, and price files, for 14 days
         if: ${{ !cancelled() && steps.runs-repository.outcome == 'success' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -404,7 +405,7 @@ jobs:
   # https://api.ledgermath.com. A failure is this job's alone, red, its summary naming the phase
   # and the keys; the next run repairs the bucket. When publishing stops,
   # however it stops, the table of contents is not written again, and the
-  # first job's alarm in a later run says so once it is more than 14 hours
+  # first job's alarm in a later run says so once it is more than 50 hours
   # old. This job never sees the input alarm_drill.
   #
   # It holds api-bucket, not runs: the next run's first job may start while it

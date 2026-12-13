@@ -290,9 +290,9 @@ function siteDeployProblems(files: Array<{ name: string; text: string }>): strin
 }
 
 describe("the runs workflow", () => {
-	test("runs at 00:05, 06:05, 12:05 and 18:05 UTC, and by hand; its first job holds the group runs, shared with prices.yml, the publish job only api-bucket, and the site job the production deploys' group", () => {
-		expect(workflow.on.schedule.map((entry) => entry.cron)).toEqual(["5 0,6,12,18 * * *"]);
-		expect(scheduledMinutes()).toEqual([5, 6 * 60 + 5, 12 * 60 + 5, 18 * 60 + 5]);
+	test("runs daily at 00:05 UTC, and by hand; its first job holds the group runs, shared with prices.yml, the publish job only api-bucket, and the site job the production deploys' group", () => {
+		expect(workflow.on.schedule.map((entry) => entry.cron)).toEqual(["5 0 * * *"]);
+		expect(scheduledMinutes()).toEqual([5]);
 		expect("workflow_dispatch" in workflow.on).toBe(true);
 		expect(Object.keys(workflow.jobs)).toEqual(["runs", "publish", "site"]);
 		// No group for the workflow as a whole: then a run would hold runs, the lock prices.yml shares, through its publish job too.
@@ -308,13 +308,13 @@ describe("the runs workflow", () => {
 		expect(text.match(/^\s*group:/gm)?.length).toBe(3);
 	});
 
-	test("cuts a tree only between rounds of boots, never in the middle of one: after the latest a round's last box can end, and within six hours of it", () => {
+	test("cuts a tree only between rounds of boots, never in the middle of one: after the latest a round's last box can end, and within 24 hours of it", () => {
 		// A launch is refused when it is more than LATEST_START_MS late; the reaper, every few minutes, ends any box older than MAX_AGE_MS.
 		const reaper = Number(/const REAP_SCHEDULE = "rate\((\d+) minutes\)";/.exec(readFileSync(join(ROOT, "infra", "runs", "stack.ts"), "utf8"))?.[1]);
 		expect(reaper).toBe(5);
 		const latestEnd = (last: number) => last + (LATEST_START_MS + MAX_AGE_MS) / 60_000 + reaper;
 		const rounds = bootRounds();
-		// Three rounds every six hours:
+		// Three rounds every six hours across the week's targets:
 		//   Waves 1 and 4: :15 to :50 (to :55 at 00 and 12 UTC for c8gn.8xlarge) at 00, 06, 12, 18 UTC
 		//   Wave 2: :30 to :45 (to :50 at 02 UTC for m6id.2xlarge) at 02, 08, 14, 20 UTC
 		//   Wave 3: :30 at 04, 10, 16, 22 UTC (c8gn.16xlarge + peers)
@@ -325,7 +325,7 @@ describe("the runs workflow", () => {
 		]);
 		expect(rounds).toEqual(expectedRounds);
 		const starts = scheduledMinutes();
-		expect(starts).toEqual([5, 6 * 60 + 5, 12 * 60 + 5, 18 * 60 + 5]);
+		expect(starts).toEqual([5]);
 		for (const start of starts) {
 			for (const round of rounds) {
 				// Never from a round's first boot to the latest its last box can end, across midnight too.
@@ -334,9 +334,9 @@ describe("the runs workflow", () => {
 			}
 		}
 		rounds.forEach((round) => {
-			// The next cut after the round has ended by those limits, within six hours of it.
+			// The next daily cut after the round has ended by those limits, within 24 hours of it.
 			const next = Math.min(...starts.map((start) => (start > latestEnd(round.last) % 1_440 ? start : start + 1_440)).map((start) => start - (latestEnd(round.last) % 1_440)));
-			expect({ round, within: next > 0 && next <= 6 * 60 }).toEqual({ round, within: true });
+			expect({ round, within: next > 0 && next <= 24 * 60 }).toEqual({ round, within: true });
 		});
 		// 10 minutes late, 70 to the reaper, 5 between its runs: the last round of a cycle has ended by 05:55, ten minutes before the cut.
 		expect(latestEnd(4 * 60 + 30)).toBe(5 * 60 + 55);
@@ -629,7 +629,7 @@ describe("the runs workflow", () => {
 			"Fetch the data API's files the last run that checked its tree kept",
 			"Check the data API's files",
 			"Keep the data API's files",
-			"Check for watched Series with no Run, and price files, for 48 hours",
+			"Check for watched Series with no Run, and price files, for 14 days",
 		]);
 		const alarm = steps.at(-1) as Step;
 		expect(alarm.if).toBe("${{ !cancelled() && steps.runs-repository.outcome == 'success' }}");
@@ -637,10 +637,10 @@ describe("the runs workflow", () => {
 		expect(Object.keys(alarm.env ?? {})).toEqual(["GITHUB_TOKEN", "COPY", "API_BUCKET", "ALARM_DRILL", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"]);
 	});
 
-	test("the schedule's runs are at most 6 hours apart, which the alarm's 14 hours assume: two gaps, and two hours for a late start", () => {
+	test("the schedule's runs are 24 hours apart, which the alarm's 50 hours assume: two gaps, and two hours for a late start", () => {
 		const minutes = scheduledMinutes();
 		const gaps = minutes.map((minute, index) => (index === 0 ? minute + 1_440 - (minutes.at(-1) as number) : minute - (minutes[index - 1] as number)));
-		expect(Math.max(...gaps) * 60_000).toBe(6 * 3_600_000);
+		expect(Math.max(...gaps) * 60_000).toBe(24 * 3_600_000);
 		expect(MAX_PUBLISH_AGE_MS).toBe(2 * Math.max(...gaps) * 60_000 + 2 * 3_600_000);
 	});
 
@@ -1236,9 +1236,9 @@ describe("the prices workflow", () => {
 	const pricesSteps = pricesJob.steps;
 	const pricesRuns = pricesSteps.flatMap((step) => (step.run === undefined ? [] : [step.run]));
 
-	test("runs daily, with a second chance the same day, and by hand, hours away from the runs workflow's times", () => {
+	test("runs weekly on Sunday, with a second chance the same day, and by hand, hours away from the runs workflow's time", () => {
 		const crons = prices.on.schedule.map((entry) => entry.cron);
-		expect(crons).toEqual(["17 3 * * *", "17 15 * * *"]);
+		expect(crons).toEqual(["17 3 * * 0", "17 15 * * 0"]);
 		expect("workflow_dispatch" in prices.on).toBe(true);
 		expect(Object.keys(prices.jobs).length).toBe(1);
 		// These start at least two hours from any of the runs workflow's times, as its crons give them.

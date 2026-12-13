@@ -142,7 +142,7 @@ describe("/compare/s3's throughput sections", () => {
 			}
 		}
 		const soak = empty.sections.find((s) => s.key === "soak")!.entries.find((e) => e.preferred === "m6id.2xlarge")!;
-		expect(soak.why).toContain("daily 6-minute soak on m6id.2xlarge");
+		expect(soak.why).toContain("weekly 6-minute soak on m6id.2xlarge");
 		const put = empty.sections.find((s) => s.key === "get-put")!.entries.find((e) => e.benchmark === "s3_put_throughput")!;
 		expect(put.why).toContain("s3_put_throughput is scheduled here");
 		const status = statusOf(empty);

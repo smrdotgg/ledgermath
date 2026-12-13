@@ -19,7 +19,7 @@ export type Cadence = readonly [bootsPerDay: number, opsPerBoot: number];
 export type MatrixCadence = Partial<Record<MatrixKey, (Cadence | null)[][]>>;
 
 type Entry = { name: string; builds: string[]; samples: number; params: Record<string, unknown>[]; instance_types?: string[]; service?: string; scope?: "primary" | "remote"; utc_hours?: number[] };
-type Target = { instance_type: string; zone: string; boots_utc: string[]; benchmarks?: string[] };
+type Target = { instance_type: string; zone: string; boots_utc: string[]; days_of_week_utc?: string[]; benchmarks?: string[] };
 export type ScheduleFile = { targets: Target[]; remote_targets?: Target[]; benchmarks: Entry[] };
 
 /** us-east-2c → us-east-2. */
@@ -44,7 +44,9 @@ export function cellCadence(schedule: ScheduleFile, def: RowDef, origin: string,
 		);
 		if (!runs) continue;
 		const boots = target.boots_utc.filter((t) => !entry.utc_hours || entry.utc_hours.includes(Number(t.slice(0, 2)))).length;
-		if (boots > 0 && (!best || boots * entry.samples > best[0] * best[1])) best = [boots, entry.samples];
+		const daysPerWeek = target.days_of_week_utc ? target.days_of_week_utc.length : 7;
+		const bootsPerDay = boots * (daysPerWeek / 7);
+		if (bootsPerDay > 0 && (!best || bootsPerDay * entry.samples > best[0] * best[1])) best = [bootsPerDay, entry.samples];
 	}
 	return best;
 }

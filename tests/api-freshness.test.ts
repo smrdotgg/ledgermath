@@ -124,17 +124,17 @@ const alive = (pid: number): boolean => {
 	}
 };
 
-describe("the rule: raised by the first check made more than 14 hours after the last publish", () => {
-	test("ages either side of 14 hours, whatever the time of day", () => {
-		expect(MAX_PUBLISH_AGE_MS).toBe(14 * HOUR);
+describe("the rule: raised by the first check made more than 50 hours after the last publish", () => {
+	test("ages either side of 50 hours, whatever the time of day", () => {
+		expect(MAX_PUBLISH_AGE_MS).toBe(50 * HOUR);
 		const cases: Array<[number, boolean]> = [
 			[0, false],
-			[12 * HOUR, false],
-			[13 * HOUR + 59 * MINUTE, false],
-			[14 * HOUR, false],
-			[14 * HOUR + 1 * MINUTE, true],
-			[22 * HOUR, true],
+			[24 * HOUR, false],
+			[49 * HOUR + 59 * MINUTE, false],
+			[50 * HOUR, false],
+			[50 * HOUR + 1 * MINUTE, true],
 			[72 * HOUR, true],
+			[120 * HOUR, true],
 		];
 		for (const [age, raised] of cases) {
 			for (const written of ["2026-11-21T00:02:00.000Z", "2026-11-21T22:42:00.000Z"]) {
@@ -145,15 +145,15 @@ describe("the rule: raised by the first check made more than 14 hours after the 
 		}
 	});
 
-	test("the first publish, run 44852356733 at 2026-11-21 01:49:48 UTC, is fresh until 15:49:48 and raised by any check after", () => {
-		expect(apiAlarmState(published(FIRST_PUBLISH), at("2026-11-21T15:49:48Z"), "off")).toBeNull();
-		expect(apiAlarmState(published(FIRST_PUBLISH), at("2026-11-21T15:49:49Z"), "off")).toBe(`stale since ${FIRST_PUBLISH}`);
+	test("the first publish, run 44852356733 at 2026-11-21 01:49:48 UTC, is fresh until 2026-11-23 03:49:48 and raised by any check after", () => {
+		expect(apiAlarmState(published(FIRST_PUBLISH), at("2026-11-23T03:49:48Z"), "off")).toBeNull();
+		expect(apiAlarmState(published(FIRST_PUBLISH), at("2026-11-23T03:49:49Z"), "off")).toBe(`stale since ${FIRST_PUBLISH}`);
 	});
 
-	test("the verifier's cases: the 06:00 publish failing and the noon alarm checking at 14:04 raises it; a hand publish at 16:00 is clear at 06:00 sharp and raised by a noon check made at 14:00", () => {
-		expect(apiAlarmState(published("2026-11-21T00:02:00.000Z"), at("2026-11-21T14:04:00Z"), "off")).not.toBeNull();
-		expect(apiAlarmState(published("2026-11-21T16:00:00.000Z"), at("2026-11-22T06:00:00Z"), "off")).toBeNull();
-		expect(apiAlarmState(published("2026-11-21T16:00:00.000Z"), at("2026-11-22T14:00:00Z"), "off")).not.toBeNull();
+	test("boundary cases: one missed daily publish with a check over two hours late raises it; a hand publish at 16:00 is clear 50 hours later and raised past 50 hours", () => {
+		expect(apiAlarmState(published("2026-11-21T00:02:00.000Z"), at("2026-11-23T02:04:00Z"), "off")).not.toBeNull();
+		expect(apiAlarmState(published("2026-11-21T16:00:00.000Z"), at("2026-11-23T18:00:00Z"), "off")).toBeNull();
+		expect(apiAlarmState(published("2026-11-21T16:00:00.000Z"), at("2026-11-23T18:01:00Z"), "off")).not.toBeNull();
 	});
 
 	/** A seeded random number in [0, 1), so the simulations are the same every time. */
@@ -169,14 +169,14 @@ describe("the rule: raised by the first check made more than 14 hours after the 
 	}
 
 	/**
-	 * The real schedule over three days. Each run's alarm checks alarmAfter(i)
-	 * after its slot (however late the job started, and however long it took to
-	 * reach the alarm step); its publish, unless it fails, lands publishAfter(i)
-	 * after that. In order of check. The run before day one published at its
-	 * slot.
+	 * The real daily schedule over twelve days (12 runs). Each run's alarm checks
+	 * alarmAfter(i) after its slot (however late the job started, and however
+	 * long it took to reach the alarm step); its publish, unless it fails, lands
+	 * publishAfter(i) after that. In order of check. The run before day one
+	 * published at its slot.
 	 */
 	function simulate(alarmAfter: (index: number) => number, publishAfter: (index: number) => number, fails: (index: number) => boolean) {
-		const runs = scheduledStarts(at("2026-11-20T23:00:00Z"), at("2026-11-23T23:00:00Z")).map((slot, index) => {
+		const runs = scheduledStarts(at("2026-11-20T23:00:00Z"), at("2026-12-02T23:00:00Z")).map((slot, index) => {
 			const check = slot.getTime() + alarmAfter(index);
 			return { index, slot: slot.getTime(), check, publish: fails(index) ? null : check + publishAfter(index) };
 		});
@@ -191,7 +191,7 @@ describe("the rule: raised by the first check made more than 14 hours after the 
 			});
 	}
 
-	test("every check is raised exactly when it is made more than 14 hours after the last successful publish", () => {
+	test("every check is raised exactly when it is made more than 50 hours after the last successful publish", () => {
 		for (let seed = 1; seed <= 5; seed++) {
 			const draw = random(seed);
 			const alarms = Array.from({ length: 20 }, () => Math.floor(draw() * 180) * MINUTE);
@@ -212,15 +212,15 @@ describe("the rule: raised by the first check made more than 14 hours after the 
 				expect({ seed, failed, raised: raised.length }).toEqual({ seed, failed, raised: 0 });
 			}
 		}
-		// The next check comes 12 hours after the last publish at most, plus how late its alarm runs: 1 h 59 m late, 13 h 59 m, quiet.
+		// The next check comes 48 hours after the last publish at most, plus how late its alarm runs: 1 h 59 m late, 49 h 59 m, quiet.
 		const worst = simulate((i) => (i === 2 ? 119 * MINUTE : 0), () => 0, (i) => i === 1);
-		expect(worst.find((result) => result.index === 2)).toMatchObject({ age: 13 * HOUR + 59 * MINUTE, raised: false });
-		// And two hours or more late, it may raise: the verifier's 14:04.
+		expect(worst.find((result) => result.index === 2)).toMatchObject({ age: 49 * HOUR + 59 * MINUTE, raised: false });
+		// And two hours or more late, it may raise.
 		const late = simulate((i) => (i === 2 ? 124 * MINUTE : i === 0 ? 2 * MINUTE : 0), () => 0, (i) => i === 1);
-		expect(late.find((result) => result.index === 2)).toMatchObject({ age: 14 * HOUR + 2 * MINUTE, raised: true });
+		expect(late.find((result) => result.index === 2)).toMatchObject({ age: 50 * HOUR + 2 * MINUTE, raised: true });
 	});
 
-	test("publishing that has stopped is raised by the first check after 14 hours: with on-time runs, 18 hours after the last scheduled publish, by the third run after it", () => {
+	test("publishing that has stopped is raised by the first check after 50 hours: with on-time runs, 72 hours after the last scheduled publish, by the third run after it", () => {
 		const firsts: number[] = [];
 		for (let stopped = 0; stopped < 8; stopped++) {
 			const results = simulate(() => 0, () => 0, (i) => i > stopped).filter((result) => result.index > stopped);
@@ -230,7 +230,7 @@ describe("the rule: raised by the first check made more than 14 hours after the 
 			expect(first).toBe(2);
 			firsts.push((results[first] as { age: number }).age);
 		}
-		expect(new Set(firsts)).toEqual(new Set([18 * HOUR]));
+		expect(new Set(firsts)).toEqual(new Set([72 * HOUR]));
 	});
 
 	test("two failed publishes in a row are raised by the next run's check whenever every alarm checks less than two hours after its slot: the schedule has no short gap", () => {
@@ -558,18 +558,18 @@ describe("in the alarm's issue", () => {
 	const pass = (tracker: FakeIssues, now: string, result: CheckResult, publicApiState = "off", schedule = SCHEDULE) =>
 		runAlarm({ schedule, runs: [], now: at(now), scheduleChangedAt: SETTLED, copyFailed: false, tracker, api: report(result, now, publicApiState) });
 
-	test("raises a bucket past 14 hours once, stays quiet while it only grows older, and says once that it is published again", async () => {
+	test("raises a bucket past 50 hours once, stays quiet while it only grows older, and says once that it is published again", async () => {
 		const tracker = new FakeIssues();
-		expect(await pass(tracker, "2026-11-21T12:04:00Z", published(FIRST_PUBLISH))).toMatchObject({ action: "none", api: null });
-		expect(await pass(tracker, "2026-11-21T18:04:00Z", published(FIRST_PUBLISH))).toMatchObject({ action: "opened", issue: 1, api: `stale since ${FIRST_PUBLISH}` });
+		expect(await pass(tracker, "2026-11-23T00:04:00Z", published(FIRST_PUBLISH))).toMatchObject({ action: "none", api: null });
+		expect(await pass(tracker, "2026-11-23T06:04:00Z", published(FIRST_PUBLISH))).toMatchObject({ action: "opened", issue: 1, api: `stale since ${FIRST_PUBLISH}` });
 		expect(tracker.issues[0]?.title).toBe(ALARM_TITLE);
 		expect(tracker.issues[0]?.body).toContain(
-			`**The data API has not been published for 16.2 hours.** In the API bucket, \`v1/index.json\` was last written at ${FIRST_PUBLISH}, by run [${RUN}](${ACTIONS_RUN_URL}${RUN}), more than 14 hours before this check, so the runs since have not published.`,
+			`**The data API has not been published for 52.2 hours.** In the API bucket, \`v1/index.json\` was last written at ${FIRST_PUBLISH}, by run [${RUN}](${ACTIONS_RUN_URL}${RUN}), more than 50 hours before this check, so the runs since have not published.`,
 		);
-		for (const now of ["2026-11-21T22:44:00Z", "2026-11-22T00:04:00Z", "2026-11-22T06:04:00Z"]) expect(await pass(tracker, now, published(FIRST_PUBLISH))).toMatchObject({ action: "unchanged" });
-		expect(await pass(tracker, "2026-11-22T12:04:00Z", published("2026-11-22T12:02:00.000Z", RUN + 1000))).toMatchObject({ action: "commented", api: null });
-		expect(tracker.issues[0]?.comments[0]).toContain(`every watched Series has had a Run in the last 48 hours again, and the data API was last published at 2026-11-22T12:02:00.000Z, by run [${RUN + 1000}]`);
-		expect(await pass(tracker, "2026-11-22T18:04:00Z", published("2026-11-22T18:02:00.000Z", RUN + 2000))).toMatchObject({ action: "unchanged" });
+		for (const now of ["2026-11-23T12:04:00Z", "2026-11-24T00:04:00Z", "2026-11-24T06:04:00Z"]) expect(await pass(tracker, now, published(FIRST_PUBLISH))).toMatchObject({ action: "unchanged" });
+		expect(await pass(tracker, "2026-11-24T12:04:00Z", published("2026-11-24T12:02:00.000Z", RUN + 1000))).toMatchObject({ action: "commented", api: null });
+		expect(tracker.issues[0]?.comments[0]).toContain(`every watched Series has had a Run in the last 14 days again, and the data API was last published at 2026-11-24T12:02:00.000Z, by run [${RUN + 1000}]`);
+		expect(await pass(tracker, "2026-11-24T18:04:00Z", published("2026-11-24T18:02:00.000Z", RUN + 2000))).toMatchObject({ action: "unchanged" });
 		expect(tracker.issues[0]?.comments).toHaveLength(1);
 	});
 
@@ -580,7 +580,7 @@ describe("in the alarm's issue", () => {
 			standin.bucket(BUCKET, { readers: [READER], writers: [WRITER] });
 			standin.now = () => at(FIRST_PUBLISH);
 			await new S3ApiStore(BUCKET, "us-east-2", { endpoint: standin.url, credentials: () => ({ accessKeyId: WRITER, secretAccessKey: "secret" }) }).put(indexFile(), RUN);
-			const now = "2026-11-21T22:44:00Z";
+			const now = "2026-11-23T12:04:00Z";
 			const command = [process.execPath, CHILD, "--bucket", BUCKET, "--now", now, "--public-api-state", "off", "--endpoint", standin.url];
 			const env = { AWS_ACCESS_KEY_ID: READER, AWS_SECRET_ACCESS_KEY: "secret" };
 			const ordinary = await checkInChild(command, { env });
@@ -646,10 +646,10 @@ describe("in the alarm's issue", () => {
 
 	test("a stale bucket beside stale Series is said in the same post, and its recovery while they stay stale is said once", async () => {
 		const tracker = new FakeIssues();
-		expect((await pass(tracker, "2026-11-21T18:04:00Z", published(FIRST_PUBLISH), "off", STALE_SCHEDULE)).stale.length).toBe(1);
-		expect(tracker.issues[0]?.body).toContain("**The data API has not been published for 16.2 hours.**");
-		expect(await pass(tracker, "2026-11-21T22:44:00Z", published("2026-11-21T22:42:00.000Z", RUN + 3000), "off", STALE_SCHEDULE)).toMatchObject({ action: "commented", api: null });
-		expect(tracker.issues[0]?.comments[0]).toContain(`The data API is published again: it was last published at 2026-11-21T22:42:00.000Z, by run [${RUN + 3000}]`);
+		expect((await pass(tracker, "2026-11-23T06:04:00Z", published(FIRST_PUBLISH), "off", STALE_SCHEDULE)).stale.length).toBe(1);
+		expect(tracker.issues[0]?.body).toContain("**The data API has not been published for 52.2 hours.**");
+		expect(await pass(tracker, "2026-11-23T12:04:00Z", published("2026-11-23T12:02:00.000Z", RUN + 3000), "off", STALE_SCHEDULE)).toMatchObject({ action: "commented", api: null });
+		expect(tracker.issues[0]?.comments[0]).toContain(`The data API is published again: it was last published at 2026-11-23T12:02:00.000Z, by run [${RUN + 3000}]`);
 	});
 });
 
@@ -660,7 +660,7 @@ describe("the drill: exactly one notification, nothing else", () => {
 
 	test("on an open alarm issue: one comment, the run's link, nothing wrong; an open finding stays reported, unchanged", async () => {
 		const tracker = new FakeIssues();
-		await pass(tracker, "2026-11-21T18:04:00Z", published(FIRST_PUBLISH));
+		await pass(tracker, "2026-11-23T06:04:00Z", published(FIRST_PUBLISH));
 		const before = await tracker.findOpen(ALARM_MARKER);
 		expect(await postDrill(tracker, RUN_URL)).toBe(1);
 		expect(tracker.issues).toHaveLength(1);
@@ -670,7 +670,7 @@ describe("the drill: exactly one notification, nothing else", () => {
 		expect(drill).toContain(`in [this run](${RUN_URL})`);
 		expect(drill).not.toContain(STATE_MARKER);
 		expect(await tracker.findOpen(ALARM_MARKER)).toEqual(before);
-		expect(await pass(tracker, "2026-11-21T22:44:00Z", published(FIRST_PUBLISH))).toMatchObject({ action: "unchanged", api: `stale since ${FIRST_PUBLISH}` });
+		expect(await pass(tracker, "2026-11-23T12:04:00Z", published(FIRST_PUBLISH))).toMatchObject({ action: "unchanged", api: `stale since ${FIRST_PUBLISH}` });
 	});
 
 	test("with no open issue: the issue is opened with the drill's words as its body, and no comment, one notification; the next pass, all well, leaves it alone", async () => {
@@ -795,7 +795,7 @@ describe("the script, as the first job runs it", () => {
 		await new S3ApiStore(BUCKET, "us-east-2", { endpoint: standin.url, credentials: () => ({ accessKeyId: WRITER, secretAccessKey: "secret" }) }).put(indexFile(), RUN);
 		const done = await alarm("2026-11-21T06:04:00Z", ["--api-bucket", BUCKET]);
 		expect(done.exitCode).toBe(0);
-		expect(done.summary).toBe(`### The API bucket\n\ns3://${BUCKET}: v1/index.json last written at ${FIRST_PUBLISH} (4.2 hours ago), by run ${RUN}; raised past 14 hours: not raised\n`);
+		expect(done.summary).toBe(`### The API bucket\n\ns3://${BUCKET}: v1/index.json last written at ${FIRST_PUBLISH} (4.2 hours ago), by run ${RUN}; raised past 50 hours: not raised\n`);
 		expect(done.stdout).not.toContain("would open");
 		expect(done.elapsed).toBeLessThan(CHECK_BUDGET_MS / 2);
 	});
@@ -844,7 +844,7 @@ describe("the script, as the first job runs it", () => {
 			const done = await alarm("2026-11-21T06:04:00Z", ["--api-bucket", "", "--drill", "yes"], { stale: true, github: github.url });
 			expect(done.exitCode).toBe(0);
 			expect(github.posts).toHaveLength(2);
-			expect(github.posts[0]).toContain("watched Series have had no Run for more than 48 hours.");
+			expect(github.posts[0]).toContain("watched Series have had no Run for more than 14 days.");
 			expect(github.posts[1]).toContain("**This is a drill**, started by hand with the input `alarm_drill` in [this run](https://github.com/smrdotgg/ledgermath/actions/runs/44900000000)");
 			expect(done.stderr).toContain("the drill's comment could not be posted");
 			expect(done.summary).toContain("The drill's comment could not be posted");

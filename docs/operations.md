@@ -40,12 +40,12 @@ as the base the build started from (last section).
 | `scripts/fetch-api-sample.ts`, `docs/api-sample/` | Takes the fixed sample of the data API's files the reference's examples come from; the sample, as served, with its manifest `sample.json` |
 | `scripts/migrate-core-series.ts` | Once, for layout 3 (ADR-0038): empties the API bucket's `v1/` so layout 3 can be published whole; a dry run unless `--apply`, and refuses a bucket holding any key outside `v1/` (never the Runs bucket) or one already of layout 3. Its header gives the steps of the migration |
 | `scripts/read-api-tree.ts` | Reads from the API bucket itself the three files the website is built from (the table of contents, the Series list, the newest price file), and the list of findings (`v1/findings.json`) when the table of contents links it, of one publication, and the Series files the drawers of `/` and `/regions` open, for the production deploys (section "Where it is deployed") |
-| `scripts/alarm.ts` | Opens, or comments on, one issue when a watched Series has had no Run for 48 hours, the newest price file is more than 48 hours old, or the API bucket's table of contents is more than 14 hours old (or missing, or unreadable) |
+| `scripts/alarm.ts` | Opens, or comments on, one issue when a watched Series has had no Run for 14 days, the newest price file is more than 14 days old, or the API bucket's table of contents is more than 50 hours old (or missing, or unreadable) |
 | `.github/workflows/runs.yml` | On a schedule: copy, push, derive, page, the data API's files, alarm; then publish the data API, and rebuild and deploy the website from what the API bucket holds |
 | `scripts/fetch-prices.ts`, `scripts/check-prices.ts` | Make the day's price file from AWS's public price lists; check a price file by downloading its sources again and cutting them again |
 | `scripts/lib/price-rules.ts` | The selection rules, versioned: which of AWS's price records a price file keeps |
 | `scripts/lib/offer-file.ts`, `scripts/lib/prices.ts`, `scripts/lib/price-file-check.ts` | Reading AWS's offer files without holding them in memory; the cut, the download and the price file; whether a price file holds together |
-| `.github/workflows/prices.yml` | The price fetch, twice a day, adding at most one file a day to the Runs repository |
+| `.github/workflows/prices.yml` | The price fetch, weekly on Sunday (with a retry 12 hours later), adding at most one file a day to the Runs repository |
 | `site/` | The website: the home page (design v9) with every figure read at build time from a tree of the data API, and a placeholder at `/docs/`; SolidJS 2, rendered to static files and hydrated in the browser, where Solid Router changes the page in place (section "The website" below); `.github/workflows/site.yml` builds and checks it, and uploads it to S3 behind CloudFront (`site/deploy/upload-aws.ts`) at https://ledgermath.com, and the `runs` workflow rebuilds and deploys it after every publish |
 | `CONTRIBUTING.md` | How to add a benchmark in any language, a target, a Method version, and what a pull request says |
 | `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md` | The code's licence (Apache-2.0), its notice, and what comes from other projects, with their licences (section "Licence" below) |
@@ -284,7 +284,7 @@ since 2026-11-19, when the move to the production account, below ("Moving the sc
 the production account"), took it over from `smr-runs`. The alarm and the workflow know no
 stage: the alarm watches `schedule.json`'s targets in the Runs repository, which the
 workflow fills from the bucket named by `RUNS_BUCKET`, so that must be the scheduled stage's
-bucket (if it is not, the alarm reports every watched Series within 48 hours).
+bucket (if it is not, the alarm reports every watched Series within 14 days).
 
 Each account has its own vCPU quota (`vcpu_quota` in `schedule.json` declares the scheduled
 stage's account's; `reserved_outside_schedule` is what launches by hand and, in the
@@ -558,9 +558,11 @@ number it compares must be present and finite.
 
 ### Targets, boot times, and which types an entry runs on
 
-To add a boot time, add it to the target's `boots_utc`. To add a target, add
-`{ "instance_type": ..., "vcpus": ..., "zone": "us-east-2c", "boots_utc": [...] }` to
-`targets`. To run a
+To add a boot time, add it to the target's `boots_utc`. Optional `days_of_week_utc`
+restricts a target to specific UTC days (`SUN` through `SAT`; every day when omitted). To
+add a target, add
+`{ "instance_type": ..., "vcpus": ..., "zone": "us-east-2c", "boots_utc": [...], "days_of_week_utc": [...] }`
+to `targets`. To run a
 benchmark entry on some types only, give it `"instance_types": [...]`; without it, it runs
 on every target. Two entries may have the same `name`, so one benchmark can run different
 parameter sets on different types:
@@ -594,14 +596,14 @@ entries name `net_peer_same_az` or `net_peer_cross_az` boots with a peer of its 
 for each), for 90 minutes from its time, across midnight too: the 10 a launch may start
 late, the 70 after which the reaper ends a box, the 5 between the reaper's runs, and 5 for
 a terminated instance to stop counting (`BOX_WINDOW_MINUTES` in `infra/runs/schedule.ts`).
-The most held at once, plus what is reserved, must fit the limit. schedule.json declares
-`{ "limit": 256, "reserved_outside_schedule": 0 }` and boots three rounds every six hours,
-at 00, 06, 12 and 18 UTC and two and four hours after: waves 1 and 4 together from :15 to
-:50 (128 + 58 = 186 vCPUs at most), wave 2 from HH+2:30 to HH+2:45 (to 02:50 with
-`m6id.2xlarge`, 232 vCPUs, the day's most), and wave 3 at HH+4:30 (192 vCPUs with its two
-peers). Each round's last window closes 10, 10 and 15 minutes before the next round's first
-boot. Two boots of one target must be at least 90 minutes apart, by the same reckoning, so
-one box has ended before the next of its type starts.
+The most held at once, plus what is reserved, must fit the limit (checked across all
+10,080 minutes of the week when any target sets `days_of_week_utc`, wrapping from Saturday
+into Sunday). `schedule.json` declares `{ "limit": 256, "reserved_outside_schedule": 0 }`
+and assigns every target one day of the week (`SUN` through `SAT`), keeping the weekly peak
+in `us-east-2` at 192 vCPUs (`c8gn.16xlarge` plus its two peers on Thursday at 04:30, 10:30,
+16:30, and 22:30 UTC). Two boots of one target must be at least 90 minutes apart (or
+`targetBoxWindowMinutes` for extended `run_minutes` targets), across midnight and the week
+boundary too, so one box has ended before the next of its type starts.
 A target may name its `arch` (`arm64` boots the arm64 image) and EBS `volumes` it is
 launched with (prepared by `runner/provision.py` at `/mnt/lm/<name>`). A new target's
 `vcpus` is AWS's `DefaultVCpus` for the type. Check every declared number against AWS,
@@ -703,7 +705,7 @@ has no schedule, and can be deployed at any time.
 **A new kind of file in the data API.** The public serving answers 404 to every key of
 no served shape (`SERVED` in `infra/runs/public-blobs.ts`, "The public data API", below),
 and only a deploy of `production-runs`, made by hand, changes what it serves; but the
-`runs` workflow publishes a new tree every six hours on its own. A tree that linked a new
+`runs` workflow publishes a new tree once a day on its own. A tree that linked a new
 kind of file, or a new schema, before that deploy would send readers to a 404. So the
 change comes in two pull requests, in this order:
 
@@ -1390,7 +1392,7 @@ step each time.
    route that has been tested.** The route exists: the alarm ("The Runs repository, the
    Method and the page", "The alarm", "The data API's publishing") reads the API bucket in
    every run's first job and opens, or comments on, the alarm issue when its table of
-   contents is more than 14 hours old, when it holds none, or when it cannot be read, and,
+   contents is more than 50 hours old, when it holds none, or when it cannot be read, and,
    once the state leaves `off`, when `API_BUCKET` is unset. Its
    tests cover each of those against a stand-in for S3, and the issue clearing itself when
    publishing recovers. Each time it writes on the issue it also sends the maintainer one
@@ -1805,15 +1807,16 @@ again and comparing with `cmp`.
 
 ### The workflow
 
-`.github/workflows/runs.yml` runs at 00:05, 06:05, 12:05 and 18:05 UTC, once after each
-six-hour cycle of rounds, and by hand (`workflow_dispatch`), its first job one at a time (the job
-holds the concurrency group `runs`, which `prices.yml` holds too). **The times.** A cycle's
-rounds start at HH:15 (to :50), HH+2:30 (to :50) and HH+4:30 for HH = 00, 06, 12 and 18. A
-launch more than ten minutes late is refused, and the reaper, every five minutes, asks EC2
-to end any box older than 70 minutes, so by those limits a cycle's last box (HH+4:30) has
-ended by HH+5:55; the run is scheduled ten minutes after that, and ten minutes before the
-next cycle's first boot.
-`tests/runs-workflow.test.ts` holds the crons to `schedule.json` and those limits (ADR-0035).
+`.github/workflows/runs.yml` runs once daily at 00:05 UTC, after the previous day's rounds
+have finished, and by hand (`workflow_dispatch`), its first job one at a time (the job
+holds the concurrency group `runs`, which `prices.yml` holds too). **The times.** Each
+target in `schedule.json` runs on one day of the week (`SUN`–`SAT`), with up to four
+six-hour cycles that day: waves 1 and 4 at HH:15 (to :50), wave 2 at HH+2:30 (to :50), and
+wave 3 at HH+4:30. A launch more than ten minutes late is refused, and the reaper, every
+five minutes, asks EC2 to end any box older than 70 minutes, so by those limits the day's
+last box (22:30–22:40) has ended by 23:55 UTC; the daily run at 00:05 UTC is ten minutes
+after that, and ten minutes before the next day's first boot.
+`tests/runs-workflow.test.ts` holds the cron to `schedule.json` and those limits (ADR-0035).
 (Until 2026-11-25 a run at 22:40 also cut the 22:10 round while its last boxes were still
 running, and the tree showed it with only the boots that had ended.) What this does not
 promise: a tree can still hold part of a round when a run starts during one (one started
@@ -1903,12 +1906,12 @@ targets (instance type and zone), the same targets the stack launches: every ent
 every target, except that an entry with `instance_types` is watched only on those. A
 one-off launch on another instance type is not watched; a Series taken out of the
 schedule is not watched any more. When the newest Run of any watched Series started more
-than 48 hours ago, the alarm opens one issue listing them all, or comments on the alarm
+than 14 days ago, the alarm opens one issue listing them all, or comments on the alarm
 issue already open (found by a marker in its body; no label). Any Run counts, failed or
 not.
 
 A watched Series that has never had a Run is listed only once `schedule.json` has been
-unchanged for more than 48 hours, so a Series is not reported the moment it is added.
+unchanged for more than 14 days, so a Series is not reported the moment it is added.
 The workflow fetches the whole history and passes the alarm
 `--schedule-changed-at "$(git log -1 --first-parent --format=%cI -- schedule.json)"`: the
 commit time of the last commit on main's first-parent line that changed the file, which
@@ -1944,8 +1947,8 @@ explicitly with its verdict's code, so a summary that cannot be written never ho
 An issue names no bucket: the bucket's name is only in the log and the step summary.
 
 The same issue says when the newest price file in the Runs repository (below, "Prices")
-was fetched more than 48 hours ago, by its `fetched_at`. With no price file at all, it
-says nothing until the prices workflow has existed for more than 48 hours, the same idea
+was fetched more than 14 days ago, by its `fetched_at`. With no price file at all, it
+says nothing until the prices workflow has existed for more than 14 days, the same idea
 as for a Series that has never had a Run: the workflow passes
 `--prices-since "$(git log --first-parent --reverse --format=%cI -- .github/workflows/prices.yml | sed -n 1p)"`,
 the commit time of the first commit on main's first-parent line that touched the
@@ -1974,30 +1977,25 @@ cancelled, never ran, or its preflight refused the bucket. In each, the table of
   object with their own credentials (an upload by hand, the `copy-object` of "A run recorded
   too high").
 - **The rule is age, and nothing else.** The alarm is raised by the first check made more
-  than 14 hours after the last successful publish, that is, when `v1/index.json` was last
-  written more than 14 hours before the check runs (`MAX_PUBLISH_AGE_MS`); it is clear
+  than 50 hours after the last successful publish, that is, when `v1/index.json` was last
+  written more than 50 hours before the check runs (`MAX_PUBLISH_AGE_MS`); it is clear
   otherwise. Its inputs are that `Last-Modified` and the time of the check: no schedule, no
   run attempt, no start time, so a re-run of an old run, a run started by hand and a late
   run all judge alike, and none can clear a real alarm. What that means for the schedule,
-  whose runs are 6 hours apart (00:05, 06:05, 12:05 and 18:05; a test holds the crons to at
-  most 6 hours): after one failed publish, the next check comes at most 12 hours after the
-  last publish, plus however late that run's alarm step runs after its slot, so it stays
-  quiet when the alarm runs less than two hours after its slot (and may raise if it runs
-  later: the 06:05 publish failing and the 12:05 run's alarm checking at 14:09 raises it).
-  Two failed publishes in a row are raised by the next run's check, when every alarm runs
-  less than two hours after its slot. Publishing that has stopped is raised by the first
-  check made after 14 hours; with on-time runs, that is 18 hours after the last scheduled
-  publish, by the third run after it, and later by however late that check runs. (Until
-  2026-11-25 the runs were at 00:00, 06:00, 12:00, 18:00 and 22:40: stopped publishing was
-  raised 16 h 40 m to 19 h 20 m after the last publish, and two failed runs either side of
-  the short gap from 22:40 to 00:00 could pass unnoticed. ADR-0035.) Tests: ages either side
-  of 14 hours; the real schedule over three days, each alarm checking up to three hours after
-  its slot, every check raised exactly when it is more than 14 hours after the last publish;
-  one failed publish with every alarm under two hours late (never raised); two failed in a
-  row, each pair of a day, with every alarm under two hours late (raised by the next check,
-  and only by it); publishing stopped after each run of a day with on-time runs (18 hours); a
-  re-run of an old run, which gets the same result as any run at that moment; the first
-  publish, 2026-11-21 01:49:48 UTC, fresh until 15:49:48.
+  whose runs are 24 hours apart (00:05 UTC; a test holds `MAX_PUBLISH_AGE_MS` to
+  `2 * maxGap + 2 hours`): after one failed publish, the next check comes at most 48 hours
+  after the last publish, plus however late that run's alarm step runs after its slot, so it
+  stays quiet when the alarm runs less than two hours after its slot (and may raise if it
+  runs later). Two failed publishes in a row are raised by the next run's check, when every
+  alarm runs less than two hours after its slot. Publishing that has stopped is raised by
+  the first check made after 50 hours; with on-time runs, that is 72 hours after the last
+  scheduled publish, by the third run after it, and later by however late that check runs.
+  Tests: ages either side of 50 hours; the real schedule over twelve days, each alarm
+  checking up to three hours after its slot, every check raised exactly when it is more than
+  50 hours after the last publish; one failed publish with every alarm under two hours late
+  (never raised); two failed in a row with every alarm under two hours late (raised by the
+  next check, and only by it); publishing stopped after a run with on-time runs (72 hours);
+  a re-run of an old run, which gets the same result as any run at that moment.
 - **A bucket with no table of contents, or one that cannot be read, is raised at once.**
   No `v1/index.json` means no publish has ever finished there: expected only between
   setting `API_BUCKET` to a new bucket and its first publish (the run after the change
@@ -2755,8 +2753,8 @@ a repeated SKU.
 
 ### The workflow
 
-`.github/workflows/prices.yml` runs at 03:17 and 15:17 UTC and by hand. The second
-run is a second chance on a day GitHub drops or delays the first; when the first worked,
+`.github/workflows/prices.yml` runs weekly on Sunday at 03:17 and 15:17 UTC and by hand. The second
+run is a second chance on a Sunday GitHub drops or delays the first; when the first worked,
 it adds nothing. It checks out this repository and the Runs repository (with the same
 deploy key as `runs.yml`), runs the fetch with its downloads under the runner's temporary
 directory, and commits and pushes the new file as `github-actions[bot]`, refusing to
@@ -3217,7 +3215,7 @@ failed-run email goes to whoever last changed the workflow's schedule, per their
 notification settings), but the `runs` job stays green, its artifacts are kept, and the
 next run's baseline is this run's tree ("The data API"). Publishing that stops, however it
 stops, is raised by the alarm in a later run's first job once the bucket's table of
-contents is more than 14 hours old ("The alarm", "The data API's publishing").
+contents is more than 50 hours old ("The alarm", "The data API's publishing").
 
 **Never two at once, and never an older tree after a newer one.** The `publish` job holds
 the concurrency group `api-bucket` (never cancelled in progress), and only that: the group
@@ -4133,8 +4131,8 @@ of the data API, and `site.yml`'s `deploy-production`, after a push to main that
 
 **Kept fresh: rebuilt after every publish** (ADR-0035). The home page's figures are read
 when the site is built, so they are only as new as its last build. The `runs` workflow's
-third job, `site`, runs after its `publish` job, four times a day (00:05, 06:05, 12:05 and
-18:05 UTC, once after each round of boots, "The workflow"), and when the workflow is run by
+third job, `site`, runs after its `publish` job, once a day (00:05 UTC, "The workflow"),
+and when the workflow is run by
 hand on main; only when `publish` succeeded, not when it failed, was skipped or was
 cancelled. It builds the page from what the API bucket holds, by the rule below, runs
 `bun run check` against those files, compares the notices, uploads with
@@ -4220,7 +4218,7 @@ turn came after C's deploy, so after C was on main, which checks out C.
 So the page reaches production in two ways, and both go through the group:
 
 - **After every publish that succeeds**, the `runs` workflow's `site` job (publishes are
-  scheduled four times a day), and when `runs.yml` is run by hand on main. When its turn
+  scheduled once a day), and when `runs.yml` is run by hand on main. When its turn
   comes, it checks out main as it is then.
 - **After a push to main that touches `site/` or `site.yml`**, `site.yml`'s
   `deploy-production`, and when `site.yml` is run by hand on main. When its turn comes, it
@@ -4236,7 +4234,7 @@ next `site` job does. Each job reads the bucket
 when its turn comes, so the last deploy to run has the newest tree the bucket held when it
 read it. A change to main outside `site/` and `site.yml` (`scripts/read-api-tree.ts`, say)
 starts no deploy. It reaches ledgermath.com with the next rebuild that succeeds: rebuilds
-follow the publishes, which are scheduled every six hours, and GitHub may start a scheduled
+follow the publishes, which are scheduled once a day, and GitHub may start a scheduled
 run late. To deploy it sooner, deploy by hand (below).
 
 **Reading the bucket.** `bun scripts/read-api-tree.ts --bucket NAME --out DIR` starts at

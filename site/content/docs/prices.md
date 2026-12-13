@@ -1,13 +1,13 @@
 # Prices
 
-A price file is a daily copy of AWS public On-Demand prices selected by LedgerMath rules, preserving each AWS record verbatim. This page explains which prices LedgerMath stores, how tiers and units work, how to cite a price, and what LedgerMath omits.
+A price file is a weekly copy of AWS public On-Demand prices selected by LedgerMath rules, preserving each AWS record verbatim. This page explains which prices LedgerMath stores, how tiers and units work, how to cite a price, and what LedgerMath omits.
 
 ## What a price file is
 
 Each UTC day has at most one price file, named by the date its fetch started (`fetched_at`). For example, `https://api.ledgermath.com/v1/prices/2026-11-26.json` holds the prices fetched on 2026-11-26.
 
-- The fetch runs on a schedule at 03:17 and 15:17 UTC. If the file for that day already exists, the second run adds nothing.
-- Some days have no price file, and the API does not record why.
+- The fetch runs weekly on Sunday at 03:17 and 15:17 UTC. If Sunday's file already exists, the second run adds nothing.
+- Most days have no price file, and manual runs can add a file on other days.
 - LedgerMath adds each price file once and never edits it.
 - Each file stores AWS product and On-Demand term objects parsed from AWS Price List files. Only whitespace between JSON tokens changes. LedgerMath never converts or rounds any number.
 - For each AWS offer file it reads, the price file records the versioned URL, file version, publication date, byte size, and SHA-256 hash. You can download every source again while AWS still serves it. Rebuilding the price file requires those sources, the rule set, the measured inputs, and the recorded fetch time.

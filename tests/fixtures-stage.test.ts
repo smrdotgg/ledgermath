@@ -42,7 +42,7 @@ import {
 	SCRATCH_PREFIX,
 	writeFixtureFiles,
 } from "../infra/runs/fixtures";
-import { agedObjectKeys, copyAgedObject, seedBucket } from "../infra/runs/seed-aged-s3";
+import { agedObjectKeys, copyAgedObject, SEED_AGED_SCHEDULE, seedBucket } from "../infra/runs/seed-aged-s3";
 import { seedS3ThroughputFixtures, uploadFixtureMultipart } from "../infra/runs/seed-s3-throughput-fixtures";
 import { AWS_LC_LOCK, readLock, tlsArchive } from "../infra/runs/tls-archive";
 
@@ -1038,5 +1038,9 @@ describe("s3_throughput large fixtures, multi-prefix pools, and idempotent seede
 
 		expect(events.indexOf("part2-done")).toBeGreaterThan(-1);
 		expect(events.indexOf("abort")).toBeGreaterThan(events.indexOf("part2-done"));
+	});
+
+	test("SEED_AGED_SCHEDULE seeds every Friday at 00:05 UTC, two days before Sunday's aged c8gn.8xlarge runs", () => {
+		expect(SEED_AGED_SCHEDULE).toBe("cron(5 0 ? * FRI *)");
 	});
 });

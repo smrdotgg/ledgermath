@@ -621,9 +621,13 @@ describe("each matrix cell's pace, from schedule.json", () => {
 	const MATRIX_MACHINE = regionMatrices([]).machine;
 	const at = (key: string, i: number, j: number, machine = MATRIX_MACHINE, s = schedule) => matrixCadence(machine, s)[key as keyof ReturnType<typeof matrixCadence>]![i]![j];
 
-	test("the home Region at its target's boots, its own bucket at the primary entry's samples; the remote Regions at theirs", () => {
-		const home = schedule.targets.find((t) => t.instance_type === MATRIX_MACHINE)!.boots_utc.length;
-		const remote = schedule.remote_targets!.find((t) => t.zone.startsWith(AWS_REGIONS[1]!) && t.instance_type === MATRIX_MACHINE)!.boots_utc.length;
+	test("the home Region at its target's weekly boots, its own bucket at the primary entry's samples; the remote Regions at theirs", () => {
+		const homeTarget = schedule.targets.find((t) => t.instance_type === MATRIX_MACHINE)!;
+		const remoteTarget = schedule.remote_targets!.find((t) => t.zone.startsWith(AWS_REGIONS[1]!) && t.instance_type === MATRIX_MACHINE)!;
+		const home = homeTarget.boots_utc.length * ((homeTarget.days_of_week_utc?.length ?? 7) / 7);
+		const remote = remoteTarget.boots_utc.length * ((remoteTarget.days_of_week_utc?.length ?? 7) / 7);
+		expect(home).toBeCloseTo(2 / 7);
+		expect(remote).toBeCloseTo(2 / 7);
 		expect(at("s3-get-reused", 0, 0)).toEqual([home, 200]);
 		expect(at("s3-get-reused", 0, 1)).toEqual([home, 50]);
 		expect(at("s3-get-reused", 1, 1)).toEqual([remote, 50]);
@@ -639,13 +643,19 @@ describe("each matrix cell's pace, from schedule.json", () => {
 		for (const m of MATRICES) for (const row of all[m.key]!) for (const c of row) expect(c).not.toBeNull();
 	});
 
-	test("another machine type follows the schedule's own boots: every Region twice a day", () => {
+	test("scales bootsPerDay by days_of_week_utc.length / 7, and treats omitted days_of_week_utc as daily (7/7)", () => {
 		const moved = structuredClone(schedule);
-		for (const t of moved.remote_targets!) t.instance_type = "c8gn.8xlarge";
-		moved.targets.push({ instance_type: "c8gn.8xlarge", zone: moved.targets[0]!.zone, boots_utc: ["00:55", "12:55"] });
-		for (const e of moved.benchmarks) if (e.instance_types?.includes(MATRIX_MACHINE)) e.instance_types.push("c8gn.8xlarge");
-		for (let i = 0; i < 7; i++) expect(at("tcp-rtt", i, (i + 1) % 7, "c8gn.8xlarge", moved)![0]).toBe(2);
-		expect(at("s3-get-aged-reused", 4, 4, "c8gn.8xlarge", moved)).toEqual([2, 50]);
+		for (const t of moved.remote_targets!) {
+			t.instance_type = "c8gn.4xlarge";
+			t.days_of_week_utc = undefined;
+		}
+		moved.targets.push({ instance_type: "c8gn.4xlarge", zone: moved.targets[0]!.zone, boots_utc: ["00:55", "12:55"] });
+		for (const e of moved.benchmarks) if (e.instance_types?.includes(MATRIX_MACHINE)) e.instance_types.push("c8gn.4xlarge");
+		for (let i = 0; i < 7; i++) expect(at("tcp-rtt", i, (i + 1) % 7, "c8gn.4xlarge", moved)![0]).toBe(2);
+		expect(at("s3-get-aged-reused", 4, 4, "c8gn.4xlarge", moved)).toEqual([2, 50]);
+		// 3 days/week with 2 boots/day -> 6/7 bootsPerDay
+		moved.targets.find((t) => t.instance_type === "c8gn.4xlarge")!.days_of_week_utc = ["MON", "WED", "FRI"];
+		expect(at("tcp-rtt", 0, 1, "c8gn.4xlarge", moved)).toEqual([6 / 7, 50]);
 		expect(at("tcp-rtt", 0, 1, "m9z.nope", moved)).toBeNull();
 	});
 });

@@ -3,15 +3,15 @@
   "peer_zone": "us-east-2b",
   "s3_express_zone": "us-east-2b",
   "targets": [
-    { "instance_type": "c6i.8xlarge", "vcpus": 32, "zone": "us-east-2c", "boots_utc": ["04:30", "10:30", "16:30", "22:30"] },
-    { "instance_type": "m5.large", "vcpus": 2, "zone": "us-east-2c", "boots_utc": ["00:35", "06:35", "12:35", "18:35"] },
-    { "instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2c", "boots_utc": ["00:40", "06:40", "12:40", "18:40"] },
-    { "instance_type": "c8a.2xlarge", "vcpus": 8, "zone": "us-east-2c", "boots_utc": ["00:45", "06:45", "12:45", "18:45"] },
-    { "instance_type": "i4i.2xlarge", "vcpus": 8, "zone": "us-east-2c", "boots_utc": ["00:50", "06:50", "12:50", "18:50"] },
-    { "instance_type": "c8g.2xlarge", "vcpus": 8, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["02:40", "08:40", "14:40", "20:40"] },
-    { "instance_type": "i4g.2xlarge", "vcpus": 8, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["02:45", "08:45", "14:45", "20:45"] },
+    { "instance_type": "c6i.8xlarge", "vcpus": 32, "zone": "us-east-2c", "boots_utc": ["04:30", "10:30", "16:30", "22:30"], "days_of_week_utc": ["FRI"] },
+    { "instance_type": "m5.large", "vcpus": 2, "zone": "us-east-2c", "boots_utc": ["00:35", "06:35", "12:35", "18:35"], "days_of_week_utc": ["SUN"] },
+    { "instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2c", "boots_utc": ["00:40", "06:40", "12:40", "18:40"], "days_of_week_utc": ["SAT"] },
+    { "instance_type": "c8a.2xlarge", "vcpus": 8, "zone": "us-east-2c", "boots_utc": ["00:45", "06:45", "12:45", "18:45"], "days_of_week_utc": ["WED"] },
+    { "instance_type": "i4i.2xlarge", "vcpus": 8, "zone": "us-east-2c", "boots_utc": ["00:50", "06:50", "12:50", "18:50"], "days_of_week_utc": ["MON"] },
+    { "instance_type": "c8g.2xlarge", "vcpus": 8, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["02:40", "08:40", "14:40", "20:40"], "days_of_week_utc": ["FRI"] },
+    { "instance_type": "i4g.2xlarge", "vcpus": 8, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["02:45", "08:45", "14:45", "20:45"], "days_of_week_utc": ["TUE"] },
     {
-      "instance_type": "m6id.2xlarge", "vcpus": 8, "zone": "us-east-2c", "arch": "x86_64", "boots_utc": ["02:50"],
+      "instance_type": "m6id.2xlarge", "vcpus": 8, "zone": "us-east-2c", "arch": "x86_64", "boots_utc": ["02:50"], "days_of_week_utc": ["THU"],
       "volumes": [
         { "name": "gp3_16k", "device": "/dev/sdf", "type": "gp3", "size_gib": 32, "iops": 16000, "throughput_mib_s": 1000 },
         { "name": "io2_16k", "device": "/dev/sdg", "type": "io2", "size_gib": 32, "iops": 16000 },
@@ -19,31 +19,31 @@
       ]
     },
     {
-      "instance_type": "c8gn.24xlarge", "vcpus": 96, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["00:15", "06:15", "12:15", "18:15"], "run_minutes": 85,
+      "instance_type": "c8gn.24xlarge", "vcpus": 96, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["00:15", "06:15", "12:15", "18:15"], "days_of_week_utc": ["MON"], "run_minutes": 85,
       "volumes": [
         { "name": "gp3_16k", "device": "/dev/sdf", "type": "gp3", "size_gib": 32, "iops": 16000, "throughput_mib_s": 1000 },
         { "name": "io2_16k", "device": "/dev/sdg", "type": "io2", "size_gib": 32, "iops": 16000 },
         { "name": "io2_32k", "device": "/dev/sdh", "type": "io2", "size_gib": 64, "iops": 32000 }
       ]
     },
-    { "instance_type": "i8g.4xlarge", "vcpus": 16, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["00:20", "06:20", "12:20", "18:20"] },
-    { "instance_type": "i7i.4xlarge", "vcpus": 16, "zone": "us-east-2c", "boots_utc": ["00:25", "06:25", "12:25", "18:25"] },
-    { "instance_type": "c8i.24xlarge", "vcpus": 96, "zone": "us-east-2c", "boots_utc": ["02:30", "08:30", "14:30", "20:30"], "run_minutes": 85 },
-    { "instance_type": "c8a.24xlarge", "vcpus": 96, "zone": "us-east-2c", "boots_utc": ["02:35", "08:35", "14:35", "20:35"] },
-    { "instance_type": "c8gn.16xlarge", "vcpus": 64, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["04:30", "10:30", "16:30", "22:30"] },
-    { "instance_type": "c8gn.8xlarge", "vcpus": 32, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["00:55", "12:55"] }
+    { "instance_type": "i8g.4xlarge", "vcpus": 16, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["00:20", "06:20", "12:20", "18:20"], "days_of_week_utc": ["FRI"] },
+    { "instance_type": "i7i.4xlarge", "vcpus": 16, "zone": "us-east-2c", "boots_utc": ["00:25", "06:25", "12:25", "18:25"], "days_of_week_utc": ["SAT"] },
+    { "instance_type": "c8i.24xlarge", "vcpus": 96, "zone": "us-east-2c", "boots_utc": ["02:30", "08:30", "14:30", "20:30"], "days_of_week_utc": ["TUE"], "run_minutes": 85 },
+    { "instance_type": "c8a.24xlarge", "vcpus": 96, "zone": "us-east-2c", "boots_utc": ["02:35", "08:35", "14:35", "20:35"], "days_of_week_utc": ["WED"] },
+    { "instance_type": "c8gn.16xlarge", "vcpus": 64, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["04:30", "10:30", "16:30", "22:30"], "days_of_week_utc": ["THU"] },
+    { "instance_type": "c8gn.8xlarge", "vcpus": 32, "zone": "us-east-2c", "arch": "arm64", "boots_utc": ["00:55", "12:55"], "days_of_week_utc": ["SUN"] }
   ],
   "az_targets": [
-    { "instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2a", "boots_utc": ["04:35", "10:35", "16:35", "22:35"], "benchmarks": ["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"] },
-    { "instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2b", "boots_utc": ["04:40", "10:40", "16:40", "22:40"], "benchmarks": ["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"] }
+    { "instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2a", "boots_utc": ["04:35", "10:35", "16:35", "22:35"], "days_of_week_utc": ["SAT"], "benchmarks": ["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"] },
+    { "instance_type": "c8i.2xlarge", "vcpus": 8, "zone": "us-east-2b", "boots_utc": ["04:40", "10:40", "16:40", "22:40"], "days_of_week_utc": ["SAT"], "benchmarks": ["disk_read_latency", "disk_write_latency", "http_head", "http_put", "s3_throughput", "http_get"] }
   ],
   "remote_targets": [
-    { "instance_type": "c8gn.8xlarge", "zone": "us-east-1a", "arch": "arm64", "boots_utc": ["01:40", "13:40"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] },
-    { "instance_type": "c8gn.8xlarge", "zone": "us-west-2a", "arch": "arm64", "boots_utc": ["01:40", "13:40"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] },
-    { "instance_type": "c8gn.8xlarge", "zone": "eu-west-1a", "arch": "arm64", "boots_utc": ["01:40", "13:40"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] },
-    { "instance_type": "c8gn.8xlarge", "zone": "eu-central-1a", "arch": "arm64", "boots_utc": ["01:40", "13:40"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] },
-    { "instance_type": "c8gn.8xlarge", "zone": "ap-northeast-1d", "arch": "arm64", "boots_utc": ["01:40", "13:40"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] },
-    { "instance_type": "c8gn.8xlarge", "zone": "ap-southeast-1a", "arch": "arm64", "boots_utc": ["01:40", "13:40"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] }
+    { "instance_type": "c8gn.8xlarge", "zone": "us-east-1a", "arch": "arm64", "boots_utc": ["01:40", "13:40"], "days_of_week_utc": ["SUN"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] },
+    { "instance_type": "c8gn.8xlarge", "zone": "us-west-2a", "arch": "arm64", "boots_utc": ["01:40", "13:40"], "days_of_week_utc": ["SUN"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] },
+    { "instance_type": "c8gn.8xlarge", "zone": "eu-west-1a", "arch": "arm64", "boots_utc": ["01:40", "13:40"], "days_of_week_utc": ["SUN"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] },
+    { "instance_type": "c8gn.8xlarge", "zone": "eu-central-1a", "arch": "arm64", "boots_utc": ["01:40", "13:40"], "days_of_week_utc": ["SUN"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] },
+    { "instance_type": "c8gn.8xlarge", "zone": "ap-northeast-1d", "arch": "arm64", "boots_utc": ["01:40", "13:40"], "days_of_week_utc": ["SUN"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] },
+    { "instance_type": "c8gn.8xlarge", "zone": "ap-southeast-1a", "arch": "arm64", "boots_utc": ["01:40", "13:40"], "days_of_week_utc": ["SUN"], "benchmarks": ["net_region_mesh", "http_get", "s3_throughput"] }
   ],
   "benchmarks": [
     {
