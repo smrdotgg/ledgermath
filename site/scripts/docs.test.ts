@@ -65,6 +65,7 @@ function repository(files: Record<string, string> = {}): string {
 		"site/content/docs/prices.md": "# Prices\n\nA day's prices.\n",
 		"site/content/blog/what-is-ledgermath.md": "# What is LedgerMath\n\n## How it came to be\n\nA person's words, with [a link](https://x.com/smrdotgg), [the API](/docs/api/), [prices](https://ledgermath.com/docs/prices) and [the how-to](/docs/from-a-question-to-a-number#find-a-price).\n",
 		"site/content/docs/from-a-question-to-a-number.md": "# From a question to a number\n\nFor agents. See [a price](#find-a-price).\n\n## Find a price\n\nIn [Prices](/docs/prices).\n",
+		"site/content/docs/feedback.md": "# Send feedback\n\nSend feedback to `https://feedback.ledgermath.com/`.\n",
 		...files,
 	};
 	for (const [file, text] of Object.entries(all)) {
@@ -76,7 +77,8 @@ function repository(files: Record<string, string> = {}): string {
 
 /** The pages for agents alone of the repository above, as src/docs/pages.ts names them for the real one. */
 const FROM = "site/content/docs/from-a-question-to-a-number.md";
-const FOR_AGENTS: readonly string[] = [FROM];
+const FEEDBACK = "site/content/docs/feedback.md";
+const FOR_AGENTS: readonly string[] = [FROM, FEEDBACK];
 /** Who wrote each post of the repository above, and when it was published, as src/blog/posts.ts declares it for the real one. */
 const POSTS: Readonly<Record<string, PostFacts>> = { "site/content/blog/what-is-ledgermath.md": { authorship: "human", date: "2026-12-04" } };
 /** The end of the served Markdown of a post written by hand. */
@@ -125,6 +127,7 @@ describe("buildDocs", () => {
 		expect(pages.map((page) => page.address)).toEqual([
 			"/docs/",
 			"/docs/from-a-question-to-a-number",
+			"/docs/feedback",
 			...DOCS_ADDRESSES.filter((address) => address.startsWith("/docs/api/")),
 			"/docs/benchmarks/sort",
 			"/docs/machines",
@@ -269,9 +272,13 @@ describe("buildDocs", () => {
 		expect(readLlmsTxt(text).map((link) => link.url)).toEqual(pages.map((page) => `https://ledgermath.com${page.markdownAddress}`));
 		// A page for agents alone among them, marked so.
 		expect(text).toContain("\n- [From a question to a number](https://ledgermath.com/docs/from-a-question-to-a-number.md): (Markdown only) For agents. See a price.\n");
+		expect(text).toContain("\n- [Send feedback](https://ledgermath.com/docs/feedback.md): (Markdown only) Send feedback to https://feedback.ledgermath.com/.\n");
 		// Every line of a page is the convention's own, `- [Title](url): description`, the mark in the description.
 		for (const line of text.split("\n").filter((line) => line.startsWith("- "))) expect(line).toMatch(/^- \[[^\]]+\]\(https:\/\/ledgermath\.com\/docs\/[^)\s]+\.md\): \S/);
-		expect(readLlmsTxt(text).filter((link) => link.markdownOnly).map((link) => link.url)).toEqual(["https://ledgermath.com/docs/from-a-question-to-a-number.md"]);
+		expect(readLlmsTxt(text).filter((link) => link.markdownOnly).map((link) => link.url)).toEqual([
+			"https://ledgermath.com/docs/from-a-question-to-a-number.md",
+			"https://ledgermath.com/docs/feedback.md",
+		]);
 		// No heading but the title and the sections', as the convention has it.
 		expect(text.split("\n").filter((line) => line.startsWith("#"))).toEqual(["# LedgerMath", "## Start here", "## API reference", "## Benchmarks", "## Machines, Methods, prices and the glossary"]);
 	});
@@ -318,15 +325,18 @@ describe("the documentation says nothing of who wrote it; some pages are for age
 		// for; but /docs/index.md, the Markdown agents read, lists it in its section, by its Markdown, marked.
 		const contents = pageAt(pages, "/docs/");
 		expect(contents.html).not.toContain("from-a-question-to-a-number");
+		expect(contents.html).not.toContain("feedback");
 		expect(contents.html).toContain('<a href="/docs/glossary">Glossary</a>');
-		expect(contents.markdown).toContain("## Start here\n\n- [From a question to a number](/docs/from-a-question-to-a-number.md): (Markdown only) For agents. See a price.\n");
-		expect(shownPages(pages).map((page) => page.address)).toEqual(pages.map((page) => page.address).filter((address) => address !== "/docs/from-a-question-to-a-number"));
+		expect(contents.markdown).toContain("## Start here\n\n- [From a question to a number](/docs/from-a-question-to-a-number.md): (Markdown only) For agents. See a price.\n- [Send feedback](/docs/feedback.md): (Markdown only) Send feedback to `https://feedback.ledgermath.com/`.\n");
+		expect(shownPages(pages).map((page) => page.address)).toEqual(pages.map((page) => page.address).filter((address) => address !== "/docs/from-a-question-to-a-number" && address !== "/docs/feedback"));
 		const dir = mkdtempSync(join(tmpdir(), "docs-modules-"));
 		made.push(dir);
 		const module = readFileSync(writeDocsModules(pages, dir, dir), "utf8");
 		expect(module).not.toContain("from-a-question-to-a-number");
+		expect(module).not.toContain("feedback");
 		expect(module).not.toContain("authorship");
 		expect(existsSync(join(dir, "pages", "docs-from-a-question-to-a-number.tsx"))).toBe(false);
+		expect(existsSync(join(dir, "pages", "docs-feedback.tsx"))).toBe(false);
 		// But llms.txt lists it, marked, in its section.
 		expect(llmsTxt(pages)).toContain("## Start here\n\n- [Documentation](https://ledgermath.com/docs/index.md)");
 		expect(llmsTxt(pages)).toContain("but for a page marked (Markdown only), which is written for agents and has no HTML.");
@@ -475,11 +485,11 @@ describe("the end of the served Markdown, and who wrote a post", () => {
 		// Either link to the page gone is still caught: the words' as a difference, the contents' as missing.
 		const source = home.markdown;
 		const noWords = home.markdown.replace("[the how-to](/docs/from-a-question-to-a-number#find-a-price)", "the how-to");
-		expect(servedProblems({ ...home, markdown: noWords }, source, pages, ["/docs/from-a-question-to-a-number"])).toContain(
+		expect(servedProblems({ ...home, markdown: noWords }, source, pages, ["/docs/from-a-question-to-a-number", "/docs/feedback"])).toContain(
 			"site/content/docs/index.md: link 1 leads to /docs/prices in its served Markdown and to /docs/from-a-question-to-a-number#find-a-price in its HTML",
 		);
 		const noLine = home.markdown.replace(/^- \[From a question.*\n/m, "");
-		expect(servedProblems({ ...home, markdown: noLine }, source, pages, ["/docs/from-a-question-to-a-number"])).toContain(
+		expect(servedProblems({ ...home, markdown: noLine }, source, pages, ["/docs/from-a-question-to-a-number", "/docs/feedback"])).toContain(
 			"site/content/docs/index.md: its served Markdown does not list /docs/from-a-question-to-a-number, a page for agents alone",
 		);
 	});
@@ -488,12 +498,12 @@ describe("the end of the served Markdown, and who wrote a post", () => {
 		const pages = build(repository());
 		const home = pageAt(pages, "/docs/");
 		const contents = home.markdown;
-		expect(servedProblems(home, contents, pages, ["/docs/from-a-question-to-a-number"])).toEqual([]);
+		expect(servedProblems(home, contents, pages, ["/docs/from-a-question-to-a-number", "/docs/feedback"])).toEqual([]);
 		// Without being told, the extra link is a difference like any other.
 		expect(servedProblems(home, contents, pages).some((problem) => problem.includes("links and its HTML"))).toBe(true);
 		// Told of a page it does not list, the build says so.
 		const without = home.markdown.replace(/^- \[From a question.*\n/m, "");
-		expect(servedProblems({ ...home, markdown: without }, contents.replace(/^- \[From a question.*\n/m, ""), pages, ["/docs/from-a-question-to-a-number"])).toEqual([
+		expect(servedProblems({ ...home, markdown: without }, contents.replace(/^- \[From a question.*\n/m, ""), pages, ["/docs/from-a-question-to-a-number", "/docs/feedback"])).toEqual([
 			"/docs/'s contents, generated from the pages (scripts/docs.ts): its served Markdown does not list /docs/from-a-question-to-a-number, a page for agents alone",
 		]);
 	});
@@ -510,7 +520,7 @@ describe("buildDocs fails, naming the file and why", () => {
 			"site/content/docs/prices.md: a link with no target, /docs/nothing: no page of the site is at /docs/nothing",
 			"site/content/docs/prices.md: a link with no target, /docs/methods#nowhere: /docs/methods has no heading #nowhere",
 			"site/content/docs/prices.md: a link with no target, missing.md: the repository has no site/content/docs/missing.md",
-			"site/content/docs/prices.md: a link with no target, https://example.com/: the site links outside itself only to https://api.ledgermath.com/, to the repository's files (https://github.com/smrdotgg/ledgermath/blob/main/, https://github.com/smrdotgg/ledgermath/tree/main/) and to the addresses src/pages.text.ts names in OUTSIDE_LINKS (https://github.com/smrdotgg/ledgermath, https://github.com/sirupsen/napkin-math, https://youtu.be/ucmZRn_Q6ks?t=425, https://github.com/smrdotgg/ledgermath-runs, https://x.com/smrdotgg, https://samlambert.com/, https://benjdd.com/, https://sst.dev, https://t3.codes, https://aistudio.google.com/models/neon, https://x.com/davegoldblatt/status/2128199193466724500, https://sirupsen.com/)",
+			"site/content/docs/prices.md: a link with no target, https://example.com/: the site links outside itself only to https://api.ledgermath.com/, to the repository's files (https://github.com/smrdotgg/ledgermath/blob/main/, https://github.com/smrdotgg/ledgermath/tree/main/) and to the addresses src/pages.text.ts names in OUTSIDE_LINKS (https://github.com/smrdotgg/ledgermath, https://github.com/sirupsen/napkin-math, https://youtu.be/ucmZRn_Q6ks?t=425, https://github.com/smrdotgg/ledgermath-runs, https://x.com/smrdotgg, https://samlambert.com/, https://benjdd.com/, https://sst.dev, https://t3.codes, https://aistudio.google.com/models/neon, https://x.com/davegoldblatt/status/2128199193466724500, https://sirupsen.com/, https://feedback.ledgermath.com/)",
 			"site/content/docs/prices.md: a link with no target, #nope: this page has no heading #nope",
 		]);
 	});

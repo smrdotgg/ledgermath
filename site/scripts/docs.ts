@@ -62,7 +62,7 @@ export { BLOG_HOME, DOCS_HOME, SECTIONS, type SectionId };
 export const SITE_ORIGIN = "https://ledgermath.com";
 
 /** The hand-written pages of the first section, after /docs/, in this order. */
-const START_ORDER = ["/docs/from-a-question-to-a-number"];
+const START_ORDER = ["/docs/from-a-question-to-a-number", "/docs/feedback"];
 
 /** The order of the last section's pages that are known; any other hand-written page follows them, by address. */
 const REFERENCE_ORDER = ["/docs/machines", "/docs/methods", "/docs/prices", "/docs/glossary"];

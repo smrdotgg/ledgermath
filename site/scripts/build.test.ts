@@ -173,13 +173,18 @@ describe("buildSite", () => {
 		expect(readFileSync(join(dir, "docs", "glossary", "index.html"), "utf8")).not.toContain("doc-authorship");
 		expect(existsSync(join(dir, "docs", "what-is-ledgermath.md"))).toBe(false);
 		expect(existsSync(join(dir, "docs", "what-is-ledgermath"))).toBe(false);
-		// A page for agents alone: its Markdown, listed in llms.txt, and no page.
+		// Pages for agents alone: their Markdown, listed in llms.txt, and no HTML page.
 		expect(readFileSync(join(dir, "docs", "from-a-question-to-a-number.md"), "utf8")).toStartWith("# From a question to a number you can cite\n");
 		expect(existsSync(join(dir, "docs", "from-a-question-to-a-number"))).toBe(false);
 		expect(readFileSync(join(dir, "llms.txt"), "utf8")).toContain("(https://ledgermath.com/docs/from-a-question-to-a-number.md): (Markdown only) ");
-		// /docs/index.md lists it too, by its Markdown; /docs/ as the site shows it does not.
+		expect(readFileSync(join(dir, "docs", "feedback.md"), "utf8")).toStartWith("# Send feedback\n");
+		expect(existsSync(join(dir, "docs", "feedback"))).toBe(false);
+		expect(readFileSync(join(dir, "llms.txt"), "utf8")).toContain("- [Send feedback](https://ledgermath.com/docs/feedback.md): (Markdown only) ");
+		// /docs/index.md lists them too, by their Markdown; /docs/ as the site shows it does not.
 		expect(readFileSync(join(dir, "docs", "index.md"), "utf8")).toContain("](/docs/from-a-question-to-a-number.md): (Markdown only) ");
+		expect(readFileSync(join(dir, "docs", "index.md"), "utf8")).toContain("- [Send feedback](/docs/feedback.md): (Markdown only) ");
 		expect(readFileSync(join(dir, "docs", "index.html"), "utf8")).not.toContain("from-a-question-to-a-number");
+		expect(readFileSync(join(dir, "docs", "index.html"), "utf8")).not.toContain("/docs/feedback");
 		expect(readFileSync(join(dir, "docs", "index.md"), "utf8")).toStartWith("# ");
 		expect(readFileSync(join(dir, "docs", "api", "index.md"), "utf8")).toStartWith("# The data API\n");
 		expect(existsSync(join(dir, "docs", "benchmarks", "memory_read.md"))).toBe(true);

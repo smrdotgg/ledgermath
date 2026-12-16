@@ -666,8 +666,8 @@ describe("the start-here page", () => {
 			}
 		}
 		expect(problems).toEqual([]);
-		// It sends the reader to each part of the reference.
-		for (const page of ["/docs/api/", "/docs/methods", "/docs/prices", "/docs/glossary", "/docs/machines"]) expect({ page, linked: targets.includes(page) }).toEqual({ page, linked: true });
+		// It sends the reader to each part of the reference and to the feedback guide.
+		for (const page of ["/docs/api/", "/docs/methods", "/docs/prices", "/docs/glossary", "/docs/machines", "/docs/feedback"]) expect({ page, linked: targets.includes(page) }).toEqual({ page, linked: true });
 	});
 
 	test("names no file, document, issue, pull request, ADR, function or option a reader of the published words cannot fetch", () => {
