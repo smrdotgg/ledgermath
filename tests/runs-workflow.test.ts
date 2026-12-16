@@ -57,6 +57,7 @@ const siteWorkflow = Bun.YAML.parse(readFileSync(join(ROOT, ".github", "workflow
 
 const RUNS_WORKFLOW = ".github/workflows/runs.yml";
 const SITE_WORKFLOW = ".github/workflows/site.yml";
+const FEEDBACK_DIGEST_STEP = "Send a Telegram digest of new feedback messages";
 
 /** Every file under .github, at any depth: the workflows, and any action or workflow a later change adds. */
 function githubFiles(): Array<{ name: string; text: string }> {
@@ -68,12 +69,13 @@ function githubFiles(): Array<{ name: string; text: string }> {
 
 /**
  * Every way the files under .github let the Telegram secrets out of the
- * allowed notification steps (runs.yml's alarm and site failure steps, and
- * site.yml's main-only notify-failure job): empty when none. Judged on the
- * text (any reference to a TELEGRAM_ secret, toJSON(secrets)) and on the
- * parsed YAML (a job's `secrets` that is not a mapping, which is `inherit`
- * however it is quoted; the exact step `env`s; triggers and main-only guards;
- * and no test options), so a spelling cannot slip past.
+ * allowed notification steps (runs.yml's alarm, feedback digest, and site
+ * failure steps, and site.yml's main-only notify-failure job): empty when
+ * none. Judged on the text (any reference to a TELEGRAM_ secret,
+ * toJSON(secrets)) and on the parsed YAML (a job's `secrets` that is not a
+ * mapping, which is `inherit` however it is quoted; the exact step `env`s;
+ * triggers and main-only guards; and no test options), so a spelling cannot
+ * slip past.
  */
 function telegramSecretProblems(files: Array<{ name: string; text: string }>): string[] {
 	const problems: string[] = [];
@@ -82,7 +84,7 @@ function telegramSecretProblems(files: Array<{ name: string; text: string }>): s
 		["TELEGRAM_CHAT_ID", "${{ secrets.TELEGRAM_CHAT_ID }}"],
 	]);
 	for (const { name, text } of files) {
-		const expectedRefs = name === RUNS_WORKFLOW ? 4 : name === SITE_WORKFLOW ? 2 : 0;
+		const expectedRefs = name === RUNS_WORKFLOW ? 6 : name === SITE_WORKFLOW ? 2 : 0;
 		// secrets.TELEGRAM_…, secrets['TELEGRAM_…'], in any case.
 		const references = text.match(/secrets\s*(\.|\[\s*['"])\s*TELEGRAM/gi)?.length ?? 0;
 		if (references !== expectedRefs) problems.push(`${name}: ${references} references to a TELEGRAM_ secret`);
@@ -106,9 +108,14 @@ function telegramSecretProblems(files: Array<{ name: string; text: string }>): s
 		const allowedSteps = new Set<Step>();
 		if (name === RUNS_WORKFLOW) {
 			const alarms = jobs.flatMap(([, each]) => (each?.steps ?? []).filter((step) => step.run?.includes("scripts/alarm.ts")));
+			const digests = (parsed.jobs?.runs?.steps ?? []).filter(
+				(step) => step.name === FEEDBACK_DIGEST_STEP && step.run?.trim() === "bun scripts/feedback-digest.ts",
+			);
 			const siteNotifies = (parsed.jobs?.site?.steps ?? []).filter((step) => step.run?.includes("scripts/notify-telegram.ts"));
 			if (alarms.length !== 1) problems.push(`${name}: ${alarms.length} alarm steps`);
 			else allowedSteps.add(alarms[0] as Step);
+			if (digests.length !== 1) problems.push(`${name}: ${digests.length} feedback digest steps`);
+			else allowedSteps.add(digests[0] as Step);
 			if (siteNotifies.length !== 1) problems.push(`${name}: ${siteNotifies.length} site notify steps`);
 			else allowedSteps.add(siteNotifies[0] as Step);
 			// Started on its schedule and by hand, never by a pull request or anything else.
@@ -140,9 +147,75 @@ function telegramSecretProblems(files: Array<{ name: string; text: string }>): s
 			const named = Object.entries(step.env ?? {}).filter(([key, value]) => /TELEGRAM/i.test(key) || /TELEGRAM/i.test(String(value)));
 			if (JSON.stringify(named) !== EXPECTED_TELEGRAM_ENV) problems.push(`${name}: a notification step's environment holds ${JSON.stringify(named)}`);
 			const { env: _env, ...besidesEnv } = step;
-			if (secretMention.test(JSON.stringify(besidesEnv)) || /--telegram-/.test(step.run ?? "")) {
+			if (secretMention.test(JSON.stringify(besidesEnv)) || /--(telegram-|feedback-url|budget-ms)/.test(step.run ?? "")) {
 				problems.push(`${name}: a notification step names Telegram outside its environment, or passes a test's option`);
 			}
+		}
+	}
+	return problems;
+}
+
+/**
+ * Every way the files under .github let FEEDBACK_ADMIN_SECRET out of the one
+ * feedback digest step in runs.yml's first job: empty when none. Enforces the
+ * same containment guarantees as telegramSecretProblems (no workflow or job
+ * env, no other step or workflow, no secrets: inherit, no toJSON(secrets),
+ * never on pull_request, exact step env with nothing else secret, and no test
+ * flags).
+ */
+function feedbackSecretProblems(files: Array<{ name: string; text: string }>): string[] {
+	const problems: string[] = [];
+	const EXPECTED_DIGEST_ENV = JSON.stringify({
+		FEEDBACK_ADMIN_SECRET: "${{ secrets.FEEDBACK_ADMIN_SECRET }}",
+		TELEGRAM_BOT_TOKEN: "${{ secrets.TELEGRAM_BOT_TOKEN }}",
+		TELEGRAM_CHAT_ID: "${{ secrets.TELEGRAM_CHAT_ID }}",
+	});
+	const secretMention = /FEEDBACK_ADMIN_SECRET|secrets\s*(\.|\[\s*['"])\s*FEEDBACK/i;
+	for (const { name, text } of files) {
+		const expectedRefs = name === RUNS_WORKFLOW ? 1 : 0;
+		const references = text.match(/secrets\s*(\.|\[\s*['"])\s*FEEDBACK/gi)?.length ?? 0;
+		if (references !== expectedRefs) problems.push(`${name}: ${references} references to a FEEDBACK secret`);
+		if (/toJSON\(\s*secrets\s*\)/i.test(text)) problems.push(`${name}: hands over every secret with toJSON(secrets)`);
+		if (name !== RUNS_WORKFLOW && /FEEDBACK_ADMIN_SECRET/i.test(text)) problems.push(`${name}: names FEEDBACK_ADMIN_SECRET`);
+		if (!/\.ya?ml$/.test(name)) continue;
+		let parsed: { on?: unknown; env?: unknown; jobs?: Record<string, { if?: unknown; secrets?: unknown; env?: unknown; steps?: Step[] }> };
+		try {
+			parsed = Bun.YAML.parse(text) as typeof parsed;
+		} catch {
+			problems.push(`${name}: not YAML this check can read`);
+			continue;
+		}
+		const jobs = Object.entries(parsed?.jobs ?? {});
+		for (const [id, each] of jobs) {
+			const secrets = each?.secrets;
+			if (secrets !== undefined && (typeof secrets !== "object" || secrets === null || Array.isArray(secrets))) {
+				problems.push(`${name}: job ${id} hands over its secrets as ${JSON.stringify(secrets)}`);
+			}
+		}
+		if (name !== RUNS_WORKFLOW) continue;
+		const on = parsed.on;
+		const triggers = typeof on === "string" ? [on] : Array.isArray(on) ? on.map(String) : Object.keys((on as object | null) ?? {});
+		if (triggers.join(",") !== "schedule,workflow_dispatch") problems.push(`${name}: started by ${triggers.join(", ")}`);
+		if (secretMention.test(JSON.stringify(parsed.env ?? {}))) problems.push(`${name}: the workflow's environment names FEEDBACK_ADMIN_SECRET`);
+		const digests = (parsed.jobs?.runs?.steps ?? []).filter(
+			(step) => step.name === FEEDBACK_DIGEST_STEP && step.run?.trim() === "bun scripts/feedback-digest.ts",
+		);
+		if (digests.length !== 1) {
+			problems.push(`${name}: ${digests.length} feedback digest steps`);
+			continue;
+		}
+		const digest = digests[0] as Step;
+		for (const [id, each] of jobs) {
+			if (secretMention.test(JSON.stringify({ ...each, steps: (each?.steps ?? []).filter((step) => step !== digest) }))) {
+				problems.push(`${name}: job ${id} names FEEDBACK_ADMIN_SECRET outside the feedback digest step`);
+			}
+		}
+		if (JSON.stringify(digest.env ?? {}) !== EXPECTED_DIGEST_ENV) {
+			problems.push(`${name}: the feedback digest step's environment holds ${JSON.stringify(digest.env ?? {})}`);
+		}
+		const { env: _env, ...besidesEnv } = digest;
+		if (secretMention.test(JSON.stringify(besidesEnv)) || /--(feedback-url|telegram-endpoint|budget-ms)/.test(digest.run ?? "")) {
+			problems.push(`${name}: the feedback digest step names FEEDBACK_ADMIN_SECRET outside its environment, or passes a test's option`);
 		}
 	}
 	return problems;
@@ -525,7 +598,7 @@ describe("the runs workflow", () => {
 		expect(JSON.stringify({ runs: job, publish })).not.toMatch(/vercel|upload-aws|SITE_AWS_ROLE_ARN|SITE_BUCKET|SITE_DISTRIBUTION_ID/i);
 	});
 
-	test("the first job does not publish: no step of it uploads or checks a bucket of the tree, only the alarm names the API bucket, to read it, and the alarm is its last step, within its own 60 minutes", () => {
+	test("the first job does not publish: no step of it uploads or checks a bucket of the tree, only the alarm names the API bucket, to read it, and only the feedback digest follows the alarm, within its own 60 minutes", () => {
 		const publishing = /upload-api|check-api-bucket|download-artifact|group: api-bucket/;
 		const alarm = steps.find((step) => step.run?.includes("scripts/alarm.ts")) as Step;
 		for (const step of steps) {
@@ -539,7 +612,8 @@ describe("the runs workflow", () => {
 		expect(job.needs).toBeUndefined();
 		// Room to reduce every stream again after the records' keys change; a job cut off still saves what its derive step made.
 		expect(job["timeout-minutes"]).toBe(60);
-		expect(steps.at(-1)?.run).toContain("bun scripts/alarm.ts");
+		expect(steps.at(-2)?.run).toContain("bun scripts/alarm.ts");
+		expect(steps.at(-1)?.run?.trim()).toBe("bun scripts/feedback-digest.ts");
 		// Its caches are saved by its own derive step having run, whatever any other job does.
 		expect(steps.some((step) => step.uses?.startsWith("actions/cache/save@"))).toBe(true);
 	});
@@ -614,7 +688,7 @@ describe("the runs workflow", () => {
 		expect(alarm.run).not.toContain("--api-endpoint");
 	});
 
-	test("the first job has exactly main's steps, in main's order, and the alarm step main's condition: the bucket check added none", () => {
+	test("the first job has its exact steps in order, with the alarm condition unchanged and the feedback digest step last", () => {
 		const key = (step: Step): string => step.name ?? step.uses?.split("@")[0] ?? (step.run ?? "").trim();
 		expect(steps.map(key)).toEqual([
 			"actions/checkout",
@@ -634,11 +708,24 @@ describe("the runs workflow", () => {
 			"Check the data API's files",
 			"Keep the data API's files",
 			"Check for watched Series with no Run, and price files, for 14 days",
+			FEEDBACK_DIGEST_STEP,
 		]);
-		const alarm = steps.at(-1) as Step;
+		expect(steps[0]?.id).toBe("checkout");
+		expect(steps[1]?.id).toBe("setup-bun");
+		const alarm = steps.at(-2) as Step;
 		expect(alarm.if).toBe("${{ !cancelled() && steps.runs-repository.outcome == 'success' }}");
 		// main's environment for the step, and four more: the bucket's name, the drill, and the two Telegram secrets (ADR-0033).
 		expect(Object.keys(alarm.env ?? {})).toEqual(["GITHUB_TOKEN", "COPY", "API_BUCKET", "ALARM_DRILL", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"]);
+		const digest = steps.at(-1) as Step;
+		expect(digest.name).toBe(FEEDBACK_DIGEST_STEP);
+		expect(digest.if).toBe("${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup-bun.outcome == 'success' }}");
+		expect(digest.env).toEqual({
+			FEEDBACK_ADMIN_SECRET: "${{ secrets.FEEDBACK_ADMIN_SECRET }}",
+			TELEGRAM_BOT_TOKEN: "${{ secrets.TELEGRAM_BOT_TOKEN }}",
+			TELEGRAM_CHAT_ID: "${{ secrets.TELEGRAM_CHAT_ID }}",
+		});
+		expect(digest.run?.trim()).toBe("bun scripts/feedback-digest.ts");
+		expect(existsSync(join(ROOT, "scripts", "feedback-digest.ts"))).toBe(true);
 	});
 
 	test("the schedule's runs are 24 hours apart, which the alarm's 50 hours assume: two gaps, and two hours for a late start", () => {
@@ -666,12 +753,15 @@ describe("the runs workflow", () => {
 		expect(publish.env).toEqual({ API_BUCKET: "${{ vars.API_BUCKET }}" });
 	});
 
-	test("the Telegram secrets reach the alarm step alone, from its own environment: in no other step, job or workflow, and never in a workflow a pull request starts", () => {
+	test("the Telegram secrets reach only the allow-listed notification steps, from their own environments: in no other step, job or workflow, and never in a workflow a pull request starts", () => {
 		const alarm = steps.find((step) => step.run?.includes("scripts/alarm.ts")) as Step;
-		expect(Object.fromEntries(Object.entries(alarm.env ?? {}).filter(([name]) => /TELEGRAM/i.test(name)))).toEqual({
-			TELEGRAM_BOT_TOKEN: "${{ secrets.TELEGRAM_BOT_TOKEN }}",
-			TELEGRAM_CHAT_ID: "${{ secrets.TELEGRAM_CHAT_ID }}",
-		});
+		const digest = steps.find((step) => step.name === FEEDBACK_DIGEST_STEP) as Step;
+		for (const step of [alarm, digest]) {
+			expect(Object.fromEntries(Object.entries(step.env ?? {}).filter(([name]) => /TELEGRAM/i.test(name)))).toEqual({
+				TELEGRAM_BOT_TOKEN: "${{ secrets.TELEGRAM_BOT_TOKEN }}",
+				TELEGRAM_CHAT_ID: "${{ secrets.TELEGRAM_CHAT_ID }}",
+			});
+		}
 		const files = githubFiles();
 		expect(files.map((file) => file.name)).toContain(RUNS_WORKFLOW);
 		expect(files.filter((file) => /\.ya?ml$/.test(file.name)).length).toBeGreaterThanOrEqual(4);
@@ -708,11 +798,46 @@ describe("the runs workflow", () => {
 			["runs.yml started by pull_request_target", variant(replaced("on:\n  schedule:\n", "on:\n  pull_request_target:\n  schedule:\n"))],
 			["the alarm pointed at a stand-in for Telegram", variant(replaced('--drill "$ALARM_DRILL"', '--drill "$ALARM_DRILL" --telegram-endpoint http://127.0.0.1:1'))],
 			["the alarm given a shorter Telegram deadline", variant(replaced('--drill "$ALARM_DRILL"', '--drill "$ALARM_DRILL" --telegram-budget-ms 100'))],
+			["the feedback digest pointed at a stand-in for Telegram", variant(replaced("run: bun scripts/feedback-digest.ts", "run: bun scripts/feedback-digest.ts --telegram-endpoint http://127.0.0.1:1"))],
+			["the feedback digest step renamed outside the allow-list", variant(replaced(`name: ${FEEDBACK_DIGEST_STEP}`, "name: Some other step"))],
 		];
 		for (const [label, fixture] of fixtures) expect({ label, rejected: telegramSecretProblems(fixture).length > 0 }).toEqual({ label, rejected: true });
 		// And the repository's own files, unchanged, pass.
 		expect(telegramSecretProblems(variant(same))).toEqual([]);
 		expect(runsText).toContain("secrets.TELEGRAM_BOT_TOKEN");
+	});
+
+	test("FEEDBACK_ADMIN_SECRET reaches only the feedback digest step's environment: in no other step, job or workflow, and never in a workflow a pull request starts", () => {
+		const files = githubFiles();
+		expect(feedbackSecretProblems(files)).toEqual([]);
+		const variant = (change: (text: string) => string, extra?: string) => [
+			...files.map((file) => (file.name === RUNS_WORKFLOW ? { ...file, text: change(file.text) } : file)),
+			...(extra === undefined ? [] : [{ name: ".github/workflows/extra.yml", text: extra }]),
+		];
+		const same = (text: string): string => text;
+		const caller = (secrets: string) => `name: extra\non: workflow_dispatch\njobs:\n  call:\n    uses: ./.github/workflows/reusable.yml\n    secrets: ${secrets}\n`;
+		const replaced = (from: string, to: string) => (text: string) => {
+			if (!text.includes(from)) throw new Error(`runs.yml no longer holds ${JSON.stringify(from)}: the fixture needs updating`);
+			return text.replace(from, to);
+		};
+		const fixtures: Array<[string, Array<{ name: string; text: string }>]> = [
+			["secrets: inherit", variant(same, caller("inherit"))],
+			['secrets: "inherit"', variant(same, caller('"inherit"'))],
+			["secrets: 'inherit'", variant(same, caller("'inherit'"))],
+			["a secret passed by name to a reusable workflow", variant(same, caller("\n      secret: ${{ secrets.FEEDBACK_ADMIN_SECRET }}"))],
+			["toJSON(secrets)", variant(same, "name: extra\non: workflow_dispatch\njobs:\n  dump:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n        env:\n          ALL: ${{ toJSON(secrets) }}\n")],
+			["a reference in another workflow", variant(same, "name: extra\non: pull_request\njobs:\n  leak:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n        env:\n          S: ${{ secrets['FEEDBACK_ADMIN_SECRET'] }}\n")],
+			["a reference in runs.yml's job environment", variant(replaced("      RUNS_BUCKET: ${{ vars.RUNS_BUCKET }}\n", "      RUNS_BUCKET: ${{ vars.RUNS_BUCKET }}\n      FEEDBACK_ADMIN_SECRET: ${{ secrets.FEEDBACK_ADMIN_SECRET }}\n"))],
+			["a reference in the alarm step", variant(replaced("          ALARM_DRILL: ${{ inputs.alarm_drill == true && 'yes' || 'no' }}\n", "          ALARM_DRILL: ${{ inputs.alarm_drill == true && 'yes' || 'no' }}\n          FEEDBACK_ADMIN_SECRET: ${{ secrets.FEEDBACK_ADMIN_SECRET }}\n"))],
+			["an extra secret in the digest step's env", variant(replaced("          FEEDBACK_ADMIN_SECRET: ${{ secrets.FEEDBACK_ADMIN_SECRET }}\n", "          FEEDBACK_ADMIN_SECRET: ${{ secrets.FEEDBACK_ADMIN_SECRET }}\n          EXTRA: ${{ secrets.RUNS_REPO_DEPLOY_KEY }}\n"))],
+			["runs.yml started by a pull request", variant(replaced("on:\n  schedule:\n", "on:\n  pull_request:\n  schedule:\n"))],
+			["runs.yml started by pull_request_target", variant(replaced("on:\n  schedule:\n", "on:\n  pull_request_target:\n  schedule:\n"))],
+			["--feedback-url passed in workflow", variant(replaced("run: bun scripts/feedback-digest.ts", "run: bun scripts/feedback-digest.ts --feedback-url http://127.0.0.1:1"))],
+			["--budget-ms passed in workflow", variant(replaced("run: bun scripts/feedback-digest.ts", "run: bun scripts/feedback-digest.ts --budget-ms 100"))],
+			["the digest step renamed", variant(replaced(`name: ${FEEDBACK_DIGEST_STEP}`, "name: Something else"))],
+		];
+		for (const [label, fixture] of fixtures) expect({ label, rejected: feedbackSecretProblems(fixture).length > 0 }).toEqual({ label, rejected: true });
+		expect(feedbackSecretProblems(variant(same))).toEqual([]);
 	});
 
 	test("tells the alarm when the prices workflow first existed on main, from the whole history", () => {

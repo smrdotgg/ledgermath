@@ -41,9 +41,14 @@
 #   variable RUNS_BUCKET           the scheduled stage's bucket output
 #   secret   RUNS_REPO_DEPLOY_KEY  the private half of a deploy key of
 #                                  smrdotgg/ledgermath-runs with write access
-#   secret   TELEGRAM_BOT_TOKEN    the bot the alarm's Telegram message is sent
-#   secret   TELEGRAM_CHAT_ID      from, and the maintainer's chat with it;
-#                                  while either is unset, no message is sent
+#   secret   TELEGRAM_BOT_TOKEN    the bot used by the alarm, the feedback
+#   secret   TELEGRAM_CHAT_ID      digest, and site failure notifications, and
+#                                  the maintainer's chat with it; while either
+#                                  is unset, no message is sent
+#   secret   FEEDBACK_ADMIN_SECRET the bearer secret for the feedback Worker's
+#                                  admin endpoints (ADR-0042); while it or
+#                                  either Telegram secret is unset, the digest
+#                                  is skipped with a notice
 # and, once the scheduled stage is deployed with an API bucket (docs/operations.md, "The
 # data API", "The API bucket"):
 #   variable API_BUCKET            the scheduled stage's apiBucket output; while
@@ -147,11 +152,13 @@ jobs:
     steps:
       # The whole history, so the alarm can be told when schedule.json last
       # changed.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - id: setup-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
 
@@ -368,8 +375,8 @@ jobs:
       # is sent from inside the alarm, in this step: GitHub starts no workflow
       # for an issue or comment made with the workflow's own token
       # (docs.github.com, "Triggering a workflow from a workflow"), so no
-      # workflow on issue events could do it. The two Telegram secrets are in
-      # this step's environment and nowhere else in any workflow (a test holds
+      # workflow on issue events could do it. The two Telegram secrets are only
+      # in the allow-listed notification steps' environments (a test holds
       # that), and this workflow never runs for a pull request. The check's
       # child never sees them. The message is given up after 16 seconds; one
       # not sent is a warning, never a failure of this step, so the publish
@@ -388,6 +395,21 @@ jobs:
           prices_since="$(git log --first-parent --reverse --format=%cI -- .github/workflows/prices.yml | sed -n 1p)"
           bun scripts/alarm.ts --runs ledgermath-runs --copy "$COPY" --schedule-changed-at "$changed" --prices-since "$prices_since" \
             --api-bucket "$API_BUCKET" --drill "$ALARM_DRILL"
+
+      # Count-only Telegram digest of new feedback messages (ADR-0042). Runs
+      # even when earlier steps failed, as long as the checkout and Bun exist
+      # and the job was not cancelled. Never puts feedback text in Telegram,
+      # logs, annotations or the step summary; marks messages notified only
+      # after Telegram confirms; and exits 0 on every path so a feedback outage
+      # never fails the runs job or skips publish/site. FEEDBACK_ADMIN_SECRET
+      # is referenced in this step's environment alone (a test holds that).
+      - name: Send a Telegram digest of new feedback messages
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup-bun.outcome == 'success' }}
+        env:
+          FEEDBACK_ADMIN_SECRET: ${{ secrets.FEEDBACK_ADMIN_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: bun scripts/feedback-digest.ts
 
   # The checked tree, to the stage's private API bucket (ADR-0031), after the
   # first job and apart from it: only when the first job succeeded (so its tree
