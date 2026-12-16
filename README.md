@@ -151,7 +151,7 @@ One D1 database on the Workers Free plan holds at most 500 MB. If the database f
 
 To delete old messages before reaching 500 MB:
 
-1. Read and export stored messages first with `bun scripts/read-feedback.ts --all --json`.
+1. Export every stored message first. One command prints at most 1,000 messages, newest first, so save each page: run `bun scripts/read-feedback.ts --all --json --limit 1000`, then run it again with `--cursor <next>` while the output's `next` is not `null`. Delete nothing until the last page is saved.
 2. Find the database name in the stage output `databaseName`.
 3. Open that database in the Cloudflare D1 console and delete old rows by date:
 
