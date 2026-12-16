@@ -96,8 +96,73 @@ export function formatFeedbackHuman(messages: readonly FeedbackMessage[], total:
 }
 
 export interface ReaderStreams {
-	stdout(text: string): void;
-	stderr(text: string): void;
+	stdout(text: string): Promise<void> | void;
+	stderr(text: string): Promise<void> | void;
+}
+
+/**
+ * Writes the entire UTF-8 string to a writable stream in bounded chunks,
+ * respecting backpressure (drain) and rejecting if the stream errors or
+ * closes (e.g. EPIPE on a closed pipe) so callers never mark or exit before
+ * every byte has been flushed.
+ */
+async function writeStream(stream: NodeJS.WriteStream, text: string): Promise<void> {
+	if (text.length === 0) return;
+	const data = Buffer.from(text, "utf8");
+	const CHUNK = 64 * 1024;
+	for (let offset = 0; offset < data.length; offset += CHUNK) {
+		const slice = data.subarray(offset, Math.min(offset + CHUNK, data.length));
+		await new Promise<void>((resolve, reject) => {
+			if (stream.destroyed || stream.writableEnded) {
+				reject(new Error("output stream closed"));
+				return;
+			}
+			let settled = false;
+			let writeReturned = false;
+			let needsDrain = false;
+			let cbDone = false;
+			let drained = false;
+			const cleanup = (): void => {
+				stream.off("error", onError);
+				stream.off("close", onClose);
+				stream.off("drain", onDrain);
+			};
+			const fail = (err: Error): void => {
+				if (settled) return;
+				settled = true;
+				cleanup();
+				reject(err);
+			};
+			const maybeResolve = (): void => {
+				if (settled || !writeReturned) return;
+				if (cbDone && (!needsDrain || drained)) {
+					settled = true;
+					cleanup();
+					resolve();
+				}
+			};
+			const onError = (err: Error): void => fail(err);
+			const onClose = (): void => fail(new Error("output stream closed"));
+			const onDrain = (): void => {
+				drained = true;
+				maybeResolve();
+			};
+			stream.on("error", onError);
+			stream.on("close", onClose);
+			stream.on("drain", onDrain);
+			const ok = stream.write(slice, (err?: Error | null) => {
+				if (err) {
+					fail(err);
+					return;
+				}
+				cbDone = true;
+				maybeResolve();
+			});
+			needsDrain = !ok;
+			writeReturned = true;
+			maybeResolve();
+		});
+	}
 }
 
 const USAGE = [
@@ -112,17 +177,25 @@ const USAGE = [
 
 /**
  * Runs the feedback reader CLI and returns its exit code (0 on success, 2 on
- * usage errors, 1 on configuration or API failures).
+ * usage errors, 1 on configuration, output or API failures).
  */
 export async function runReadFeedback(
 	argv: string[],
 	env: Record<string, string | undefined>,
 	streams: ReaderStreams = {
-		stdout: (text) => process.stdout.write(text),
-		stderr: (text) => process.stderr.write(text),
+		stdout: (text) => writeStream(process.stdout, text),
+		stderr: (text) => writeStream(process.stderr, text),
 	},
 	overrideClient?: FeedbackApi,
 ): Promise<number> {
+	const writeErr = async (text: string): Promise<void> => {
+		try {
+			await streams.stderr(text);
+		} catch {
+			// Best effort if stderr itself cannot be written.
+		}
+	};
+
 	let values: {
 		all?: boolean;
 		limit?: string;
@@ -147,24 +220,29 @@ export async function runReadFeedback(
 			allowPositionals: false,
 		}));
 	} catch (error) {
-		streams.stderr(`${error instanceof Error ? error.message : String(error)}\n${USAGE}\n`);
+		await writeErr(`${error instanceof Error ? error.message : String(error)}\n${USAGE}\n`);
 		return 2;
 	}
 
 	if (values.help) {
-		streams.stdout(`${USAGE}\n`);
-		return 0;
+		try {
+			await streams.stdout(`${USAGE}\n`);
+			return 0;
+		} catch {
+			await writeErr("Could not write usage output.\n");
+			return 1;
+		}
 	}
 
 	const limit = values.limit === undefined ? DEFAULT_LIST_LIMIT : Number(values.limit);
 	if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT) {
-		streams.stderr(`--limit must be a whole number from 1 to ${MAX_LIST_LIMIT}\n${USAGE}\n`);
+		await writeErr(`--limit must be a whole number from 1 to ${MAX_LIST_LIMIT}\n${USAGE}\n`);
 		return 2;
 	}
 
 	const budgetMs = values["budget-ms"] === undefined ? REQUEST_BUDGET_MS : Number(values["budget-ms"]);
 	if (!Number.isSafeInteger(budgetMs) || budgetMs < 1 || budgetMs > REQUEST_BUDGET_MS) {
-		streams.stderr(`--budget-ms must be a whole number of milliseconds from 1 to ${REQUEST_BUDGET_MS}\n${USAGE}\n`);
+		await writeErr(`--budget-ms must be a whole number of milliseconds from 1 to ${REQUEST_BUDGET_MS}\n${USAGE}\n`);
 		return 2;
 	}
 
@@ -175,15 +253,15 @@ export async function runReadFeedback(
 		const baseUrl = values["feedback-url"] !== undefined ? values["feedback-url"] : env[FEEDBACK_URL_VARIABLE] || DEFAULT_FEEDBACK_URL;
 		const setup = feedbackFromEnvironment(env, { baseUrl, budgetMs });
 		if (setup.kind === "absent") {
-			streams.stderr(`${FEEDBACK_SECRET_VARIABLE} is not set.\n`);
+			await writeErr(`${FEEDBACK_SECRET_VARIABLE} is not set.\n`);
 			return 1;
 		}
 		if (setup.kind === "bad-secret") {
-			streams.stderr(`${feedbackOutcomeWords({ kind: "bad-secret" })}.\n`);
+			await writeErr(`${feedbackOutcomeWords({ kind: "bad-secret" })}.\n`);
 			return 1;
 		}
 		if (setup.kind === "bad-url") {
-			streams.stderr(`${feedbackOutcomeWords({ kind: "bad-url" })}.\n`);
+			await writeErr(`${feedbackOutcomeWords({ kind: "bad-url" })}.\n`);
 			return 1;
 		}
 		client = setup.client;
@@ -193,45 +271,65 @@ export async function runReadFeedback(
 	const listed = await client.listMessages({ state, limit });
 	if (listed.kind !== "ok") {
 		const allowed = client instanceof FeedbackClient ? client.budgetMs : budgetMs;
-		streams.stderr(`Could not read feedback messages: ${feedbackOutcomeWords(listed, allowed)}.\n`);
+		await writeErr(`Could not read feedback messages: ${feedbackOutcomeWords(listed, allowed)}.\n`);
 		return 1;
 	}
 
-	if (values.json) {
-		streams.stderr(`${UNTRUSTED_HEADER}\n`);
-		streams.stdout(`${safeJsonForTerminal({ messages: listed.messages, total: listed.total })}\n`);
-	} else {
-		streams.stdout(formatFeedbackHuman(listed.messages, listed.total, state));
+	// Flush all output before marking anything; if writing fails (e.g. broken pipe), mark nothing and exit non-zero.
+	try {
+		if (values.json) {
+			await writeErr(`${UNTRUSTED_HEADER}\n`);
+			await streams.stdout(`${safeJsonForTerminal({ messages: listed.messages, total: listed.total })}\n`);
+		} else {
+			await streams.stdout(formatFeedbackHuman(listed.messages, listed.total, state));
+		}
+	} catch {
+		await writeErr("Could not write feedback output; nothing was marked notified.\n");
+		return 1;
 	}
 
 	if (values.mark) {
 		const toMark = listed.messages.filter((item) => item.notified_at === null).map((item) => item.id);
-		const note = (line: string): void => {
-			if (values.json) streams.stderr(`${line}\n`);
-			else streams.stdout(`${line}\n`);
+		const note = async (line: string): Promise<void> => {
+			if (values.json) await writeErr(`${line}\n`);
+			else await streams.stdout(`${line}\n`);
 		};
 		if (toMark.length === 0) {
-			note("No unnotified messages to mark.");
-			return 0;
+			try {
+				await note("No unnotified messages to mark.");
+				return 0;
+			} catch {
+				await writeErr("Could not write output.\n");
+				return 1;
+			}
 		}
 		const marked = await client.markNotified(toMark);
 		if (marked.kind !== "ok") {
 			const allowed = client instanceof FeedbackClient ? client.budgetMs : budgetMs;
-			streams.stderr(`Could not mark messages notified: ${feedbackOutcomeWords(marked, allowed)}.\n`);
+			await writeErr(`Could not mark messages notified: ${feedbackOutcomeWords(marked, allowed)}.\n`);
 			return 1;
 		}
-		note(`Marked ${marked.marked} ${marked.marked === 1 ? "message" : "messages"} as notified.`);
+		try {
+			await note(`Marked ${marked.marked} ${marked.marked === 1 ? "message" : "messages"} as notified.`);
+		} catch {
+			await writeErr("Could not write confirmation output.\n");
+			return 1;
+		}
 	}
 
 	return 0;
 }
 
 if (import.meta.main) {
-	runReadFeedback(process.argv.slice(2), process.env).then(
-		(code) => process.exit(code),
-		() => {
-			process.stderr.write("Unexpected error while reading feedback.\n");
-			process.exit(1);
-		},
-	);
+	// Set process.exitCode instead of calling process.exit() so buffered stdio drains naturally.
+	try {
+		process.exitCode = await runReadFeedback(process.argv.slice(2), process.env);
+	} catch {
+		try {
+			await writeStream(process.stderr, "Unexpected error while reading feedback.\n");
+		} catch {
+			// Best effort if stderr itself is closed.
+		}
+		process.exitCode = 1;
+	}
 }

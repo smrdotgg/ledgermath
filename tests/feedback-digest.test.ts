@@ -10,6 +10,7 @@
  */
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { spawn as nodeSpawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -88,6 +89,9 @@ type FeedbackMode =
 	| "duplicate-key"
 	| "bom"
 	| "wrong-shape"
+	| "messages-gt-total"
+	| "messages-gt-limit"
+	| "duplicate-ids"
 	| "oversized"
 	| "stall-headers"
 	| "stall-body"
@@ -159,6 +163,15 @@ class FeedbackStandin {
 							});
 						case "wrong-shape":
 							return Response.json({ messages: [{ id: 123, received_at: null, notified_at: null, message: "x" }], total: 1 });
+						case "messages-gt-total":
+							return Response.json({ messages: [makeMessage(1), makeMessage(2)], total: 1 });
+						case "messages-gt-limit":
+							return Response.json({ messages: [makeMessage(1), makeMessage(2), makeMessage(3)], total: 3 });
+						case "duplicate-ids":
+							return Response.json({
+								messages: [makeMessage(1), makeMessage(2, { id: makeMessage(1).id })],
+								total: 2,
+							});
 						case "oversized": {
 							const pad = "x".repeat(this.oversizedBytes);
 							return new Response(`{"messages":[],"total":0,"pad":"${pad}"}`, {
@@ -367,6 +380,8 @@ describe("scripts/lib/feedback-client.ts: typed admin client against a stand-in 
 			["duplicate-key", { kind: "malformed" }, LONG_MS],
 			["bom", { kind: "malformed" }, LONG_MS],
 			["wrong-shape", { kind: "malformed" }, LONG_MS],
+			["messages-gt-total", { kind: "malformed" }, LONG_MS],
+			["duplicate-ids", { kind: "malformed" }, LONG_MS],
 			["oversized", { kind: "malformed" }, LONG_MS, 2_048],
 			["stall-headers", { kind: "timeout" }, SHORT_MS],
 			["stall-body", { kind: "timeout" }, SHORT_MS],
@@ -386,6 +401,15 @@ describe("scripts/lib/feedback-client.ts: typed admin client against a stand-in 
 			} finally {
 				server.stop();
 			}
+		}
+
+		// More messages than the requested limit -> malformed.
+		const overLimit = new FeedbackStandin([], 0, "messages-gt-limit");
+		try {
+			const client = new FeedbackClient(ADMIN_SECRET, { baseUrl: overLimit.url, budgetMs: LONG_MS });
+			expect(await client.listMessages({ state: "new", limit: 2 })).toEqual({ kind: "malformed" });
+		} finally {
+			overLimit.stop();
 		}
 
 		// Redirect is not followed: target receives zero requests.
@@ -738,8 +762,8 @@ describe("scripts/feedback-digest.ts CLI end-to-end", () => {
 		}
 	});
 
-	test("feedback endpoint failures (401, 404, 500, malformed, unreachable, stall): exits 0 with warning and summary, sends nothing to Telegram", async () => {
-		for (const mode of ["401", "404", "500", "malformed-json", "stall-headers"] as const) {
+	test("feedback endpoint failures (401, 404, 500, malformed, messages>total, duplicate ids, unreachable, stall): exits 0 with warning and summary, sends nothing to Telegram and marks nothing", async () => {
+		for (const mode of ["401", "404", "500", "malformed-json", "messages-gt-total", "duplicate-ids", "stall-headers"] as const) {
 			const feedback = new FeedbackStandin([], 0, mode);
 			const telegram = new TelegramStandin("ok");
 			try {
@@ -750,6 +774,7 @@ describe("scripts/feedback-digest.ts CLI end-to-end", () => {
 				});
 				expect({ mode, exitCode: done.exitCode }).toEqual({ mode, exitCode: 0 });
 				expect(telegram.requests).toEqual([]);
+				expect(feedback.notifiedBatches).toEqual([]);
 				expect(done.stdout).toContain("::warning title=Feedback digest::");
 				expect(done.summary).toContain("### Feedback digest");
 				expectNoSecrets(done, `fb-${mode}`);
@@ -989,6 +1014,120 @@ describe("scripts/read-feedback.ts: terminal reader and control-character saniti
 			expect(failOut).toBe("");
 			expect(failErr).toContain("not an allowed https address");
 			expect(failErr).not.toContain(ADMIN_SECRET);
+		} finally {
+			server.stop();
+		}
+	});
+
+	test("large piped output (200 x 10,000-char messages with --limit 200 --json --mark): flushes all stdout before marking and parses whole", async () => {
+		const bigBody = (i: number) => `${String(i).padStart(4, "0")}-${"a".repeat(9_995)}`;
+		const msgs = Array.from({ length: 200 }, (_, i) => makeMessage(i + 1, { message: bigBody(i + 1) }));
+		const server = new FeedbackStandin(msgs, 200);
+		try {
+			const child = nodeSpawn(
+				"bun",
+				[join(ROOT, "scripts", "read-feedback.ts"), "--limit", "200", "--json", "--mark", "--feedback-url", server.url],
+				{
+					env: {
+						PATH: process.env.PATH ?? "",
+						HOME: process.env.HOME ?? "",
+						FEEDBACK_ADMIN_SECRET: ADMIN_SECRET,
+					},
+					stdio: ["ignore", "pipe", "pipe"],
+				},
+			);
+			// Pause stdout so the ~2 MB JSON fills the kernel pipe buffer before we drain it:
+			// the child must block on backpressure and MUST NOT call POST /admin/notified yet.
+			child.stdout.pause();
+			let stderr = "";
+			child.stderr.on("data", (chunk: Buffer) => {
+				stderr += chunk.toString("utf8");
+			});
+
+			const deadline = Date.now() + 5_000;
+			while (server.requests.length === 0 && Date.now() < deadline) {
+				await Bun.sleep(10);
+			}
+			expect(server.requests).toHaveLength(1);
+			await Bun.sleep(150);
+			expect(server.notifiedBatches).toEqual([]);
+
+			const stdoutChunks: Buffer[] = [];
+			let bytesReadBeforeMark = 0;
+			child.stdout.on("data", (chunk: Buffer) => {
+				stdoutChunks.push(chunk);
+				if (server.notifiedBatches.length === 0) bytesReadBeforeMark += chunk.length;
+			});
+			const exited = new Promise<number | null>((resolve) => {
+				child.on("close", (code) => resolve(code));
+			});
+			child.stdout.resume();
+
+			const exitCode = await exited;
+			const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+			expect(exitCode).toBe(0);
+			expect(stderr).toContain(UNTRUSTED_HEADER);
+			expect(stderr).toContain("Marked 200 messages as notified.");
+			const parsed = JSON.parse(stdout) as { messages: FeedbackMessage[]; total: number };
+			expect(parsed.total).toBe(200);
+			expect(parsed.messages).toHaveLength(200);
+			expect(parsed.messages[0]?.message).toBe(bigBody(1));
+			expect(parsed.messages[199]?.message).toBe(bigBody(200));
+			expect(bytesReadBeforeMark).toBeGreaterThan(1_000_000);
+			expect(server.notifiedBatches).toEqual([msgs.map((m) => m.id)]);
+		} finally {
+			server.stop();
+		}
+	});
+
+	test("if writing stdout fails (closed pipe or stream error), marks nothing and exits non-zero", async () => {
+		const msgs = Array.from({ length: 200 }, (_, i) => makeMessage(i + 1, { message: "b".repeat(10_000) }));
+		const server = new FeedbackStandin(msgs, 200);
+		try {
+			// In-process stream failure: marks nothing and returns 1.
+			let stderrText = "";
+			const code = await runReadFeedback(
+				["--limit", "200", "--json", "--mark", "--feedback-url", server.url],
+				{ FEEDBACK_ADMIN_SECRET: ADMIN_SECRET },
+				{
+					stdout: async () => {
+						throw new Error("EPIPE");
+					},
+					stderr: (t) => {
+						stderrText += t;
+					},
+				},
+			);
+			expect(code).toBe(1);
+			expect(stderrText).toContain("nothing was marked notified");
+			expect(server.notifiedBatches).toEqual([]);
+
+			// Real child process whose stdout pipe closes after the first chunk: exits non-zero and marks nothing.
+			const child = nodeSpawn(
+				"bun",
+				[join(ROOT, "scripts", "read-feedback.ts"), "--limit", "200", "--json", "--mark", "--feedback-url", server.url],
+				{
+					env: {
+						PATH: process.env.PATH ?? "",
+						HOME: process.env.HOME ?? "",
+						FEEDBACK_ADMIN_SECRET: ADMIN_SECRET,
+					},
+					stdio: ["ignore", "pipe", "pipe"],
+				},
+			);
+			let stderr = "";
+			child.stderr.on("data", (chunk: Buffer) => {
+				stderr += chunk.toString("utf8");
+			});
+			child.stdout.once("data", () => {
+				child.stdout.destroy();
+			});
+			const exitCode = await new Promise<number | null>((resolve) => {
+				child.on("close", (status) => resolve(status));
+			});
+			expect(exitCode).not.toBe(0);
+			expect(stderr).not.toContain("Marked 200 messages");
+			expect(server.notifiedBatches).toEqual([]);
 		} finally {
 			server.stop();
 		}

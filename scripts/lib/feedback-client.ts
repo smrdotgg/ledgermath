@@ -169,7 +169,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** Parses and validates GET /admin/messages's 200 JSON body strictly; returns null on any mismatch. */
-function parseListMessagesAnswer(bytes: Uint8Array): { messages: FeedbackMessage[]; total: number } | null {
+function parseListMessagesAnswer(bytes: Uint8Array, limit: number): { messages: FeedbackMessage[]; total: number } | null {
 	let parsed: unknown;
 	try {
 		parsed = parseStrictJson(bytes, { exactNumbers: true });
@@ -177,12 +177,16 @@ function parseListMessagesAnswer(bytes: Uint8Array): { messages: FeedbackMessage
 		return null;
 	}
 	if (!isPlainObject(parsed)) return null;
-	if (!Array.isArray(parsed.messages) || parsed.messages.length > MAX_LIST_LIMIT) return null;
 	if (typeof parsed.total !== "number" || !Number.isSafeInteger(parsed.total) || parsed.total < 0) return null;
+	if (!Array.isArray(parsed.messages) || parsed.messages.length > limit || parsed.messages.length > MAX_LIST_LIMIT) return null;
+	if (parsed.messages.length > parsed.total) return null;
 	const messages: FeedbackMessage[] = [];
+	const seenIds = new Set<string>();
 	for (const item of parsed.messages) {
 		if (!isPlainObject(item)) return null;
 		if (typeof item.id !== "string" || item.id.length === 0 || item.id.length > 128 || /[\x00-\x1f\x7f]/.test(item.id)) return null;
+		if (seenIds.has(item.id)) return null;
+		seenIds.add(item.id);
 		if (typeof item.received_at !== "string") return null;
 		if (item.notified_at !== null && typeof item.notified_at !== "string") return null;
 		if (typeof item.message !== "string") return null;
@@ -292,7 +296,7 @@ export class FeedbackClient implements FeedbackApi {
 		}
 		const response = await this.request("GET", `${this.baseUrl}/admin/messages?state=${state}&limit=${limit}`, undefined, this.maxListBytes);
 		if (response.kind !== "bytes") return response;
-		const parsed = parseListMessagesAnswer(response.bytes);
+		const parsed = parseListMessagesAnswer(response.bytes, limit);
 		return parsed === null ? { kind: "malformed" } : { kind: "ok", messages: parsed.messages, total: parsed.total };
 	}
 
