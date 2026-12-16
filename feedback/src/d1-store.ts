@@ -94,11 +94,26 @@ export function createD1FeedbackStore(db: D1DatabaseLike, schemaCache: SchemaCac
 			}
 
 			// Store only the five contract columns and nothing else.
-			const inserted = await db
-				.prepare("INSERT INTO feedback (id, received_at, day, message, notified_at) VALUES (?1, ?2, ?3, ?4, NULL)")
-				.bind(row.id, row.received_at, row.day, row.message)
-				.run();
-			if (!inserted.success) throw new Error("D1 feedback insert failed");
+			try {
+				const inserted = await db
+					.prepare("INSERT INTO feedback (id, received_at, day, message, notified_at) VALUES (?1, ?2, ?3, ?4, NULL)")
+					.bind(row.id, row.received_at, row.day, row.message)
+					.run();
+				if (!inserted.success) throw new Error("D1 feedback insert failed");
+			} catch (insertError) {
+				// Best-effort release of the claimed daily slot, clamped above zero.
+				// If the decrement itself fails, the slot stays consumed: that errs on
+				// the safe side of enforcing the daily cap and is acceptable.
+				try {
+					await db
+						.prepare("UPDATE feedback_daily_counts SET count = count - 1 WHERE day = ?1 AND count > 0")
+						.bind(row.day)
+						.run();
+				} catch {
+					// Leave the slot consumed and rethrow the original insert error.
+				}
+				throw insertError;
+			}
 
 			return { status: "stored" };
 		},

@@ -815,6 +815,125 @@ describe("D1FeedbackStore on real SQLite and Worker entrypoint", () => {
 		sqlite.close();
 	});
 
+	test("transient insert failure releases its claimed daily slot so recovery still accepts up to cap ([503, 200, 200, 200, 503] at cap 3)", async () => {
+		const sqlite = new Database(":memory:");
+		const { db } = makeSqliteD1(sqlite);
+
+		let failNextInsert = true;
+		const flakyInsertDb: D1DatabaseLike = {
+			batch: (stmts) => db.batch(stmts),
+			prepare(sql: string): D1PreparedStatementLike {
+				const inner = db.prepare(sql);
+				if (!sql.startsWith("INSERT INTO feedback ")) return inner;
+				const wrap = (stmt: D1PreparedStatementLike): D1PreparedStatementLike => ({
+					bind: (...values) => wrap(stmt.bind(...values)),
+					first: () => stmt.first(),
+					all: () => stmt.all(),
+					async run() {
+						if (failNextInsert) {
+							failNextInsert = false;
+							throw new Error("transient D1 insert error");
+						}
+						return stmt.run();
+					},
+				});
+				return wrap(inner);
+			},
+		};
+
+		const store = createD1FeedbackStore(flakyInsertDb, { ready: null });
+		let tick = 0;
+		const options: HandlerOptions = {
+			store,
+			dailyCap: 3,
+			clock: () => new Date(Date.parse("2026-12-16T12:00:00.000Z") + tick++ * 1000),
+		};
+
+		const statuses: number[] = [];
+		for (let i = 0; i < 5; i++) {
+			const res = await handleFeedbackRequest(
+				new Request(`${BASE_URL}/`, { method: "POST", body: JSON.stringify({ message: `msg ${i}` }) }),
+				options,
+			);
+			statuses.push(res.status);
+		}
+		expect(statuses).toEqual([503, 200, 200, 200, 503]);
+
+		const listed = await store.listMessages("all", 50);
+		expect(listed.total).toBe(3);
+		expect(listed.messages.map((m) => m.message)).toEqual(["msg 1", "msg 2", "msg 3"]);
+		const counter = sqlite.query("SELECT count FROM feedback_daily_counts WHERE day = ?1").get("2026-12-16") as { count: number };
+		expect(counter.count).toBe(3);
+
+		sqlite.close();
+	});
+
+	test("when both the insert and best-effort slot decrement fail, the slot stays consumed and the endpoint still answers 503", async () => {
+		const sqlite = new Database(":memory:");
+		const { db } = makeSqliteD1(sqlite);
+
+		let failInsert = true;
+		let failDecrement = true;
+		const failingRollbackDb: D1DatabaseLike = {
+			batch: (stmts) => db.batch(stmts),
+			prepare(sql: string): D1PreparedStatementLike {
+				const inner = db.prepare(sql);
+				const isInsert = sql.startsWith("INSERT INTO feedback ");
+				const isDecrement = sql.startsWith("UPDATE feedback_daily_counts SET count = count - 1");
+				if (!isInsert && !isDecrement) return inner;
+				const wrap = (stmt: D1PreparedStatementLike): D1PreparedStatementLike => ({
+					bind: (...values) => wrap(stmt.bind(...values)),
+					first: () => stmt.first(),
+					all: () => stmt.all(),
+					async run() {
+						if (isInsert && failInsert) {
+							failInsert = false;
+							throw new Error("D1 insert failed");
+						}
+						if (isDecrement && failDecrement) {
+							failDecrement = false;
+							throw new Error("D1 decrement failed");
+						}
+						return stmt.run();
+					},
+				});
+				return wrap(inner);
+			},
+		};
+
+		const store = createD1FeedbackStore(failingRollbackDb, { ready: null });
+		let tick = 0;
+		const options: HandlerOptions = {
+			store,
+			dailyCap: 3,
+			clock: () => new Date(Date.parse("2026-12-16T12:00:00.000Z") + tick++ * 1000),
+		};
+
+		// First write fails insert AND fails decrement -> 503, counter stays 1, 0 rows stored.
+		const first = await handleFeedbackRequest(
+			new Request(`${BASE_URL}/`, { method: "POST", body: JSON.stringify({ message: "lost" }) }),
+			options,
+		);
+		expect(first.status).toBe(503);
+		expect(await first.json()).toEqual({ _tag: "FeedbackUnavailable", message: FEEDBACK_UNAVAILABLE_MESSAGE });
+		const afterFirst = sqlite.query("SELECT count FROM feedback_daily_counts WHERE day = ?1").get("2026-12-16") as { count: number };
+		expect(afterFirst.count).toBe(1);
+		expect((await store.listMessages("all", 50)).total).toBe(0);
+
+		// Two remaining slots at cap 3 succeed; the fourth hits the cap (safe side).
+		const rest: number[] = [];
+		for (let i = 1; i <= 3; i++) {
+			const res = await handleFeedbackRequest(
+				new Request(`${BASE_URL}/`, { method: "POST", body: JSON.stringify({ message: `ok ${i}` }) }),
+				options,
+			);
+			rest.push(res.status);
+		}
+		expect(rest).toEqual([200, 200, 503]);
+
+		sqlite.close();
+	});
+
 	test("worker entrypoint binds FeedbackDb, FeedbackRateLimit, and SST_RESOURCE_FeedbackAdminSecret end-to-end", async () => {
 		expect(readAdminSecret(undefined)).toBeUndefined();
 		expect(readAdminSecret("")).toBeUndefined();
