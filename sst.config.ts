@@ -21,9 +21,23 @@
  * a -runs stage. production-site goes to the production account, every other
  * -site stage to the development account (infra/site/stages.ts), with the
  * same refusal of foreign credentials.
+ *
+ * A stage whose name ends in -feedback is the Cloudflare feedback Worker, its
+ * D1 database, and (for production-feedback alone) the Cloudflare for SaaS
+ * custom hostname and Route 53 CNAME for feedback.ledgermath.com:
+ * infra/feedback/feedback-stack.ts. production-feedback uses the production
+ * AWS profile, every other -feedback stage the development profile
+ * (infra/feedback/stages.ts), with the same refusal of foreign credentials.
  */
 export default $config({
 	async app(input) {
+		if (input?.stage?.endsWith("-feedback")) {
+			const { feedbackStageApp } = await import("./infra/feedback/stages");
+			// As for a -runs or -site stage: before SST makes any request.
+			const { refuseForeignCredentials } = await import("./infra/runs/deploy-account");
+			refuseForeignCredentials(input.stage);
+			return feedbackStageApp(input.stage);
+		}
 		if (input?.stage?.endsWith("-site")) {
 			const { siteStageApp } = await import("./infra/site/stages");
 			// As for a -runs stage: before SST makes any request.
@@ -54,6 +68,10 @@ export default $config({
 		};
 	},
 	async run() {
+		if ($app.stage.endsWith("-feedback")) {
+			const { feedbackStack } = await import("./infra/feedback/feedback-stack");
+			return feedbackStack();
+		}
 		if ($app.stage.endsWith("-site")) {
 			const { siteStack } = await import("./infra/site/site-stack");
 			return siteStack();

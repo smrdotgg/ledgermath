@@ -26,7 +26,8 @@ LedgerMath runs small native benchmarks on real AWS instances every day, spreadi
 | [`benchmarks/`](benchmarks/) | Native benchmarks (C harness plus per-benchmark source, `Makefile`, and `README.md`) |
 | [`runner/`](runner/) | Box bootstrap, disk provisioning, and execution harness (`run.py`, `box.sh`) |
 | [`methods/`](methods/) | Versioned derivation Methods that turn raw Runs into Series statistics |
-| [`infra/`](infra/) | SST infrastructure stacks for the scheduled EC2 runners, API edge, and site hosting |
+| [`infra/`](infra/) | SST infrastructure stacks for the scheduled EC2 runners, API edge, site hosting, and feedback endpoint |
+| [`feedback/`](feedback/) | Cloudflare Worker and D1 schema for `https://feedback.ledgermath.com` |
 | [`site/`](site/) | Static website and documentation built with SolidJS and Vite |
 | [`scripts/`](scripts/) | CLI tools for building and checking the API, fetching AWS prices, and verifying Runs |
 | [`schemas/`](schemas/) | JSON Schemas for Runs, event streams, price files, and Data API v1 responses |
@@ -60,6 +61,79 @@ LEDGERMATH_TREE=/tmp/ledgermath-tree bun run build
 LEDGERMATH_TREE=/tmp/ledgermath-tree bun run check
 bun run preview
 ```
+
+## Feedback endpoint (`-feedback` stages)
+
+LedgerMath collects feedback at `https://feedback.ledgermath.com` using a Cloudflare Worker and a D1 database ([ADR-0041](docs/adr/0041-feedback-is-a-cloudflare-worker-behind-a-carrier-zone.md)). Deploy it as a `-feedback` SST stage (`production-feedback` or any dev stage such as `dev-feedback`).
+
+```bash
+CLOUDFLARE_API_TOKEN="<token>" \
+CLOUDFLARE_DEFAULT_ACCOUNT_ID="<account-id>" \
+bunx sst deploy --stage dev-feedback
+```
+
+### Environment variables
+
+SST keeps stage state in AWS (`tabot-production` for `production-feedback`, `tabot-dev` for every other `-feedback` stage). Do not export foreign AWS credentials in your shell. Set these Cloudflare variables for every `-feedback` command:
+
+- `CLOUDFLARE_API_TOKEN` (required): API token with permissions for Workers Scripts, D1, and (for `production-feedback`) Zone Read, DNS, SSL and Certificates, and Workers Routes on `tabot.tech`.
+- `CLOUDFLARE_DEFAULT_ACCOUNT_ID` (recommended): Your Cloudflare account ID. SST uses it directly instead of calling the accounts list API.
+
+### One-time production setup
+
+Before deploying `production-feedback` for the first time, complete two manual steps outside SST (done on 2026-12-17):
+
+1. Enable Cloudflare for SaaS on `tabot.tech` in the Cloudflare dashboard (**SSL/TLS > Custom Hostnames**). The stack owns the single zone-wide fallback origin of `tabot.tech`. Do not deploy it to a zone that already uses another fallback origin.
+2. Update the apex `CAA` record set of `ledgermath.com` in Route 53 to `0 issue "amazon.com"`, `0 issue "letsencrypt.org"`, `0 issue "pki.goog"`, and `0 issue "ssl.com"`. A `CAA` record at `feedback.ledgermath.com` cannot coexist with the `CNAME` record there.
+
+### Deploy and configure the admin secret
+
+Deploy a dev stage first to test on a `workers.dev` address without touching `tabot.tech` or Route 53. Deploy `production-feedback` to attach `https://feedback.ledgermath.com` and disable `workers.dev`.
+
+Every `/admin/` path answers `404` until you set `FeedbackAdminSecret` and redeploy:
+
+```bash
+CLOUDFLARE_API_TOKEN="<token>" \
+CLOUDFLARE_DEFAULT_ACCOUNT_ID="<account-id>" \
+bunx sst secret set FeedbackAdminSecret "<random-secret>" --stage production-feedback
+
+CLOUDFLARE_API_TOKEN="<token>" \
+CLOUDFLARE_DEFAULT_ACCOUNT_ID="<account-id>" \
+bunx sst deploy --stage production-feedback
+```
+
+### Check the deployed endpoint
+
+Replace `<endpoint>` with the `workerUrl` output of the stage (dev) or `https://feedback.ledgermath.com` (production):
+
+```bash
+# Usage note (200 text/plain)
+curl -i <endpoint>/
+
+# Submit a test message (200 {"status":"accepted"})
+curl -i -X POST <endpoint>/ \
+  -d '{"message":"Smoke test from deploy."}'
+
+# List unnotified messages (requires FeedbackAdminSecret)
+curl -i -H "Authorization: Bearer <random-secret>" \
+  "<endpoint>/admin/messages?state=new"
+```
+
+For `production-feedback`, check the stack outputs `fallbackOriginStatus` and `customHostnameStatus` until both report `active`.
+
+### Turn it off
+
+Remove any dev `-feedback` stage to delete its Worker and D1 database:
+
+```bash
+CLOUDFLARE_API_TOKEN="<token>" \
+CLOUDFLARE_DEFAULT_ACCOUNT_ID="<account-id>" \
+bunx sst remove --stage dev-feedback
+```
+
+SST protects `production-feedback` against `sst remove` and retains its D1 database on delete. To disable the public endpoint without losing stored messages, delete the `feedback.ledgermath.com` CNAME in Route 53 or remove the `feedback.ledgermath.com/*` Worker route on `tabot.tech`.
+
+One D1 database on the Workers Free plan holds at most 500 MB. If the database fills up, inserts fail with `503` at no charge until you delete old messages by hand.
 
 ## Going deeper
 
