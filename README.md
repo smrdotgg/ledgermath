@@ -81,10 +81,10 @@ SST keeps stage state in AWS (`tabot-production` for `production-feedback`, `tab
 
 ### One-time production setup
 
-Before deploying `production-feedback` for the first time, complete two manual steps outside SST:
+Before deploying `production-feedback` for the first time, complete two manual steps outside SST (done on 2026-12-17):
 
-1. Enable Cloudflare for SaaS once on `tabot.tech` in the Cloudflare dashboard (**SSL/TLS > Custom Hostnames**).
-2. Update the `CAA` record on `ledgermath.com` in Route 53 so it allows `letsencrypt.org`, `pki.goog`, and `ssl.com` alongside `amazon.com`.
+1. Enable Cloudflare for SaaS on `tabot.tech` in the Cloudflare dashboard (**SSL/TLS > Custom Hostnames**). The stack owns the single zone-wide fallback origin of `tabot.tech`. Do not deploy it to a zone that already uses another fallback origin.
+2. Update the apex `CAA` record set of `ledgermath.com` in Route 53 to `0 issue "amazon.com"`, `0 issue "letsencrypt.org"`, `0 issue "pki.goog"`, and `0 issue "ssl.com"`. A `CAA` record at `feedback.ledgermath.com` cannot coexist with the `CNAME` record there.
 
 ### Deploy and configure the admin secret
 
@@ -132,6 +132,8 @@ bunx sst remove --stage dev-feedback
 ```
 
 SST protects `production-feedback` against `sst remove` and retains its D1 database on delete. To disable the public endpoint without losing stored messages, delete the `feedback.ledgermath.com` CNAME in Route 53 or remove the `feedback.ledgermath.com/*` Worker route on `tabot.tech`.
+
+One D1 database on the Workers Free plan holds at most 500 MB. If the database fills up, inserts fail with `503` at no charge until you delete old messages by hand.
 
 ## Going deeper
 
