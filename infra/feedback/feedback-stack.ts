@@ -37,6 +37,7 @@ import {
 	FEEDBACK_WORKER_HANDLER,
 	FEEDBACK_WORKER_NAME,
 	FEEDBACK_WORKER_ROUTE,
+	FEEDBACK_WORKER_TRANSFORM,
 	type FeedbackPlan,
 	feedbackPlan,
 	route53CnameArgs,
@@ -91,6 +92,9 @@ export function createFeedbackResources(plan: FeedbackPlan): FeedbackResources {
 		handler: FEEDBACK_WORKER_HANDLER,
 		url: plan.workersDevUrl,
 		link: [db, rateLimit, adminSecret],
+		transform: {
+			worker: FEEDBACK_WORKER_TRANSFORM,
+		},
 	});
 
 	const resources: Record<string, $util.Resource> = {

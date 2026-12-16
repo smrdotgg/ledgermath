@@ -35,6 +35,7 @@ import {
 	FEEDBACK_WORKER_HANDLER,
 	FEEDBACK_WORKER_NAME,
 	FEEDBACK_WORKER_ROUTE,
+	FEEDBACK_WORKER_TRANSFORM,
 	feedbackPlan,
 	PRODUCTION_RATE_LIMIT_NAMESPACE_ID,
 	rateLimitNamespaceId,
@@ -121,6 +122,17 @@ describe("the feedback hosting plan and constants", () => {
 		expect(FEEDBACK_ADMIN_SECRET_NAME).toBe("FeedbackAdminSecret");
 		expect(FEEDBACK_WORKER_NAME).toBe("FeedbackWorker");
 		expect(FEEDBACK_WORKER_HANDLER).toBe("feedback/src/worker.ts");
+		expect(FEEDBACK_WORKER_TRANSFORM).toEqual({
+			logpush: false,
+			observability: {
+				enabled: false,
+				logs: {
+					enabled: false,
+					invocationLogs: false,
+				},
+			},
+		});
+		expect(STACK).toContain("transform: {\n\t\t\tworker: FEEDBACK_WORKER_TRANSFORM,\n\t\t},");
 	});
 
 	test("only production-feedback gets the custom hostname, carrier DNS, Worker route and Route 53 CNAME; workers.dev is off in production and on in dev", () => {

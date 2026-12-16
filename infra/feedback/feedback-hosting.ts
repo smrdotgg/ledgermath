@@ -68,6 +68,22 @@ export const FEEDBACK_ADMIN_SECRET_NAME = "FeedbackAdminSecret";
 export const FEEDBACK_WORKER_NAME = "FeedbackWorker";
 export const FEEDBACK_WORKER_HANDLER = "feedback/src/worker.ts";
 
+/**
+ * Explicit no-logging settings passed to the underlying cloudflare.WorkersScript
+ * via sst.cloudflare.Worker's transform.worker, so the privacy guarantee (no
+ * address, User-Agent, or request header retained) never depends on platform defaults.
+ */
+export const FEEDBACK_WORKER_TRANSFORM = {
+	logpush: false,
+	observability: {
+		enabled: false,
+		logs: {
+			enabled: false,
+			invocationLogs: false,
+		},
+	},
+} as const;
+
 /** Production rate-limit namespace ID (positive integer unique within the Cloudflare account). */
 export const PRODUCTION_RATE_LIMIT_NAMESPACE_ID = 1001;
 

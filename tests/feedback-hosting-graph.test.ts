@@ -29,6 +29,7 @@ import {
 	FEEDBACK_WORKER_HANDLER,
 	FEEDBACK_WORKER_NAME,
 	FEEDBACK_WORKER_ROUTE,
+	FEEDBACK_WORKER_TRANSFORM,
 	feedbackPlan,
 } from "../infra/feedback/feedback-hosting";
 
@@ -64,9 +65,12 @@ type Any = any;
 let pulumi: Any;
 let aws: Any;
 let cloudflare: Any;
+let sstTransform: Any;
 
 function outputsOf(type: string, name: string, inputs: Record<string, unknown>): Record<string, unknown> {
 	switch (type) {
+		case "cloudflare:index/workersScript:WorkersScript":
+			return { ...inputs, etag: `etag-${name}` };
 		case "cloudflare:index/dnsRecord:DnsRecord":
 			return { ...inputs, proxiable: true };
 		case "cloudflare:index/customHostnameFallbackOrigin:CustomHostnameFallbackOrigin":
@@ -163,13 +167,23 @@ async function build(stage: string): Promise<Built> {
 
 	class Worker extends pulumi.ComponentResource {
 		url: Any;
-		nodes: { worker: { scriptName: Any } };
+		nodes: { worker: Any };
 		constructor(name: string, args: Any) {
 			super("sst:cloudflare:Worker", name, {}, {});
 			sstCalls.worker.push({ name, args });
 			const scriptName = `ledgermath-${stage}-${name.toLowerCase()}script`;
+			// Apply SST's real transform() helper to a real cloudflare.WorkersScript
+			// resource so tests assert on the actual WorkersScript arguments emitted.
+			const script = new cloudflare.WorkersScript(
+				...sstTransform(
+					args.transform?.worker,
+					`${name}Script`,
+					{ scriptName, mainModule: "placeholder" },
+					{ parent: this, ignoreChanges: ["scriptName"] },
+				),
+			);
 			this.url = pulumi.output(args.url ? `https://${scriptName}.example.workers.dev` : undefined);
-			this.nodes = { worker: { scriptName: pulumi.output(scriptName) } };
+			this.nodes = { worker: script };
 			this.registerOutputs({});
 		}
 	}
@@ -190,6 +204,7 @@ async function build(stage: string): Promise<Built> {
 	for (const resource of Object.values(created.resources)) {
 		await valueOf((resource as Any).urn);
 	}
+	await valueOf((created.resources[FEEDBACK_WORKER_NAME] as Any).nodes.worker.urn);
 	await valueOf(created.outputs.databaseId);
 	await valueOf(created.outputs.databaseName);
 	await valueOf(created.outputs.workerScript);
@@ -223,6 +238,7 @@ run("the feedback endpoint's resources, built for dev and production under Pulum
 		pulumi = await import(join(PLATFORM, "@pulumi", "pulumi", "index.js"));
 		aws = await import(join(PLATFORM, "@pulumi", "aws", "index.js"));
 		cloudflare = await import(join(PLATFORM, "@pulumi", "cloudflare", "index.js"));
+		sstTransform = (await import(join(ROOT, ".sst", "platform", "src", "components", "component.ts"))).transform;
 		dev = await build("dev-feedback");
 		prod = await build("production-feedback");
 	});
@@ -230,6 +246,22 @@ run("the feedback endpoint's resources, built for dev and production under Pulum
 	test("each stage makes exactly the resources declaredFeedbackResources lists", () => {
 		expect([...dev.resourceNames].sort()).toEqual([...declaredFeedbackResources(feedbackPlan("dev-feedback"))].sort());
 		expect([...prod.resourceNames].sort()).toEqual([...declaredFeedbackResources(feedbackPlan("production-feedback"))].sort());
+	});
+
+	test("every stage explicitly disables Workers observability, invocation logs, and Logpush on the underlying WorkersScript", () => {
+		for (const built of [dev, prod]) {
+			const script = built.byName("FeedbackWorkerScript");
+			expect(script.type).toBe("cloudflare:index/workersScript:WorkersScript");
+			expect(script.inputs.logpush).toBe(false);
+			expect(script.inputs.observability).toEqual({
+				enabled: false,
+				logs: {
+					enabled: false,
+					invocationLogs: false,
+				},
+			});
+			expect(script.inputs).toMatchObject(FEEDBACK_WORKER_TRANSFORM);
+		}
 	});
 
 	test("dev-feedback enables workers.dev, drops D1 on remove, and creates no carrier DNS, custom hostname, Worker route or Route 53 record", async () => {
