@@ -76,7 +76,7 @@ bunx sst deploy --stage dev-feedback
 
 SST keeps stage state in AWS (`tabot-production` for `production-feedback`, `tabot-dev` for every other `-feedback` stage). Do not export foreign AWS credentials in your shell. Set these Cloudflare variables for every `-feedback` command:
 
-- `CLOUDFLARE_API_TOKEN` (required): API token with permissions for Workers Scripts, D1, and (for `production-feedback`) Zone Read, DNS, SSL and Certificates, and Workers Routes on `tabot.tech`.
+- `CLOUDFLARE_API_TOKEN` (required): API token with permissions for Workers Scripts, D1, and (for `production-feedback`) Zone Read, DNS, SSL and Certificates, and Workers Routes on `tabot.tech`. You need this token only to deploy a `-feedback` stage. Rotating it changes nothing at run time.
 - `CLOUDFLARE_DEFAULT_ACCOUNT_ID` (recommended): Your Cloudflare account ID. SST uses it directly instead of calling the accounts list API.
 
 ### One-time production setup
@@ -90,17 +90,29 @@ Before deploying `production-feedback` for the first time, complete two manual s
 
 Deploy a dev stage first to test on a `workers.dev` address without touching `tabot.tech` or Route 53. Deploy `production-feedback` to attach `https://feedback.ledgermath.com` and disable `workers.dev`.
 
-Every `/admin/` path answers `404` until you set `FeedbackAdminSecret` and redeploy:
+Every `/admin/` path answers `404` until you set `FeedbackAdminSecret` and redeploy. To set or rotate the production admin secret, update three places in this order:
 
-```bash
-CLOUDFLARE_API_TOKEN="<token>" \
-CLOUDFLARE_DEFAULT_ACCOUNT_ID="<account-id>" \
-bunx sst secret set FeedbackAdminSecret "<random-secret>" --stage production-feedback
+1. Set the SST secret and deploy `production-feedback`. The Worker reads the secret only after a deploy.
 
-CLOUDFLARE_API_TOKEN="<token>" \
-CLOUDFLARE_DEFAULT_ACCOUNT_ID="<account-id>" \
-bunx sst deploy --stage production-feedback
-```
+   ```bash
+   CLOUDFLARE_API_TOKEN="<token>" \
+   CLOUDFLARE_DEFAULT_ACCOUNT_ID="<account-id>" \
+   bunx sst secret set FeedbackAdminSecret "<random-secret>" --stage production-feedback
+
+   CLOUDFLARE_API_TOKEN="<token>" \
+   CLOUDFLARE_DEFAULT_ACCOUNT_ID="<account-id>" \
+   bunx sst deploy --stage production-feedback
+   ```
+
+2. Update the GitHub Actions repository secret `FEEDBACK_ADMIN_SECRET`:
+
+   ```bash
+   gh secret set FEEDBACK_ADMIN_SECRET
+   ```
+
+3. Update the `FEEDBACK_ADMIN_SECRET` line in the local `.env` file that `scripts/read-feedback.ts` reads.
+
+Check the new secret with `bun scripts/read-feedback.ts`. If you change only one place, the daily digest gets `401` and logs a warning. The workflow stays green while the digest counts nothing.
 
 ### Check the deployed endpoint
 
@@ -133,14 +145,32 @@ bunx sst remove --stage dev-feedback
 
 SST protects `production-feedback` against `sst remove` and retains its D1 database on delete. To disable the public endpoint without losing stored messages, delete the `feedback.ledgermath.com` CNAME in Route 53 or remove the `feedback.ledgermath.com/*` Worker route on `tabot.tech`.
 
-One D1 database on the Workers Free plan holds at most 500 MB. If the database fills up, inserts fail with `503` at no charge until you delete old messages by hand.
+### Storage and Free plan limits
+
+One D1 database on the Workers Free plan holds at most 500 MB. If the database fills up, inserts fail with `503` at no charge until you delete old messages.
+
+To delete old messages before reaching 500 MB:
+
+1. Read and export stored messages first with `bun scripts/read-feedback.ts --all --json`.
+2. Find the database name in the stage output `databaseName`.
+3. Open that database in the Cloudflare D1 console and delete old rows by date:
+
+   ```sql
+   DELETE FROM feedback WHERE received_at < '<ISO date>';
+   ```
+
+4. Do not delete rows from `feedback_daily_counts` for the current UTC day.
+
+When the Workers Free plan uses all 100,000 requests in a day, Cloudflare returns its own error page (error 1027). The Worker's JSON resumes at 00:00 UTC.
 
 ## Reading feedback
 
 Agents can send feedback to `https://feedback.ledgermath.com`, and you can read it at a terminal with `bun scripts/read-feedback.ts`.
 
-- **Telegram digest.** The `runs` workflow runs `bun scripts/feedback-digest.ts` at the end of its first job. It sends one Telegram message with only the count of new messages and the oldest valid timestamp. Feedback text never appears in Telegram, workflow logs, annotations, or job summaries. The digest marks fetched messages as notified only after Telegram confirms delivery, and it never fails the job.
-- **Reading feedback locally.** Run `FEEDBACK_ADMIN_SECRET=... bun scripts/read-feedback.ts` to print unnotified messages. Pass `--all` for every message, `--limit N` to set the page size, `--json` for JSON, or `--mark` to mark printed messages notified. The reader prints an untrusted-input warning first and escapes terminal control characters.
+Marking a message notified means the digest announced its count on Telegram. It does not mean you have read the message.
+
+- **Telegram digest.** The `runs` workflow runs `bun scripts/feedback-digest.ts` at the end of its first job. It sends one Telegram message with the count of new messages, the oldest valid timestamp, and `bun scripts/read-feedback.ts --all`. Feedback text never appears in Telegram, workflow logs, annotations, or job summaries. The digest marks fetched messages as notified only after Telegram confirms delivery, and it never fails the job.
+- **Reading feedback locally.** Run `FEEDBACK_ADMIN_SECRET=... bun scripts/read-feedback.ts --all` (or set `FEEDBACK_ADMIN_SECRET` in `.env`) to read every message, newest first. Run `bun scripts/read-feedback.ts` with no flags to print only unnotified messages, oldest first. Pass `--limit N` (default 50, up to 1,000) to choose how many messages to print, or `--cursor <value>` to continue paging. Pass `--json` for JSON output, or `--mark` to mark printed unnotified messages as notified. Each message header shows whether the digest already notified you, and a footer prints the continuation command when more messages remain. The reader prints an untrusted-input warning first and escapes terminal control characters.
 
 ## Going deeper
 
