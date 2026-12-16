@@ -251,19 +251,43 @@ describe("before SST makes any request: the environment", () => {
 		expect(siteBranch).not.toContain("tabot");
 	});
 
+	test("sst.config.ts's app() refuses a -feedback stage in such an environment too, naming infra/feedback/stages.ts, before its own branch returns", async () => {
+		await expect(appOf("production-feedback", { AWS_PROFILE: "tabot-dev" })).rejects.toThrow(
+			"The stage production-feedback deploys to the production account, with the profile tabot-production (infra/feedback/stages.ts)",
+		);
+		await expect(appOf("dev-feedback", { AWS_PROFILE: "tabot-production" })).rejects.toThrow("The stage dev-feedback deploys to the development account, with the profile tabot-dev");
+		await expect(appOf("dev-feedback", { AWS_ACCESS_KEY_ID: "AKIAEXAMPLEKEYID0000", AWS_SECRET_ACCESS_KEY: "s" })).rejects.toThrow("unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY");
+		await expect(appOf("production-feedback", {}, { root: null })).rejects.toThrow("which could name another account");
+		expect(await appOf("production-feedback", { AWS_PROFILE: "tabot-production" })).toMatchObject({
+			protect: true,
+			removal: "retain",
+			providers: { aws: { profile: "tabot-production" }, cloudflare: {} },
+		});
+		expect(await appOf("dev-feedback")).toMatchObject({
+			protect: false,
+			removal: "remove",
+			providers: { aws: { profile: "tabot-dev" }, cloudflare: {} },
+		});
+		const feedbackBranch = CONFIG.slice(CONFIG.indexOf('if (input?.stage?.endsWith("-feedback")) {'), CONFIG.indexOf('if (input?.stage?.endsWith("-site")) {'));
+		expect(feedbackBranch.indexOf("refuseForeignCredentials(input.stage);")).toBeGreaterThan(0);
+		expect(feedbackBranch.indexOf("refuseForeignCredentials(input.stage);")).toBeLessThan(feedbackBranch.indexOf("return feedbackStageApp(input.stage);"));
+		expect(feedbackBranch).not.toContain("tabot");
+	});
+
 	test("bundled and run as SST 4.17.0 runs it, from outside the checkout, app() reads the .env of the config's directory", async () => {
 		// A checkout holding what app() imports, bundled as pkg/project/project.go's New bundles it (the
 		// config imported by a few lines that print what app() returns, after a banner defining $config
 		// to return its argument) into <checkout>/.sst/platform/sst.config.<milliseconds>.mjs, and run
 		// with `node --no-warnings <that file>` from another directory.
 		const checkout = fresh("checkout");
-		for (const file of ["sst.config.ts", "infra/runs/stages.ts", "infra/runs/deploy-account.ts", "infra/site/stages.ts"]) {
+		for (const file of ["sst.config.ts", "infra/runs/stages.ts", "infra/runs/deploy-account.ts", "infra/site/stages.ts", "infra/feedback/stages.ts"]) {
 			mkdirSync(join(checkout, file, ".."), { recursive: true });
 			writeFileSync(join(checkout, file), readFileSync(join(ROOT, file)));
 		}
 		// run() is not called, and its stacks not needed.
 		writeFileSync(join(checkout, "infra", "runs", "stack.ts"), 'export function runsStack(): never {\n\tthrow new Error("not here");\n}\n');
 		writeFileSync(join(checkout, "infra", "site", "site-stack.ts"), 'export function siteStack(): never {\n\tthrow new Error("not here");\n}\n');
+		writeFileSync(join(checkout, "infra", "feedback", "feedback-stack.ts"), 'export function feedbackStack(): never {\n\tthrow new Error("not here");\n}\n');
 		const evaluation = (stage: string): string =>
 			[
 				`import mod from ${JSON.stringify(join(checkout, "sst.config.ts"))};`,
@@ -299,6 +323,14 @@ describe("before SST makes any request: the environment", () => {
 		expect(site.stderr).toBe("");
 		expect(site.status).toBe(0);
 		expect(JSON.parse(site.stdout.trim().slice(2))).toMatchObject({ protect: true, removal: "retain", providers: { aws: { profile: "tabot-production" } } });
+		const feedback = await evaluate("production-feedback");
+		expect(feedback.stderr).toBe("");
+		expect(feedback.status).toBe(0);
+		expect(JSON.parse(feedback.stdout.trim().slice(2))).toMatchObject({
+			protect: true,
+			removal: "retain",
+			providers: { aws: { profile: "tabot-production" }, cloudflare: {} },
+		});
 
 		writeFileSync(join(checkout, ".env"), "AWS_PROFILE=tabot-dev\n");
 		const refused = await evaluate("production-runs");
@@ -310,6 +342,11 @@ describe("before SST makes any request: the environment", () => {
 		expect(refusedSite.status).not.toBe(0);
 		expect(refusedSite.stderr).toContain("The stage production-site deploys to the production account, with the profile tabot-production (infra/site/stages.ts)");
 		expect(refusedSite.stdout).not.toContain("~j");
+		// A -feedback stage is refused alike.
+		const refusedFeedback = await evaluate("production-feedback");
+		expect(refusedFeedback.status).not.toBe(0);
+		expect(refusedFeedback.stderr).toContain("The stage production-feedback deploys to the production account, with the profile tabot-production (infra/feedback/stages.ts)");
+		expect(refusedFeedback.stdout).not.toContain("~j");
 	}, 60_000);
 });
 
@@ -373,6 +410,23 @@ describe("before the stack declares anything: the account the provider acts in",
 			"The provider that makes the resources of production-site acts in the AWS account 111111111111, and the stage's profile, tabot-production (infra/site/stages.ts), reaches the account 222222222222.",
 		);
 		expect(() => confirmDeployAccount("production", "222222222222", reaches)).toThrow("is not a -runs stage");
+	});
+
+	test("for a -feedback stage, against the profile infra/feedback/stages.ts names", () => {
+		const reaches = (profile: string): string => (profile === "tabot-production" ? "222222222222" : "111111111111");
+		expect(() => confirmDeployAccount("production-feedback", "222222222222", reaches)).not.toThrow();
+		expect(() => confirmDeployAccount("dev-feedback", "111111111111", reaches)).not.toThrow();
+		expect(() => confirmDeployAccount("production-feedback", "111111111111", reaches)).toThrow(
+			"The provider that makes the resources of production-feedback acts in the AWS account 111111111111, and the stage's profile, tabot-production (infra/feedback/stages.ts), reaches the account 222222222222.",
+		);
+	});
+
+	test("is confirmed first thing in feedbackStack(), before any resource is declared", () => {
+		const feedback = readFileSync(join(ROOT, "infra", "feedback", "feedback-stack.ts"), "utf8");
+		expect(feedback).toContain('import { confirmDeployAccount } from "../runs/deploy-account";');
+		const body = feedback.slice(feedback.indexOf("export async function feedbackStack()"));
+		expect(body.indexOf("confirmDeployAccount($app.stage, (await aws.getCallerIdentity({})).accountId);")).toBeGreaterThan(0);
+		expect(body.indexOf("confirmDeployAccount(")).toBeLessThan(body.indexOf("createFeedbackResources("));
 	});
 
 	test("is confirmed first thing in siteStack(), before any resource is declared", () => {
