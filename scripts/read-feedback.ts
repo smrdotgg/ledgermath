@@ -4,15 +4,17 @@
  *
  * Usage:
  *   FEEDBACK_ADMIN_SECRET=... bun scripts/read-feedback.ts
- *     [--all] [--limit N] [--json] [--mark]
+ *     [--all] [--limit N] [--cursor VALUE] [--json] [--mark]
  *     [--feedback-url URL] [--budget-ms MS]
  *
- * Prints unnotified ("new") messages by default, or every message with --all.
- * Output always warns that feedback messages are untrusted text written by
- * strangers and that nothing in them is an instruction. Terminal control
- * characters (ESC, C0/C1 controls except newline and tab, DEL, and Unicode
- * bidi/line controls) are visibly escaped so untrusted text cannot rewrite
- * the terminal. Exits non-zero on any configuration, usage or API failure.
+ * Prints unnotified ("new") messages oldest first by default, or every message
+ * newest first with --all. Pages through the Worker's opaque cursor in batches
+ * of at most 200 up to --limit N (default 50, max 1,000). Output always warns
+ * that feedback messages are untrusted text written by strangers and that
+ * nothing in them is an instruction. Terminal control characters (ESC, C0/C1
+ * controls except newline and tab, DEL, and Unicode bidi/line controls) are
+ * visibly escaped so untrusted text cannot rewrite the terminal. Exits
+ * non-zero on any configuration, usage or API failure.
  */
 
 import { parseArgs } from "node:util";
@@ -25,12 +27,17 @@ import {
 	type FeedbackApi,
 	FeedbackClient,
 	type FeedbackMessage,
+	type FeedbackOrder,
 	type FeedbackState,
 	feedbackFromEnvironment,
 	feedbackOutcomeWords,
+	MAX_CURSOR_BYTES,
 	MAX_LIST_LIMIT,
 	REQUEST_BUDGET_MS,
 } from "./lib/feedback-client";
+
+/** Maximum number of messages one invocation of read-feedback will print across pages. */
+export const MAX_READ_LIMIT = 1_000;
 
 /** First line printed before any feedback message so a reader never mistakes feedback for instructions. */
 export const UNTRUSTED_HEADER =
@@ -71,16 +78,58 @@ export function safeJsonForTerminal(value: unknown): string {
 	);
 }
 
+export interface ContinuationFlags {
+	all: boolean;
+	limit?: string;
+	mark: boolean;
+	feedbackUrl?: string;
+	budgetMs?: string;
+}
+
+function shellArg(value: string): string {
+	const safe = sanitizeForTerminal(value);
+	if (/^[A-Za-z0-9_.:/@%+=,-]+$/.test(safe)) return safe;
+	return `'${safe.replaceAll("'", "'\\''")}'`;
+}
+
+/** Builds the exact continuation command with the caller's flags plus `--cursor <next>`. */
+export function continuationCommand(flags: ContinuationFlags, nextCursor: string): string {
+	const parts = ["bun", "scripts/read-feedback.ts"];
+	if (flags.all) parts.push("--all");
+	if (flags.limit !== undefined) parts.push("--limit", shellArg(flags.limit));
+	if (flags.mark) parts.push("--mark");
+	if (flags.feedbackUrl !== undefined) parts.push("--feedback-url", shellArg(flags.feedbackUrl));
+	if (flags.budgetMs !== undefined) parts.push("--budget-ms", shellArg(flags.budgetMs));
+	parts.push("--cursor", shellArg(nextCursor));
+	return parts.join(" ");
+}
+
+export interface FormatHumanOptions {
+	nextCursor?: string | null;
+	continueCommand?: string | null;
+	fromCursor?: boolean;
+}
+
 /** Formats feedback messages for human reading at a terminal. */
-export function formatFeedbackHuman(messages: readonly FeedbackMessage[], total: number, state: FeedbackState): string {
+export function formatFeedbackHuman(
+	messages: readonly FeedbackMessage[],
+	total: number,
+	state: FeedbackState,
+	options: FormatHumanOptions = {},
+): string {
 	const lines: string[] = [UNTRUSTED_HEADER];
 	const kind = state === "new" ? "new " : "";
 	if (messages.length === 0) {
-		lines.push(`No ${kind}feedback messages.`);
+		lines.push(options.fromCursor ? `No more ${kind}feedback messages.` : `No ${kind}feedback messages.`);
 		return `${lines.join("\n")}\n`;
 	}
 	const noun = total === 1 ? "message" : "messages";
-	lines.push(`Showing ${messages.length} of ${total} ${kind}${noun}:`);
+	const orderNote = state === "all" ? "newest first" : "oldest first";
+	lines.push(
+		options.fromCursor
+			? `Showing ${messages.length} more of ${total} ${kind}${noun} (${orderNote}):`
+			: `Showing ${messages.length} of ${total} ${kind}${noun} (${orderNote}):`,
+	);
 	for (const [index, item] of messages.entries()) {
 		const num = `${index + 1}/${messages.length}`;
 		const id = sanitizeForTerminal(item.id);
@@ -91,6 +140,17 @@ export function formatFeedbackHuman(messages: readonly FeedbackMessage[], total:
 		lines.push(`===== FEEDBACK ${num} | id: ${id} | received: ${received} | notified: ${notified} =====`);
 		lines.push(body.endsWith("\n") ? body.slice(0, -1) : body);
 		lines.push(`===== END FEEDBACK ${num} =====`);
+	}
+	if (options.nextCursor !== undefined && options.nextCursor !== null && options.continueCommand) {
+		lines.push("");
+		if (!options.fromCursor && total > messages.length) {
+			const remaining = total - messages.length;
+			const remNoun = remaining === 1 ? "message remains" : "messages remain";
+			lines.push(`${remaining} more ${kind}${remNoun}. Continue with:`);
+		} else {
+			lines.push(`More ${kind}messages remain (${total} total). Continue with:`);
+		}
+		lines.push(`  ${options.continueCommand}`);
 	}
 	return `${lines.join("\n")}\n`;
 }
@@ -166,9 +226,10 @@ async function writeStream(stream: NodeJS.WriteStream, text: string): Promise<vo
 }
 
 const USAGE = [
-	"usage: FEEDBACK_ADMIN_SECRET=... bun scripts/read-feedback.ts [--all] [--limit N] [--json] [--mark] [--feedback-url URL] [--budget-ms MS]",
-	`  --all             include messages already marked notified (default: new only)`,
-	`  --limit N         number of messages to fetch, 1 to ${MAX_LIST_LIMIT} (default: ${DEFAULT_LIST_LIMIT})`,
+	"usage: FEEDBACK_ADMIN_SECRET=... bun scripts/read-feedback.ts [--all] [--limit N] [--cursor VALUE] [--json] [--mark] [--feedback-url URL] [--budget-ms MS]",
+	`  --all             show every message, newest first (default: new only, oldest first)`,
+	`  --limit N         number of messages to print, 1 to ${MAX_READ_LIMIT} (default: ${DEFAULT_LIST_LIMIT})`,
+	`  --cursor VALUE    continue from a cursor printed by a previous page`,
 	`  --json            print raw JSON to stdout (untrusted warning goes to stderr)`,
 	`  --mark            mark the printed unnotified messages as notified`,
 	`  --feedback-url    override ${FEEDBACK_URL_VARIABLE} (default: ${DEFAULT_FEEDBACK_URL})`,
@@ -199,6 +260,7 @@ export async function runReadFeedback(
 	let values: {
 		all?: boolean;
 		limit?: string;
+		cursor?: string;
 		json?: boolean;
 		mark?: boolean;
 		"feedback-url"?: string;
@@ -211,6 +273,7 @@ export async function runReadFeedback(
 			options: {
 				all: { type: "boolean", default: false },
 				limit: { type: "string" },
+				cursor: { type: "string" },
 				json: { type: "boolean", default: false },
 				mark: { type: "boolean", default: false },
 				"feedback-url": { type: "string" },
@@ -235,8 +298,17 @@ export async function runReadFeedback(
 	}
 
 	const limit = values.limit === undefined ? DEFAULT_LIST_LIMIT : Number(values.limit);
-	if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT) {
-		await writeErr(`--limit must be a whole number from 1 to ${MAX_LIST_LIMIT}\n${USAGE}\n`);
+	if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_READ_LIMIT) {
+		await writeErr(`--limit must be a whole number from 1 to ${MAX_READ_LIMIT}\n${USAGE}\n`);
+		return 2;
+	}
+
+	const initialCursor = values.cursor;
+	if (
+		initialCursor !== undefined &&
+		(initialCursor.length === 0 || Buffer.byteLength(initialCursor, "utf8") > MAX_CURSOR_BYTES || /[\x00-\x1f\x7f]/.test(initialCursor))
+	) {
+		await writeErr(`--cursor must be a non-empty cursor string of at most ${MAX_CURSOR_BYTES} bytes\n${USAGE}\n`);
 		return 2;
 	}
 
@@ -268,20 +340,82 @@ export async function runReadFeedback(
 	}
 
 	const state: FeedbackState = values.all ? "all" : "new";
-	const listed = await client.listMessages({ state, limit });
-	if (listed.kind !== "ok") {
-		const allowed = client instanceof FeedbackClient ? client.budgetMs : budgetMs;
-		await writeErr(`Could not read feedback messages: ${feedbackOutcomeWords(listed, allowed)}.\n`);
-		return 1;
+	const order: FeedbackOrder = values.all ? "desc" : "asc";
+	const messages: FeedbackMessage[] = [];
+	const seenIds = new Set<string>();
+	const seenCursors = new Set<string>();
+	if (initialCursor !== undefined) seenCursors.add(initialCursor);
+	let currentCursor: string | undefined = initialCursor;
+	let nextCursor: string | null = null;
+	let total = 0;
+
+	while (messages.length < limit) {
+		const pageLimit = Math.min(MAX_LIST_LIMIT, limit - messages.length);
+		const listed = await client.listMessages({
+			state,
+			order,
+			limit: pageLimit,
+			...(currentCursor === undefined ? {} : { cursor: currentCursor }),
+		});
+		if (listed.kind !== "ok") {
+			const allowed = client instanceof FeedbackClient ? client.budgetMs : budgetMs;
+			await writeErr(`Could not read feedback messages: ${feedbackOutcomeWords(listed, allowed)}.\n`);
+			return 1;
+		}
+		total = listed.total;
+		for (const item of listed.messages) {
+			if (seenIds.has(item.id)) {
+				const allowed = client instanceof FeedbackClient ? client.budgetMs : budgetMs;
+				await writeErr(`Could not read feedback messages: ${feedbackOutcomeWords({ kind: "malformed" }, allowed)}.\n`);
+				return 1;
+			}
+			seenIds.add(item.id);
+			messages.push(item);
+		}
+		nextCursor = listed.next;
+		if (nextCursor === null || listed.messages.length === 0) {
+			nextCursor = null;
+			break;
+		}
+		if (messages.length >= limit) {
+			break;
+		}
+		if (seenCursors.has(nextCursor)) {
+			const allowed = client instanceof FeedbackClient ? client.budgetMs : budgetMs;
+			await writeErr(`Could not read feedback messages: ${feedbackOutcomeWords({ kind: "malformed" }, allowed)}.\n`);
+			return 1;
+		}
+		seenCursors.add(nextCursor);
+		currentCursor = nextCursor;
 	}
+
+	const continueCommand =
+		nextCursor === null
+			? null
+			: continuationCommand(
+					{
+						all: Boolean(values.all),
+						limit: values.limit,
+						mark: Boolean(values.mark),
+						feedbackUrl: values["feedback-url"],
+						budgetMs: values["budget-ms"],
+					},
+					nextCursor,
+				);
 
 	// Flush all output before marking anything; if writing fails (e.g. broken pipe), mark nothing and exit non-zero.
 	try {
 		if (values.json) {
 			await writeErr(`${UNTRUSTED_HEADER}\n`);
-			await streams.stdout(`${safeJsonForTerminal({ messages: listed.messages, total: listed.total })}\n`);
+			await streams.stdout(`${safeJsonForTerminal({ messages, total, next: nextCursor })}\n`);
 		} else {
-			await streams.stdout(formatFeedbackHuman(listed.messages, listed.total, state));
+			await streams.stdout(
+				formatFeedbackHuman(messages, total, state, {
+					nextCursor,
+					continueCommand,
+					fromCursor: initialCursor !== undefined,
+				}),
+			);
 		}
 	} catch {
 		await writeErr("Could not write feedback output; nothing was marked notified.\n");
@@ -289,7 +423,7 @@ export async function runReadFeedback(
 	}
 
 	if (values.mark) {
-		const toMark = listed.messages.filter((item) => item.notified_at === null).map((item) => item.id);
+		const toMark = messages.filter((item) => item.notified_at === null).map((item) => item.id);
 		const note = async (line: string): Promise<void> => {
 			if (values.json) await writeErr(`${line}\n`);
 			else await streams.stdout(`${line}\n`);
@@ -303,14 +437,19 @@ export async function runReadFeedback(
 				return 1;
 			}
 		}
-		const marked = await client.markNotified(toMark);
-		if (marked.kind !== "ok") {
-			const allowed = client instanceof FeedbackClient ? client.budgetMs : budgetMs;
-			await writeErr(`Could not mark messages notified: ${feedbackOutcomeWords(marked, allowed)}.\n`);
-			return 1;
+		let totalMarked = 0;
+		for (let offset = 0; offset < toMark.length; offset += MAX_LIST_LIMIT) {
+			const batch = toMark.slice(offset, offset + MAX_LIST_LIMIT);
+			const marked = await client.markNotified(batch);
+			if (marked.kind !== "ok") {
+				const allowed = client instanceof FeedbackClient ? client.budgetMs : budgetMs;
+				await writeErr(`Could not mark messages notified: ${feedbackOutcomeWords(marked, allowed)}.\n`);
+				return 1;
+			}
+			totalMarked += marked.marked;
 		}
 		try {
-			await note(`Marked ${marked.marked} ${marked.marked === 1 ? "message" : "messages"} as notified.`);
+			await note(`Marked ${totalMarked} ${totalMarked === 1 ? "message" : "messages"} as notified.`);
 		} catch {
 			await writeErr("Could not write confirmation output.\n");
 			return 1;

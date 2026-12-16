@@ -665,7 +665,7 @@ describe("sending it: never failing, abandoned after its budget, a warning in fi
 		const keys = join(scratch, "child-env.json");
 		const child = join(scratch, "child-env.ts");
 		writeFileSync(child, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(keys)}, JSON.stringify(Object.keys(process.env)));\nconsole.log(JSON.stringify({ kind: "empty" }));\n`);
-		const outcome = await checkInChild([process.execPath, child], { env: { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_CHAT_ID: CHAT, AWS_ACCESS_KEY_ID: "a" } });
+		const outcome = await checkInChild([process.execPath, "--no-env-file", child], { env: { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_CHAT_ID: CHAT, AWS_ACCESS_KEY_ID: "a" } });
 		expect(outcome).toEqual({ result: { kind: "empty" } });
 		const seen = JSON.parse(readFileSync(keys, "utf8")) as string[];
 		expect(seen.filter((name) => name.startsWith("TELEGRAM"))).toEqual([]);
@@ -772,6 +772,7 @@ async function alarmScript(options: ScriptOptions) {
 	const child = Bun.spawn(
 		[
 			"bun",
+			"--no-env-file",
 			// The script reads PUBLIC_API, and these tests are written for "off" (API_BUCKET unset raises nothing):
 			// the switch is set to that fixture, not taken from what is committed, which the release gate alone reads.
 			"--preload",
