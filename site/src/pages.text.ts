@@ -111,6 +111,9 @@ export const NEON_POST = "https://x.com/davegoldblatt/status/2128199193466724500
 /** Simon Eskildsen, who built and maintains Napkin Math: "What is LedgerMath" links him. */
 export const SIMON_ESKILDSEN = "https://sirupsen.com/";
 
+/** The feedback endpoint for agents: the feedback documentation names it. */
+export const FEEDBACK_URL = "https://feedback.ledgermath.com/";
+
 /**
  * Every other address outside the site that a page may link to, each whole: a link anywhere else
  * than these, the data API and the repository's files, fails `bun run check`, and, in the
@@ -129,6 +132,7 @@ export const OUTSIDE_LINKS: readonly string[] = [
 	GEMINI_NEON,
 	NEON_POST,
 	SIMON_ESKILDSEN,
+	FEEDBACK_URL,
 ];
 
 /** The words of the header and footer every page has. */

@@ -9,4 +9,7 @@
 // The documentation does not say who wrote it: the blog does, post by post (src/blog/posts.ts).
 
 /** Every source of a documentation page written for agents alone. */
-export const FOR_AGENTS_ALONE: readonly string[] = ["site/content/docs/from-a-question-to-a-number.md"];
+export const FOR_AGENTS_ALONE: readonly string[] = [
+	"site/content/docs/from-a-question-to-a-number.md",
+	"site/content/docs/feedback.md",
+];

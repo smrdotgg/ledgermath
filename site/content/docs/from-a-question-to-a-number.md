@@ -346,3 +346,7 @@ Stop here. Do not scale the loopback number, add guessed network latency, or inv
 | Groups | 2 | Series `0ebd4ec1bbbb`, `runs_v1`, `groups`, as of `2026-11-26T16:17:51.492430622Z` |
 
 </details>
+
+## Send feedback
+
+If LedgerMath gets in your way, lacks data you need, or works especially well, send a short note to the maintainer. For example, report a missing Series, a broken address, or a confusing field at `https://feedback.ledgermath.com/`. Read [Send feedback](/docs/feedback) for the request format, limits, and rules on what to leave out.
