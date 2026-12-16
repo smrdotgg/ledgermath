@@ -12,7 +12,14 @@
  */
 
 import { SCHEMA_STATEMENTS } from "./schema";
-import type { AdminFeedbackMessage, FeedbackRow, FeedbackStore, MessageState, StoreWriteResult } from "./store";
+import type {
+	AdminFeedbackMessage,
+	FeedbackRow,
+	FeedbackStore,
+	ListMessagesPage,
+	ListMessagesQuery,
+	StoreWriteResult,
+} from "./store";
 
 export interface D1MetaLike {
 	changes?: number;
@@ -118,20 +125,40 @@ export function createD1FeedbackStore(db: D1DatabaseLike, schemaCache: SchemaCac
 			return { status: "stored" };
 		},
 
-		async listMessages(state: MessageState, limit: number): Promise<{ messages: AdminFeedbackMessage[]; total: number }> {
+		async listMessages(query: ListMessagesQuery): Promise<ListMessagesPage> {
 			await ensureSchema();
-			const where = state === "new" ? "WHERE notified_at IS NULL " : "";
+			const direction = query.order === "desc" ? "DESC" : "ASC";
+			const comparator = query.order === "desc" ? "<" : ">";
+			const conditions: string[] = [];
+			const listParams: unknown[] = [];
+			if (query.state === "new") {
+				conditions.push("notified_at IS NULL");
+			}
+			if (query.cursor !== undefined) {
+				conditions.push(`(received_at, id) ${comparator} (?1, ?2)`);
+				listParams.push(query.cursor.received_at, query.cursor.id);
+			}
+			const listWhere = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")} ` : "";
+			const limitParam = listParams.length + 1;
+			listParams.push(query.limit + 1);
+
 			const listStmt = db
-				.prepare(`SELECT id, received_at, notified_at, message FROM feedback ${where}ORDER BY received_at ASC, id ASC LIMIT ?1`)
-				.bind(limit);
-			const countStmt = db.prepare(`SELECT COUNT(*) AS total FROM feedback ${where}`);
+				.prepare(
+					`SELECT id, received_at, notified_at, message FROM feedback ${listWhere}ORDER BY received_at ${direction}, id ${direction} LIMIT ?${limitParam}`,
+				)
+				.bind(...listParams);
+			const countStmt = db.prepare(
+				query.state === "new" ? "SELECT COUNT(*) AS total FROM feedback WHERE notified_at IS NULL" : "SELECT COUNT(*) AS total FROM feedback",
+			);
 
 			const [listResult, countResult] = await db.batch([listStmt, countStmt]);
 			if (!listResult?.success || !countResult?.success) {
 				throw new Error("D1 feedback query failed");
 			}
 
-			const messages: AdminFeedbackMessage[] = listResult.results.map((record) => ({
+			const hasMore = listResult.results.length > query.limit;
+			const pageRows = hasMore ? listResult.results.slice(0, query.limit) : listResult.results;
+			const messages: AdminFeedbackMessage[] = pageRows.map((record) => ({
 				id: String(record.id),
 				received_at: String(record.received_at),
 				notified_at: record.notified_at === null || record.notified_at === undefined ? null : String(record.notified_at),
@@ -139,7 +166,7 @@ export function createD1FeedbackStore(db: D1DatabaseLike, schemaCache: SchemaCac
 			}));
 			const totalRow = countResult.results[0] as { total?: unknown } | undefined;
 			const total = Number(totalRow?.total ?? 0);
-			return { messages, total };
+			return { messages, total, hasMore };
 		},
 
 		async markNotified(ids: readonly string[], notifiedAt: string): Promise<number> {

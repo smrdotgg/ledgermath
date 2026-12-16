@@ -15,6 +15,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { decodeAdminCursor, encodeAdminCursor } from "../feedback/src/handler";
 import {
 	DIGEST_BACKSTOP_MS,
 	DIGEST_BUDGET_MS,
@@ -33,6 +34,7 @@ import {
 	feedbackOutcomeWords,
 	type ListMessagesOutcome,
 	type MarkNotifiedOutcome,
+	MAX_CURSOR_BYTES,
 	MAX_LIST_ANSWER_BYTES,
 	MAX_LIST_LIMIT,
 	MAX_NOTIFIED_ANSWER_BYTES,
@@ -41,7 +43,9 @@ import {
 } from "../scripts/lib/feedback-client";
 import { type Messenger, SEND_BUDGET_MS, type SendOutcome } from "../scripts/lib/telegram";
 import {
+	continuationCommand,
 	formatFeedbackHuman,
+	MAX_READ_LIMIT,
 	runReadFeedback,
 	safeJsonForTerminal,
 	sanitizeForTerminal,
@@ -53,6 +57,11 @@ setDefaultTimeout(60_000);
 const ROOT = join(import.meta.dir, "..");
 const scratch = mkdtempSync(join(tmpdir(), "feedback-digest-test-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+/** Arguments for spawning a Bun child script without loading any workstation `.env` file. */
+function bunChildArgs(script: string, ...args: string[]): string[] {
+	return ["--no-env-file", join(ROOT, "scripts", script), ...args];
+}
 
 const ADMIN_SECRET = "lm_admin_secret_never_printed_9876543210abcdef";
 const TG_TOKEN = "123456789:AAtest-feedback-token-never-printed_012345";
@@ -82,6 +91,13 @@ const stalling = (first: string): ReadableStream<Uint8Array> =>
 
 type FeedbackMode =
 	| "ok"
+	| "no-next-key"
+	| "bad-next-empty"
+	| "bad-next-type"
+	| "bad-next-oversized"
+	| "bad-next-control"
+	| "next-on-empty"
+	| "looping-cursor"
 	| "401"
 	| "404"
 	| "500"
@@ -137,15 +153,64 @@ class FeedbackStandin {
 
 				if (request.method === "GET" && url.pathname === "/admin/messages") {
 					switch (this.listMode) {
-						case "ok": {
+						case "ok":
+						case "no-next-key": {
 							if (request.headers.get("authorization") !== `Bearer ${ADMIN_SECRET}`) {
 								return Response.json({ _tag: "Unauthorized", message: "bad secret" }, { status: 401 });
 							}
 							const limit = Number(url.searchParams.get("limit") ?? DEFAULT_LIST_LIMIT);
-							const state = url.searchParams.get("state") ?? "new";
-							const filtered = state === "new" ? this.messages.filter((m) => m.notified_at === null) : this.messages;
-							return Response.json({ messages: filtered.slice(0, limit), total: this.total });
+							const rawState = url.searchParams.get("state") ?? "new";
+							const rawOrder = url.searchParams.get("order") ?? "asc";
+							if ((rawState !== "new" && rawState !== "all") || (rawOrder !== "asc" && rawOrder !== "desc")) {
+								return Response.json({ _tag: "RequestInvalid", message: "bad params" }, { status: 400 });
+							}
+							const rawCursor = url.searchParams.get("cursor");
+							const cursor = rawCursor === null ? null : decodeAdminCursor(rawCursor, rawState, rawOrder);
+							if (rawCursor !== null && cursor === null) {
+								return Response.json({ _tag: "RequestInvalid", message: "bad cursor" }, { status: 400 });
+							}
+							const compareAsc = (a: { received_at: string; id: string }, b: { received_at: string; id: string }): number => {
+								if (a.received_at !== b.received_at) return a.received_at < b.received_at ? -1 : 1;
+								if (a.id !== b.id) return a.id < b.id ? -1 : 1;
+								return 0;
+							};
+							const filtered = rawState === "new" ? this.messages.filter((m) => m.notified_at === null) : [...this.messages];
+							filtered.sort((a, b) => (rawOrder === "desc" ? compareAsc(b, a) : compareAsc(a, b)));
+							const afterCursor =
+								cursor === null
+									? filtered
+									: filtered.filter((m) => {
+											const cmp = compareAsc(m, cursor);
+											return rawOrder === "desc" ? cmp < 0 : cmp > 0;
+										});
+							const page = afterCursor.slice(0, limit);
+							const hasMore = afterCursor.length > limit;
+							const last = page.at(-1);
+							const next =
+								hasMore && last !== undefined
+									? encodeAdminCursor({ state: rawState, order: rawOrder, received_at: last.received_at, id: last.id })
+									: null;
+							if (this.listMode === "no-next-key") {
+								return Response.json({ messages: page, total: this.total });
+							}
+							return Response.json({ messages: page, total: this.total, next });
 						}
+						case "bad-next-empty":
+							return Response.json({ messages: [makeMessage(1)], total: 1, next: "" });
+						case "bad-next-type":
+							return Response.json({ messages: [makeMessage(1)], total: 1, next: 42 });
+						case "bad-next-oversized":
+							return Response.json({ messages: [makeMessage(1)], total: 1, next: "a".repeat(MAX_CURSOR_BYTES + 1) });
+						case "bad-next-control":
+							return Response.json({ messages: [makeMessage(1)], total: 1, next: "abc\x1bdef" });
+						case "next-on-empty":
+							return Response.json({ messages: [], total: 5, next: "abc" });
+						case "looping-cursor":
+							return Response.json({
+								messages: [makeMessage(this.requests.length)],
+								total: 10,
+								next: "repeating-cursor",
+							});
 						case "401":
 							return Response.json({ _tag: "Unauthorized", message: HOSTILE_PAYLOADS.join(" ") }, { status: 401 });
 						case "404":
@@ -344,23 +409,41 @@ describe("scripts/lib/feedback-client.ts: typed admin client against a stand-in 
 		}
 	});
 
-	test("GET /admin/messages and POST /admin/notified succeed on 200 with strict contract and Bearer header", async () => {
-		const msgs = [makeMessage(1), makeMessage(2)];
-		const server = new FeedbackStandin(msgs, 2);
+	test("GET /admin/messages and POST /admin/notified succeed on 200 with strict contract, order, cursor, next, rollout compatibility, and Bearer header", async () => {
+		const msgs = [makeMessage(1), makeMessage(2), makeMessage(3)];
+		const server = new FeedbackStandin(msgs, 3);
 		try {
 			const client = new FeedbackClient(ADMIN_SECRET, { baseUrl: server.url, budgetMs: LONG_MS });
 			const listed = await client.listMessages({ state: "new", limit: 200 });
-			expect(listed).toEqual({ kind: "ok", messages: msgs, total: 2 });
+			expect(listed).toEqual({ kind: "ok", messages: msgs, total: 3, next: null });
 			expect(server.requests[0]).toMatchObject({
 				method: "GET",
 				path: "/admin/messages",
-				query: "?state=new&limit=200",
+				query: "?state=new&limit=200&order=asc",
 				auth: `Bearer ${ADMIN_SECRET}`,
 			});
 
+			// order=desc with limit=2 returns next cursor, which fetches the remaining message.
+			const descPage1 = await client.listMessages({ state: "all", order: "desc", limit: 2 });
+			expect(descPage1.kind).toBe("ok");
+			if (descPage1.kind !== "ok") throw new Error("expected ok");
+			expect(descPage1.messages).toEqual([msgs[2]!, msgs[1]!]);
+			expect(descPage1.total).toBe(3);
+			expect(typeof descPage1.next).toBe("string");
+			expect(server.requests[1]?.query).toBe("?state=all&limit=2&order=desc");
+
+			const descPage2 = await client.listMessages({ state: "all", order: "desc", limit: 2, cursor: descPage1.next! });
+			expect(descPage2).toEqual({ kind: "ok", messages: [msgs[0]!], total: 3, next: null });
+
+			// Missing `next` key (previous Worker during rollout) is treated as next: null.
+			server.listMode = "no-next-key";
+			const legacy = await client.listMessages({ state: "new", limit: 200 });
+			expect(legacy).toEqual({ kind: "ok", messages: msgs, total: 3, next: null });
+
+			server.listMode = "ok";
 			const marked = await client.markNotified([msgs[0]!.id, msgs[1]!.id]);
 			expect(marked).toEqual({ kind: "ok", marked: 2 });
-			expect(server.requests[1]).toMatchObject({
+			expect(server.requests.at(-1)).toMatchObject({
 				method: "POST",
 				path: "/admin/notified",
 				auth: `Bearer ${ADMIN_SECRET}`,
@@ -371,7 +454,7 @@ describe("scripts/lib/feedback-client.ts: typed admin client against a stand-in 
 		}
 	});
 
-	test("listMessages error outcomes: 401, 404, 500, malformed JSON, duplicate keys, BOM, wrong shape, oversized, stalls, redirect, connection refused", async () => {
+	test("listMessages error outcomes: 401, 404, 500, malformed JSON, duplicate keys, BOM, wrong shape, bad next, oversized, stalls, redirect, connection refused", async () => {
 		const cases: Array<[FeedbackMode, ListMessagesOutcome, number, number?]> = [
 			["401", { kind: "unauthorized" }, LONG_MS],
 			["404", { kind: "not-configured" }, LONG_MS],
@@ -380,6 +463,11 @@ describe("scripts/lib/feedback-client.ts: typed admin client against a stand-in 
 			["duplicate-key", { kind: "malformed" }, LONG_MS],
 			["bom", { kind: "malformed" }, LONG_MS],
 			["wrong-shape", { kind: "malformed" }, LONG_MS],
+			["bad-next-empty", { kind: "malformed" }, LONG_MS],
+			["bad-next-type", { kind: "malformed" }, LONG_MS],
+			["bad-next-oversized", { kind: "malformed" }, LONG_MS],
+			["bad-next-control", { kind: "malformed" }, LONG_MS],
+			["next-on-empty", { kind: "malformed" }, LONG_MS],
 			["messages-gt-total", { kind: "malformed" }, LONG_MS],
 			["duplicate-ids", { kind: "malformed" }, LONG_MS],
 			["oversized", { kind: "malformed" }, LONG_MS, 2_048],
@@ -475,8 +563,11 @@ describe("scripts/lib/feedback-client.ts: typed admin client against a stand-in 
 				return Response.json({ messages: [], total: 0 });
 			},
 		});
-		expect(await client.listMessages()).toEqual({ kind: "ok", messages: [], total: 0 });
+		expect(await client.listMessages()).toEqual({ kind: "ok", messages: [], total: 0, next: null });
 		expect(seen).toEqual([{ verbose: false, redirect: "manual" }]);
+		expect(await client.listMessages({ cursor: "" })).toEqual({ kind: "malformed" });
+		expect(await client.listMessages({ cursor: "x".repeat(MAX_CURSOR_BYTES + 1) })).toEqual({ kind: "malformed" });
+		expect(await client.listMessages({ cursor: "bad\nline" })).toEqual({ kind: "malformed" });
 
 		const throwing = new FeedbackClient(ADMIN_SECRET, {
 			baseUrl: "https://feedback.ledgermath.com",
@@ -525,19 +616,19 @@ describe("scripts/feedback-digest.ts: date validation, fixed words, and in-proce
 	test("digestText handles zero, singular, plural, missing/invalid date, and over 200", () => {
 		expect(digestText({ fetched: 0, total: 0, oldestReceivedAt: null })).toBeNull();
 		expect(digestText({ fetched: 1, total: 1, oldestReceivedAt: "2026-12-17T01:02:03Z" })).toBe(
-			"LedgerMath feedback: 1 new message (oldest received 2026-12-17T01:02:03Z). Read it: bun scripts/read-feedback.ts",
+			"LedgerMath feedback: 1 new message (oldest received 2026-12-17T01:02:03Z). Read it: bun scripts/read-feedback.ts --all",
 		);
 		expect(digestText({ fetched: 3, total: 3, oldestReceivedAt: "2026-12-17T01:02:03Z" })).toBe(
-			"LedgerMath feedback: 3 new messages (oldest received 2026-12-17T01:02:03Z). Read them: bun scripts/read-feedback.ts",
+			"LedgerMath feedback: 3 new messages (oldest received 2026-12-17T01:02:03Z). Read them: bun scripts/read-feedback.ts --all",
 		);
 		expect(digestText({ fetched: 3, total: 3, oldestReceivedAt: "not-a-real-date" })).toBe(
-			"LedgerMath feedback: 3 new messages. Read them: bun scripts/read-feedback.ts",
+			"LedgerMath feedback: 3 new messages. Read them: bun scripts/read-feedback.ts --all",
 		);
 		expect(digestText({ fetched: 200, total: 250, oldestReceivedAt: "2026-12-17T01:02:03Z" })).toBe(
-			"LedgerMath feedback: 200 of 250 new messages (oldest received 2026-12-17T01:02:03Z; the rest will be counted on the next run). Read them: bun scripts/read-feedback.ts",
+			"LedgerMath feedback: 200 of 250 new messages (oldest received 2026-12-17T01:02:03Z; the rest will be counted on the next run). Read them: bun scripts/read-feedback.ts --all",
 		);
 		expect(digestText({ fetched: 200, total: 250, oldestReceivedAt: "2026-02-30T00:00:00Z" })).toBe(
-			"LedgerMath feedback: 200 of 250 new messages (the rest will be counted on the next run). Read them: bun scripts/read-feedback.ts",
+			"LedgerMath feedback: 200 of 250 new messages (the rest will be counted on the next run). Read them: bun scripts/read-feedback.ts --all",
 		);
 	});
 
@@ -545,7 +636,7 @@ describe("scripts/feedback-digest.ts: date validation, fixed words, and in-proce
 		let markCalls = 0;
 		const fakeApi: FeedbackApi = {
 			budgetMs: SHORT_MS,
-			listMessages: async () => ({ kind: "ok", messages: [makeMessage(1)], total: 1 }),
+			listMessages: async () => ({ kind: "ok", messages: [makeMessage(1)], total: 1, next: null }),
 			markNotified: async () => {
 				markCalls++;
 				return { kind: "ok", marked: 1 };
@@ -593,6 +684,7 @@ interface DigestScriptOptions {
 	budgetMs?: string;
 	secrets?: "all" | "no-feedback" | "no-tg-token" | "no-tg-chat" | "none";
 	env?: Record<string, string>;
+	cwd?: string;
 }
 
 async function runDigestScript(options: DigestScriptOptions) {
@@ -611,12 +703,14 @@ async function runDigestScript(options: DigestScriptOptions) {
 	};
 	const args = [
 		"bun",
-		join(ROOT, "scripts", "feedback-digest.ts"),
-		...(options.feedbackUrl === undefined ? [] : ["--feedback-url", options.feedbackUrl]),
-		...(options.telegramUrl === undefined ? [] : ["--telegram-endpoint", options.telegramUrl]),
-		...(options.budgetMs === undefined ? [] : [`--budget-ms=${options.budgetMs}`]),
+		...bunChildArgs(
+			"feedback-digest.ts",
+			...(options.feedbackUrl === undefined ? [] : ["--feedback-url", options.feedbackUrl]),
+			...(options.telegramUrl === undefined ? [] : ["--telegram-endpoint", options.telegramUrl]),
+			...(options.budgetMs === undefined ? [] : [`--budget-ms=${options.budgetMs}`]),
+		),
 	];
-	const child = Bun.spawn(args, { env, stdout: "pipe", stderr: "pipe" });
+	const child = Bun.spawn(args, { env, cwd: options.cwd, stdout: "pipe", stderr: "pipe" });
 	const [stdout, stderr, exitCode] = await Promise.all([
 		new Response(child.stdout).text(),
 		new Response(child.stderr).text(),
@@ -653,7 +747,7 @@ describe("scripts/feedback-digest.ts CLI end-to-end", () => {
 			expect(telegram.requests).toHaveLength(1);
 			expect(telegram.requests[0]?.fields).toEqual({
 				chat_id: TG_CHAT,
-				text: "LedgerMath feedback: 3 new messages (oldest received 2026-12-17T01:00:01Z). Read them: bun scripts/read-feedback.ts",
+				text: "LedgerMath feedback: 3 new messages (oldest received 2026-12-17T01:00:01Z). Read them: bun scripts/read-feedback.ts --all",
 			});
 			expect(feedback.notifiedBatches).toEqual([msgs.map((m) => m.id)]);
 			expect(done.stdout).toContain("feedback: 3 new messages; Telegram sent, 3 marked notified");
@@ -674,7 +768,7 @@ describe("scripts/feedback-digest.ts CLI end-to-end", () => {
 			expect(done.exitCode).toBe(0);
 			expect(telegram.requests).toHaveLength(1);
 			expect(telegram.requests[0]?.fields.text).toBe(
-				"LedgerMath feedback: 200 of 250 new messages (oldest received 2026-12-17T01:00:01Z; the rest will be counted on the next run). Read them: bun scripts/read-feedback.ts",
+				"LedgerMath feedback: 200 of 250 new messages (oldest received 2026-12-17T01:00:01Z; the rest will be counted on the next run). Read them: bun scripts/read-feedback.ts --all",
 			);
 			expect(feedback.notifiedBatches).toHaveLength(1);
 			expect(feedback.notifiedBatches[0]).toHaveLength(200);
@@ -703,7 +797,7 @@ describe("scripts/feedback-digest.ts CLI end-to-end", () => {
 			expect(done.exitCode).toBe(0);
 			expect(telegram.requests).toHaveLength(1);
 			const tgText = telegram.requests[0]?.fields.text ?? "";
-			expect(tgText).toBe("LedgerMath feedback: 2 new messages. Read them: bun scripts/read-feedback.ts");
+			expect(tgText).toBe("LedgerMath feedback: 2 new messages. Read them: bun scripts/read-feedback.ts --all");
 
 			const allOutputs = {
 				telegram: tgText,
@@ -870,6 +964,63 @@ describe("scripts/feedback-digest.ts CLI end-to-end", () => {
 			}
 		}
 	});
+
+	test("child launches do not load a .env file from their working directory (FEEDBACK_ADMIN_SECRET and TELEGRAM_* stay hidden)", async () => {
+		const envDir = mkdtempSync(join(scratch, "dotenv-trap-"));
+		writeFileSync(
+			join(envDir, ".env"),
+			[
+				"FEEDBACK_ADMIN_SECRET=leak",
+				"TELEGRAM_BOT_TOKEN=123456789:AAleak-token-must-never-be-seen_012345",
+				"TELEGRAM_CHAT_ID=-1001111111111",
+				"",
+			].join("\n"),
+		);
+
+		const feedback = new FeedbackStandin([makeMessage(1)], 1);
+		const telegram = new TelegramStandin("ok");
+		try {
+			// Digest launched in envDir with no secrets in env: must see none of the .env values.
+			const digestDone = await runDigestScript({
+				feedbackUrl: feedback.url,
+				telegramUrl: telegram.url,
+				secrets: "none",
+				cwd: envDir,
+			});
+			expect(digestDone.exitCode).toBe(0);
+			expect(digestDone.stdout).toContain("::notice title=Feedback digest::");
+			expect(digestDone.stdout).toContain("FEEDBACK_ADMIN_SECRET, TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are not set");
+			expect(digestDone.stdout).toContain("No request was made.");
+			expect(digestDone.stdout).not.toContain("leak");
+			expect(digestDone.stderr).not.toContain("leak");
+			expect(feedback.requests).toEqual([]);
+			expect(telegram.requests).toEqual([]);
+
+			// Reader launched in envDir with no FEEDBACK_ADMIN_SECRET in env: must not load `leak` from .env.
+			const readProc = Bun.spawn(["bun", ...bunChildArgs("read-feedback.ts", "--feedback-url", feedback.url)], {
+				cwd: envDir,
+				env: {
+					PATH: process.env.PATH ?? "",
+					HOME: process.env.HOME ?? "",
+				},
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			const [readOut, readErr, readCode] = await Promise.all([
+				new Response(readProc.stdout).text(),
+				new Response(readProc.stderr).text(),
+				readProc.exited,
+			]);
+			expect(readCode).toBe(1);
+			expect(readOut).toBe("");
+			expect(readErr).toContain("FEEDBACK_ADMIN_SECRET is not set");
+			expect(readErr).not.toContain("leak");
+			expect(feedback.requests).toEqual([]);
+		} finally {
+			feedback.stop();
+			telegram.stop();
+		}
+	});
 });
 
 describe("scripts/read-feedback.ts: terminal reader and control-character sanitization", () => {
@@ -909,7 +1060,7 @@ describe("scripts/read-feedback.ts: terminal reader and control-character saniti
 		expect(text).not.toContain("\x1b");
 	});
 
-	test("CLI supports default new, --all, --limit, --json, and --mark, and exits non-zero on failures", async () => {
+	test("CLI supports default new (oldest first), --all (newest first), --limit, --cursor, --json, and --mark, and exits non-zero on failures", async () => {
 		const m1 = makeMessage(1, { message: "new \x1b[31mmsg" });
 		const m2 = makeMessage(2, { notified_at: "2026-12-17T02:00:00Z", message: "old msg" });
 		const server = new FeedbackStandin([m1, m2], 1);
@@ -928,27 +1079,30 @@ describe("scripts/read-feedback.ts: terminal reader and control-character saniti
 				return { code, stdout, stderr };
 			};
 
-			// Default: state=new&limit=50.
+			// Default: state=new&limit=50&order=asc (oldest first).
 			const def = await run([]);
 			expect(def.code).toBe(0);
 			expect(def.stdout.split("\n")[0]).toBe(UNTRUSTED_HEADER);
 			expect(def.stdout).toContain("new \\x1b[31mmsg");
 			expect(def.stdout).not.toContain("old msg");
-			expect(server.requests.at(-1)?.query).toBe("?state=new&limit=50");
+			expect(server.requests.at(-1)?.query).toBe("?state=new&limit=50&order=asc");
 
-			// --all --limit 5 --mark: marks only unnotified printed messages.
+			// --all --limit 5 --mark: state=all&order=desc (newest first), marks only unnotified printed messages.
 			server.total = 2;
 			const allMark = await run(["--all", "--limit", "5", "--mark"]);
 			expect(allMark.code).toBe(0);
-			expect(allMark.stdout).toContain("old msg");
+			expect(server.requests.at(-2)?.query).toBe("?state=all&limit=5&order=desc");
+			expect(allMark.stdout.indexOf("old msg")).toBeLessThan(allMark.stdout.indexOf("new \\x1b[31mmsg"));
+			expect(allMark.stdout).toContain("notified: 2026-12-17T02:00:00Z");
+			expect(allMark.stdout).toContain("notified: no");
 			expect(allMark.stdout).toContain("Marked 1 message as notified.");
 			expect(server.notifiedBatches).toEqual([[m1.id]]);
 
-			// --json: valid JSON on stdout, untrusted warning on stderr.
+			// --json: valid JSON on stdout (newest first with --all, including `next`), untrusted warning on stderr.
 			const asJson = await run(["--all", "--json"]);
 			expect(asJson.code).toBe(0);
 			expect(asJson.stderr.trim()).toBe(UNTRUSTED_HEADER);
-			expect(JSON.parse(asJson.stdout)).toEqual({ messages: [m1, m2], total: 2 });
+			expect(JSON.parse(asJson.stdout)).toEqual({ messages: [m2, m1], total: 2, next: null });
 			expect(asJson.stdout).not.toContain("\x1b");
 
 			// Missing secret -> non-zero.
@@ -956,9 +1110,11 @@ describe("scripts/read-feedback.ts: terminal reader and control-character saniti
 			expect(noSecret.code).toBe(1);
 			expect(noSecret.stderr).toContain("FEEDBACK_ADMIN_SECRET is not set");
 
-			// Invalid --limit -> exit 2.
+			// Invalid --limit or --cursor -> exit 2.
 			expect((await run(["--limit", "0"])).code).toBe(2);
-			expect((await run(["--limit", "201"])).code).toBe(2);
+			expect((await run(["--limit", String(MAX_READ_LIMIT + 1)])).code).toBe(2);
+			expect((await run(["--cursor", ""])).code).toBe(2);
+			expect((await run(["--cursor", "a".repeat(MAX_CURSOR_BYTES + 1)])).code).toBe(2);
 
 			// 401 -> exit 1 without leaking secret.
 			server.listMode = "401";
@@ -976,7 +1132,7 @@ describe("scripts/read-feedback.ts: terminal reader and control-character saniti
 
 			// Spawned CLI with BUN_CONFIG_VERBOSE_FETCH=curl never leaks FEEDBACK_ADMIN_SECRET, and exits non-zero on failure.
 			server.notifyMode = "ok";
-			const okProc = Bun.spawn(["bun", join(ROOT, "scripts", "read-feedback.ts"), "--feedback-url", server.url], {
+			const okProc = Bun.spawn(["bun", ...bunChildArgs("read-feedback.ts", "--feedback-url", server.url)], {
 				env: {
 					PATH: process.env.PATH ?? "",
 					HOME: process.env.HOME ?? "",
@@ -996,7 +1152,7 @@ describe("scripts/read-feedback.ts: terminal reader and control-character saniti
 			expect(okOut).not.toContain(ADMIN_SECRET);
 			expect(okErr).not.toContain(ADMIN_SECRET);
 
-			const failProc = Bun.spawn(["bun", join(ROOT, "scripts", "read-feedback.ts"), "--feedback-url", "http://example.com"], {
+			const failProc = Bun.spawn(["bun", ...bunChildArgs("read-feedback.ts", "--feedback-url", "http://example.com")], {
 				env: {
 					PATH: process.env.PATH ?? "",
 					HOME: process.env.HOME ?? "",
@@ -1019,6 +1175,94 @@ describe("scripts/read-feedback.ts: terminal reader and control-character saniti
 		}
 	});
 
+	test("paging past 200 messages (--limit 500 --all --mark), --cursor continuation footer, and loop protection", async () => {
+		const msgs = Array.from({ length: 550 }, (_, i) =>
+			makeMessage(i + 1, {
+				received_at: `2026-12-17T${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00Z`,
+				notified_at: i % 2 === 0 ? "2026-12-17T23:00:00Z" : null,
+			}),
+		);
+		const server = new FeedbackStandin(msgs, msgs.length);
+		try {
+			let stdout = "";
+			let stderr = "";
+			const code = await runReadFeedback(
+				["--all", "--limit", "500", "--mark", "--feedback-url", server.url],
+				{ FEEDBACK_ADMIN_SECRET: ADMIN_SECRET },
+				{
+					stdout: (t) => {
+						stdout += t;
+					},
+					stderr: (t) => {
+						stderr += t;
+					},
+				},
+			);
+			expect(code).toBe(0);
+			expect(stderr).toBe("");
+
+			// Paged in chunks of at most 200: 200, 200, 100.
+			const getReqs = server.requests.filter((r) => r.method === "GET");
+			expect(getReqs).toHaveLength(3);
+			expect(getReqs[0]?.query).toBe("?state=all&limit=200&order=desc");
+			expect(getReqs[1]?.query).toContain("limit=200&order=desc&cursor=");
+			expect(getReqs[2]?.query).toContain("limit=100&order=desc&cursor=");
+
+			// Printed newest first (550 down to 51).
+			expect(stdout).toContain("feedback message #550");
+			expect(stdout).toContain("feedback message #51");
+			expect(stdout).not.toContain("feedback message #50\n");
+
+			// Footer shows exact remaining count (50) and exact continuation command with --cursor.
+			expect(stdout).toContain("50 more messages remain. Continue with:");
+			const cursorMatch = stdout.match(/--cursor (\S+)/);
+			expect(cursorMatch).not.toBeNull();
+			const nextCursor = cursorMatch![1]!;
+			expect(stdout).toContain(
+				continuationCommand({ all: true, limit: "500", mark: true, feedbackUrl: server.url }, nextCursor),
+			);
+
+			// Marked only the 250 unnotified printed messages, chunked into batches of <= 200 (200 + 50).
+			expect(server.notifiedBatches.map((b) => b.length)).toEqual([200, 50]);
+			expect(stdout).toContain("Marked 250 messages as notified.");
+
+			// Continue with --cursor to fetch the final 50 messages (50 down to 1); footer is absent on the last page.
+			let page2Out = "";
+			const code2 = await runReadFeedback(
+				["--all", "--limit", "500", "--cursor", nextCursor, "--feedback-url", server.url],
+				{ FEEDBACK_ADMIN_SECRET: ADMIN_SECRET },
+				{
+					stdout: (t) => {
+						page2Out += t;
+					},
+					stderr: () => {},
+				},
+			);
+			expect(code2).toBe(0);
+			expect(page2Out).toContain("feedback message #50");
+			expect(page2Out).toContain("feedback message #1\n");
+			expect(page2Out).not.toContain("Continue with:");
+
+			// Looping cursor from a buggy server exits 1 cleanly rather than spinning forever.
+			server.listMode = "looping-cursor";
+			let loopErr = "";
+			const loopCode = await runReadFeedback(
+				["--limit", "5", "--feedback-url", server.url],
+				{ FEEDBACK_ADMIN_SECRET: ADMIN_SECRET },
+				{
+					stdout: () => {},
+					stderr: (t) => {
+						loopErr += t;
+					},
+				},
+			);
+			expect(loopCode).toBe(1);
+			expect(loopErr).toContain("answer was not understood");
+		} finally {
+			server.stop();
+		}
+	});
+
 	test("large piped output (200 x 10,000-char messages with --limit 200 --json --mark): flushes all stdout before marking and parses whole", async () => {
 		const bigBody = (i: number) => `${String(i).padStart(4, "0")}-${"a".repeat(9_995)}`;
 		const msgs = Array.from({ length: 200 }, (_, i) => makeMessage(i + 1, { message: bigBody(i + 1) }));
@@ -1026,7 +1270,7 @@ describe("scripts/read-feedback.ts: terminal reader and control-character saniti
 		try {
 			const child = nodeSpawn(
 				"bun",
-				[join(ROOT, "scripts", "read-feedback.ts"), "--limit", "200", "--json", "--mark", "--feedback-url", server.url],
+				bunChildArgs("read-feedback.ts", "--limit", "200", "--json", "--mark", "--feedback-url", server.url),
 				{
 					env: {
 						PATH: process.env.PATH ?? "",
@@ -1105,7 +1349,7 @@ describe("scripts/read-feedback.ts: terminal reader and control-character saniti
 			// Real child process whose stdout pipe closes after the first chunk: exits non-zero and marks nothing.
 			const child = nodeSpawn(
 				"bun",
-				[join(ROOT, "scripts", "read-feedback.ts"), "--limit", "200", "--json", "--mark", "--feedback-url", server.url],
+				bunChildArgs("read-feedback.ts", "--limit", "200", "--json", "--mark", "--feedback-url", server.url),
 				{
 					env: {
 						PATH: process.env.PATH ?? "",

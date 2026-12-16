@@ -1,14 +1,14 @@
 /**
  * Pure HTTP handler for the LedgerMath feedback Worker (ADR-0041).
  *
- * Public contract:
+ * Public contract (HTTPS; plain HTTP GET/HEAD / redirects 308 to HTTPS, all other plain HTTP returns 400):
  *   POST /     {"message": "<1..10,000 chars, non-whitespace>"} -> 200 {"status":"accepted"}
  *   GET /      plain-text usage note (200)
  *   HEAD /     same headers as GET /, empty body (200)
  *   OPTIONS /  204 with CORS headers
  *
  * Admin contract (guarded by FeedbackAdminSecret; 404 when unset or empty):
- *   GET /admin/messages?state=new|all&limit=1..200
+ *   GET /admin/messages?state=new|all&limit=1..200&order=asc|desc&cursor=<opaque>
  *   POST /admin/notified  {"ids": ["..."]}
  */
 
@@ -23,11 +23,13 @@ import {
 	FEEDBACK_MAX_MESSAGE_LENGTH,
 	FEEDBACK_RATE_LIMIT,
 } from "../../infra/feedback/feedback-hosting";
-import type { FeedbackRow, FeedbackStore, MessageState, RateLimiter } from "./store";
+import type { FeedbackRow, FeedbackStore, MessageCursor, MessageOrder, MessageState, RateLimiter } from "./store";
 
 export const FEEDBACK_UNAVAILABLE_MESSAGE = "LedgerMath could not confirm that the feedback was stored. Try again later.";
 
 export const PUBLIC_ALLOWED_METHODS = "POST, GET, HEAD, OPTIONS";
+
+export const MAX_ADMIN_CURSOR_LENGTH = 512;
 
 export const USAGE_NOTE = [
 	"LedgerMath feedback endpoint",
@@ -42,8 +44,8 @@ export const USAGE_NOTE = [
 	"",
 	"Limits:",
 	`- Body: JSON object with only one key, "message", at most ${FEEDBACK_MAX_BODY_BYTES.toLocaleString("en-US")} bytes.`,
-	`- Message: 1 to ${FEEDBACK_MAX_MESSAGE_LENGTH.toLocaleString("en-US")} characters, containing at least one non-whitespace character.`,
-	`- Rate limit: ${FEEDBACK_RATE_LIMIT.requests} requests per ${FEEDBACK_RATE_LIMIT.periodSeconds} seconds per address.`,
+	`- Message: 1 to ${FEEDBACK_MAX_MESSAGE_LENGTH.toLocaleString("en-US")} characters, containing at least one non-whitespace character (characters outside the Basic Multilingual Plane, such as most emoji, count as two).`,
+	`- Rate limit: ${FEEDBACK_RATE_LIMIT.requests} POST requests per ${FEEDBACK_RATE_LIMIT.periodSeconds} seconds per address.`,
 	`- Daily cap: ${FEEDBACK_DAILY_CAP} stored messages per UTC day.`,
 	"",
 	"Do not include credentials, personal data or private business data.",
@@ -63,6 +65,93 @@ export interface HandlerOptions {
 
 const NON_WHITESPACE = /\S/u;
 const POSITIVE_INT = /^\d+$/;
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+
+function encodeBase64Url(bytes: Uint8Array): string {
+	let binary = "";
+	for (const byte of bytes) {
+		binary += String.fromCharCode(byte);
+	}
+	return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+function decodeBase64Url(encoded: string): Uint8Array | null {
+	if (encoded.length === 0 || encoded.length % 4 === 1 || !BASE64URL_RE.test(encoded)) return null;
+	const padded = encoded.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - (encoded.length % 4)) % 4);
+	let binary: string;
+	try {
+		binary = atob(padded);
+	} catch {
+		return null;
+	}
+	const bytes = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) {
+		bytes[i] = binary.charCodeAt(i);
+	}
+	// Reject non-canonical base64url encodings (such as non-zero unused trailing bits).
+	if (encodeBase64Url(bytes) !== encoded) return null;
+	return bytes;
+}
+
+/**
+ * Encodes an opaque keyset cursor for GET /admin/messages as unpadded base64url
+ * of canonical JSON holding version, state, order, received_at, and id.
+ */
+export function encodeAdminCursor(payload: {
+	state: MessageState;
+	order: MessageOrder;
+	received_at: string;
+	id: string;
+}): string {
+	const json = JSON.stringify({
+		v: 1,
+		state: payload.state,
+		order: payload.order,
+		received_at: payload.received_at,
+		id: payload.id,
+	});
+	return encodeBase64Url(new TextEncoder().encode(json));
+}
+
+/**
+ * Validates and decodes an opaque keyset cursor. Returns null if malformed,
+ * oversized, non-canonical, or mismatched with the requested state or order.
+ */
+export function decodeAdminCursor(
+	raw: string,
+	expectedState: MessageState,
+	expectedOrder: MessageOrder,
+): MessageCursor | null {
+	if (raw.length === 0 || raw.length > MAX_ADMIN_CURSOR_LENGTH) return null;
+	const bytes = decodeBase64Url(raw);
+	if (bytes === null) return null;
+	const decoded = decodeJson(bytes);
+	if (!decoded.ok || !isPlainObject(decoded.value)) return null;
+	const keys = Object.keys(decoded.value).sort();
+	if (
+		keys.length !== 5 ||
+		keys[0] !== "id" ||
+		keys[1] !== "order" ||
+		keys[2] !== "received_at" ||
+		keys[3] !== "state" ||
+		keys[4] !== "v"
+	) {
+		return null;
+	}
+	if (decoded.value.v !== 1) return null;
+	if (decoded.value.state !== expectedState) return null;
+	if (decoded.value.order !== expectedOrder) return null;
+	const receivedAt = decoded.value.received_at;
+	const id = decoded.value.id;
+	if (typeof receivedAt !== "string" || receivedAt.length === 0 || receivedAt.length > 64 || CONTROL_CHARS.test(receivedAt)) {
+		return null;
+	}
+	if (typeof id !== "string" || id.length === 0 || id.length > 128 || CONTROL_CHARS.test(id)) {
+		return null;
+	}
+	return { received_at: receivedAt, id };
+}
 
 function publicHeaders(extra: Record<string, string> = {}): Headers {
 	return new Headers({
@@ -256,6 +345,12 @@ async function handleAdminMessages(url: URL, options: HandlerOptions): Promise<R
 	}
 	const state: MessageState = rawState;
 
+	const rawOrder = url.searchParams.get("order") ?? "asc";
+	if (rawOrder !== "asc" && rawOrder !== "desc") {
+		return adminError(400, "RequestInvalid", "The order query parameter must be either asc or desc.");
+	}
+	const order: MessageOrder = rawOrder;
+
 	const rawLimit = url.searchParams.get("limit");
 	let limit = FEEDBACK_ADMIN_DEFAULT_LIMIT;
 	if (rawLimit !== null) {
@@ -268,9 +363,24 @@ async function handleAdminMessages(url: URL, options: HandlerOptions): Promise<R
 		}
 	}
 
+	const rawCursor = url.searchParams.get("cursor");
+	let cursor: MessageCursor | undefined;
+	if (rawCursor !== null) {
+		const decoded = decodeAdminCursor(rawCursor, state, order);
+		if (decoded === null) {
+			return adminError(400, "RequestInvalid", "The cursor query parameter is invalid or does not match the requested state and order.");
+		}
+		cursor = decoded;
+	}
+
 	try {
-		const result = await options.store.listMessages(state, limit);
-		return adminJson(200, { messages: result.messages, total: result.total });
+		const result = await options.store.listMessages({ state, limit, order, cursor });
+		const last = result.messages.at(-1);
+		const next =
+			result.hasMore && last !== undefined
+				? encodeAdminCursor({ state, order, received_at: last.received_at, id: last.id })
+				: null;
+		return adminJson(200, { messages: result.messages, total: result.total, next });
 	} catch {
 		return adminError(503, "FeedbackUnavailable", "LedgerMath could not read feedback messages from storage. Try again later.");
 	}
@@ -346,6 +456,20 @@ async function handleAdmin(request: Request, url: URL, options: HandlerOptions):
 
 export async function handleFeedbackRequest(request: Request, options: HandlerOptions): Promise<Response> {
 	const url = new URL(request.url);
+
+	// Refuse plain HTTP before routing, rate limiting, reading the body, or touching D1.
+	// Checked before /admin/ so plain HTTP reveals nothing about whether /admin/ or FeedbackAdminSecret is configured.
+	if (url.protocol === "http:") {
+		if (url.pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
+			const httpsUrl = new URL(url.toString());
+			httpsUrl.protocol = "https:";
+			return new Response(null, {
+				status: 308,
+				headers: publicHeaders({ Location: httpsUrl.toString() }),
+			});
+		}
+		return publicError(400, "RequestInvalid", `Use https://${FEEDBACK_HOST}/.`);
+	}
 
 	if (url.pathname.startsWith("/admin/")) {
 		return handleAdmin(request, url, options);

@@ -4,7 +4,7 @@
  * (ADR-0042). Runs as the last step of the first job in
  * .github/workflows/runs.yml.
  *
- * Reads GET /admin/messages?state=new&limit=200 from the feedback Worker.
+ * Reads GET /admin/messages?state=new&limit=200&order=asc from the feedback Worker.
  *   - If total is 0: prints one line and exits 0, sending nothing.
  *   - Otherwise sends ONE plain-text Telegram message with the count (and a
  *     strictly validated oldest received timestamp, if present), in fixed
@@ -112,7 +112,8 @@ export function digestText(facts: DigestFacts): string | null {
 	const total = facts.total;
 	const fetched = Number.isSafeInteger(facts.fetched) && facts.fetched >= 0 ? facts.fetched : 0;
 	const oldest = parseRealIsoDate(facts.oldestReceivedAt);
-	const readPrompt = total === 1 ? "Read it: bun scripts/read-feedback.ts" : "Read them: bun scripts/read-feedback.ts";
+	const readPrompt =
+		total === 1 ? "Read it: bun scripts/read-feedback.ts --all" : "Read them: bun scripts/read-feedback.ts --all";
 
 	if (fetched > 0 && total > fetched) {
 		const detail =
@@ -213,7 +214,7 @@ export async function runDigestPass(
 
 		const client = feedbackSetup.client;
 		const messenger = telegramSetup.messenger;
-		const listed = await client.listMessages({ state: "new", limit: MAX_LIST_LIMIT });
+		const listed = await client.listMessages({ state: "new", order: "asc", limit: MAX_LIST_LIMIT });
 		if (listed.kind !== "ok") {
 			const allowed = client instanceof FeedbackClient ? client.budgetMs : budgetMs;
 			return await say(

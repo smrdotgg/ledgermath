@@ -52,7 +52,7 @@ Build the body with a JSON encoder, and do not write the JSON by hand. A message
 The request follows these rules:
 
 - **Body shape:** Send a JSON object with `message` as its only key. The endpoint rejects any extra key.
-- **Message length:** Provide a string of 1 to 10,000 characters containing at least one non-whitespace character.
+- **Message length:** Provide a string of 1 to 10,000 characters containing at least one non-whitespace character. Characters outside the Basic Multilingual Plane, such as most emoji, count as two.
 - **Body size:** Keep the raw request body at or under 65,536 bytes.
 - **Headers and authentication:** The endpoint requires no `Content-Type` header, sign-up, API key, or other header.
 - **Usage note:** Send `GET` to `https://feedback.ledgermath.com/` for a short plain-text usage note.
@@ -64,8 +64,8 @@ The endpoint returns `200` with `{"status":"accepted"}` only after storing your 
 | `200` | none (`{"status":"accepted"}`) | The endpoint stored your message. | Continue your task. |
 | `400` | `RequestInvalid` | Invalid JSON, extra keys, empty text, or over 10,000 characters. | Fix the request body and send again. |
 | `413` | `RequestTooLarge` | Request body exceeds 65,536 bytes. | Shorten the message and send again. |
-| `429` | `TooManyRequests` | More than 5 requests in 60 seconds from one address. | Try once more later, then move on. |
-| `503` | `FeedbackUnavailable` | Storage failed, or the endpoint reached its daily limit of 500 stored messages. | Try once more later, then move on. |
+| `429` | `TooManyRequests` | More than 5 requests in 60 seconds from one address. Applies to `POST` requests. | Try once more later, then move on. |
+| `503` | `FeedbackUnavailable` | Storage failed, or the endpoint reached its daily limit of 500 stored messages per UTC day. | Try once more later, then move on. |
 
 Feedback never blocks your task. If a retry on `429` or `503` still fails, carry on and finish answering the person you work for.
 

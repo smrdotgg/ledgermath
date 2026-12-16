@@ -4,11 +4,12 @@
  * scripts/read-feedback.ts (at a maintainer's terminal).
  *
  * Pinned Worker admin contract:
- *   GET  {FEEDBACK_URL}/admin/messages?state=new|all&limit=<1..200, default 50>
+ *   GET  {FEEDBACK_URL}/admin/messages?state=new|all&limit=<1..200, default 50>&order=asc|desc&cursor=<opaque>
  *        Authorization: Bearer <secret>
  *        200 -> {"messages":[{"id":"<uuid>","received_at":"<ISO 8601 UTC>",
  *                "notified_at":null|"<ISO 8601 UTC>","message":"<text>"}],
- *                "total":<count>}
+ *                "total":<count>,"next":null|"<opaque cursor>"}
+ *        (a missing "next" key is treated as null for rollout compatibility)
  *   POST {FEEDBACK_URL}/admin/notified
  *        Authorization: Bearer <secret>
  *        body: {"ids":["<uuid>", ...]} (1 to 200 ids)
@@ -34,6 +35,8 @@ export const REQUEST_BUDGET_MS = 15_000;
 export const DEFAULT_LIST_LIMIT = 50;
 /** Maximum page size of GET /admin/messages and maximum id batch for POST /admin/notified. */
 export const MAX_LIST_LIMIT = 200;
+/** Maximum byte length of an opaque pagination cursor sent to or returned by GET /admin/messages. */
+export const MAX_CURSOR_BYTES = 512;
 /**
  * Cap on bytes read for GET /admin/messages: 200 messages of up to 10,000
  * characters can reach several megabytes when UTF-8 or JSON-escaped, while
@@ -49,6 +52,7 @@ export const FEEDBACK_SECRET_VARIABLE = "FEEDBACK_ADMIN_SECRET";
 export const FEEDBACK_URL_VARIABLE = "FEEDBACK_URL";
 
 export type FeedbackState = "new" | "all";
+export type FeedbackOrder = "asc" | "desc";
 
 export interface FeedbackMessage {
 	id: string;
@@ -77,7 +81,7 @@ export type FeedbackErrorOutcome =
 	| { kind: "malformed" };
 
 export type ListMessagesOutcome =
-	| { kind: "ok"; messages: FeedbackMessage[]; total: number }
+	| { kind: "ok"; messages: FeedbackMessage[]; total: number; next: string | null }
 	| FeedbackErrorOutcome;
 
 export type MarkNotifiedOutcome =
@@ -87,6 +91,8 @@ export type MarkNotifiedOutcome =
 export interface ListMessagesOptions {
 	state?: FeedbackState;
 	limit?: number;
+	order?: FeedbackOrder;
+	cursor?: string;
 }
 
 /** Fixed words for a failure outcome: never the secret, the URL or the Worker's body. */
@@ -168,8 +174,20 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isValidCursor(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		value.length > 0 &&
+		Buffer.byteLength(value, "utf8") <= MAX_CURSOR_BYTES &&
+		!/[\x00-\x1f\x7f]/.test(value)
+	);
+}
+
 /** Parses and validates GET /admin/messages's 200 JSON body strictly; returns null on any mismatch. */
-function parseListMessagesAnswer(bytes: Uint8Array, limit: number): { messages: FeedbackMessage[]; total: number } | null {
+function parseListMessagesAnswer(
+	bytes: Uint8Array,
+	limit: number,
+): { messages: FeedbackMessage[]; total: number; next: string | null } | null {
 	let parsed: unknown;
 	try {
 		parsed = parseStrictJson(bytes, { exactNumbers: true });
@@ -180,6 +198,20 @@ function parseListMessagesAnswer(bytes: Uint8Array, limit: number): { messages: 
 	if (typeof parsed.total !== "number" || !Number.isSafeInteger(parsed.total) || parsed.total < 0) return null;
 	if (!Array.isArray(parsed.messages) || parsed.messages.length > limit || parsed.messages.length > MAX_LIST_LIMIT) return null;
 	if (parsed.messages.length > parsed.total) return null;
+
+	// Treat a missing `next` key as null so the client works against the previous Worker during rollout.
+	let next: string | null = null;
+	if ("next" in parsed) {
+		if (parsed.next === null) {
+			next = null;
+		} else if (isValidCursor(parsed.next)) {
+			next = parsed.next;
+		} else {
+			return null;
+		}
+	}
+	if (parsed.messages.length === 0 && next !== null) return null;
+
 	const messages: FeedbackMessage[] = [];
 	const seenIds = new Set<string>();
 	for (const item of parsed.messages) {
@@ -197,7 +229,7 @@ function parseListMessagesAnswer(bytes: Uint8Array, limit: number): { messages: 
 			message: item.message,
 		});
 	}
-	return { messages, total: parsed.total };
+	return { messages, total: parsed.total, next };
 }
 
 /** Parses and validates POST /admin/notified's 200 JSON body strictly; returns null on any mismatch. */
@@ -291,13 +323,24 @@ export class FeedbackClient implements FeedbackApi {
 		if (!this.secretValid) return { kind: "bad-secret" };
 		const state = options.state ?? "new";
 		const limit = options.limit ?? DEFAULT_LIST_LIMIT;
-		if ((state !== "new" && state !== "all") || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT) {
+		const order = options.order ?? "asc";
+		const cursor = options.cursor;
+		if (
+			(state !== "new" && state !== "all") ||
+			(order !== "asc" && order !== "desc") ||
+			!Number.isSafeInteger(limit) ||
+			limit < 1 ||
+			limit > MAX_LIST_LIMIT ||
+			(cursor !== undefined && !isValidCursor(cursor))
+		) {
 			return { kind: "malformed" };
 		}
-		const response = await this.request("GET", `${this.baseUrl}/admin/messages?state=${state}&limit=${limit}`, undefined, this.maxListBytes);
+		const params = new URLSearchParams({ state, limit: String(limit), order });
+		if (cursor !== undefined) params.set("cursor", cursor);
+		const response = await this.request("GET", `${this.baseUrl}/admin/messages?${params.toString()}`, undefined, this.maxListBytes);
 		if (response.kind !== "bytes") return response;
 		const parsed = parseListMessagesAnswer(response.bytes, limit);
-		return parsed === null ? { kind: "malformed" } : { kind: "ok", messages: parsed.messages, total: parsed.total };
+		return parsed === null ? { kind: "malformed" } : { kind: "ok", messages: parsed.messages, total: parsed.total, next: parsed.next };
 	}
 
 	async markNotified(ids: readonly string[]): Promise<MarkNotifiedOutcome> {
