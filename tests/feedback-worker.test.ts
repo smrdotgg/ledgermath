@@ -17,14 +17,25 @@ import {
 	type SchemaCache,
 } from "../feedback/src/d1-store";
 import {
+	decodeAdminCursor,
+	encodeAdminCursor,
 	FEEDBACK_UNAVAILABLE_MESSAGE,
 	handleFeedbackRequest,
 	type HandlerOptions,
+	MAX_ADMIN_CURSOR_LENGTH,
 	PUBLIC_ALLOWED_METHODS,
 	USAGE_NOTE,
 } from "../feedback/src/handler";
 import { SCHEMA_SQL } from "../feedback/src/schema";
-import type { AdminFeedbackMessage, FeedbackRow, FeedbackStore, MessageState, RateLimiter, StoreWriteResult } from "../feedback/src/store";
+import type {
+	AdminFeedbackMessage,
+	FeedbackRow,
+	FeedbackStore,
+	ListMessagesPage,
+	ListMessagesQuery,
+	RateLimiter,
+	StoreWriteResult,
+} from "../feedback/src/store";
 import { createFeedbackWorker, readAdminSecret } from "../feedback/src/worker";
 import { FEEDBACK_DAILY_CAP, FEEDBACK_DOCS_URL, FEEDBACK_MAX_BODY_BYTES, FEEDBACK_MAX_MESSAGE_LENGTH } from "../infra/feedback/feedback-hosting";
 
@@ -36,6 +47,14 @@ function makeFakeStore() {
 	const writes: FeedbackRow[] = [];
 	const rows: Array<Omit<FeedbackRow, "notified_at"> & { notified_at: string | null }> = [];
 	const dailyCounts = new Map<string, number>();
+	let listCalls = 0;
+	let markCalls = 0;
+
+	const compareAsc = (a: { received_at: string; id: string }, b: { received_at: string; id: string }): number => {
+		if (a.received_at !== b.received_at) return a.received_at < b.received_at ? -1 : 1;
+		if (a.id !== b.id) return a.id < b.id ? -1 : 1;
+		return 0;
+	};
 
 	const store: FeedbackStore = {
 		async writeFeedback(row: FeedbackRow, dailyCap: number): Promise<StoreWriteResult> {
@@ -46,21 +65,32 @@ function makeFakeStore() {
 			rows.push({ ...row, notified_at: null });
 			return { status: "stored" };
 		},
-		async listMessages(state: MessageState, limit: number): Promise<{ messages: AdminFeedbackMessage[]; total: number }> {
-			const matching = rows
-				.filter((row) => state === "all" || row.notified_at === null)
-				.sort((a, b) => a.received_at.localeCompare(b.received_at) || a.id.localeCompare(b.id));
+		async listMessages(query: ListMessagesQuery): Promise<ListMessagesPage> {
+			listCalls++;
+			const stateFiltered = rows.filter((row) => query.state === "all" || row.notified_at === null);
+			const total = stateFiltered.length;
+			const sorted = [...stateFiltered].sort((a, b) => (query.order === "desc" ? compareAsc(b, a) : compareAsc(a, b)));
+			const afterCursor =
+				query.cursor === undefined
+					? sorted
+					: sorted.filter((row) => {
+							const cmp = compareAsc(row, query.cursor!);
+							return query.order === "desc" ? cmp < 0 : cmp > 0;
+						});
+			const hasMore = afterCursor.length > query.limit;
 			return {
-				messages: matching.slice(0, limit).map((row) => ({
+				messages: afterCursor.slice(0, query.limit).map((row) => ({
 					id: row.id,
 					received_at: row.received_at,
 					notified_at: row.notified_at,
 					message: row.message,
 				})),
-				total: matching.length,
+				total,
+				hasMore,
 			};
 		},
 		async markNotified(ids: readonly string[], notifiedAt: string): Promise<number> {
+			markCalls++;
 			const set = new Set(ids);
 			let marked = 0;
 			for (const row of rows) {
@@ -73,7 +103,18 @@ function makeFakeStore() {
 		},
 	};
 
-	return { store, writes, rows, dailyCounts };
+	return {
+		store,
+		writes,
+		rows,
+		dailyCounts,
+		get listCalls() {
+			return listCalls;
+		},
+		get markCalls() {
+			return markCalls;
+		},
+	};
 }
 
 function makeFakeRateLimiter(limitPerKey: number) {
@@ -201,6 +242,10 @@ describe("public endpoints (GET, HEAD, OPTIONS, routing)", () => {
 		expect(text).toContain("Do not include credentials, personal data or private business data");
 		expect(text).toContain(FEEDBACK_DOCS_URL);
 		expect(text).toContain("10,000");
+		expect(text).toContain("Basic Multilingual Plane");
+		expect(text).toContain("emoji");
+		expect(text).toContain("POST requests");
+		expect(text).toContain("per UTC day");
 		expect(text).toContain("65,536");
 		expect(text).toContain("500");
 	});
@@ -244,6 +289,80 @@ describe("public endpoints (GET, HEAD, OPTIONS, routing)", () => {
 			expect(await res.json()).toMatchObject({ _tag: "NotFound", message: expect.any(String) });
 		}
 	});
+	test("plain HTTP: GET/HEAD / redirect 308 to https:, all other plain HTTP requests answer 400 without reading body, calling limiter, or touching store", async () => {
+		const fake = makeFakeStore();
+		const { rateLimiter, keys } = makeFakeRateLimiter(5);
+
+		// GET / and HEAD / (with and without query string) -> 308 with Location on https: and public headers.
+		for (const [method, url, expectedLocation] of [
+			["GET", "http://feedback.ledgermath.com/", "https://feedback.ledgermath.com/"],
+			["HEAD", "http://feedback.ledgermath.com/", "https://feedback.ledgermath.com/"],
+			["GET", "http://feedback.ledgermath.com/?from=http", "https://feedback.ledgermath.com/?from=http"],
+		] as const) {
+			const res = await handleFeedbackRequest(new Request(url, { method }), {
+				store: fake.store,
+				rateLimiter,
+				adminSecret: "admin-secret",
+			});
+			expect(res.status).toBe(308);
+			expect(res.headers.get("Location")).toBe(expectedLocation);
+			assertPublicHeaders(res);
+			expect(await res.text()).toBe("");
+		}
+
+		// POST / over plain HTTP must NOT read body, call limiter, or write to store.
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode('{"message":"plain http"}'));
+				controller.close();
+			},
+		});
+		const postReq = new Request("http://feedback.ledgermath.com/", {
+			method: "POST",
+			headers: { "CF-Connecting-IP": "203.0.113.5" },
+			body: stream,
+		});
+		const postRes = await handleFeedbackRequest(postReq, { store: fake.store, rateLimiter, adminSecret: "admin-secret" });
+		expect(postRes.status).toBe(400);
+		assertPublicHeaders(postRes);
+		expect(await postRes.json()).toEqual({
+			_tag: "RequestInvalid",
+			message: "Use https://feedback.ledgermath.com/.",
+		});
+		expect(postReq.bodyUsed).toBe(false);
+		expect(stream.locked).toBe(false);
+
+		// OPTIONS /, PUT /, unknown paths, and /admin/* (both with adminSecret set and unset) -> identical 400 RequestInvalid.
+		for (const adminSecret of ["admin-secret", undefined, ""]) {
+			for (const [method, path] of [
+				["OPTIONS", "/"],
+				["PUT", "/"],
+				["GET", "/unknown"],
+				["GET", "/admin/messages"],
+				["POST", "/admin/notified"],
+				["GET", "/admin/anything"],
+			] as const) {
+				const res = await handleFeedbackRequest(
+					new Request(`http://feedback.ledgermath.com${path}`, {
+						method,
+						headers: { Authorization: "Bearer admin-secret", "CF-Connecting-IP": "203.0.113.5" },
+					}),
+					{ store: fake.store, rateLimiter, adminSecret },
+				);
+				expect({ adminSecret, method, path, status: res.status }).toEqual({ adminSecret, method, path, status: 400 });
+				assertPublicHeaders(res);
+				expect(await res.json()).toEqual({
+					_tag: "RequestInvalid",
+					message: "Use https://feedback.ledgermath.com/.",
+				});
+			}
+		}
+
+		expect(keys).toEqual([]);
+		expect(fake.writes).toEqual([]);
+		expect(fake.listCalls).toBe(0);
+		expect(fake.markCalls).toBe(0);
+	});
 });
 
 describe("POST / contract", () => {
@@ -261,7 +380,7 @@ describe("POST / contract", () => {
 				return { status: "stored" };
 			},
 			async listMessages() {
-				return { messages: [], total: 0 };
+				return { messages: [], total: 0, hasMore: false };
 			},
 			async markNotified() {
 				return 0;
@@ -340,7 +459,7 @@ describe("POST / contract", () => {
 				throw new Error("D1 unavailable");
 			},
 			async listMessages() {
-				return { messages: [], total: 0 };
+				return { messages: [], total: 0, hasMore: false };
 			},
 			async markNotified() {
 				return 0;
@@ -607,7 +726,7 @@ describe("admin endpoints (/admin/*)", () => {
 		await store.writeFeedback({ id: "c-id", received_at: "2026-12-16T11:00:00.000Z", day: "2026-12-16", message: "third", notified_at: null }, 500);
 		await store.markNotified(["a-id"], "2026-12-16T12:00:00.000Z");
 
-		// Default state=new, limit=50.
+		// Default state=new, limit=50, order=asc.
 		const newRes = await handleFeedbackRequest(new Request(`${BASE_URL}/admin/messages`, { headers: auth }), { store, adminSecret: secret });
 		expect(newRes.status).toBe(200);
 		assertAdminHeaders(newRes);
@@ -617,33 +736,100 @@ describe("admin endpoints (/admin/*)", () => {
 				{ id: "c-id", received_at: "2026-12-16T11:00:00.000Z", notified_at: null, message: "third" },
 			],
 			total: 2,
+			next: null,
 		});
 
-		// state=all&limit=2: total ignores limit and reflects all 3 rows; order is received_at ASC then id ASC.
+		// state=all&limit=2: total ignores limit and reflects all 3 rows; order defaults to asc, next cursor is returned.
 		const allRes = await handleFeedbackRequest(new Request(`${BASE_URL}/admin/messages?state=all&limit=2`, { headers: auth }), {
 			store,
 			adminSecret: secret,
 		});
 		expect(allRes.status).toBe(200);
 		assertAdminHeaders(allRes);
-		const body = (await allRes.json()) as { messages: AdminFeedbackMessage[]; total: number };
-		expect(body).toEqual({
-			messages: [
-				{ id: "a-id", received_at: "2026-12-16T10:00:00.000Z", notified_at: "2026-12-16T12:00:00.000Z", message: "first" },
-				{ id: "b-id", received_at: "2026-12-16T10:00:00.000Z", notified_at: null, message: "second" },
-			],
-			total: 3,
-		});
+		const body = (await allRes.json()) as { messages: AdminFeedbackMessage[]; total: number; next: string | null };
+		expect(body.messages).toEqual([
+			{ id: "a-id", received_at: "2026-12-16T10:00:00.000Z", notified_at: "2026-12-16T12:00:00.000Z", message: "first" },
+			{ id: "b-id", received_at: "2026-12-16T10:00:00.000Z", notified_at: null, message: "second" },
+		]);
+		expect(body.total).toBe(3);
+		expect(typeof body.next).toBe("string");
 		// Ensure `day` is not included in admin message objects.
 		expect(Object.keys(body.messages[0]!).sort()).toEqual(["id", "message", "notified_at", "received_at"]);
 
-		// Invalid query parameters -> 400 RequestInvalid.
-		for (const qs of ["?state=old", "?limit=0", "?limit=201", "?limit=-5", "?limit=10abc", "?limit=1.5", "?limit="]) {
+		// Follow cursor to get the final row and next: null.
+		const page2Res = await handleFeedbackRequest(
+			new Request(`${BASE_URL}/admin/messages?state=all&limit=2&cursor=${encodeURIComponent(body.next!)}`, { headers: auth }),
+			{ store, adminSecret: secret },
+		);
+		expect(page2Res.status).toBe(200);
+		expect(await page2Res.json()).toEqual({
+			messages: [{ id: "c-id", received_at: "2026-12-16T11:00:00.000Z", notified_at: null, message: "third" }],
+			total: 3,
+			next: null,
+		});
+
+		// order=desc sorts by received_at DESC then id DESC (ties broken descending).
+		const descPage1Res = await handleFeedbackRequest(
+			new Request(`${BASE_URL}/admin/messages?state=all&limit=2&order=desc`, { headers: auth }),
+			{ store, adminSecret: secret },
+		);
+		expect(descPage1Res.status).toBe(200);
+		const descPage1 = (await descPage1Res.json()) as { messages: AdminFeedbackMessage[]; total: number; next: string | null };
+		expect(descPage1.messages.map((m) => m.id)).toEqual(["c-id", "b-id"]);
+		expect(descPage1.total).toBe(3);
+		expect(typeof descPage1.next).toBe("string");
+
+		const descPage2Res = await handleFeedbackRequest(
+			new Request(`${BASE_URL}/admin/messages?state=all&limit=2&order=desc&cursor=${encodeURIComponent(descPage1.next!)}`, {
+				headers: auth,
+			}),
+			{ store, adminSecret: secret },
+		);
+		expect(descPage2Res.status).toBe(200);
+		expect(await descPage2Res.json()).toEqual({
+			messages: [{ id: "a-id", received_at: "2026-12-16T10:00:00.000Z", notified_at: "2026-12-16T12:00:00.000Z", message: "first" }],
+			total: 3,
+			next: null,
+		});
+
+		// Invalid query parameters and malformed/mismatched cursors -> 400 RequestInvalid without touching store.
+		const ascCursor = body.next!;
+		const descCursor = descPage1.next!;
+		const badJsonCursor = Buffer.from(JSON.stringify({ v: 1, state: "all", order: "asc", received_at: "2026-12-16T10:00:00.000Z", id: "b-id", extra: 1 })).toString("base64url");
+		const wrongVersionCursor = Buffer.from(JSON.stringify({ v: 2, state: "all", order: "asc", received_at: "2026-12-16T10:00:00.000Z", id: "b-id" })).toString("base64url");
+		const ctrlCharCursor = Buffer.from(JSON.stringify({ v: 1, state: "all", order: "asc", received_at: "2026-12-16T10:00:00.000Z", id: "bad\x1bid" })).toString("base64url");
+		const oversizedCursor = "A".repeat(MAX_ADMIN_CURSOR_LENGTH + 1);
+		// Non-canonical trailing bits: "YQ" encodes "a"; "YR" has non-zero unused low bits.
+		expect(decodeAdminCursor("YR", "all", "asc")).toBeNull();
+		expect(encodeAdminCursor({ state: "all", order: "asc", received_at: "2026-12-16T10:00:00.000Z", id: "b-id" })).toBe(ascCursor);
+
+		for (const qs of [
+			"?state=old",
+			"?limit=0",
+			"?limit=201",
+			"?limit=-5",
+			"?limit=10abc",
+			"?limit=1.5",
+			"?limit=",
+			"?order=newest",
+			"?order=ASC",
+			"?order=",
+			"?cursor=",
+			"?cursor=not-valid-base64!",
+			`?cursor=${ascCursor}=`, // padded base64url refused
+			`?state=all&order=desc&cursor=${encodeURIComponent(ascCursor)}`, // order mismatch
+			`?state=all&order=asc&cursor=${encodeURIComponent(descCursor)}`, // order mismatch
+			`?state=new&order=asc&cursor=${encodeURIComponent(ascCursor)}`, // state mismatch
+			`?state=all&order=asc&cursor=${encodeURIComponent(badJsonCursor)}`,
+			`?state=all&order=asc&cursor=${encodeURIComponent(wrongVersionCursor)}`,
+			`?state=all&order=asc&cursor=${encodeURIComponent(ctrlCharCursor)}`,
+			`?state=all&order=asc&cursor=${encodeURIComponent(oversizedCursor)}`,
+		]) {
 			const bad = await handleFeedbackRequest(new Request(`${BASE_URL}/admin/messages${qs}`, { headers: auth }), {
 				store,
 				adminSecret: secret,
 			});
-			expect(bad.status).toBe(400);
+			expect({ qs: qs.slice(0, 50), status: bad.status }).toEqual({ qs: qs.slice(0, 50), status: 400 });
 			assertAdminHeaders(bad);
 			expect(await bad.json()).toMatchObject({ _tag: "RequestInvalid" });
 		}
@@ -681,7 +867,7 @@ describe("admin endpoints (/admin/*)", () => {
 		expect(secondMark.status).toBe(200);
 		expect(await secondMark.json()).toEqual({ status: "marked", marked: 1 });
 
-		const all = await store.listMessages("all", 50);
+		const all = await store.listMessages({ state: "all", limit: 50, order: "asc" });
 		expect(all.messages).toEqual([
 			{ id: "id-1", received_at: "2026-12-16T08:00:00.000Z", notified_at: "2026-12-16T15:00:00.000Z", message: "one" },
 			{ id: "id-2", received_at: "2026-12-16T09:00:00.000Z", notified_at: "2026-12-16T16:00:00.000Z", message: "two" },
@@ -799,17 +985,19 @@ describe("D1FeedbackStore on real SQLite and Worker entrypoint", () => {
 			);
 			expect(res).toEqual({ status: "stored" });
 		}
-		const listed = await store.listMessages("new", 50);
+		const listed = await store.listMessages({ state: "new", limit: 50, order: "asc" });
 		expect(listed.messages).toHaveLength(50);
 		expect(listed.total).toBe(203);
+		expect(listed.hasMore).toBe(true);
 
 		const markedFirst = await store.markNotified(twoHundredIds, "2026-12-17T01:00:00.000Z");
 		expect(markedFirst).toBe(200);
 		const markedAgain = await store.markNotified(twoHundredIds, "2026-12-17T02:00:00.000Z");
 		expect(markedAgain).toBe(0);
 
-		const remaining = await store.listMessages("new", 50);
+		const remaining = await store.listMessages({ state: "new", limit: 50, order: "asc" });
 		expect(remaining.total).toBe(3);
+		expect(remaining.hasMore).toBe(false);
 		expect(remaining.messages.map((m) => m.id)).toEqual(["id-1", "id-2", "id-3"]);
 
 		sqlite.close();
@@ -859,8 +1047,9 @@ describe("D1FeedbackStore on real SQLite and Worker entrypoint", () => {
 		}
 		expect(statuses).toEqual([503, 200, 200, 200, 503]);
 
-		const listed = await store.listMessages("all", 50);
+		const listed = await store.listMessages({ state: "all", limit: 50, order: "asc" });
 		expect(listed.total).toBe(3);
+		expect(listed.hasMore).toBe(false);
 		expect(listed.messages.map((m) => m.message)).toEqual(["msg 1", "msg 2", "msg 3"]);
 		const counter = sqlite.query("SELECT count FROM feedback_daily_counts WHERE day = ?1").get("2026-12-16") as { count: number };
 		expect(counter.count).toBe(3);
@@ -918,7 +1107,7 @@ describe("D1FeedbackStore on real SQLite and Worker entrypoint", () => {
 		expect(await first.json()).toEqual({ _tag: "FeedbackUnavailable", message: FEEDBACK_UNAVAILABLE_MESSAGE });
 		const afterFirst = sqlite.query("SELECT count FROM feedback_daily_counts WHERE day = ?1").get("2026-12-16") as { count: number };
 		expect(afterFirst.count).toBe(1);
-		expect((await store.listMessages("all", 50)).total).toBe(0);
+		expect((await store.listMessages({ state: "all", limit: 50, order: "asc" })).total).toBe(0);
 
 		// Two remaining slots at cap 3 succeed; the fourth hits the cap (safe side).
 		const rest: number[] = [];
@@ -982,6 +1171,107 @@ describe("D1FeedbackStore on real SQLite and Worker entrypoint", () => {
 			{ ...env, SST_RESOURCE_FeedbackAdminSecret: JSON.stringify({ value: "" }) },
 		);
 		expect(unconfiguredRes.status).toBe(404);
+
+		sqlite.close();
+	});
+
+	test("D1 keyset pagination covers all four state/order combinations past 200 rows, resists mid-page inserts, and uses indexes without temp sorts", async () => {
+		const sqlite = new Database(":memory:");
+		const { db, queries } = makeSqliteD1(sqlite);
+		const store = createD1FeedbackStore(db, { ready: null });
+		const secret = "pager-secret";
+		const auth = { Authorization: `Bearer ${secret}` };
+
+		// Insert 215 rows (including ties on received_at every 5 rows), marking even rows notified.
+		const expectedAllAsc: string[] = [];
+		const expectedNewAsc: string[] = [];
+		const toMark: string[] = [];
+		for (let i = 0; i < 215; i++) {
+			const group = Math.floor(i / 5);
+			const id = `msg-${String(i).padStart(4, "0")}`;
+			const receivedAt = `2026-12-17T00:${String(Math.floor(group / 60)).padStart(2, "0")}:${String(group % 60).padStart(2, "0")}.000Z`;
+			await store.writeFeedback({ id, received_at: receivedAt, day: "2026-12-17", message: `body ${i}`, notified_at: null }, 500);
+			expectedAllAsc.push(id);
+			if (i % 2 === 0) toMark.push(id);
+			else expectedNewAsc.push(id);
+		}
+		await store.markNotified(toMark, "2026-12-17T05:00:00.000Z");
+
+		const pageAll = async (state: "new" | "all", order: "asc" | "desc", limit: number) => {
+			const ids: string[] = [];
+			let cursor: string | null = null;
+			let pages = 0;
+			for (;;) {
+				const params = new URLSearchParams({ state, order, limit: String(limit) });
+				if (cursor !== null) params.set("cursor", cursor);
+				const res = await handleFeedbackRequest(new Request(`${BASE_URL}/admin/messages?${params.toString()}`, { headers: auth }), {
+					store,
+					adminSecret: secret,
+				});
+				expect(res.status).toBe(200);
+				const page = (await res.json()) as { messages: AdminFeedbackMessage[]; total: number; next: string | null };
+				expect(page.total).toBe(state === "all" ? 215 : expectedNewAsc.length);
+				ids.push(...page.messages.map((m) => m.id));
+				pages++;
+				if (page.next === null) break;
+				cursor = page.next;
+			}
+			return { ids, pages };
+		};
+
+		const allAsc = await pageAll("all", "asc", 60);
+		expect(allAsc.ids).toEqual(expectedAllAsc);
+		expect(allAsc.pages).toBe(4);
+
+		const allDesc = await pageAll("all", "desc", 60);
+		expect(allDesc.ids).toEqual([...expectedAllAsc].reverse());
+		expect(allDesc.pages).toBe(4);
+
+		const newAsc = await pageAll("new", "asc", 40);
+		expect(newAsc.ids).toEqual(expectedNewAsc);
+		expect(newAsc.pages).toBe(3);
+
+		const newDesc = await pageAll("new", "desc", 40);
+		expect(newDesc.ids).toEqual([...expectedNewAsc].reverse());
+		expect(newDesc.pages).toBe(3);
+
+		// Inserting a newer row while paging desc does NOT duplicate or shift the next page.
+		const firstDescRes = await handleFeedbackRequest(
+			new Request(`${BASE_URL}/admin/messages?state=all&order=desc&limit=5`, { headers: auth }),
+			{ store, adminSecret: secret },
+		);
+		const firstDesc = (await firstDescRes.json()) as { messages: AdminFeedbackMessage[]; total: number; next: string | null };
+		expect(firstDesc.messages.map((m) => m.id)).toEqual(["msg-0214", "msg-0213", "msg-0212", "msg-0211", "msg-0210"]);
+		expect(firstDesc.next).not.toBeNull();
+
+		await store.writeFeedback(
+			{ id: "msg-9999", received_at: "2026-12-17T23:59:59.000Z", day: "2026-12-17", message: "arrived mid-page", notified_at: null },
+			500,
+		);
+		const secondDescRes = await handleFeedbackRequest(
+			new Request(`${BASE_URL}/admin/messages?state=all&order=desc&limit=5&cursor=${encodeURIComponent(firstDesc.next!)}`, {
+				headers: auth,
+			}),
+			{ store, adminSecret: secret },
+		);
+		const secondDesc = (await secondDescRes.json()) as { messages: AdminFeedbackMessage[]; total: number; next: string | null };
+		expect(secondDesc.messages.map((m) => m.id)).toEqual(["msg-0209", "msg-0208", "msg-0207", "msg-0206", "msg-0205"]);
+		expect(secondDesc.total).toBe(216);
+
+		// Verify no OFFSET was ever used and every list query uses the expected index with no TEMP B-TREE.
+		const listQueries = queries.filter((q) => q.sql.startsWith("SELECT id, received_at, notified_at, message FROM feedback"));
+		expect(listQueries.length).toBeGreaterThanOrEqual(8);
+		for (const q of listQueries) {
+			expect(q.sql.toUpperCase()).not.toContain("OFFSET");
+			const plan = sqlite.query(`EXPLAIN QUERY PLAN ${q.sql}`).all(...(q.params as never[])) as Array<{ detail: string }>;
+			const details = plan.map((row) => row.detail).join(" | ");
+			expect(details).not.toContain("TEMP B-TREE");
+			if (q.sql.includes("notified_at IS NULL")) {
+				expect(details).toContain("USING INDEX idx_feedback_notified_received");
+			} else {
+				expect(details).toContain("USING INDEX idx_feedback_received");
+			}
+		}
 
 		sqlite.close();
 	});

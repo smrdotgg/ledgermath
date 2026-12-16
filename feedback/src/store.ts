@@ -24,12 +24,33 @@ export interface AdminFeedbackMessage {
 }
 
 export type MessageState = "new" | "all";
+export type MessageOrder = "asc" | "desc";
+
+/** Keyset pagination position on (received_at, id). */
+export interface MessageCursor {
+	received_at: string;
+	id: string;
+}
+
+export interface ListMessagesQuery {
+	state: MessageState;
+	limit: number;
+	order: MessageOrder;
+	cursor?: MessageCursor;
+}
+
+export interface ListMessagesPage {
+	messages: AdminFeedbackMessage[];
+	total: number;
+	/** True when at least one more matching row follows this page in the requested order. */
+	hasMore: boolean;
+}
 
 export type StoreWriteResult = { status: "stored" } | { status: "cap_reached" };
 
 export interface FeedbackStore {
 	writeFeedback(row: FeedbackRow, dailyCap: number): Promise<StoreWriteResult>;
-	listMessages(state: MessageState, limit: number): Promise<{ messages: AdminFeedbackMessage[]; total: number }>;
+	listMessages(query: ListMessagesQuery): Promise<ListMessagesPage>;
 	markNotified(ids: readonly string[], notifiedAt: string): Promise<number>;
 }
 
