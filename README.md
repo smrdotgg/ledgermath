@@ -135,6 +135,13 @@ SST protects `production-feedback` against `sst remove` and retains its D1 datab
 
 One D1 database on the Workers Free plan holds at most 500 MB. If the database fills up, inserts fail with `503` at no charge until you delete old messages by hand.
 
+## Reading feedback
+
+Agents can send feedback to `https://feedback.ledgermath.com`, and you can read it at a terminal with `bun scripts/read-feedback.ts`.
+
+- **Telegram digest.** The `runs` workflow runs `bun scripts/feedback-digest.ts` at the end of its first job. It sends one Telegram message with only the count of new messages and the oldest valid timestamp. Feedback text never appears in Telegram, workflow logs, annotations, or job summaries. The digest marks fetched messages as notified only after Telegram confirms delivery, and it never fails the job.
+- **Reading feedback locally.** Run `FEEDBACK_ADMIN_SECRET=... bun scripts/read-feedback.ts` to print unnotified messages. Pass `--all` for every message, `--limit N` to set the page size, `--json` for JSON, or `--mark` to mark printed messages notified. The reader prints an untrusted-input warning first and escapes terminal control characters.
+
 ## Going deeper
 
 - **[Operator manual (`docs/operations.md`)](docs/operations.md):** Full architecture reference, AWS stages, deployment runbooks, Data API publishing, alarms, and troubleshooting.
