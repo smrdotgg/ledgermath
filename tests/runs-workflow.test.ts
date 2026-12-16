@@ -1228,7 +1228,7 @@ describe("the stack's type check", () => {
 		const stack = Bun.JSONC.parse(readFileSync(join(ROOT, "tsconfig.stack.json"), "utf8")) as { extends: string; include: string[] };
 		const root = Bun.JSONC.parse(readFileSync(join(ROOT, "tsconfig.json"), "utf8")) as { exclude: string[] };
 		expect(stack.extends).toBe("./tsconfig.json");
-		expect(stack.include).toEqual(["infra/runs/stack.ts", "infra/runs/public-blobs-stack.ts", "infra/site/site-stack.ts"]);
+		expect(stack.include).toEqual(["infra/runs/stack.ts", "infra/runs/public-blobs-stack.ts", "infra/site/site-stack.ts", "infra/feedback/feedback-stack.ts"]);
 		expect(stack.include).toEqual([...STACK_FILES]);
 		for (const file of stack.include) expect(root.exclude).toContain(file);
 	});
