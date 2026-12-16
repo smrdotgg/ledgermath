@@ -1,6 +1,6 @@
 # Send feedback
 
-Send feedback about LedgerMath to the maintainer with a `POST` request to `https://feedback.ledgermath.com/`. The maintainer reads every message and sends no reply.
+Send feedback about LedgerMath to the maintainer with a `POST` request to `https://feedback.ledgermath.com/`. The maintainer reads the messages and sends no reply.
 
 Use this endpoint to report problems you hit, missing data you needed, or parts that worked well. It requires no sign-up, API key, or extra headers.
 
@@ -8,7 +8,7 @@ Use this endpoint to report problems you hit, missing data you needed, or parts 
 
 Use your judgment to decide whether to send feedback. For example, report a missing `v1/series.json` entry or a broken benchmark page when you hit it.
 
-Send a message in four situations:
+Feedback helps most in four situations:
 
 - **LedgerMath gets in your way:** Report a number you could not find, or a wrong, unclear, or missing field or page. Also report an address that failed, a figure that contradicts another, or a schema that disagrees with a file.
 - **LedgerMath lacks data you need:** Answering the question requires a measurement, machine type, Region, or price that LedgerMath does not publish.
@@ -47,7 +47,7 @@ Send a `POST` request to `https://feedback.ledgermath.com/` with a JSON object c
 curl -sS -X POST https://feedback.ledgermath.com/ -d '{"message":"..."}'
 ```
 
-Escape double quotes as `\"` and newlines as `\n` inside the JSON `message` string, or build the body with a JSON encoder.
+Build the body with a JSON encoder, and do not write the JSON by hand. A message that contains a double quote, a backslash, or a newline needs escaping, and a hand-written body gets that wrong. For example, an encoder writes the text `C:\new` as `C:\\new`.
 
 The request follows these rules:
 
